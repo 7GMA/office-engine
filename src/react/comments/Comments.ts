@@ -73,6 +73,10 @@ export interface NewDraft extends PendingComment, Unsent {
 
 export interface PlacedThread extends CommentThread {
   quote: string
+  /** DOCX: it is not in the body's own text */
+  where?: 'textbox' | 'header' | 'footer' | 'footnote' | 'endnote'
+  /** DOCX: in a part the editor does not mark: it can be edited and resolved, not answered or deleted */
+  fixed?: boolean
 }
 
 /** what a view tells the comments panel */
@@ -423,6 +427,11 @@ export class CommentsCtl {
     }
   }
 
+  /** the time of a comment made now; a DOCX file has the time of this clock too, which the copies of a room have to write alike */
+  private now(): Pick<DocComment, 'time' | 'zone'> {
+    return { time: nowIso(), ...(this.host?.kind === 'docx' ? { zone: -new Date().getTimezoneOffset() } : {}) }
+  }
+
   /** posts the thread being written */
   async post(text: string, mentions: CommentUser[]): Promise<boolean> {
     const draft = this.state.draft
@@ -433,7 +442,7 @@ export class CommentsCtl {
       return false
     }
     const id = newCommentId(host.kind)
-    const c: DocComment = { id, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
+    const c: DocComment = { id, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
     if (!(await this.write(id, c))) return false
     // (the document may have changed while the comment was being written)
     if (draft.unplaced || (host.attach && !(await host.attach(id, draft)))) {
@@ -450,11 +459,18 @@ export class CommentsCtl {
     return true
   }
 
+  /** whether thread `root` is where it cannot be answered or deleted, which is said */
+  private refused(root: string): boolean {
+    if (!this.threads().find((t) => t.root.id === root)?.fixed) return false
+    this.set({ notice: this.t.comments.fixedPlace })
+    return true
+  }
+
   async reply(rootId: string, text: string, mentions: CommentUser[]): Promise<boolean> {
     const root = this.list.get(rootId)
-    if (!this.canComment || !root || !text.trim()) return false
+    if (!this.canComment || !root || !text.trim() || this.refused(rootId)) return false
     const id = newCommentId(this.host?.kind ?? 'docx')
-    const c: DocComment = { id, parent: rootId, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
+    const c: DocComment = { id, parent: rootId, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
     // answering a resolved thread opens it again, as in Word
     if (root.done && !(await this.write(rootId, { ...root, done: undefined }))) return false
     if (!(await this.write(id, c))) return false
@@ -480,7 +496,7 @@ export class CommentsCtl {
   /** deletes a comment; deleting a thread's root deletes the thread */
   async remove(id: string): Promise<boolean> {
     const c = this.list.get(id)
-    if (!c) return false
+    if (!c || this.refused(c.parent ?? id)) return false
     // the event needs the thread as it was
     const quote = this.quoteOf(c.parent ?? id)
     if (!(await this.write(id, null))) return false

@@ -5,14 +5,15 @@ import { diagramElements } from '../pptx/parser'
 import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { chartTheme } from '../xlsx/chart-theme'
-import { fileHex } from '../color'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
-import { adjValues } from '../pptx/geometry'
+import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
+import { plainFrame } from './shapes'
+import { vmlColor, vmlElements, vmlHidden, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
@@ -25,7 +26,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, CellOwn, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak, Stands,
+  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
 } from './types'
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
@@ -255,17 +256,6 @@ export function fieldInstr(instr: string): { instr: string } | undefined {
   return PAGE_FIELD.test(text) && !/^(PAGE|NUMPAGES)$/i.test(text) ? { instr: text } : undefined
 }
 
-const VML_COLORS: Record<string, string> = { silver: '#c0c0c0', gray: '#808080', grey: '#808080', black: '#000000', white: '#ffffff', red: '#ff0000', blue: '#0000ff', green: '#008000', yellow: '#ffff00' }
-
-/** a VML color ('#rrggbb', '#rgb', a name; anything after it, such as '[4]', left out) as '#rrggbb' */
-function vmlColor(v: string | undefined): string | undefined {
-  const c = v?.trim().split(/\s/)[0].toLowerCase()
-  if (!c) return undefined
-  if (/^#[0-9a-f]{6}$/.test(c)) return c
-  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
-  return VML_COLORS[c]
-}
-
 function cssLen(style: string | undefined, prop: string): number | undefined {
   if (!style) return undefined
   const m = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([\\d.]+)\\s*(pt|in|px|cm|mm)?`, 'i').exec(style)
@@ -280,8 +270,15 @@ function cssLen(style: string | undefined, prop: string): number | undefined {
   }
 }
 
-export function pageSetup(sectPr: XEl | undefined): PageSetup {
-  if (!sectPr) return { ...DEFAULT_PAGE }
+/** what the document's settings say about the margins of every section */
+export interface MarginSettings {
+  mirror?: boolean
+  gutterAtTop?: boolean
+}
+
+export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): PageSetup {
+  const mirror = how.mirror ? { mirror: true } : {}
+  if (!sectPr) return { ...DEFAULT_PAGE, ...mirror }
   const sz = kid(sectPr, 'pgSz')
   const mar = kid(sectPr, 'pgMar')
   const t = (v: string | undefined, d: number) => (v === undefined ? d : Math.abs(Number(v)) / 20)
@@ -290,10 +287,14 @@ export function pageSetup(sectPr: XEl | undefined): PageSetup {
   if (sz?.a.orient === 'landscape' && h > w) [w, h] = [h, w]
   const cols = kid(sectPr, 'cols')
   const n = Number(cols?.a.num ?? 1)
+  const gutter = num(mar?.a.gutter, 0)! / 20
+  // (facing pages have it between them, never at the top)
+  const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
   return {
     w, h,
     mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
+    ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
     ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
   }
 }
@@ -333,6 +334,31 @@ export function sectExtra(sectPr: XEl): SectExtra {
   if (va === 'center' || va === 'bottom' || va === 'both') out.vAlign = va
   return out
 }
+
+type Crop = [number, number, number, number]
+
+/** a picture's cut (parts of it: left, top, right, bottom); none where it cuts nothing, or would leave nothing of it */
+function cropOf(c: Crop): Crop | undefined {
+  const [l, t, r, b] = c
+  return c.some((v) => v) && Math.max(l, t, r, b, l + r, t + b) < 1 ? c : undefined
+}
+
+const saysTrue = (v: string | undefined) => v === '1' || v === 'true'
+
+/** whether a shape, picture or group says it is hidden, by its `cNvPr` */
+const isHidden = (e: XEl | undefined) => !!e && saysTrue((kid(e, 'cNvPr') ?? kid(e.c[0], 'cNvPr'))?.a.hidden)
+
+/** the text contents of the hidden members of a drawing */
+function hiddenTexts(e: XEl | undefined, out = new Set<XEl>()): Set<XEl> {
+  for (const c of e?.c ?? []) {
+    if (isHidden(c)) for (const t of descAll(c, 'txbxContent')) out.add(t)
+    else if (c.n !== 'txbxContent') hiddenTexts(c, out)
+  }
+  return out
+}
+
+/** the shapes, pictures and charts a group or a canvas holds, at any depth */
+const shapeCount = (e: XEl): number => e.c.reduce((n, c) => n + (c.n === 'wsp' || c.n === 'pic' || c.n === 'graphicFrame' ? 1 : shapeCount(c)), 0)
 
 /** where a DrawingML anchor stands and how text goes around it */
 function anchorFloat(a: XEl): Float {
@@ -543,7 +569,7 @@ const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'move
 /** the mark of what stands in the change element `c`, inside what has the mark `around` */
 function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   const id = markId(c.a.id)
-  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
+  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.a.dateUtc ? { utc: c.a.dateUtc } : {}), ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
   // a deletion inside an insertion: both stay (rejecting everything must take the text out)
   if (tc.k === 'del' && around?.k === 'ins') tc.ins = around
   return tc
@@ -568,6 +594,8 @@ function holdsMarks(el: XEl): boolean {
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
+  /** how the margins of the sections are meant: of the body's converter (`DocxDocument.margins`) */
+  margins: MarginSettings = {}
   private fields: FieldState[] = []
   private fieldSeq = 0
   /** the numbers of the fields begun and not ended (yet): once everything is read, those of fields the file never ends */
@@ -591,6 +619,8 @@ export class Converter {
   /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
   private pointSeq = 0
   private tableDepth = 0
+  /** the shapes the groups of this part's drawings may still hold together (see `PART_SHAPES`) */
+  private shapesLeft = { shapes: PART_SHAPES }
   /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
   private room = TEXT_WIDTH
   private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced']; rec: ParaRecord }
@@ -847,7 +877,7 @@ export class Converter {
     }
     if (d.sectPr) {
       this.hooks.section?.(d.sectPr, pid)
-      out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
+      out.push({ t: 'sect', page: pageSetup(d.sectPr, this.margins), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
     }
   }
 
@@ -1270,32 +1300,46 @@ export class Converter {
     const docPr = kid(box, 'docPr')
     const gd = path(box, 'graphic', 'graphicData')
     const fl = box.n === 'anchor' ? anchorFloat(box) : undefined
-    const txbx = descAll(gd, 'txbxContent')
+    // a shape, a group or a canvas of shapes: what a slide would draw of them
+    const node = kid(gd, 'wsp') ?? kid(gd, 'wgp') ?? kid(gd, 'wpc')
+    const read = (n: XEl) => this.readDrawing(n, w, h)
+    const alt = docPr?.a.descr || docPr?.a.title || undefined
+    // hidden: the run is kept, and nothing of it is drawn (ECMA-376 `docPr/@hidden`)
+    const hidden = saysTrue(docPr?.a.hidden) || isHidden(node ?? kid(gd, 'pic'))
+    let txbx = descAll(gd, 'txbxContent')
     if (txbx.length) {
-      const blocks = this.boxBlocks(txbx)
-      const spPr = desc(gd, 'spPr')
-      // hex digits only: the fill becomes a CSS background, where anything more (a url()) would be loaded
-      const fill = fileHex(path(spPr, 'solidFill', 'srgbClr')?.a.val)
-      const ln = fileHex(path(spPr, 'ln', 'solidFill', 'srgbClr')?.a.val)
-      sink.push({ t: 'box', w, h, blocks, fill, border: ln ? `1px solid ${ln}` : undefined, src, ...(fl ? { fl } : {}) })
-      return
+      if (hidden) return void sink.push({ t: 'box', w: 0, h: 0, blocks: [], hidden, src })
+      // (nor the texts of the hidden members of a group)
+      const unseen = hiddenTexts(gd)
+      txbx = txbx.filter((t) => !unseen.has(t))
+      return this.textBox(txbx, node ? read(node) : undefined, w, h, sink, src, fl, alt)
     }
-    const blip = desc(gd, 'blip')
+    // (a shape filled with a picture is that picture, in the shape's outline; a group or a canvas with a picture is its
+    // first picture's run, and is drawn whole)
+    const blip = node?.n === 'wsp' ? desc(kid(node, 'spPr'), 'blip') : desc(gd, 'blip')
     const target = this.target(blip?.a['r:embed'])
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
       const sr = desc(gd, 'srcRect')
       const cut = (v: string | undefined) => Math.max(0, Math.min(num(v, 0)! / 100000, 1))
-      const crop: [number, number, number, number] | undefined = sr && (sr.a.l || sr.a.t || sr.a.r || sr.a.b) ? [cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)] : undefined
-      sink.push({ t: 'img', target, w, h, alt: docPr?.a.descr || docPr?.a.title || undefined, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}) })
+      const crop = sr && cropOf([cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)])
+      const pic = hidden ? undefined : (node ?? kid(gd, 'pic'))
+      const drawn = pic && this.drawnPicture(read(pic), target)
+      const several = node && node.n !== 'wsp' && shapeCount(node) > 1
+      const held = several ? (node.n === 'wpc' ? 'canvas' : 'group') : undefined
+      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
       return
     }
+    if (hidden) return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
     const chart = desc(gd, 'chart')
-    if (chart) {
+    // (a chart or a diagram of a group or canvas is drawn in its frame there; one with no frame to draw it in is shown
+    // as the drawing, as it was)
+    const framed = !!node && !!(chart || desc(gd, 'relIds')) && !!read(node)?.drawing.els.some((e) => e.t === 'chart' || e.t === 'diagram' || e.t === 'placeholder')
+    if (chart && !framed) {
       const model = this.hooks.chart?.(this.target(chart.a['r:id']) ?? '')
       sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src, ...(fl ? { fl } : {}) })
     }
-    else if (desc(gd, 'relIds')) {
+    else if (desc(gd, 'relIds') && !framed) {
       const els = w && h ? this.hooks.diagram?.(this.target(desc(gd, 'relIds')!.a['r:dm']) ?? '', this.target(desc(gd, 'relIds')!.a['r:cs']) ?? '') : undefined
       // (drawn: it floats as its frame says; its label stays in the line, as it did)
       if (els) {
@@ -1304,50 +1348,84 @@ export class Converter {
       } else sink.push({ t: 'shape', w, h, label: 'Diagram', src })
     }
     else {
-      // a shape of no text: its outline, for the PDF layout (the view shows nothing of it)
-      const geo = this.shapeGeo(gd)
-      sink.push(geo ? { t: 'shape', w, h, src, geo, ...(fl ? { fl } : {}) } : { t: 'shape', w: 0, h: 0, src })
+      // a shape of no text; one that says no outline, or a group that shows nothing, takes no room
+      const drawing = node && read(node)?.drawing
+      const outlined = !!(node && (node.n !== 'wsp' || path(node, 'spPr', 'prstGeom') || path(node, 'spPr', 'custGeom')))
+      sink.push(outlined ? { t: 'shape', w, h, src, ...(drawing?.els.length ? { diagram: drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) } : { t: 'shape', w: 0, h: 0, src })
     }
   }
 
-  /** a DrawingML shape's preset geometry, fill and line (its own, else its style's theme colors) */
-  private shapeGeo(gd: XEl | undefined): ShapeGeo | undefined {
-    // (a group of shapes is not drawn: its children are placed in the group's own space)
-    if (desc(gd, 'wgp') || desc(gd, 'grpSp')) return undefined
-    const sp = desc(gd, 'wsp')
-    const spPr = kid(sp, 'spPr')
-    const prstGeom = kid(spPr, 'prstGeom')
-    const prst = prstGeom?.a.prst
-    if (!sp || !spPr || !prst) return undefined
-    const adj = adjValues(kid(prstGeom, 'avLst'))
-    const color = (e: XEl | undefined): string | undefined => {
-      const srgb = kid(e, 'srgbClr')
-      if (srgb) return fileHex(srgb.a.val)
-      const sch = kid(e, 'schemeClr')?.a.val
-      return sch ? this.theme.colors[sch === 'tx1' ? 'dk1' : sch === 'bg1' ? 'lt1' : sch === 'tx2' ? 'dk2' : sch === 'bg2' ? 'lt2' : sch] : undefined
+  private readDrawing(node: XEl, w: number, h: number): ReadDrawing | undefined {
+    const host: DrawingHost = {
+      left: this.shapesLeft,
+      chart: (target) => this.hooks.chart?.(target),
+      diagram: (data, colors) => this.hooks.diagram?.(data, colors),
     }
-    const style = kid(sp, 'style')
-    const fill = kid(spPr, 'noFill') ? undefined : (color(kid(spPr, 'solidFill')) ?? (kid(spPr, 'solidFill') || kid(spPr, 'gradFill') ? undefined : color(kid(style, 'fillRef'))))
-    const ln = kid(spPr, 'ln')
-    const line = kid(ln, 'noFill') ? undefined : (color(kid(ln, 'solidFill')) ?? color(kid(style, 'lnRef')))
-    const xfrm = kid(spPr, 'xfrm')
-    const lw = num(ln?.a.w)
-    return {
-      prst, ...(adj ? { adj } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(lw !== undefined ? { lw: emuToPt(lw) } : {}),
-      ...(xfrm?.a.flipH === '1' ? { flipH: true } : {}), ...(xfrm?.a.flipV === '1' ? { flipV: true } : {}),
+    return readDrawing(node, this.rels, this.theme, w, h, host)
+  }
+
+  /** of a picture's run, what is drawn beyond its bitmap and crop: its look, or the whole group it stands in */
+  private drawnPicture(read: ReadDrawing | undefined, target: string): Pick<Extract<Inline, { t: 'img' }>, 'look' | 'group'> {
+    if (!read) return {}
+    const { els } = read.drawing
+    const shows = (e: SlideEl) => (e.t === 'pic' && e.target === target) || (e.t === 'shape' && e.fill?.t === 'img' && e.fill.target === target)
+    if (els.length === 1 && shows(els[0])) {
+      const look = lookOf(els[0])
+      return look ? { look } : {}
     }
+    // (-1 where the picture itself is a hidden member of its group: the others are drawn, it is not)
+    const first = els.findIndex(shows)
+    return { group: { drawing: read.drawing, first, alts: els.map((e) => read.alts.get(e)) } }
+  }
+
+  /** a text box, or a group with text boxes: the blocks of each `txbxContent`, and where on the drawing they stand */
+  private textBox(contents: XEl[], read: ReadDrawing | undefined, w: number, h: number, sink: Sink, src?: SrcRef, fl?: Float, alt?: string): void {
+    const blocks: Block[] = []
+    const frames: TextFrame[] = []
+    // (where the drawing is not read, its texts are one, over the whole of it)
+    if (!read) {
+      const all = this.boxBlocks(contents)
+      return void sink.push({ t: 'box', w, h, blocks: all, frames: [plainFrame(w, h, all.length)], src, ...(fl ? { fl } : {}) })
+    }
+    for (const content of contents) {
+      const own = this.boxBlocks([content])
+      for (const b of own) blocks.push(b)
+      const at = read.texts.get(content)
+      frames.push(at ? { ...at, n: own.length } : plainFrame(w, h, own.length))
+    }
+    const fill = frames[0]?.fill
+    // (the pictures a group holds beside its texts: their alternative texts go with what is downloaded)
+    const alts = read.drawing.els.map((e) => read.alts.get(e))
+    sink.push({ t: 'box', w, h, blocks, frames, ...(fill ? { fill } : {}), drawing: read.drawing, ...(alt ? { alt } : {}), ...(alts.some(Boolean) ? { alts } : {}), src, ...(fl ? { fl } : {}) })
   }
 
   private vml(el: XEl, href: string | undefined, sink: Sink, src?: SrcRef): void {
     const tb = desc(el, 'txbxContent')
+    // (nothing of a `w:pict` whose shapes are all hidden is drawn)
+    const elements = vmlElements(el)
+    const hidden = elements.length > 0 && elements.every(vmlHidden)
+    if (hidden) {
+      const data = desc(el, 'imagedata')
+      const target = this.target(data?.a['r:id'])
+      if (tb) return void sink.push({ t: 'box', w: 0, h: 0, blocks: [], hidden, src })
+      // (a picture's run is kept: it is copied and saved as any other)
+      if (target) return void sink.push({ t: 'img', target, w: 0, h: 0, alt: elements[0].a.alt || undefined, href, src, rid: data!.a['r:id'], hidden })
+      return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
+    }
+    const picture = tb ? undefined : desc(el, 'imagedata')
+    // shapes and groups are read as their DrawingML would be; a `w:pict` that holds a picture is that picture's run
+    if (!this.target(picture?.a['r:id']) && !desc(el, 'textpath')) {
+      const drawn = vmlShape(el)
+      const unseen = new Set(elements.filter(vmlHidden).flatMap((e) => descAll(e, 'txbxContent')))
+      if (drawn) return this.vmlDrawn(drawn, desc(el, 'wrap') ?? desc(drawn.from, 'wrap'), tb ? descAll(el, 'txbxContent').filter((t) => !unseen.has(t)) : [], sink, src)
+    }
     const shape = desc(el, 'shape') ?? desc(el, 'rect')
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
     const fl = vmlFloat(style, desc(el, 'wrap'))
     if (tb) {
-      sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src, ...(fl ? { fl } : {}) })
-      return
+      return this.textBox([tb], undefined, w, h, sink, src, fl)
     }
     const data = desc(el, 'imagedata')
     const target = this.target(data?.a['r:id'])
@@ -1356,10 +1434,12 @@ export class Converter {
       const n = v?.endsWith('f') ? Number(v.slice(0, -1)) / 65536 : Number(v ?? 0)
       return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
     }
-    const crop = ['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as [number, number, number, number]
+    const crop = cropOf(['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as Crop)
     const tp = desc(el, 'textpath')
-    if (target && w && h) sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop.some((v) => v) ? { crop } : {}) })
-    else if (tp?.a.string && shape) {
+    if (target && w && h) {
+      const around = tp ? undefined : this.vmlAround(el, data!, target)
+      sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...around })
+    } else if (tp?.a.string && shape) {
       // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
       const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
@@ -1374,6 +1454,40 @@ export class Converter {
       }
       sink.push({ t: 'shape', w, h, src, wm, ...(fl ? { fl } : {}) })
     } else sink.push({ t: 'shape', w: 0, h: 0, src })
+  }
+
+  private vmlDrawn({ node, w, h, dx, dy, from, rule }: VmlShape, wrap: XEl | undefined, contents: XEl[], sink: Sink, src?: SrcRef): void {
+    const placed = vmlFloat(from.a.style, wrap)
+    const fl = placed && { ...placed, x: placed.x + dx, y: placed.y + dy }
+    // (a rule across the text has no width in the file: it takes its share of the line it is in)
+    if (rule && !w && !contents.length) return void sink.push({ t: 'shape', w: 0, h, rule, src })
+    // (a text box whose width the file leaves out, or gives as a share: its text is shown over what room there is)
+    if (contents.length && !w) return this.textBox(contents, undefined, w, h, sink, src, fl)
+    const read = this.readDrawing(node, w, h)
+    if (contents.length) return this.textBox(contents, read, w, h, sink, src, fl)
+    const alt = from.a.alt || undefined
+    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length ? { diagram: read.drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+  }
+
+  /** of a VML picture's run, the rest of its `w:pict`: the group it stands in, and the shapes beside it */
+  private vmlAround(pict: XEl, data: XEl, target: string): Partial<Extract<Inline, { t: 'img' }>> {
+    const elements = vmlElements(pict)
+    const at = elements.findIndex((e) => e === data || !!descAll(e, 'imagedata').includes(data))
+    if (at < 0) return {}
+    const beside = (some: XEl[]) => {
+      const drawn = some.length ? vmlShape(pict, some) : undefined
+      return drawn && this.readDrawing(drawn.node, drawn.w, drawn.h)?.drawing
+    }
+    const before = beside(elements.slice(0, at))
+    const after = beside(elements.slice(at + 1))
+    const out: Partial<Extract<Inline, { t: 'img' }>> = before || after ? { beside: { ...(before ? { before } : {}), ...(after ? { after } : {}) } } : {}
+    if (elements[at].n !== 'group') return { ...out, ...(vmlHidden(elements[at]) ? { hidden: true } : {}) }
+    // (the writer writes nothing of a picture in a VML group)
+    out.held = 'vmlGroup'
+    const drawn = vmlShape(pict, [elements[at]])
+    const got = drawn && this.drawnPicture(this.readDrawing(drawn.node, drawn.w, drawn.h), target)
+    // (a group of more than its picture is as large as the group is; the run of its one picture is as it was)
+    return got?.group && drawn!.w && drawn!.h ? { ...out, group: got.group, w: drawn!.w, h: drawn!.h } : { ...out, ...(vmlHidden(elements[at]) ? { hidden: true } : {}) }
   }
 
   table(el: XEl): Table {
@@ -1784,6 +1898,7 @@ export class DocxDocument {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
+      doc.margins = { mirror: on(kid(settings, 'mirrorMargins')), gutterAtTop: on(kid(settings, 'gutterAtTop')) }
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
@@ -1821,6 +1936,8 @@ export class DocxDocument {
   evenRefs: { header?: string; footer?: string } = {}
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
+  /** how the margins of every section are meant */
+  margins: MarginSettings = {}
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
   /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
@@ -1945,7 +2062,8 @@ export class DocxDocument {
     const tree = { name: (n: XEl) => n.n, attr: (n: XEl, k: string) => n.a['w:' + k] ?? n.a[k], kids: (n: XEl) => n.c, text: (n: XEl) => n.t }
     const partFields = new Map(partFieldList(root.c, tree).map((f, i) => [f.at, [i, f.token] as [number, string]]))
     const read = (fieldsCut: boolean) => {
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      // (its comment marks are read for the list of comments; its threads are none of the body's)
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, comment: (num) => this.comments.rootOfNum(num), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       const out: Block[] = []
       for (const c of root.c) conv.blocks(c, out)
       conv.unfield(out)
@@ -1967,9 +2085,10 @@ export class DocxDocument {
 
   /**
    * The footnotes or endnotes of the document by their w:id (in the order of their references), each as blocks whose first paragraph starts with the
-   * note's mark (the number its reference shows). Read for the PDF layout, after `stream` (which numbers the notes).
+   * note's mark (the number its reference shows) unless `marks` is false. Read after `stream` (which numbers the notes):
+   * for the PDF layout, the downloads and the list of comments.
    */
-  async notes(kind: 'foot' | 'end'): Promise<Map<string, Block[]>> {
+  async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
     const root = await this.pkg.xml(rel.target)
@@ -1979,7 +2098,7 @@ export class DocxDocument {
     const read = (fieldsCut: boolean) => {
       const out = new Map<string, Block[]>()
       let mark: string | undefined
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => mark, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => (marks ? mark : undefined), comment: (num) => this.comments.rootOfNum(num), chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       for (const n of root.c) {
         if (n.n !== 'footnote' && n.n !== 'endnote') continue
         const id = n.a.id
@@ -2080,6 +2199,7 @@ export class DocxDocument {
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
@@ -2156,7 +2276,7 @@ export class DocxDocument {
     this.nextTrackId = Math.max(this.nextTrackId, maxId + 1)
     this.captured = true
     const sect = finalSect
-    this.page = pageSetup(sect)
+    this.page = pageSetup(sect, this.margins)
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
@@ -2207,6 +2327,7 @@ export class DocxDocument {
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
