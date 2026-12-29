@@ -161,7 +161,7 @@ export function DocxToolbar(props: {
               { value: 'delTable', label: t.table.delTable, icon: 'trash' },
               { value: 'distribute', label: t.table.distribute, icon: 'colAdd', sep: true },
             ]}
-            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]))}
+            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : void (editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]) || props.onNotice?.(t.docx.columnNotTracked)))}
           />
           <Btn
             icon="merge"

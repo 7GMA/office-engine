@@ -6,6 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
+import { CHANGED_FILL } from '../spec'
 import { columnWidths } from '../table-fit'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
@@ -379,6 +380,8 @@ export interface CellBox {
   /** padding px: top, right, bottom, left */
   pad: [number, number, number, number]
   shd?: Rgba
+  /** over that: the cell, or its row, was put in or deleted (a tracked change) */
+  tint?: Rgba
 }
 
 export interface RowBox {
@@ -467,7 +470,8 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
       const inner = Math.max(1, cw - pad[1] - pad[3])
       const content = await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
-      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
+      const tc = cell.tc ?? row.tc
+      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
       g += span
     }
     let h = 0
@@ -513,7 +517,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   }
   const drawCell = (c: CellBox, cx: number, top: number, h: number, sink: Sink, shown?: Shown) => {
     const cell = c.cell
-    if (c.shd) sink.items.push({ t: 'path', d: rectPath(cx, top, c.w, h), fill: { t: 'color', color: c.shd } })
+    for (const fill of [c.shd, c.tint]) if (fill) sink.items.push({ t: 'path', d: rectPath(cx, top, c.w, h), fill: { t: 'color', color: fill } })
     if (shown) {
       const { part, fresh } = shown
       const padT = fresh ? c.pad[0] : 0

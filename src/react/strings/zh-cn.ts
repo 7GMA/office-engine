@@ -312,6 +312,7 @@ export const zhCn: Strings = {
     accepted: (n: number) => `已接受 ${n} 处修订`,
     rejected: (n: number) => `已拒绝 ${n} 处修订`,
     noChanges: '此处没有修订记录',
+    columnNotTracked: '未作更改：此列无法记录为修订（有合并单元格跨过它，或其中一部分已是修订）。如需更改，请先关闭修订',
     changesLeft: (n: number) => `还有 ${n} 处修订无法在此处理`,
     changesElsewhere: '其余修订位于页眉、脚注、文本框、目录中，或属于格式修订：“接受所有修订”和“拒绝所有修订”也会处理它们',
     headerFooter: '页眉和页脚、页码',

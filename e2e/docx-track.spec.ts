@@ -211,4 +211,43 @@ describe('docx tracked changes', () => {
     expect(await marks()).toBe(3)
     expect(v.errors).toEqual([])
   })
+  test('a row deleted and a row put in, and Delete over the table, stay on the page, marked and tinted (#667)', async () => {
+    const row = (...t: string[]) => `<w:tr>${t.map((x) => `<w:tc><w:tcPr/><w:p><w:r><w:t>${x}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
+    const P = (t: string) => `<w:p><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`
+    const body = P('Fees, VAT included.') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${row('Item', 'Price')}${row('North', 'ten')}<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${P('Wide')}</w:tc></w:tr></w:tbl>` + P('Deposit is 30 percent.')
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    const cellOf = (t: string) => v.page.locator('.de-pages td', { hasText: t }).first()
+    const menu = async (t: string, item: string) => {
+      await cellOf(t).click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: item }).click()
+      await v.page.waitForTimeout(250)
+    }
+    await menu('North', 'Delete row')
+    await menu('Item', 'Insert row above')
+    const rows = () => v.page.evaluate(() => [...document.querySelectorAll('.de-pages tr')].map((r) => `${r.getAttribute('data-tc') ?? ''}|${r.textContent!.replace(/\u200b/g, '')}|${getComputedStyle(r.querySelector('td')!).backgroundImage !== 'none'}`))
+    expect(await rows()).toEqual(['ins||true', '|ItemPrice|false', 'del|Northten|true', '|Wide|false'])
+    expect(await cellOf('North').evaluate((el) => getComputedStyle(el.querySelector('[data-tc]')!).textDecorationLine)).toContain('line-through')
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/tracked-rows.png` })
+    // (a column under a cell that goes over two: said, and nothing done)
+    await menu('Item', 'Delete column')
+    expect(await v.toast()).toContain('Nothing was changed')
+    expect(await rows()).toHaveLength(4)
+
+    // typed over text, table and text
+    await v.selectText('VAT', 'start')
+    await v.page.keyboard.down('Shift')
+    for (let i = 0; i < 40 && !(await v.page.evaluate(() => getSelection()!.toString().includes('Deposit'))); i++) await v.page.keyboard.press('ArrowDown')
+    await v.page.keyboard.up('Shift')
+    await v.page.keyboard.type('X')
+    await v.page.waitForTimeout(300)
+    // (the row put in here went for good)
+    expect(await rows()).toEqual(['del|ItemPrice|true', 'del|Northten|true', 'del|Wide|true'])
+    expect(await v.page.evaluate(() => document.querySelector('.de-pages')!.textContent)).toContain('VAT included.')
+    await v.pick('Review changes', 'Reject all changes')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]'))
+    expect((await docxParas((await v.save()).bytes)).map(show)).toContain('Fees, VAT included.')
+    expect(await rows()).toEqual(['|ItemPrice|false', '|Northten|false', '|Wide|false'])
+    expect(v.errors).toEqual([])
+  })
 })

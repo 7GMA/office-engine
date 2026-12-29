@@ -109,11 +109,13 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
     } else {
       if (newCells.length) for (const [, n] of holes) newCells.push(blankCell(above.cell, mk, n))
       holes = []
-      newCells.push(blankCell(above.cell, mk, above.cell.colSpan))
+      // (a column put in, or deleted, as a tracked change is so in the new row too)
+      const { tc } = above.cell
+      const all = tc && cells.every((c) => c.g + c.cell.colSpan <= g || c.g >= g + above.cell.colSpan || c.cell.tc?.k === tc.k)
+      newCells.push({ ...blankCell(above.cell, mk, above.cell.colSpan), ...(all ? { tc } : {}) })
     }
     g += above.cell.colSpan
   }
-  void cells
   const tplRow = t.rows[ri]
   // (a new row is not the deleted one it stands beside)
   const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, tc: undefined, made: true }

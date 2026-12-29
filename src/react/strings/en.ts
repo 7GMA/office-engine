@@ -316,6 +316,7 @@ export const en = {
     accepted: (n: number) => `${n} change${n > 1 ? 's' : ''} accepted`,
     rejected: (n: number) => `${n} change${n > 1 ? 's' : ''} rejected`,
     noChanges: 'No tracked changes here',
+    columnNotTracked: 'Nothing was changed: this column cannot be a tracked change (a merged cell goes over it, or part of it is a change already). Turn off Track changes to do it',
     changesLeft: (n: number) => `${n} change${n > 1 ? 's' : ''} left that cannot be decided here`,
     changesElsewhere: 'The other changes are in headers, notes, text boxes, tables of contents or of formatting: "Accept all changes" and "Reject all changes" take them too',
     headerFooter: 'Header & footer, page numbers',

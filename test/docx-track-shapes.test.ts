@@ -42,7 +42,7 @@ function sig(xml: string): string[] {
         const look = [attr(kid(pr, 'pStyle') ?? { a: '' }, 'val') ?? '', attr(kid(pr, 'jc') ?? { a: '' }, 'val') ?? '', kid(pr, 'numPr') ? 'num' : '', kid(pr, 'pageBreakBefore') && !/val="(0|false)"/.test(kid(pr, 'pageBreakBefore').a) ? 'PBB' : '', kid(pr, 'sectPr') ? 'SECT' : '', kid(pr, 'keepNext') ? 'KN' : ''].join('/')
         out.push(`${look}|${content(c).replace(/\*\*/g, '')}`)
       } else if (l === 'tbl') { out.push('<tbl>'); walk(c); out.push('</tbl>') }
-      else if (l === 'tc') { out.push('<tc>'); walk(c) }
+      else if (l === 'tc') { const pr = kid(c, 'tcPr'), v = kid(pr, 'vMerge'); out.push(`<tc${attr(kid(pr, 'gridSpan') ?? { a: '' }, 'val') ?? ''}${v ? (attr(v, 'val') ?? 'continue') : ''}>`); walk(c) }
       else if (l === 'sectPr') continue
       else { if (l === 'sdt') out.push('<sdt>'); walk(c) }
     }
@@ -63,6 +63,7 @@ const SHAPES: Record<string, string> = {
   brk: p(t('before') + '<w:r><w:br w:type="page"/></w:r>' + t('after'), '<w:jc w:val="right"/>') + p(t('Next one')) + p('<w:r><w:br w:type="page"/></w:r>' + t('start')),
   sect: p(t('Part one')) + p(t('end of section'), '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>') + p(t('Part two')) + p(t('More')),
   tbl: p(t('Above table')) + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(p(t('cell one')), p(t('cell two'), '<w:jc w:val="center"/>'))}${cell(p(t('other')))}</w:tr></w:tbl>` + p(t('Below table')) + p(t('Last')),
+  rows: p(t('Fees below')) + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>${cell(p(t('Item')))}${cell(p(t('Price')))}${cell(p(t('No')))}</w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>${p(t('North'))}</w:tc>${cell(p(t('ten')), p(t('or so')))}${cell(p(t('a')))}</w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr>${p('')}</w:tc>${cell(p(t('twelve')))}${cell(p(t('b')))}</w:tr></w:tbl>` + p(t('Deposit of thirty')) + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(p(t('wide')))}${cell(p(t('cell')))}</w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${p(t('over both'))}</w:tc></w:tr></w:tbl>` + p(t('Between them'), '<w:jc w:val="center"/>') + p(t('Signed')),
   rich: p(t('See note') + '<w:r><w:footnoteReference w:id="1"/></w:r>' + t(' and ') + t(' here')) + p('<w:bookmarkStart w:id="0" w:name="bm"/>' + t('Marked words') + '<w:bookmarkEnd w:id="0"/>') + p('<w:sdt><w:sdtContent>' + t('controlled') + '</w:sdtContent></w:sdt>' + t(' free')),
   sdtb: p(t('Outside')) + `<w:sdt><w:sdtPr/><w:sdtContent>${p(t('Inside one'))}${p(t('Inside two'))}</w:sdtContent></w:sdt>` + p(t('After')),
   other: p(t('Keep ') + `<w:del w:id="1" ${BY}><w:r><w:delText>old </w:delText></w:r></w:del><w:ins w:id="2" ${BY}>${t('new ')}</w:ins>` + t('text')) + p(t('Split here'), `<w:rPr><w:ins w:id="3" ${BY}/></w:rPr>`) + p(t('joined'), `<w:rPr><w:del w:id="4" ${BY}/></w:rPr>`) + p(t('Final')),
@@ -82,9 +83,11 @@ function lines(d: Doc) {
         cur.parts.push({ pa, p: b })
         const then = blocks[i + 1]
         if (b.end?.k !== 'del' && !(then?.br?.tc?.k === 'del' && then.pid === b.pid)) cur = null
-      } else {
+      } else if (b.t !== 'tbl' || b.rows.some((r: any) => r.tc?.k !== 'del')) {
         cur = null
-        if (b.t === 'tbl') b.rows.forEach((r: any, ri: number) => r.cells.forEach((c: any, ci: number) => list(c.blocks, `${pa}.${ri}.${ci}.`)))
+        // (a merged cell of a deleted row is of the next one that is not)
+        const gone = (r: any, ri: number, c: any) => c.tc?.k === 'del' || (r.tc?.k === 'del' && b.rows.slice(ri, ri + c.rowSpan).every((x: any) => x.tc?.k === 'del'))
+        if (b.t === 'tbl') b.rows.forEach((r: any, ri: number) => r.cells.forEach((c: any, ci: number) => gone(r, ri, c) || list(c.blocks, `${pa}.${ri}.${ci}.`)))
       }
     })
   }
@@ -127,12 +130,14 @@ const HTML = ['<p>p1</p><h1>H one</h1>', '<h1>Big</h1><p>small</p>', '<p>x</p><p
 // (formatting is not tracked: only that of a line just inserted, which goes with the line; no pasted lists, which are
 // formatting of their paragraphs)
 const KINDS = ['cells', 'newfmt', 'type', 'enter', 'back', 'del', 'seldel', 'repl', 'paste', 'pbreak'] as const
+const TABLE = ['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol', 'delTable'] as const
 async function step(d: Doc, k: string, s: number[], e: number[], extra: number) {
   const caret = s[0] === e[0] && s[1] === e[1]
   const from = place(d, s, caret ? k === 'del' : true)
   const sel = { a: from, f: caret ? from : place(d, e, false) }
   d.ed.input.lastSel = sel
   d.ed.input.sel = () => d.ed.input.lastSel
+  if ((TABLE as readonly string[]).includes(k)) return d.ed.tableOp(k as (typeof TABLE)[number])
   if (k === 'type') opInsert(d.ed, sel, WORDS[extra % WORDS.length])
   else if (k === 'enter') opEnter(d.ed, sel)
   else if (k === 'back') opBackspace(d.ed, sel)
@@ -166,6 +171,7 @@ async function step(d: Doc, k: string, s: number[], e: number[], extra: number) 
     if (extra % 3) opInsert(d.ed, at, 'New')
   }
   await d.settle()
+  return true
 }
 const open = async (body: string) => openDoc(await bareDocx(body, { styles }), {}, 'test.docx')
 const decide = async (file: Blob, accept: boolean) => {
@@ -174,10 +180,15 @@ const decide = async (file: Blob, accept: boolean) => {
   await d.settle()
   return { left: d.ed.changeCount(), xml: await xmlOf(d) }
 }
-/** the text of each line; an emptied content control may stand at another place among the lines, so it is left out */
-const textOnly = (s: string[]) => s.filter((l) => l !== '<sdt>').map((l) => (l.startsWith('<') ? l : l.slice(l.indexOf('|') + 1).replace(/\*/g, '')))
+/**
+ * The text of each line; an emptied content control may stand at another place among the lines, so it is left out. (A row
+ * put in under a merged cell whose last row is deleted is one of that cell's until the deletion is accepted.)
+ */
+const textOnly = (s: string[]) => s.filter((l) => l !== '<sdt>').map((l) => (l.startsWith('<') ? l.replace(/restart|continue/, '') : l.slice(l.indexOf('|') + 1).replace(/\*/g, '')))
 /** an object, a note's reference or a field, goes for real when it is deleted: a selection over one is left out */
 const hasObject = (d: Doc) => d.st.blocks.some((b) => b.t === 'p' && b.runs.some((r) => r.t !== 'text'))
+
+const RUNS = Number(process.env.FUZZ_SEEDS ?? 1)
 
 async function random(shape: string, runs: number, steps: number) {
   const base = await open(SHAPES[shape])
@@ -205,10 +216,9 @@ async function random(shape: string, runs: number, steps: number) {
         b = [j, rnd(liveLen(L[j]) + 1)]
       }
       const [s, e] = [a, b].sort((x, y) => x[0] - y[0] || x[1] - y[1])
-      const k = KINDS[rnd(KINDS.length)]
+      const k = shape === 'rows' && rnd(2) ? TABLE[rnd(TABLE.length)] : KINDS[rnd(KINDS.length)]
       const extra = rnd(1000)
-      // (cells are pasted into a table, from its first column: a table that has to grow does so untracked)
-      if (k === 'cells' && !/\.0\.$/.test(L[s[0]].c)) continue
+      if (k === 'cells' && !L[s[0]].c) continue
       if (k === 'newfmt') {
         if (!liveLen(L[s[0]])) continue
         s[1] = extra % 2 ? 0 : liveLen(L[s[0]])
@@ -217,7 +227,20 @@ async function random(shape: string, runs: number, steps: number) {
         if (s[1] && L[s[0]].parts.some((x) => { const after = off.ed.para(x.pa.replace(/\d+$/, (n) => String(+n + 1))); return !!after?.br && after.pid === x.p.pid })) continue
       }
       if (hasObject(off) && (s[0] !== e[0] || s[1] !== e[1] || k === 'back' || k === 'del')) continue
-      if (s[0] !== e[0] && !off.ed.span(L[s[0]].parts[0].pa, L[e[0]].parts.at(-1)!.pa)) continue
+      if ((TABLE as readonly string[]).includes(k)) {
+        // (what cannot be tracked is not done)
+        if (!L[s[0]].c || !(await step(on, k, s, s, extra))) continue
+        await on.settle()
+        log.push(`${k} ${s}`)
+        await step(off, k, s, s, extra)
+        await off.settle()
+        continue
+      }
+      // (a key at the edge of a line does nothing where a deleted table is beside it)
+      if (shape === 'rows' && ((k === 'back' && !s[1]) || (k === 'del' && s[1] === liveLen(L[s[0]])))) continue
+      // (over a table: from a paragraph beside it to another. Over a section break the two stay apart, as the first holds it)
+      const across = s[0] !== e[0] && !off.ed.span(L[s[0]].parts[0].pa, L[e[0]].parts.at(-1)!.pa)
+      if (across && (L[s[0]].c || L[e[0]].c || (k !== 'seldel' && k !== 'type') || shape === 'sect')) continue
       // a whole line or an empty one taken out: see below
       if ((s[0] !== e[0] && s[1] === 0) || !liveLen(L[s[0]]) || (k === 'back' && !s[1] && s[0] > 0 && !liveLen(L[s[0] - 1]))) lineGone = true
       log.push(`${k}(${extra}) ${s}..${e}`)
@@ -243,6 +266,6 @@ async function random(shape: string, runs: number, steps: number) {
 }
 
 for (const shape of Object.keys(SHAPES)) {
-  test(`random edits, ${shape}: single ones`, () => random(shape, 40, 1), 60_000)
-  test(`random edits, ${shape}: several`, () => random(shape, 30, 5), 60_000)
+  test(`random edits, ${shape}: single ones`, () => random(shape, RUNS * 40, 1), 60_000)
+  test(`random edits, ${shape}: several`, () => random(shape, RUNS * 30, 5), 60_000)
 }

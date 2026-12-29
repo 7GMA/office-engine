@@ -63,6 +63,9 @@ export const TRACK_SLOT = 'tc:'
 /** the id of the mark a change element with `w:id` `id` gives: a mark written and read back is the same mark */
 export const markId = (id: string | undefined): string | undefined => (id?.startsWith(TRACK_SLOT) ? /^tc:\d+:([^]*)$/.exec(id)?.[1] : id)
 
+/** the fill over the cells of a row, or a column, that was put in or deleted */
+export const CHANGED_FILL = { ins: 'rgba(26, 115, 232, 0.12)', del: 'rgba(217, 48, 37, 0.13)' }
+
 /** whether what has the tracked mark `tc` goes when changes are accepted (deleted text) or rejected (inserted text) */
 // (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
 export const goesWith = (tc: TrackMark, accept: boolean): boolean => (accept ? tc.k === 'del' : tc.k === 'ins' || !!tc.ins)

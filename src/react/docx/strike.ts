@@ -1,0 +1,85 @@
+/**
+ * Tracked changes of tables, and of a selection that goes over one: what a command puts in is marked inserted, what it
+ * takes out stays, marked deleted. What the author of the mark had inserted goes for good. (Text alone is `track.ts`;
+ * accepting and rejecting rows is `rows.ts`.)
+ */
+import type { Block, Inline, Paragraph, Table, TableRow, TrackMark } from '../../core/docx/types'
+import { normalize, splitRuns, staying, type RRun } from '../edit/rich'
+import { deleteCol, deleteRow, gridOf, type NewPara } from './tables'
+
+type WithRuns = (p: Paragraph, runs: RRun[]) => Paragraph
+
+const mine = (tc: TrackMark | null | undefined, mark: TrackMark) => tc?.k === 'ins' && tc.author === mark.author
+/** `tc`, of something that is deleted under `mark`: a deletion stays whose it is, an insertion is kept in it */
+export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
+const editable = (b: Block): b is Paragraph => b.t === 'p' && b.pid !== undefined && !b.ro
+
+/** paragraph `p` with its text and objects from `a` to `b` deleted (not the marks of a field of which only a part is) */
+export function struck(p: Paragraph, a: number, b: number, mark: TrackMark, withRuns: WithRuns): Paragraph {
+  const [l, rest] = splitRuns(p.runs as RRun[], a)
+  const [mid, r] = splitRuns(rest, Math.max(0, b - a))
+  const stays = new Set(staying(p.runs as RRun[], a, b))
+  if ((mid as Inline[]).every((x) => x.tc?.k === 'del' || stays.has(x as RRun))) return p
+  const del = deletion(undefined, mark)
+  const kept = (mid as Inline[]).flatMap((x) => (stays.has(x as RRun) ? [x] : mine(x.tc, mark) ? [] : [{ ...x, tc: x.tc ? deletion(x.tc, mark) : del } as Inline]))
+  return withRuns(p, normalize([...l, ...(kept as RRun[]), ...r]))
+}
+
+/** whether nobody else has anything in these blocks */
+const allMine = (blocks: Block[], mark: TrackMark) => blocks.every((b) => editable(b) && b.runs.every((r) => mine(r.tc, mark)))
+
+/** `t` with its rows `gone` deleted (what is in them has been); null when none is left. A row someone deleted already is left as it is. */
+export function strikeRows(t: Table, gone: (ri: number) => boolean, mark: TrackMark, mk: NewPara): Table | null {
+  const really = new Set<number>()
+  const rows = t.rows.map((r, ri): TableRow => {
+    if (!gone(ri) || r.tc?.k === 'del') return r
+    if (mine(r.tc, mark) && r.cells.every((c) => allMine(c.blocks, mark))) {
+      really.add(ri)
+      return r
+    }
+    return { ...r, tc: deletion(r.tc, mark) }
+  })
+  let out: Table | null = { ...t, rows }
+  for (let ri = rows.length - 1; ri >= 0 && out; ri--) if (really.has(ri)) out = deleteRow(out, ri, mk)
+  return out
+}
+
+/** `t` with the column at `g` deleted; undefined where the marks of cells cannot say so: a cell goes over more columns, or some of them are a change */
+export function strikeCol(t: Table, g: number, mark: TrackMark): Table | null | undefined {
+  const { cells } = gridOf(t)
+  const col = cells.filter((c) => c.g <= g && g < c.g + c.cell.colSpan)
+  if (col.some((c) => c.cell.colSpan > 1)) return undefined
+  if (col.every((c) => mine(c.cell.tc, mark) && allMine(c.cell.blocks, mark))) return deleteCol(t, g)
+  if (col.some((c) => c.cell.tc)) return col.every((c) => c.cell.tc?.k === 'del') ? t : undefined
+  const at = new Set(col.map((c) => c.cell))
+  return { ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (at.has(c) ? { ...c, tc: deletion(undefined, mark) } : c)) })) }
+}
+
+/** `t` with its rows from `from` to `to` (not that one) marked inserted */
+export const insertedRows = (t: Table, mark: TrackMark, from = 0, to = t.rows.length): Table => ({ ...t, rows: t.rows.map((r, ri) => (ri >= from && ri < to ? { ...r, tc: mark } : r)) })
+
+/** `next`, which is `t` with columns put in, with their cells marked so; undefined where a cell got wider instead */
+export function insertedCells(t: Table, next: Table, mark: TrackMark): Table | undefined {
+  const had = new Map(t.rows.flatMap((r) => r.cells.map((c) => [c.blocks, c.colSpan] as const)))
+  if (next.rows.some((r) => r.cells.some((c) => had.has(c.blocks) && had.get(c.blocks) !== c.colSpan))) return undefined
+  return { ...next, rows: next.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (had.has(c.blocks) ? c : { ...c, tc: mark })) })) }
+}
+
+/** `next`, which is `t` grown at its end and its right side by a paste, with what it grew by marked inserted */
+export function grownBy(t: Table, next: Table, mark: TrackMark): Table {
+  const { nCols } = gridOf(t)
+  const more = new Set(gridOf(next).cells.flatMap((c) => (c.g >= nCols && c.ri < t.rows.length ? [c.cell] : [])))
+  return insertedRows({ ...next, rows: next.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (more.has(c) ? { ...c, tc: mark } : c)) })) }, mark, t.rows.length)
+}
+
+/**
+ * Whether the mark of the paragraph that ends at `blocks[i]` can go with what follows it up to `hi`: a paragraph that
+ * takes text comes next, maybe after tables, which go too. (Not one a section ends with, nor a part before a page break.)
+ */
+export function markGoes(blocks: readonly Block[], i: number, hi: number): boolean {
+  const p = blocks[i] as Paragraph
+  let j = i + 1
+  while (blocks[j]?.t === 'tbl') j++
+  const next = blocks[j]
+  return j <= hi && !!next && editable(next) && next.pid !== p.pid
+}

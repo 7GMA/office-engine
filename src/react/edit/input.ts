@@ -146,7 +146,7 @@ const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (
  * The range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen).
  * What is left of a mark is what is not marked as deleted already.
  */
-function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
+export function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
   if (from === to) return [from, to]
   let [a, b] = [from, to]
   for (const m of host.noteMarks?.(p) ?? []) {
@@ -392,7 +392,8 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     return
   }
   const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
-  opInsertRuns(host, sel, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
+  // (what a selection over a table held is out already: asked for again, it would be other text)
+  opInsertRuns(host, plan.applied ? caret(plan.at) : sel, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
 export function opEnter(host: RichHost, sel: Sel) {

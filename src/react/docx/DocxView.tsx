@@ -1138,7 +1138,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       )
     } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), sep: true, run: askLink, disabled: !s })
     if (s?.inTable) {
-      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
+      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => void (editor.tableOp(k) || setToast(str.docx.columnNotTracked))
       items.push(
         { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, run: op('rowAbove') },
         { label: str.table.rowBelow, icon: 'rowBelow', run: op('rowBelow') },

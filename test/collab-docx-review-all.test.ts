@@ -54,13 +54,13 @@ async function settle(cs: Copy[]) {
   }
   throw new Error('did not settle')
 }
-/** what a copy shows: text with its look and changes, marks, rows */
+/** what a copy shows: text with its look and changes (however its runs are cut), marks, rows */
 const said = (c: Copy) => {
   const tc = (x: { k: string; author?: string } | null | undefined) => (x ? `${x.k}:${x.author}` : '')
   const show = (b: Block): unknown =>
     b.t === 'tbl'
       ? b.rows.map((r) => [tc(r.tc), r.cells.map((x) => [tc(x.tc), x.blocks.map(show)])])
-      : b.t === 'p' && [b.runs.map((r) => (r.t === 'text' ? [r.text, r.s.b, tc(r.tc)] : [r.t, tc(r.tc)])), tc(b.end), b.ps.align, !!b.ro]
+      : b.t === 'p' && [b.runs.map((r) => (r.t === 'text' ? [...r.text].map((ch) => [ch, r.s.b, tc(r.tc)]) : [[r.t, tc(r.tc)]])).flat(), tc(b.end), b.ps.align, !!b.ro]
   return JSON.stringify(c.st.blocks.map(show))
 }
 const digests = async (cs: Copy[]) => {
@@ -79,6 +79,14 @@ const ACTS: [string, (cs: Copy[]) => Promise<unknown>[], decided: boolean][] = [
   ['while the other types where it changes something', ([a, b]) => [a.ed.reviewAll(true), Promise.resolve(opInsert(b.ed, caret('4', 2), 'xx')), Promise.resolve(opInsert(b.ed, caret('5.0.0.1', 4), '!'))], true],
   ['the other first', ([a, b]) => [Promise.resolve(opInsert(b.ed, caret('4', 2), 'xx')), a.ed.reviewAll(false), Promise.resolve(opInsert(b.ed, caret('6', 5), '!'))], true],
   ['one accepts, the other rejects', ([a, b]) => [a.ed.reviewAll(true), b.ed.reviewAll(false)], true],
+  ['both suggest a deletion: a row, and all over the table; one typing in it', ([a, b]) => {
+    for (const c of [a, b]) c.ed.setTracking(true)
+    b.ed.input.lastSel = caret('5.0.0.1')
+    b.ed.tableOp('delRow')
+    opDelete(a.ed, { a: { pa: '4', o: 1 }, f: { pa: '6', o: 2 } })
+    opInsert(b.ed, caret('5.0.0.1', 2), 'zz')
+    return []
+  }, false],
   ['both accept', ([a, b]) => [a.ed.reviewAll(true), b.ed.reviewAll(true)], true],
   ['accepted, and taken back', ([a]) => [a.ed.reviewAll(true).then(() => a.ed.undo())], false],
   ['accepted, taken back and done again, the other typing meanwhile', ([a, b]) => [a.ed.reviewAll(true).then(() => (a.ed.undo(), opInsert(b.ed, caret('4', 1), 'y'), a.ed.redo()))], true],
@@ -99,7 +107,7 @@ describe('accept / reject all in a room', () => {
     await digests(cs)
     const xml = await files(cs[0])
     if (decided) expect(xml).not.toMatch(MAY_CHANGE)
-    else expect(xml).toMatch(/<w:trPr><w:del [^]*<w:ins /)
+    else expect(xml).toMatch(/<w:trPr><w:del /)
     // one that joins later, and one from a snapshot
     const late = await join(hub, 'C', file)
     await settle([...cs, late])
@@ -142,7 +150,7 @@ describe('random edits, all changes decided and taken back among them: every cop
           const pas = (c.st.blocks as Block[]).flatMap((b, bi) => (b.t === 'p' ? [String(bi)] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((x, ci) => x.blocks.flatMap((_, pi) => (c.ed.para(`${bi}.${ri}.${ci}.${pi}`) ? [`${bi}.${ri}.${ci}.${pi}`] : [])))) : [])).filter((pa) => c.ed.para(pa))
           const pa = pas[rnd(pas.length)]
           const n = textOf(c.ed.para(pa)!).length
-          const [o, what] = [rnd(n + 1), rnd(11)]
+          const [o, what] = [rnd(n + 1), rnd(12)]
           log.push(`${'AB'[who]} ${what} ${pa}:${o}`)
           c.ed.input.lastSel = caret(pa, o)
           if (what < 3) opInsert(c.ed, caret(pa, o), 'xyz'[what])
@@ -153,7 +161,14 @@ describe('random edits, all changes decided and taken back among them: every cop
           else if (what === 7) c.ed.undo()
           else if (what === 8) c.ed.redo()
           else if (what === 9) acts.push(c.ed.reviewAll(!!rnd(2)))
-          else c.ed.tableOp((['rowAbove', 'rowBelow', 'delRow', 'colLeft', 'delCol'] as const)[rnd(5)])
+          else if (what === 10) c.ed.tableOp((['rowAbove', 'rowBelow', 'delRow', 'colLeft', 'delCol', 'delTable'] as const)[rnd(6)])
+          else {
+            // (a selection from a paragraph over a table)
+            const top = pas.filter((x) => !x.includes('.'))
+            const [i, j] = [rnd(top.length), rnd(top.length)].sort((x, y) => x - y)
+            const over = { a: { pa: top[i], o: 1 }, f: { pa: top[j], o: 1 } }
+            if (i < j && [over.a, over.f].every((x) => textOf(c.ed.para(x.pa)!).length)) rnd(2) ? opDelete(c.ed, over) : opInsert(c.ed, over, 'w')
+          }
           if (rnd(2)) await Bun.sleep(rnd(4))
         }
         await Promise.all(acts)

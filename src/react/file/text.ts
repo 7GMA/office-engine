@@ -49,6 +49,8 @@ function joined(blocks: Block[]): Block[] {
   }
   for (const b of blocks) {
     if (b.t === 'p') run.push(b)
+    // (a table deleted between them is not there)
+    else if (b.t === 'tbl' && b.rows.length && b.rows.every((r) => r.tc?.k === 'del')) continue
     else {
       flush()
       out.push(b)
@@ -91,10 +93,6 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   return out
 }
 
-/** whether anything in the blocks is still there once the tracked changes are accepted */
-const hasLive = (blocks: Block[]): boolean =>
-  blocks.some((b) => (b.t === 'p' ? b.runs.some((r) => r.tc?.k !== 'del' && (r.t !== 'text' || !!r.text)) : b.t === 'tbl' && b.rows.some((r) => r.cells.some((c) => hasLive(c.blocks)))))
-
 /** `t` with an empty cell for the columns a row leaves out before its first cell: a row of text has no other way to say it */
 function filled(t: Table): Table {
   if (!t.rows.some((r) => r.before)) return t
@@ -103,13 +101,14 @@ function filled(t: Table): Table {
 }
 
 /**
- * The cells of a table's rows, without the rows deleted as a tracked change (marked so, and nothing in them that is
- * not: a row whose deletion was rejected keeps the mark). A cell over several rows loses those that are gone.
+ * The cells of a table's rows, without the rows and cells deleted as a tracked change. A cell over several rows loses
+ * those that are gone.
  */
 function liveRows(t: Table): TableCell[][] {
   t = filled(t)
-  const gone = t.rows.map((r) => r.tc?.k === 'del' && !r.cells.some((c) => hasLive(c.blocks)))
-  if (!gone.includes(true)) return t.rows.map((r) => r.cells)
+  const gone = t.rows.map((r) => r.tc?.k === 'del' || (!!r.cells.length && r.cells.every((c) => c.tc?.k === 'del')))
+  const live = (cells: TableCell[]) => (cells.some((c) => c.tc?.k === 'del') ? cells.filter((c) => c.tc?.k !== 'del') : cells)
+  if (!gone.includes(true)) return t.rows.map((r) => live(r.cells))
   const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
   /** how many more rows the cell over each column covers */
   const covered: number[] = []
@@ -128,7 +127,7 @@ function liveRows(t: Table): TableCell[][] {
     }
     for (let k = 0; k < covered.length; k++) if (covered[k] > 0) covered[k]--
   })
-  return out.filter((_, k) => !gone[k]).map((r) => r.sort((a, b) => a.at - b.at).map((x) => x.cell))
+  return out.filter((_, k) => !gone[k]).map((r) => live(r.sort((a, b) => a.at - b.at).map((x) => x.cell)))
 }
 
 /** the list a paragraph is an item of, and the number it has there */

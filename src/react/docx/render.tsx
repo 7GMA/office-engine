@@ -3,6 +3,7 @@ import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, 
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { markOnly } from '../../core/docx/sections'
+import { CHANGED_FILL } from '../../core/docx/spec'
 import { columnWidths } from '../../core/docx/table-fit'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
@@ -79,6 +80,9 @@ function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
   const line = tc.k === 'ins' ? 'underline' : 'line-through'
   return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' '), textDecorationColor: color, textDecorationStyle: 'solid' }
 }
+
+/** the fill of a cell of a row, or column, that was put in or deleted: Word's light blue and pink, over its own */
+const tinted = (fill: string | undefined, tc: TrackMark | null | undefined) => (tc ? `linear-gradient(${CHANGED_FILL[tc.k]}, ${CHANGED_FILL[tc.k]}) ${fill ?? 'transparent'}` : fill)
 
 /**
  * The color of automatic text over a fill, for the element with the fill: white on a dark one, black on a light one.
@@ -570,6 +574,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
   const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => (
     <td
+      data-tc={c.tc?.k}
+      title={c.tc ? tcTitle(ctx, c.tc, true) : undefined}
       key={rest ? `m${gcol}` : ci}
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
@@ -579,7 +585,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         borderRight: c.borders.r,
         borderBottom: c.borders.b,
         borderLeft: c.borders.l,
-        background: cssColor(c.shd),
+        background: tinted(cssColor(c.shd), c.tc ?? t.rows[ri].tc),
         ...inkOver(c.shd),
         verticalAlign: c.vAlign,
         padding: `${c.pad[0]}pt ${c.pad[1]}pt ${c.pad[2]}pt ${c.pad[3]}pt`,
@@ -619,7 +625,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       cells = at.sort((a, b) => a.g - b.g).map((x) => x.node)
     }
     return (
-      <tr key={copy ? `h${ri}` : ri} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
+      <tr key={copy ? `h${ri}` : ri} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
         {cells}
       </tr>
     )
