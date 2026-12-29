@@ -379,6 +379,11 @@ describe('the commands of the table menu', () => {
     expect((await one.ed.reviewAll(true)).left).toBe(0)
     expect(shown(one.blocks)).toEqual(['a', ['L|R', '', 'b'], 'z'])
     one.close()
+    // a row that begins after a column that goes
+    const late = await open(para('a') + table(2, row([cell('x', `<w:cellDel w:id="9" ${BY}/>`), 'y']), row(['b'], '<w:gridBefore w:val="1"/>')) + para('z'))
+    expect((late.blocks[1] as Table).rows[1].before).toBe(1)
+    expect(live(late.blocks)[1]).toMatchObject({ cols: [expect.any(Number)], rows: [{}, { before: 0 }] })
+    late.close()
   })
 
   test('a deleted column of merged cells: each part of one is marked in the file', async () => {
