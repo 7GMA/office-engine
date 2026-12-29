@@ -625,6 +625,26 @@ async function openProtected(file: Blob) {
 
 `<office-viewer>`: attributes `headless`, `src`, `name`, `language` (a source file's, as the prop), `editable`, `toolbar="false"`, `thumbnails="false"`, `save="false"`, `download="false"`, `file-menu="false"`, `open="false"`, `native-odf`, `auto-format` (`"links typography"`, one of them, or `"false"`; see `autoFormat`), `capture-select-all="false"`, `warn-before-leaving="false"`, `theme="dark"` (or `"auto"`), `locale="de-DE"` (number/date formatting and numeric input), `collab` / `room` / `user` / `base` (real-time collaboration; `user` also writes the comments), `keep-unsent="false"` (changes a room does not have yet are [not kept on the device](collaboration.md#changes-kept-on-the-device)), `comments="false"`, `fonts` (a JSON list of `FontSource` with URLs: `fonts='[{"family":"Carlito","src":"/fonts/Carlito-Regular.ttf"}]'`), `pdfjs` (the address of pdf.js's module file: `pdfjs="/static/pdfjs/build/pdf.min.mjs"`, see [PDF files](#pdf-files)); properties `.file = File`, `.icons` (map or resolver, as `icons` above) `.strings = { … }` (see [UI texts](#ui-texts)) `.fonts` (as `fonts` above, bytes too; it wins over the attribute) and `.pdfjs` (as `pdfjs` above; it wins over the attribute), and `.controller` (see [headless mode](#headless-mode)); events `load`, `error`, `comment` (`detail`: a `CommentEvent`).
 
+**Saving into your page and hearing of changes.** With `save="host"` the element gives the saved file to your page, by its `save` event, and downloads nothing (so it works with `download="false"` too):
+
+```html
+<office-viewer id="doc" src="/files/report.docx" editable save="host"></office-viewer>
+<script type="module">
+  const el = document.getElementById('doc')
+  el.addEventListener('save', (e) => {
+    const { file, name } = e.detail // a Blob, and its name
+    e.detail.waitUntil(upload(file, name)) // stored when the promise resolves; rejected: still unsaved, and the viewer says so
+  })
+  el.addEventListener('dirty', (e) => (saveButton.disabled = !e.detail.dirty))
+  el.addEventListener('rename', (e) => (title.textContent = e.detail.name))
+  saveButton.onclick = () => el.controller.save().catch(() => {})
+</script>
+```
+
+- A listener that has the file at once calls `e.preventDefault()` in place of `waitUntil`. When no listener does either, the save fails and the changes stay unsaved: nothing is called saved that nobody took. `waitUntil` works only while the event is handled, not after an `await`.
+- `dirty` is `onDirtyChange` and `rename` is `onRename` of the [props](#file-menu), with or without `save="host"`. The events do not bubble.
+- An element that is moved (`otherBox.append(el)`) keeps its document with the changes. One that is taken out and put back later, after your code has ended its turn, opens its file again: its unsaved changes are gone, and `dirty` says `false`. Save before you take it out.
+
 ## Core API (no React)
 
 ```ts

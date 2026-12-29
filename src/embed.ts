@@ -18,6 +18,19 @@ export interface MountedViewer {
   destroy(): void
 }
 
+/** `detail` of the `save` event of `<office-viewer save="host">` */
+export interface SaveEventDetail {
+  /** the saved file, as DocViewer's `onSave` receives it */
+  file: Blob
+  /** its name, extension included */
+  name: string
+  /**
+   * The page takes the file, and it counts as saved when `stored` resolves (rejected: the changes stay unsaved, and the
+   * viewer says so). Only while the event is handled; a page that has the file at once may call `preventDefault()` instead.
+   */
+  waitUntil(stored: Promise<unknown>): void
+}
+
 /** Framework-free embedding: renders the viewer into `el`. */
 export function mount(el: HTMLElement, options: MountOptions): MountedViewer {
   let root: Root | null = createRoot(el)
@@ -52,6 +65,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * Rendered inside a shadow root so host page CSS cannot leak in.
  * Attributes: src, name, language (a source file's: "typescript", "py"…), editable, toolbar / thumbnails / save / download /
  * file-menu / open / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
+ * save="host" (the page receives the saved file, by the `save` event, in place of a download),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
@@ -61,6 +75,8 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * `fonts` (as DocViewer's `fonts`, bytes too; over the attribute); `strings` (texts replacing the optional enclosing table or English).
  * `controller` (ViewerController) for state and commands; `headless` displays the document alone; `pdfjs` (as
  * DocViewer's `pdfjs`: the module, a function importing it, `{ module, assets }`; over the attribute).
+ * Events: `load`, `error`, `comment`, `dirty` (`detail.dirty`: whether there are unsaved changes), `rename` (`detail.name`)
+ * and, with `save="host"`, `save` (`SaveEventDetail`).
  */
 export class OfficeViewerElement extends ElementBase {
   static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
@@ -81,6 +97,30 @@ export class OfficeViewerElement extends ElementBase {
   private readonly onLoad: NonNullable<MountOptions['onLoad']> = (client) => this.dispatchEvent(new CustomEvent('load', { detail: { kind: client.kind, name: client.name } }))
   private readonly onError: NonNullable<MountOptions['onError']> = (error) => this.dispatchEvent(new CustomEvent('error', { detail: error }))
   private readonly onComment = (e: unknown) => this.dispatchEvent(new CustomEvent('comment', { detail: e }))
+  /** what the last `dirty` event said */
+  private dirty = false
+  private readonly onDirtyChange: NonNullable<MountOptions['onDirtyChange']> = (dirty) => {
+    this.dirty = dirty
+    this.dispatchEvent(new CustomEvent('dirty', { detail: { dirty } }))
+  }
+  private readonly onRename: NonNullable<MountOptions['onRename']> = (name) => this.dispatchEvent(new CustomEvent('rename', { detail: { name } }))
+  /** hands the saved file to the page: rejects when nobody takes it, so that work given to no one is not called saved */
+  private readonly onSave: NonNullable<MountOptions['onSave']> = async (file, name) => {
+    const waits: Promise<unknown>[] = []
+    let handled = false
+    const waitUntil = (stored: Promise<unknown>) => {
+      if (handled) throw new Error('waitUntil was called after the save event was handled')
+      waits.push(Promise.resolve(stored))
+    }
+    const detail: SaveEventDetail = { file, name, waitUntil }
+    const taken = !this.dispatchEvent(new CustomEvent('save', { detail, cancelable: true })) || waits.length > 0
+    handled = true
+    if (!taken) throw new Error('No listener of the save event took the file (preventDefault or detail.waitUntil)')
+    await Promise.all(waits).catch((e: unknown) => {
+      // (the viewer shows an error's message)
+      throw e instanceof Error ? e : new Error(String(e ?? 'The page did not save the file'))
+    })
+  }
   /** the viewer's state and commands, the same object for the element's whole life */
   readonly controller = createViewerController()
 
@@ -158,6 +198,8 @@ export class OfficeViewerElement extends ElementBase {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
+    // (its unsaved changes are gone with it)
+    if (this.dirty) this.onDirtyChange(false)
   }
 
   /** a property set before the element was defined is an own property that hides the accessor: hand it over */
@@ -218,6 +260,9 @@ export class OfficeViewerElement extends ElementBase {
             },
       onLoad: this.onLoad,
       onError: this.onError,
+      onDirtyChange: this.onDirtyChange,
+      onRename: this.onRename,
+      onSave: this.getAttribute('save') === 'host' ? this.onSave : undefined,
     }
   }
 
