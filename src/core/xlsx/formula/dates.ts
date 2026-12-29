@@ -135,6 +135,14 @@ export function writtenOrder(text: string): 'day' | 'month' | undefined {
   return day === (dateSerial(y, a, b) !== null) ? undefined : day ? 'day' : 'month'
 }
 
+/** whether the order of day and month matters to a text written in a formula: a date of two numbers and a year in one of them, or both */
+export function hasOrder(text: string): boolean {
+  const m = MD_RE.exec(text.replace(/^\s*(?:<=|>=|<>|<|>|=)?\s*/, '').trimEnd())
+  if (!m) return false
+  const [y, a, b] = [year2(m[3]), Number(m[1]), Number(m[2])]
+  return dateSerial(y, a, b) !== null || dateSerial(y, b, a) !== null
+}
+
 /** Parse date/time text: `yyyy-mm-dd [time]`, `m/d/yyyy [time]` (or `d/m/yyyy`, see `writtenOrder`), `15-Jan-2024`, `Jan 15, 2024`, `Jan 2024`, `hh:mm[:ss] [AM/PM]`. */
 export function parseDateText(s: string): number | null {
   let m = ISO_RE.exec(s)

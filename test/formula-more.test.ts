@@ -626,6 +626,8 @@ describe('the order of day and month in the texts of a formula', () => {
       Cutoff: 'DATEVALUE("12/25/2026")', Start: 'DATEVALUE("05/12/2026")', Last: 'SUMIFS(Sheet1!$B$2:$B$5,Sheet1!$A$2:$A$5,">=10/01/2026",Sheet1!$A$2:$A$5,"<=12/31/2026")',
       December: 'SUMIFS(Sheet1!$B$2:$B$5,Sheet1!$A$2:$A$5,">=01/12/2026",Sheet1!$A$2:$A$5,"<=31/12/2026")', Both: 'Cutoff+DAY("25/12/2026")',
       ToFr: 'LAMBDA(x,TEXT(DATEVALUE("12/25/2026")+x,"yyyy-mm-dd"))', Uk: 'LAMBDA(x,DATEVALUE("25/12/2026")+x)', Apply: 'LAMBDA(g,g(0)+0*DATEVALUE("12/25/2026"))', Read: 'LAMBDA(g,g("05/12/2026")+0*DATEVALUE("25/12/2026"))',
+      
+      ToMonth: 'LAMBDA(d,MONTH(DATEVALUE(d)))', Alias: 'ToMonth', ToDate: 'LAMBDA(d,DATEVALUE(d))', CountFrom: 'LAMBDA(r,COUNTIF(r,From))', Us: 'ToDate("05/12/2026")', Due: 'DATEVALUE(Sheet1!$F$1)', DueUs: 'DATEVALUE(Sheet1!$F$3)', Next: 'Due+1', Later: 'Due+0*DATEVALUE("25/12/2026")',
       From: '">=01/12/2026"', Until: '"<=31/12/2026"', UsUntil: '"<=12/31/2026"', Same: 'Until', Loop: 'Loop',
     }
     const defs = Object.fromEntries(Object.entries(DEFS).map(([k, x]) => [k.toLowerCase(), parseFormula(x)]))
@@ -638,9 +640,15 @@ describe('the order of day and month in the texts of a formula', () => {
       ['ToFr(0)', '2026-12-25'], ['ToFr(0)&" "&DAY("31/12/2026")', '2026-12-25 31'], [`IF(${DAY}="",0,ToFr(0))`, '2026-12-25'], ['Uk(1)', 46382], ['Uk(1)+0*DAY("12/25/2026")', 46382],
       [`SUM(MAP({0,1},Uk))+0*DAY("12/25/2026")`, 92763],
       // a LAMBDA written in the formula and called in a name, and a function of the engine, which reads as where it is called
-      ['Apply(LAMBDA(x,x+DATEVALUE("25/12/2026")))', 46381], ['Read(LAMBDA(x,DATEVALUE(x)))', 46154], ['Read(DATEVALUE)', 46361],
+      ['Apply(LAMBDA(x,x+DATEVALUE("25/12/2026")))', 46381], ['Read(LAMBDA(x,DATEVALUE(x)))', 46361], ['Read(LAMBDA(x,DATEVALUE(x)+0*DAY("5/12/2026")))', 46154], ['Read(DATEVALUE)', 46361],
+      // a LAMBDA without a date of its own reads what it is given as the formula that calls it
+      ...['"25/12/2026"', '"12/25/2026"'].flatMap((d) => ['ToMonth', 'Alias', 'LAMBDA(g,g)(ToMonth)'].map((n) => [`${n}(${d})`, 12] as const)),
+      ...['MAP({"25/12/2026","20/11/2026"},ToMonth)', 'MAP({"25/12/2026","20/11/2026"},Alias)', 'BYROW({"25/12/2026";"20/11/2026"},ToMonth)', 'MAP({"12/25/2026","11/20/2026"},ToMonth)'].map((x) => [`SUM(${x})`, 23] as const),
+      ['ToDate(F1)', 46154], [`IF(F2<>${DAY},ToDate(F1),0)`, 46361], [`IF(F2<>${DAY},DATEVALUE(F1),0)`, 46361], ['Read(ToDate)', 46361], [`IF(F2<>${DAY},Us,0)`, 46154],
+      // a name that computes has one value in every formula, also of a text in a cell
+      ...['Due', 'DueUs', 'Next'].flatMap((n, i) => [n, `IF(F2<>${DAY},${n},0)`, `IF(F2<>"12/31/2026",${n},0)`].map((x) => [x, [46154, 46381, 46155][i]] as const)), ['Later', 46154],
       // a name that is only a text is one of the formula's own
-      ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4],
+      ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4], ['CountFrom(A2:A5)+0*DAY("25/12/2026")', 4],
     ] as const) expect([text, f(text, named as typeof p)]).toEqual([text, want])
     f(`Loop&${DAY}`, named as typeof p)
     expect(getDayFirst()).toBe(false)

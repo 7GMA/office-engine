@@ -1,5 +1,5 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
+import { getDate1904, getDayFirst, hasOrder, setDate1904, setDayFirst, writtenOrder } from './dates'
 import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
@@ -84,6 +84,7 @@ export class Evaluator implements Ev {
     this.c = ctx.c
     this.strict = !!ctx.strict
     this.legacy = !!ctx.legacy
+    if (root) this.own = dayFirst(root, ctx)
   }
 
   intersects(): boolean {
@@ -201,15 +202,27 @@ export class Evaluator implements Ev {
     }
   }
 
-  /** what a name is defined as: a formula of its own, whose dates say for themselves how they are read */
-  private defined(def: Ast, top: boolean): Val {
-    const order = getDayFirst()
+  /** the order that the dates in the text being evaluated say, the formula or the definition of a name in it; undefined when it has none */
+  private own: boolean | undefined
+
+  /** evaluates what stands in a text of the order `own`, its dates read in `order` */
+  private reading<T>(own: boolean | undefined, order: boolean, f: () => T): T {
+    const outer = this.own
+    const before = getDayFirst()
     try {
-      setDayFirst(dayFirst(def, this.ctx))
-      return this.evaluate(def, top)
-    } finally {
+      this.own = own
       setDayFirst(order)
+      return f()
+    } finally {
+      this.own = outer
+      setDayFirst(before)
     }
+  }
+
+  /** what a name is defined as: a formula of its own, of one value whatever the dates in the formula that uses it */
+  private defined(def: Ast, top: boolean): Val {
+    const own = dayFirst(def, this.ctx)
+    return this.reading(own, !!own, () => this.evaluate(def, top))
   }
 
   /** a name: of LET / LAMBDA, a structured reference, a defined name, a table, or a function named as a value */
@@ -370,7 +383,7 @@ export class Evaluator implements Ev {
     }
     const body = a[a.length - 1]
     const closure = this.scope
-    const order = getDayFirst()
+    const own = this.own
     const need = params.filter((p) => !p.optional).length
     return new LambdaV((args) => {
       if (args.length > params.length || args.length < need) return ERR.VALUE
@@ -378,16 +391,13 @@ export class Evaluator implements Ev {
       for (let i = 0; i < params.length; i++) scope = { name: params[i].name, value: args[i], parent: scope }
       const saved = this.scope
       const legacy = this.legacy
-      const outer = getDayFirst()
       this.scope = scope
       // (LAMBDA is of the newer language alone: its body works on arrays)
       this.legacy = false
       try {
-        // (the body reads dates as the formula it is written in, whoever calls it)
-        setDayFirst(order)
-        return this.evaluate(body, false)
+        // (written in a text without dates, it reads those it is given as the formula that calls it does)
+        return this.reading(own, own ?? getDayFirst(), () => this.evaluate(body, false))
       } finally {
-        setDayFirst(outer)
         this.scope = saved
         this.legacy = legacy
       }
@@ -691,8 +701,9 @@ function eachText(a: Ast, on: (text: string) => void, named: (name: Extract<Ast,
   }
 }
 
-/** whether a formula has a date with the day first only, one with the month first only, and the names in it */
+/** whether a formula has a date with the day first only, one with the month first only, any the order matters to, and the names in it */
 interface Written {
+  date: boolean
   day: boolean
   month: boolean
   names: Extract<Ast, { type: 'name' }>[]
@@ -704,10 +715,11 @@ const written = new WeakMap<Ast, Written>()
 function writtenIn(ast: Ast, ctx: EvalContext, depth = 0): Written {
   let own = written.get(ast)
   if (!own) {
-    const w: Written = (own = { day: false, month: false, names: [] })
+    const w: Written = (own = { date: false, day: false, month: false, names: [] })
     const on = (text: string) => {
       const order = writtenOrder(text)
       if (order) w[order] = true
+      w.date ||= hasOrder(text)
     }
     eachText(ast, on, (n) => w.names.push(n))
     written.set(ast, own)
@@ -718,6 +730,7 @@ function writtenIn(ast: Ast, ctx: EvalContext, depth = 0): Written {
     const def = n.sheet?.startsWith('[') ? undefined : ctx.provider.name?.(n.name, n.sheet ?? ctx.sheet, n.sheet !== undefined)
     if (def?.type !== 'str' && def?.type !== 'array' && def?.type !== 'name') continue
     const its = writtenIn(def, ctx, depth + 1)
+    all.date ||= its.date
     all.day ||= its.day
     all.month ||= its.month
   }
@@ -728,18 +741,17 @@ function writtenIn(ast: Ast, ctx: EvalContext, depth = 0): Written {
  * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
  * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
  * second says what the first means. It goes by the formula alone, never by who looks at it: every copy of a shared
- * workbook computes for itself, and all have to come to the same value. A defined name that computes is a formula of
- * its own: it gives one value, whatever the dates in the formulas that use it.
+ * workbook computes for itself, and all have to come to the same value. Undefined when no text in it is such a date.
  */
-function dayFirst(ast: Ast, ctx: EvalContext): boolean {
+function dayFirst(ast: Ast, ctx: EvalContext): boolean | undefined {
   const found = writtenIn(ast, ctx)
-  return found.day && !found.month
+  return found.date ? found.day && !found.month : undefined
 }
 
 /** the date system and the order of day and month `ast` is evaluated with; what is given back puts back those before */
 function readDates(ast: Ast, ctx: EvalContext): () => void {
   // (first what may run out of stack: nothing is set by then)
-  const day = dayFirst(ast, ctx)
+  const day = !!dayFirst(ast, ctx)
   const system = getDate1904()
   const order = getDayFirst()
   const leave = () => {
