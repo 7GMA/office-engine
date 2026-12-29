@@ -178,7 +178,11 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   const back = !!known && !known.off
   if (accept === null ? !back : back || (same && !known)) return null
   const step = back || same ? known! : await planned(doc, accept!)
-  if (isEmpty(step)) return null
+  if (isEmpty(step)) {
+    // (made again after another's, with nothing left to do: what it did the first time is not to be done under its name later)
+    steps.delete(key)
+    return null
+  }
   const [from, to] = back ? [1, 0] : [0, 1]
   const items: number[] = []
   for (const [i, x] of step.items) if (doc.items[i] === x[from]) (doc.items[i] = x[to]), items.push(i)

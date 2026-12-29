@@ -530,6 +530,78 @@ describe('closed and started again with something not sent yet that the engine h
   const by = (id: number) => `w:id="${id}" w:author="Cat" w:date="2024-01-01T00:00:00Z"`
   const changed = `<w:p><w:r><w:t>one </w:t></w:r><w:ins ${by(1)}><w:r><w:t>new</w:t></w:r></w:ins><w:del ${by(2)}><w:r><w:delText>old</w:delText></w:r></w:del></w:p>`
   const inner = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${changed}</w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>`
+  // (`FROM=1000 SEEDS=500 bun test test/collab-join-again.test.ts -t decide` for more)
+  test('random: two people decide all, take it back and do it again, away, back and with new sessions', async () => {
+    const src = await bareDocx(changed + inner + para('end'))
+    const [from, seeds] = [Number(process.env.FROM ?? 1), Number(process.env.SEEDS ?? 40)]
+    const bad: string[] = []
+    for (let seed = from; seed < from + seeds; seed++) {
+      let x = Math.imul(seed, 0x9e3779b1) | 1
+      const r = (n: number) => ((x ^= x << 13), (x ^= x >>> 17), (x ^= x << 5), (x >>> 0) % n)
+      const hub = new CollabHub()
+      const ps = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
+      await settle(...ps)
+      const did: string[] = []
+      for (let i = 0; i < 12; i++) {
+        const who = r(2)
+        const p = ps[who]
+        const act = ['accept', 'reject', 'undo', 'undo', 'redo', 'type', 'away', 'away', 'back', 'again', 'wait'][r(11)]
+        did.push(`${'AB'[who]} ${act}`)
+        if (act === 'accept' || act === 'reject') await p.ed.reviewAll(act === 'accept').catch(() => did.push('(refused)')) // (while a session begins)
+        else if (act === 'undo') p.ed.undo()
+        else if (act === 'redo') p.ed.redo()
+        else if (act === 'type') opInsert(p.ed, at(0), 'xyz'[r(3)])
+        else if (act === 'away') wire(p).drop()
+        else if (act === 'back') wire(p).connect()
+        else if (act === 'again') again(p)
+        else await sleep(r(12))
+        if (r(3)) await sleep(3)
+      }
+      for (const p of ps) if (p.collab.status !== 'live') wire(p).connect()
+      try {
+        await settle(...ps)
+        await sleep(10)
+        await settle(...ps)
+        const [a, b] = await Promise.all(ps.map(async (p) => `${text(p)} ${await digest(p)}`))
+        if (a !== b) bad.push(`${seed}: ${did.join(', ')}`)
+      } catch (e) {
+        // (refused, and said so: what is not in the shared copy is still in this one)
+        if (!ps.some((p) => p.collab.status === 'error' && /save this copy first to keep/.test(p.collab.session.error ?? ''))) bad.push(`${seed}: ${did.join(', ')}: ${(e as Error).message}`)
+      }
+      for (const p of ps) p.collab.close(), p.client.destroy()
+      open.length = 0
+    }
+    expect(bad).toEqual([])
+  }, 300_000)
+  for (const left of [false, true])
+    test(`accepted offline, which came too late, and undone offline${left ? ', with a new session' : ''}: the other can decide again`, async () => {
+      const hub = new CollabHub()
+      const src = await bareDocx(changed + inner + para('end'))
+      const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
+      await settle(a, b)
+      const away = async (does: () => unknown) => {
+        wire(a).drop()
+        await does()
+        await sleep(10)
+      }
+      await away(() => a.ed.reviewAll(true))
+      await b.ed.reviewAll(false)
+      await settle(b)
+      wire(a).connect()
+      await settle(a, b)
+      expect([text(a), await digest(a)]).toEqual([text(b), await digest(b)])
+      await away(() => a.ed.undo())
+      b.ed.undo()
+      await settle(b)
+      await b.ed.reviewAll(true)
+      await settle(b)
+      if (left) again(a)
+      else wire(a).connect()
+      await settle(a, b)
+      await sleep(20)
+      await settle(a, b)
+      expect([text(a), await digest(a)]).toEqual([text(b), await digest(b)])
+    })
   for (const [mine, theirs] of [[true, false], [false, true], [true, true]])
     for (const back of [false, true])
       test(`all ${mine ? 'accepted' : 'rejected'} offline${back ? ', and taken back' : ''}, while the other ${theirs ? 'accepts' : 'rejects'} all: both have the same`, async () => {
