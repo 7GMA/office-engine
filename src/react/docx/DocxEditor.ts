@@ -2135,7 +2135,25 @@ export class DocxEditor implements RichHost<Paragraph> {
   private commandParas(sel: Sel): string[] | null {
     const r = this.selectedParas(sel)
     if (!r) return null
-    return r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
+    return this.withParts(r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas)
+  }
+
+  /**
+   * `pas` with the other parts of those a page break cuts: they are one paragraph, with one format in the file, that of
+   * its first part.
+   */
+  private withParts(pas: string[]): string[] {
+    const out: string[] = []
+    const pid = (pa: string) => this.para(pa)?.pid
+    pas.forEach((pa, i) => {
+      const id = pid(pa)
+      // (the parts between two of `pas` are among them)
+      const from = out.length
+      if (!i || pid(pas[i - 1]) !== id) for (let at = shiftPa(pa, -1); path(at).at(-1)! >= 0 && pid(at) === id; at = shiftPa(at, -1)) out.splice(from, 0, at)
+      out.push(pa)
+      if (i === pas.length - 1 || pid(pas[i + 1]) !== id) for (let at = shiftPa(pa, 1); pid(at) === id; at = shiftPa(at, 1)) out.push(at)
+    })
+    return out
   }
 
   format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
@@ -2236,7 +2254,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   paraShape(sel = this.input.sel()): { paras: { pa: string; pid?: number }[]; shape: Partial<ParaShape> } | null {
     const pas = sel && this.commandParas(sel)
     if (!pas?.length) return null
-    const [first, ...rest] = pas.map((pa) => shapeOf(this.para(pa)!))
+    // (of a part after a column break the file has no first line and no space above: they are those of the first part)
+    const [first, ...rest] = pas.map((pa) => shapeOf(this.lead(pa)!))
     const shape: Partial<ParaShape> = { ...first }
     for (const x of rest) for (const k of Object.keys(first) as (keyof ParaShape)[]) if (typeof x[k] === 'number' ? Math.abs(x[k] - Number(first[k])) > 0.02 : x[k] !== first[k]) delete shape[k]
     return { paras: pas.map((pa) => ({ pa, pid: this.para(pa)!.pid })), shape }
@@ -2254,7 +2273,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = this.para(was)?.pid === pid ? was : pid === undefined ? undefined : places.get(pid)?.find((l) => !pas.includes(l.pa))?.pa
       const p = at === undefined ? undefined : this.para(at)
       if (at === undefined || !p) continue
-      const pd = shaped(p, typeof set === 'function' ? set(p) : set)
+      const lead = this.lead(at)!
+      const pd = shaped(lead, typeof set === 'function' ? set(lead) : set)
       if (!Object.keys(pd).length) continue
       const { line, lineRule, ...rest } = pd
       const said: AutoSpaced = { ...(rest as Partial<ParaStyle>), ...(pd.before !== undefined ? { beforeAuto: undefined } : {}), ...(pd.after !== undefined ? { afterAuto: undefined } : {}) }
@@ -2270,7 +2290,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   toggleSpace(side: 'before' | 'after') {
     const at = this.paraShape()
     if (!at) return
-    const off = shapeOf(this.para(at.paras[0].pa)!)[side] > 0
+    const off = shapeOf(this.lead(at.paras[0].pa)!)[side] > 0
     // (one that has space already keeps its own)
     this.setShape(at.paras, (p) => (off ? { [side]: 0 } : shapeOf(p)[side] > 0 ? {} : { [side]: ADDED_SPACE }))
   }
@@ -2280,7 +2300,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     const pas = sel && this.commandParas(sel)
     if (!pas || pas.every((pa) => {
-      const p = this.para(pa)
+      const p = this.lead(pa)
       return (p?.pd?.list ?? p?.lst ?? 'none') === (kind ?? 'none')
     })) return
     this.setPara({ list: kind ?? 'none', ilvl: kind ? 0 : undefined }, {}, sel)
@@ -2291,7 +2311,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel) return
     const pas = this.commandParas(sel)
     if (!pas) return
-    const all = pas.every((pa) => listOf(this.para(pa)) === kind)
+    const all = pas.every((pa) => listOf(this.lead(pa)) === kind)
     this.setPara({ list: all ? 'none' : kind, ilvl: all ? undefined : 0 }, {}, sel)
   }
 
@@ -2301,11 +2321,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!pas) return
     const next = pas.map((pa) => {
       const p = this.para(pa)!
-      const was = listOf(p) ? levelOf(p) : (p.ps.indL ?? 0)
-      const now = listOf(p) ? Math.max(0, Math.min(8, was + dir)) : dir < 0 ? Math.min(was, Math.max(0, was - 36)) : Math.max(0, was + 36)
+      const lead = this.lead(pa)!
+      const item = listOf(lead)
+      const was = item ? levelOf(lead) : (lead.ps.indL ?? 0)
+      const now = item ? Math.max(0, Math.min(8, was + dir)) : dir < 0 ? Math.min(was, Math.max(0, was - 36)) : Math.max(0, was + 36)
       if (now === was) return p
-      const pd: ParaDirty = { ...(p.pd ?? {}), [listOf(p) ? 'ilvl' : 'indL']: now }
-      return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: now }, edited: true }
+      const pd: ParaDirty = { ...(p.pd ?? {}), [item ? 'ilvl' : 'indL']: now }
+      return { ...p, pd, ps: item ? p.ps : { ...p.ps, indL: now }, edited: true }
     })
     // (none can go further: that is no step to undo)
     if (next.every((p, i) => p === this.para(pas[i]))) return
@@ -2353,13 +2375,25 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (p) this.moveTo({ a: { pa, o: 0 }, f: { pa, o: plen(p.runs as RRun[]) } })
       return true
     }
-    const p = this.para(sel.a.pa)
-    if (!listOf(p) && !holdsParas(this, sel)) return false
+    if (!listOf(this.lead(sel.a.pa)) && !holdsParas(this, sel)) return false
     this.indent(shift ? -1 : 1, sel)
     return true
   }
 
+  /** the first part of the paragraph at `pa`: of one a page break cuts, only it says that it is a list item (see `Paragraph.lst`) */
+  private lead(pa: string): Paragraph | undefined {
+    while (this.afterBreak(pa)) pa = shiftPa(pa, -1)
+    return this.para(pa)
+  }
+
+  /** the block at `pa` is a part of a paragraph a page break cuts, after another: what is before it is the break */
+  private afterBreak(pa: string): boolean {
+    const before = shiftPa(pa, -1)
+    return path(before).at(-1)! >= 0 && this.para(before)?.pid === this.para(pa)?.pid
+  }
+
   backspaceAtStart(pa: string, p: Paragraph): boolean {
+    if (this.afterBreak(pa)) return false
     if (!listOf(p)) {
       // at the start of a table's first cell: the empty paragraph before the table goes
       const bi = path(pa)[0]
@@ -2415,7 +2449,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** Enter in an empty list item goes one level out, and at the first level ends the list (Word, Docs) */
   enterAtEmpty(pa: string, p: Paragraph): boolean {
-    if (!listOf(p)) return false
+    if (!listOf(p) || this.afterBreak(pa)) return false
     const at = { a: { pa, o: 0 }, f: { pa, o: 0 } }
     const end = { pa, o: plen(p.runs as RRun[]) }
     // (a task item with nothing but its box keeps it on the way out, and loses it with the list)
@@ -4720,6 +4754,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s] = ordered(this, sel)
     const p = this.para(s.pa)
     if (!p) return null
+    const first = this.lead(s.pa)!
     const run = runAt(p.runs as RRun[], collapsed(sel) ? s.o : s.o + (plen(p.runs as RRun[]) > s.o ? 1 : 0)) as (Inline & { t: 'text' }) | undefined
     // (beside a link: the look of what is typed there, while the link next to the caret is the one the link dialog changes)
     const look = collapsed(sel) ? ((lookTyped(this, s) ?? (p.caret && this.defaultRun(p))) as typeof run) : run
@@ -4754,7 +4789,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       font: rs.font ?? p.markFont ?? this.defaultFont,
       align: p.ps.align ?? (p.ps.bidi ? 'right' : 'left'),
       style: p.sid,
-      lst: pendingList ? listOf(p) : p.lst,
+      lst: pendingList ? listOf(first) : first.lst,
       canUndo: this.canUndo,
       canRedo: this.canRedo,
     }
