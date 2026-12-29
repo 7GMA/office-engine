@@ -6,6 +6,7 @@ import { isRuns, rowsFrom } from '../core/xlsx/filtered'
 import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
+import { findLinks } from '../core/url'
 import type { CommentOp } from './comments'
 import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
@@ -28,6 +29,7 @@ export type PBookOp =
   | { op: 'rename'; path: string; name: string; was?: string }
   | { op: 'delete'; path: string }
   | { op: 'move'; path: string; to: number }
+  | { op: 'hide'; path: string; hidden: boolean }
   | { op: 'duplicate'; path: string }
 
 /**
@@ -147,6 +149,7 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'merge':
     case 'unmerge':
     case 'clear':
+    case 'link':
     case 'validate': {
       const range = shiftRange(op.range, axis, at, n)
       return range ? { ...op, range } : null
@@ -199,6 +202,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const { down: _d, right: _g, rows: _r, calc: _c, ...rest } = op
       return down || right || rows || calc ? { ...rest, ...(down ? { down } : {}), ...(right ? { right } : {}), ...(rows ? { rows } : {}), ...(calc ? { calc } : {}) } : null
     }
+    case 'outline': {
+      const axis = op.axis === 'rows' ? 'row' : 'col'
+      const moved = (runs: [number, number][]) => runs.flatMap(([a, b]) => { const s = span(a, b, axis); return s ? [s] : [] })
+      const marks = op.marks.flatMap(([i, on]): [number, boolean][] => { const s = span(i, i, axis); return s ? [[s[0], on]] : [] })
+      const next = { ...op, hide: moved(op.hide), show: moved(op.show), marks }
+      return next.hide.length || next.show.length || marks.length ? next : null
+    }
     case 'hideRows':
     case 'hideCols': {
       const s = span(op.a, op.b, op.op === 'hideRows' ? 'row' : 'col')
@@ -207,6 +217,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'colWidth': {
       const s = span(op.c0, op.c1, 'col')
       return s ? { ...op, c0: s[0], c1: s[1] } : null
+    }
+    case 'widen': {
+      const cols = op.cols.flatMap(({ c, px }) => {
+        const s = span(c, c, 'col')
+        return s ? [{ c: s[0], px }] : []
+      })
+      return cols.length ? { ...op, cols } : null
     }
     case 'rowHeight': {
       const s = span(op.r0, op.r1, 'row')
@@ -264,6 +281,11 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     const source = fn(op.op.rule.source.replace(/^\s*=/, ''))
     return source === op.op.rule.source ? op : { ...op, op: { ...op.op, rule: { ...op.op.rule, source } } }
   }
+  // the place in the workbook a link leads to
+  if (op.t === 'sheet' && op.op.op === 'link' && typeof op.op.link?.at === 'string') {
+    const at = fn(op.op.link.at)
+    return at === op.op.link.at ? op : { ...op, op: { ...op.op, link: { ...op.op.link, at } } }
+  }
   return op
 }
 
@@ -302,6 +324,11 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
   if (op.t === 'fmt' && op.range.r0 === op.range.r1) {
     const r = row(op.range.r0, op.range.c0, op.range.c1)
     return r === op.range.r0 ? op : { ...op, range: { ...op.range, r0: r, r1: r } }
+  }
+  if (op.t === 'sheet' && op.op.op === 'link' && op.op.range.r0 === op.op.range.r1) {
+    const g = op.op.range
+    const r = row(g.r0, g.c0, g.c1)
+    return r === g.r0 ? op : { ...op, op: { ...op.op, range: { ...g, r0: r, r1: r } } }
   }
   if (op.t === 'replace' && op.at) {
     const r = row(op.at.r, op.at.c)
@@ -555,6 +582,9 @@ const ALL: Range = { r0: 0, c0: 0, r1: Number.MAX_SAFE_INTEGER, c1: Number.MAX_S
 /** a cell edit that enters text with line breaks: the cell is set to wrap (derived style) and its row grows */
 const multiline = (op: XOp) => op.t === 'set' && op.cells.some((c) => c.input.includes('\n'))
 
+/** whether a cell typed may become a link of its own (`CellInput.link`) */
+const address = (c: CellInput) => c.link === true && typeof c.input === 'string' && findLinks(c.input, 1).length > 0
+
 /** a cell edit that may give its cell a number format (derived style): a date or a percentage typed into a cell without one */
 const formats = (op: XOp) => {
   if (op.t !== 'set') return false
@@ -564,7 +594,7 @@ const formats = (op: XOp) => {
   const pattern = (input: string) => /^\s*[=+@-]|[$€£¥₫₩₹₽₱฿%]|^\s*\d{1,3}(,\d{3})+|^\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(input) || local(input)
   // what a cell says it was read as tells: a number given a format, the mark of an apostrophe put on or taken off, a
   // formula given the format of what it reads. (The patterns stay beside it, for the cells that say nothing.)
-  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true
+  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true || address(c)
   return op.cells.some((c) => says(c) || pattern(c.input))
 }
 
@@ -618,11 +648,14 @@ export function footprints(op: XOp): Foot[] {
       }
       // (it reads its key column, which may lie outside the cells it moves)
       if (o.op === 'sort') return [{ sheet: op.sheet, range: { ...o.range, c0: Math.min(o.range.c0, o.col), c1: Math.max(o.range.c1, o.col) } }]
+      // (it takes apart the merged cells it meets, past its own cells: where a link is put, a text is cleared or rows are sorted follows them)
+      if (o.op === 'merge' || o.op === 'unmerge') return [{ sheet: op.sheet, range: ALL }]
       // (a filter operation shows and hides rows of the sheet's filter, wherever it is: the whole sheet)
       if ('range' in o && o.range && o.op !== 'filter') return [{ sheet: op.sheet, range: o.range }]
       if (o.op === 'hideRows') return [{ sheet: op.sheet, range: { ...ALL, r0: o.a, r1: o.b } }]
       if (o.op === 'hideCols') return [{ sheet: op.sheet, range: { ...ALL, c0: o.a, c1: o.b } }]
       if (o.op === 'colWidth') return [{ sheet: op.sheet, range: { ...ALL, c0: o.c0, c1: o.c1 } }]
+      if (o.op === 'widen') return o.cols.map(({ c }) => ({ sheet: op.sheet, range: { ...ALL, c0: c, c1: c } }))
       if (o.op === 'rowHeight') return [{ sheet: op.sheet, range: { ...ALL, r0: o.r0, r1: o.r1 } }]
       if (o.op === 'rowHeights') return o.rows.map(([r0, r1]) => ({ sheet: op.sheet, range: { ...ALL, r0, r1 } }))
       return [{ sheet: op.sheet, range: ALL }]
@@ -661,10 +694,10 @@ const commentMoved = (o: XOp, p: XOp) => {
 const overlap = (a: Range, b: Range) => a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
 
 /**
- * A filter or a sort that does not say its rows (there are too many to say): they are worked out from the cells where
+ * A filter or a sort that does not say its rows (there are too many to say), or a group opened where a filter may keep some shut: they are worked out from the cells where
  * it is applied, also from those of other sheets its formulas read.
  */
-const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.op.hidden) || (o.op.op === 'sort' && !o.op.order))
+const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.op.hidden) || (o.op.op === 'sort' && !o.op.order) || (o.op.op === 'outline' && o.op.axis === 'rows' && o.op.show.length > 0))
 
 /**
  * An edit of a selection that names no runs of rows to leave out. The editors of this revision always name them (none
@@ -672,16 +705,19 @@ const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.
  * the rows hidden when it applies it, so a filter on the other side goes before or after it, the same for all.
  */
 const byFilter = (o: XOp) =>
-  o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
+  o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || o.op.op === 'link' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
 
 /** what changes which rows the filter hides */
-const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'sort')
+const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'outline' || o.op.op === 'sort')
 
 /** whether remote ops interact with pending local ones (→ rebase) */
 export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if (remote.some((o) => isStructural(o) || o.t === 'revert')) return true
   // the same cells everywhere: those the room has, without what is typed here and not sequenced yet
   if (pending.some(fromCells) || remote.some(fromCells)) return true
+  // a fold remembers which rows it found hidden: before or after another change of that, it remembers other ones
+  const folds = (o: XOp) => o.t === 'sheet' && o.op.op === 'outline' && o.op.axis === 'rows'
+  if ((pending.some(folds) && remote.some(hides)) || (remote.some(folds) && pending.some(hides))) return true
   if ((pending.some(byFilter) && remote.some(hides)) || (remote.some(byFilter) && pending.some(hides))) return true
   // Comments set on both sides: the one sequenced first is applied first everywhere. Not only the same comment set
   // twice: a cell holds one thread, and a thread set on a cell that has one answers it (`XlsxComments.place`), so which
@@ -696,8 +732,14 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // derived styles are appended to one table: keep its order identical everywhere (a paint format that carries its
   // format as content may append it too: it is adopted into each table)
   const styles = (o: XOp) =>
-    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && o.op.op === 'paste' && !!o.op.styles) || multiline(o) || formats(o)
+    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && (o.op.op === 'link' || (o.op.op === 'paste' && !!o.op.styles))) || multiline(o) || formats(o)
   if (pending.some(styles) && remote.some(styles)) return true
+  // Links put in are none where the sheet has no room for them by then: what brings or takes links on the other side
+  // goes before or after them, the same for all. (Not asked of the sheet: a cut and paste is of two.)
+  const links = (o: XOp) => (o.t === 'sheet' && o.op.op === 'link') || (o.t === 'set' && o.cells.some(address))
+  const counts = (o: XOp) =>
+    o.t === 'replace' || (o.t === 'set' && o.cells.some((c) => c.input === '' || address({ ...c, link: true }))) || (o.t === 'sheet' && ['link', 'clear', 'fill', 'paste', 'merge', 'sort'].includes(o.op.op))
+  if ((pending.some(links) && remote.some(counts)) || (remote.some(links) && pending.some(counts))) return true
   // The rules of a sheet (data validations) are one list, in order (a cell takes the first rule that has it), and a
   // rule some of whose cells a change takes is cut in pieces: two changes of the rules of one sheet give the same list
   // only in one order, even on cells apart (a rule put on B1 and one on B3, the rule A1:C3 had there cut in other
@@ -719,6 +761,10 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
   const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'
   if ((pending.some(headers) && remote.some(writes)) || (remote.some(headers) && pending.some(names))) return true
+  // A formula that may say how the workbook reads the dates in formulas does so when it is the first with such dates:
+  // any write of cells on the other side may be of another, or take the last one away.
+  const orders = (o: XOp) => o.t === 'set' && o.cells.some((c) => c.read?.[0] === 'f' && c.read[1] !== undefined)
+  if ((pending.some(orders) && remote.some(writes)) || (remote.some(orders) && pending.some(writes))) return true
   const fp = remote.flatMap(footprints)
   return pending.some((p) => footprints(p).some((a) => fp.some((b) => b.sheet === a.sheet && overlap(a.range, b.range))))
 }

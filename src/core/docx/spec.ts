@@ -1,4 +1,4 @@
-import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, Table, TableSpec, TrackMark } from './types'
+import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, Table, TableCell, TableRow, TableSpec, TrackMark } from './types'
 
 /**
  * A page number field with more than its name: the name and its switches (`PAGE \* roman`, `NUMPAGES \# "00"`), or
@@ -7,18 +7,16 @@ import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, 
  */
 export const PAGE_FIELD = /^(PAGE|NUMPAGES|SECTIONPAGES)((?:\s+\\\*\s+[A-Za-z]+|\s+\\#\s+"[^"\\]{0,64}")*)$/i
 
-/** the name of a field by its instruction: `DATE`, `SECTIONPAGES` */
-export const fieldName = (instr: string): string | undefined => /^\s*([A-Za-z]{1,20})(?![A-Za-z])/.exec(instr)?.[1].toUpperCase()
-
 /**
  * What a header / footer field is told apart by in the dialog's text, `{…}`: its instruction (`MERGEFIELD City`,
- * `DATE \@ "d MMM"`) without the switches about its look; its name where the instruction cannot stand between braces
+ * `DATE \@ "d MMM"`, `= 2 + 3`) without the switches about its look; its name where the instruction cannot stand between
+ * braces. An instruction that begins with no name of a field (`Total_2`, a bookmark; none at all) is that of a `FIELD`.
  */
-export function fieldLabel(instr: string): string | undefined {
-  const name = fieldName(instr)
-  if (!name) return undefined
+export function fieldLabel(instr: string): string {
   const said = instr.replace(/\\\*\s*(MERGEFORMAT|CHARFORMAT)\b/gi, '').replace(/\s+/g, ' ').trim()
-  const label = name + said.slice(name.length)
+  const own = /^(?:=|[A-Za-z]{1,20}(?=[ \\"]|$))/.exec(said)?.[0]
+  const name = own?.toUpperCase() ?? 'FIELD'
+  const label = `${name} ${said.slice(own?.length ?? 0).trimStart()}`.trimEnd()
   return /[{}]/.test(label) || label.length > 80 ? name : label
 }
 
@@ -46,7 +44,7 @@ export function inlineSpec(x: Inline): SpecRun {
       if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, ...wear }
       return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, ...wear } : { text: '' }
     default:
-      if (x.src) return { obj: 'copy', src: x.src, ...set, ...wear }
+      if (x.src) return { obj: x.t === 'ref' && x.form ? 'form' : 'copy', src: x.src, ...set, ...wear }
       // a pasted formula: made from its TeX
       if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...set, ...wear }
       // a pasted symbol character (its source run is another document's): written as a w:sym again, with its font
@@ -63,9 +61,32 @@ export const TRACK_SLOT = 'tc:'
 /** the id of the mark a change element with `w:id` `id` gives: a mark written and read back is the same mark */
 export const markId = (id: string | undefined): string | undefined => (id?.startsWith(TRACK_SLOT) ? /^tc:\d+:([^]*)$/.exec(id)?.[1] : id)
 
+/** the fill over the cells of a row, or a column, that was put in or deleted */
+export const CHANGED_FILL = { ins: 'rgba(26, 115, 232, 0.12)', del: 'rgba(217, 48, 37, 0.13)' }
+
 /** whether what has the tracked mark `tc` goes when changes are accepted (deleted text) or rejected (inserted text) */
 // (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
 export const goesWith = (tc: TrackMark, accept: boolean): boolean => (accept ? tc.k === 'del' : tc.k === 'ins' || !!tc.ins)
+
+/** the deletion that takes cell `c`, which starts in row `ri`: its own, or that of its row (a merged cell goes with the last of its rows) */
+export function goneWith(rows: { tc?: TrackMark | null }[], ri: number, c: { tc?: TrackMark | null; rowSpan: number }): TrackMark | undefined {
+  if (c.tc?.k === 'del') return c.tc
+  if (rows[ri].tc?.k !== 'del') return undefined
+  return rows.slice(ri, ri + Math.max(1, c.rowSpan)).every((r) => r.tc?.k === 'del') ? rows[ri].tc! : undefined
+}
+
+/** what cell `c`, which starts in row `ri` of `rows`, holds as it is shown: a table in a cell that is deleted is not edited, and is deleted with it */
+export function shownIn(rows: TableRow[], ri: number, c: TableCell): Block[] {
+  const tc = goneWith(rows, ri, c)
+  if (!tc || !c.blocks.some((b) => b.t === 'tbl')) return c.blocks
+  const gone = (b: Block): Block =>
+    b.t === 'p'
+      ? { ...b, runs: b.runs.map((x) => (x.tc?.k === 'del' ? x : { ...x, tc })) }
+      : b.t === 'tbl'
+        ? { ...b, rows: b.rows.map((x) => ({ ...x, tc, cells: x.cells.map((y) => ({ ...y, blocks: y.blocks.map(gone) })) })) }
+        : b
+  return c.blocks.map((b) => (b.t === 'tbl' ? gone(b) : b))
+}
 
 /**
  * The section break the paragraph that ends at `blocks[i]` is written with (`ParaSpec.keepSect`): the one shown after it,
@@ -151,6 +172,8 @@ export function tableSpec(t: Table): TableSpec {
       src: r.src,
       ...(r.made ? { made: true } : {}),
       ...(r.before !== undefined ? { before: r.before } : {}),
+      ...(r.tc !== undefined ? { tc: r.tc } : {}),
+      ...(r.hidden === false ? { hidden: false as const } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,
@@ -160,6 +183,7 @@ export function tableSpec(t: Table): TableSpec {
         borders: c.set?.borders ? (t.look ? c.own?.borders : c.borders) : undefined,
         vAlign: c.set?.vAlign ? (c.vAlign ?? 'top') : undefined,
         ...(c.made ? { made: true } : {}),
+        ...(c.tc !== undefined ? { tc: c.tc } : {}),
         ...cellContent(c.blocks),
       })),
     })),

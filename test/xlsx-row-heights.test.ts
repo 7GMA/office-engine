@@ -162,3 +162,44 @@ test('a restyle of many rows in a sheet of many merged cells takes time that gro
   // 8 times the rows and merged cells: some 8 times the time when it grows with them, over 60 with their square
   expect((await time(20_000)) / small).toBeLessThan(24)
 }, 120_000)
+
+describe('heights are taken away, as AutoFit does (#721)', () => {
+  const take = { op: 'rowHeight', r0: 0, r1: 1_048_575 }
+
+  test('of every row that is shown, in one step; a hidden row keeps its own, Undo and Redo', async () => {
+    const hidden = `<row r="3" ht="45" customHeight="1" hidden="1">${t('A3', 'x')}</row>`
+    const o = await open(hand(1, t('A1', 'x')) + auto(2, t('A2', 'x')) + hidden + hand(9000, ''))
+    const was = await o.heights()
+    await o.op(take)
+    expect(await o.heights()).toEqual({ 1: '', 2: '', 3: '45 by hand' })
+    await o.undo()
+    expect(await o.heights()).toEqual(was)
+    await o.redo()
+    expect(await o.heights()).toEqual({ 1: '', 2: '', 3: '45 by hand' })
+  })
+
+  test('where no row has one there is no step, and what can be redone stays', async () => {
+    const o = await open(`<row r="1">${t('A1', 'x')}</row>`)
+    await o.set(0, 0, 'y')
+    await o.undo()
+    const res = await o.op(take)
+    expect(res.step).toBeUndefined()
+    expect((res as any).history).toEqual({ undo: 0, redo: 1 })
+  })
+
+  test('a row of no height is hidden, and keeps it', async () => {
+    const zero = `<row r="2" ht="0" customHeight="1">${t('A2', 'x')}</row>`
+    const o = await open(hand(1, t('A1', 'x')) + zero + hand(3, t('A3', 'x')))
+    await o.op(take)
+    expect(await o.heights()).toEqual({ 1: '', 2: '0 by hand', 3: '' })
+    await o.undo()
+    expect(await o.heights()).toEqual({ 1: '45 by hand', 2: '0 by hand', 3: '45 by hand' })
+  })
+
+  test('where rows without an element are hidden (zeroHeight), a row that is nothing but its height keeps it', async () => {
+    const head = '<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/>'
+    const o = await open(hand(1, t('A1', 'x')) + '<row r="2" ht="30" customHeight="1"/>' + hand(3, t('A3', 'x')), head)
+    await o.op(take)
+    expect(await o.heights()).toEqual({ 1: '', 2: '30 by hand', 3: '' })
+  })
+})

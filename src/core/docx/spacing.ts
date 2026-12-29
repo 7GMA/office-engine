@@ -1,3 +1,4 @@
+import { gone } from './hidden'
 import type { Block, Paragraph, ParaStyle } from './types'
 
 /** what automatic spacing (w:beforeAutospacing, w:afterAutospacing) is, pt: as in HTML */
@@ -8,10 +9,13 @@ const AUTO_ADDED = { before: 5, after: 10 }
 /** the space a paragraph or a style says it has above and below it, an automatic one as the number it is between two paragraphs */
 export const saidSpace = (ps: ParaStyle) => ({ before: ps.beforeAuto ? AUTO_SPACE : ps.before, after: ps.afterAuto ? AUTO_SPACE : ps.after })
 
-/** the block before (`d` -1) or after (1) block `i` of the body: a section's end between them is not one */
-export function beside(blocks: readonly Block[], i: number, d: 1 | -1): Block | undefined {
+/**
+ * The block before (`d` -1) or after (1) block `i` of a body, a cell, a header, a note or a text box. Neither a section's
+ * end nor what takes no place (`gone`) is one.
+ */
+export function beside(blocks: Block[], i: number, d: 1 | -1): Block | undefined {
   let k = i + d
-  while (blocks[k]?.t === 'sect') k += d
+  while (k >= 0 && k < blocks.length && (blocks[k].t === 'sect' || gone(blocks, k))) k += d
   return blocks[k]
 }
 

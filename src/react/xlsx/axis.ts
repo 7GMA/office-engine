@@ -11,7 +11,20 @@ export class Axis {
   /** what the first `from` take, were they shown */
   private before = 0
 
+  /** how much wider than in the sheet all of it is drawn (a sheet that shows its formulas); `own` and `set` are the sheet's */
+  private factor = 1
+
   constructor(public def: number) {}
+
+  get scale() {
+    return this.factor
+  }
+
+  set scale(n: number) {
+    if (n === this.factor) return
+    this.factor = n
+    this.version++
+  }
 
   /** how many at the start are out of view (`FrozenPanes.top`): of no size here, whatever they are given */
   get skip() {
@@ -25,9 +38,9 @@ export class Axis {
     this.dirty = true
   }
 
-  /** the same axis with all of it in view: the sheet as it is printed */
+  /** the same axis with all of it in view and at the sheet's own sizes: the sheet as it is printed */
   whole(): Axis {
-    if (!this.from) return this
+    if (!this.from && this.factor === 1) return this
     const all = new Axis(this.def)
     all.count = this.count
     for (const [i, size] of this.custom) all.set(i, size)
@@ -57,7 +70,7 @@ export class Axis {
 
   /** the room it takes in the view: none when it is hidden, or out of view above or before the frozen ones */
   size(i: number): number {
-    return i < this.from ? 0 : this.own(i)
+    return i < this.from ? 0 : this.own(i) * this.factor
   }
 
   /** the size it has in the sheet, in view or not */
@@ -73,7 +86,7 @@ export class Axis {
   /** Start offset of index i. */
   pos(i: number): number {
     this.build()
-    return i <= this.from ? 0 : this.start(i) - this.before
+    return i <= this.from ? 0 : (this.start(i) - this.before) * this.factor
   }
 
   private start(i: number): number {

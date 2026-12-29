@@ -51,6 +51,8 @@ export interface FileActionsOptions {
   canSave: boolean
   canDownload: boolean
   ops: { current: FileOps | null }
+  /** what is shown has no text to download */
+  noText?: boolean
   create: (kind: DocKind) => void
   open: (file: File) => void
   save: () => Promise<void>
@@ -116,13 +118,13 @@ export function useFileActions(o: FileActionsOptions): FileActions {
           { value: 'new:docx', label: t.file.newDocx, icon: 'doc', head: t.file.new },
           { value: 'new:xlsx', label: t.file.newXlsx, icon: 'table' },
           { value: 'new:pptx', label: t.file.newPptx, icon: 'slides' },
-          { value: 'open', label: t.file.open, icon: 'open', hint: shortcut('mod+o'), sep: true },
+          { value: 'open', label: t.file.open, icon: 'open', hint: shortcut('mod+o', t), sep: true },
         ]
       : [],
   )
   if (o.canImport && kind === 'xlsx') options.push({ value: 'import', label: t.file.importCsv, icon: 'table', sep: !o.canOpen && options.length > 0 })
   const fileItems: DropOption<string>[] = []
-  if (kind && o.canSave) fileItems.push({ value: 'save', label: t.file.save, icon: 'save', hint: shortcut('mod+s') })
+  if (kind && o.canSave) fileItems.push({ value: 'save', label: t.file.save, icon: 'save', hint: shortcut('mod+s', t) })
   if (kind && o.rename) fileItems.push({ value: 'rename', label: t.file.rename, icon: 'edit' })
   section(fileItems)
   if (o.canDownload && kind) {
@@ -134,8 +136,8 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       ...(o.picture
         ? [{ value: 'picture', label: o.picture.label, icon: 'image', hint: o.picture.ext } as const]
         : [
-            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
-            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
+            ...(kind === 'pdf' ? [] : [{ value: 'html', label: kind === 'xlsx' ? t.file.htmlSheet : t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
+            ...(o.noText ? [] : TEXT_FORMATS[kind]).map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
           ]),
     ])
   }
@@ -152,7 +154,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
   }
   const tail: DropOption<string>[] = []
   if (kind && o.details) tail.push({ value: 'details', label: t.file.details, icon: 'info' })
-  if (kind && o.canDownload) tail.push({ value: 'print', label: t.file.print, icon: 'print', hint: shortcut('mod+p') })
+  if (kind && o.canDownload) tail.push({ value: 'print', label: t.file.print, icon: 'print', hint: shortcut('mod+p', t) })
   section(tail)
   section(o.extra.map((x, i) => ({ value: `extra:${i}`, label: x.label, icon: x.icon, hint: x.hint, disabled: x.disabled })))
   if (o.about) section([{ value: 'about', label: t.about.title(NAME), icon: 'help' }])
@@ -208,7 +210,10 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (action.startsWith('text:')) {
       const f = TEXT_FORMATS[c.kind].find((x) => 'text:' + x.id === action)
       if (!f) return
-      download(new Blob([await ops.text(f.id)], { type: `${f.mime};charset=utf-8` }), c.base + f.ext)
+      const text = await ops.text(f.id)
+      // (a CSV may be in the encoding of the file it was read from: its type names it)
+      const said = text instanceof Blob && /charset=/.test(text.type) ? text.type : `${f.mime};charset=utf-8`
+      download(new Blob([text], { type: said }), c.base + f.ext)
       return
     }
     if (action === 'print' && ops.print) return ops.print()
@@ -216,7 +221,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (paper || ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable)) {
       if (!paper) {
         c.notify(action === 'pdf' ? t.file.preparingPdf : t.file.preparing)
-        const p = await ops.printable!()
+        const p = await ops.printable!(action === 'html')
         if (p.notice) c.notify(p.notice)
         if (action === 'html') download(await exportHtml(p, c.base, t), c.base + '.html')
         else await printDocument(p, c.base, t)

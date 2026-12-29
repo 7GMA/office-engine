@@ -5,7 +5,7 @@ import { registerHost } from '../src/collab/hosts'
 import { MemoryTransport } from '../src/collab/transport'
 import { encode } from '../src/collab/codec'
 import { CollabSession } from '../src/collab/session'
-import { OPS_REV, type Batch, type Snapshot, type UserInfo } from '../src/collab/protocol'
+import { OPS_REV, TOO_LARGE, type Batch, type Snapshot, type UserInfo } from '../src/collab/protocol'
 import { DocumentClient } from '../src/core/worker/client'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import type { PParaSpec, SlideModel } from '../src/core/pptx/types'
@@ -15,8 +15,9 @@ import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { runsText, type RRun } from '../src/react/edit/rich'
 import { Disk, type Page } from './unsent-disk'
+import { PictureError, refusedFormat } from '../src/react/edit/picture'
 import { idsTwice } from './collab-fuzz-docx'
-import { UNSENT_TRIES, type UnsentReason } from '../src/collab/unsent'
+import { arrived, moveUp, refusal, UNSENT_TRIES, type UnsentHead, type UnsentReason } from '../src/collab/unsent'
 
 // (a picture's size is read by the browser's Image, which the tests do not have)
 if (!('Image' in globalThis)) {
@@ -55,6 +56,8 @@ interface Opts {
   file?: Blob
   base?: number
   offline?: boolean
+  /** called before anything arrives */
+  joins?: (c: Copy) => void
   keepUnsent?: CollabOptions['keepUnsent']
   latency?: number
 }
@@ -77,6 +80,7 @@ async function open(kind: Kind, hub: CollabHub, name: string, o: Opts = {}): Pro
   const collab = startCollab(client, { transport, room: o.room ?? 'r', user: o.user ?? { name }, base: o.base, keepUnsent: o.keepUnsent ?? page ?? false })
   const c: Copy = { kind, client, collab, transport, page, base: o.base, st, editor }
   if (o.offline) transport.drop()
+  o.joins?.(c)
   return c
 }
 
@@ -707,7 +711,7 @@ describe('whose they are, and where nothing is kept', () => {
       const a = await open('xlsx', hub, 'Ann', { disk })
       await live(a)
       a.transport.drop()
-      await type(a, 'ONCE')
+      await type(a, 'ONCE', 3)
       // (behind an op that waits for the hub, the next batch: the record names that one too)
       if (waiting) {
         void a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 1 }).catch(() => {})
@@ -1104,8 +1108,16 @@ describe('a batch the record names', () => {
 
 // ---------------------------------------------------------------- sizes, late users, late batches
 
-/** closes, as a server does, on a message larger than `max`; `said`: and says that was why */
+/** the hub takes `parts` characters of a message in parts (0: none, as one from before them) */
+function takes(t: MemoryTransport, parts: number) {
+  const on = t.onMessage!
+  t.onMessage = (m) => on(m.t === 'welcome' ? { ...m, parts } : m)
+  return () => void (t.onMessage = on)
+}
+
+/** closes, as a server that takes no parts does, on a message larger than `max`; `said`: and says that was why */
 function limit(t: MemoryTransport, max: number, said: boolean) {
+  takes(t, 0)
   const send = t.send.bind(t)
   const out = { closes: 0, largest: 0 }
   let tooBig = false
@@ -1135,6 +1147,12 @@ async function pictures(c: Copy, sizes: number[]) {
   }
 }
 const pics = async (c: Copy) => count(await xml(c, /word\/document\.xml$/), '<pic:pic')
+
+/** what it sends of its changes is lost on the way, and the connection stays */
+const hold = (a: Copy) => {
+  const send = a.transport.send.bind(a.transport)
+  a.transport.send = (m) => (m.t === 'ops' ? undefined : send(m))
+}
 
 describe('what is larger than a server takes', () => {
   test('many changes made offline go in several batches, kept or not', async () => {
@@ -1191,6 +1209,603 @@ describe('what is larger than a server takes', () => {
       await settle([next])
       expect([await times(next, 'AFTER'), (await next.collab.unsent()).map((u) => u.reason)]).toEqual([1, ['large']])
       next.collab.close()
+    }, 60_000)
+  }
+
+  test('with nothing kept, a batch that closes the connection again and again is not sent for ever: it stops, and says so', async () => {
+    const a = await open('docx', new CollabHub(), 'Ann')
+    const seen = limit(a.transport, 4 * 1024 * 1024, false)
+    await live(a)
+    await pictures(a, [5])
+    await until(() => a.collab.status === 'error', 'stopped')
+    expect(a.collab.session.error).toContain('A change is too large to reach the server')
+    expect(a.collab.session.error).toContain('not in the shared copy: save this copy first')
+    expect(seen.closes).toBe(5)
+    a.collab.close()
+  }, 60_000)
+
+  test('what was set aside by a server that took no parts is sent to one that does, when asked', async () => {
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const a = await open('docx', hub, 'Ann', { disk })
+    limit(a.transport, 4 * 1024 * 1024, true)
+    await live(a)
+    const before = await pics(a)
+    await pictures(a, [5])
+    await until(() => a.collab.status === 'error' && disk.list()[0]?.refused === 'large', 'set aside')
+    a.page!.die()
+    a.collab.close()
+    const again = await open('docx', hub, 'Ann', { disk })
+    let largest = 0
+    const send = again.transport.send.bind(again.transport)
+    again.transport.send = (m) => ((largest = Math.max(largest, encode(m).length)), send(m))
+    await live(again)
+    await again.collab.retryUnsent((await again.collab.unsent())[0].id)
+    await until(() => again.collab.session.rev > 0, 'sent')
+    await settle([again])
+    expect([(await pics(again)) - before, await again.collab.unsent()]).toEqual([1, []])
+    expect(largest).toBeLessThan(1 << 20)
+    await same(hub, [again])
+    again.collab.close()
+  }, 60_000)
+
+  for (const kind of ['docx', 'pptx'] as const) {
+    test(`${kind}: a picture larger than the hub takes is refused where it is put in, and the session goes on`, async () => {
+      const hub = new CollabHub()
+      const a = await open(kind, hub, 'Ann')
+      takes(a.transport, 1 << 20)
+      const b = await open(kind, hub, 'Bob')
+      await Promise.all([live(a), live(b)])
+      const said: string[] = []
+      a.collab.on('error', (e) => said.push(e.message))
+      const bytes = new Uint8Array(1 << 20)
+      bytes.set(PNG)
+      const put = (x: Uint8Array) => (kind === 'docx' ? a.editor!.insertImages([new Blob([x as BlobPart], { type: 'image/png' })], caret(a, para(a, 1))) : a.client.call('pptx.image', 0, x.slice().buffer as ArrayBuffer, 'png'))
+      if (a.editor) a.editor.refusedPictures = (formats) => said.push(...formats)
+      await put(bytes).catch(() => {})
+      expect(said).toEqual([TOO_LARGE])
+      expect([a.collab.pending, a.collab.status]).toEqual([0, 'live'])
+      await put(bytes.slice(0, 700_000))
+      await type(a, 'AFTER', 1)
+      await settle([a, b])
+      expect(await times(b, 'AFTER')).toBe(1)
+      await same(hub, [a, b])
+      for (const c of [a, b]) c.collab.close()
+    }, 60_000)
+  }
+
+  test('a document handed over while offline knows what the room takes before it is connected again', async () => {
+    const hub = new CollabHub()
+    const a = await open('docx', hub, 'Ann')
+    takes(a.transport, 1 << 20)
+    await live(a)
+    a.transport.drop()
+    const next = restart(a, hub, { name: 'Ann', color: '#ff0000' })
+    takes(next.transport, 1 << 20)
+    // (the server is not there yet)
+    const connect = next.transport.connect.bind(next.transport)
+    next.transport.connect = () => next.transport.onStatus!('closed')
+    await until(() => next.collab.status === 'offline', 'offline')
+    const bytes = new Uint8Array(1 << 20)
+    bytes.set(PNG)
+    const said: string[] = []
+    next.collab.on('error', (e) => said.push(e.message))
+    await next.editor!.insertImages([new Blob([bytes], { type: 'image/png' })], caret(next, para(next, 1)))
+    expect(said).toEqual([TOO_LARGE])
+    await type(next, 'AFTER', 1)
+    connect()
+    await settle([next])
+    expect(await times(next, 'AFTER')).toBe(1)
+    await same(hub, [next])
+    next.collab.close()
+  }, 60_000)
+
+  test('cells cut and pasted are one batch in the record too, and from there', async () => {
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const a = await open('xlsx', hub, 'Ann', { disk })
+    // (more than an eighth of what the hub takes: two edits of that size would go in two batches)
+    takes(a.transport, 60_000)
+    await live(a)
+    await a.client.call('xlsx.set', 0, Array.from({ length: 50 }, (_, i) => ({ r: i, c: 20, input: `cut ${i} ${'x'.repeat(300)}` })))
+    await settle([a])
+    a.transport.drop()
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 25, input: 'before' }])
+    const clip = await a.client.call('xlsx.copy', 0, { r0: 0, c0: 20, r1: 49, c1: 20 })
+    await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: 22, r1: 49, c1: 22 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 20 }, moved: true, clears: true })
+    await a.client.call('xlsx.undo')
+    await a.client.call('xlsx.redo')
+    await until(() => a.collab.kept, 'kept')
+    const { batches } = disk.list()[0]
+    // (the undo and the redo say all the cells twice)
+    expect(batches.map((b) => b.n).slice(-2)).toEqual([2, 2])
+    expect(batches.reduce((n, b) => n + b.n, 0)).toBe(7)
+    a.page!.die()
+    a.collab.close()
+    const next = await open('xlsx', hub, 'Ann', { disk })
+    takes(next.transport, 60_000)
+    await live(next)
+    await settle([next])
+    const log = hub.rooms.get('r')!.log.slice(-batches.length)
+    expect(log.map((b) => [b.id, b.ops.length])).toEqual(batches.map((b) => [b.id, b.n]))
+    await same(hub, [next])
+    next.collab.close()
+  }, 60_000)
+
+  // (the record is of a hub that takes parts, or none; the next one is of the other kind, and the page goes when the first
+  // batch is in the room and before it wrote its record again)
+  for (const [name, was, is] of [['no longer takes', 1 << 26, 0], ['begins to take', 0, 1 << 26]] as const)
+    test(`a server that ${name} parts, and a page that dies then: the undo of a large cut is there whole`, async () => {
+      const hub = new CollabHub()
+      const disk = new Disk()
+      const n = 170
+      const file = new File([Array.from({ length: n }, (_, r) => `${r}`.padEnd(30_000, 'long text ')).join('\n')], 'w.csv')
+      const a = await open('xlsx', hub, 'Ann', { disk, file })
+      const over = takes(a.transport, was)
+      await live(a)
+      const clip = await a.client.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: n - 1, c1: 0 })
+      await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: 3, r1: n - 1, c1: 3 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true })
+      await settle([a])
+      a.transport.drop()
+      await a.client.call('xlsx.undo')
+      await until(() => a.collab.kept, 'kept')
+      const { batches } = disk.list()[0]
+      expect(batches.map((b) => b.n)).toEqual(was ? [2] : [1, 1])
+      a.page!.die()
+      over()
+      takes(a.transport, is)
+      const log = () => hub.rooms.get('r')!.log
+      const before = log().length
+      const send = a.transport.send.bind(a.transport)
+      let first: string | undefined
+      a.transport.send = (m) => (m.t === 'ops' && m.id !== (first ??= m.id) ? undefined : send(m))
+      a.transport.connect()
+      await until(() => log().length > before, 'the first batch')
+      a.collab.close()
+      const next = await open('xlsx', hub, 'Ann', { disk, file })
+      takes(next.transport, is)
+      await live(next)
+      await settle([next])
+      const cells = (await next.client.call('xlsx.block', 0, 0, n)).rows.flatMap((r) => r.cells.filter((c) => c[1]).map((c) => c[0]))
+      expect([cells.length, new Set(cells)]).toEqual([n, new Set([0])])
+      // (named as two, they went as two, each once)
+      if (!was) expect(log().slice(before).map((b) => [b.id, b.ops.length])).toEqual(batches.map((b) => [b.id, b.n]))
+      await same(hub, [next], { file })
+      next.collab.close()
+    }, 60_000)
+
+  test('what of a record arrived is told by the ids, also of a batch that was cut, and of one behind another', () => {
+    const batches = [{ id: 'x', n: 3 }, { id: 'y', n: 1 }]
+    const head = { rev: 4, batches, count: 4 } as unknown as UnsentHead
+    const record = { head, items: ['a', 'b', 'c', 'd'].map((op) => ({ op })) }
+    const log = (...ids: string[]) => ids.map((id, i) => ({ seq: 5 + i, site: 9, ops: [id], id }))
+    // (what comes after another's operation says so)
+    const up = (...ids: string[]) => {
+      const m = moveUp<string>(record, log(...ids), (ops, [p]) => ops.map((o) => `${o}<${p}`), (o) => o, () => null)!
+      return [m.items.map((it) => it.op), m.batches]
+    }
+    expect(up('x', 'y')).toEqual([[], []])
+    expect(up('x/0+1')).toEqual([['b', 'c', 'd'], [{ id: 'x/1', n: 2, at: [1, 2] }, { id: 'y', n: 1 }]])
+    expect(up('x/0+1', 'z', 'x/1+1')).toEqual([['c<z', 'd<z'], [{ id: 'x/2', n: 1, at: [2] }, { id: 'y', n: 1 }]])
+    expect(up('x/0+2', 'x/2', 'y')).toEqual([[], []])
+    expect(up('y')).toEqual([['a<y', 'b<y', 'c<y'], [{ id: 'x', n: 3 }]])
+    // (those recorded in parts, and sequenced whole)
+    const parts = [{ id: 'x/0+2', n: 1, at: [1] }, { id: 'x/2', n: 2 }, { id: 'y', n: 1 }]
+    expect(arrived({ ...head, batches: parts }, log('x'))).toEqual({ n: 3, rest: [{ id: 'y', n: 1 }] })
+    expect(arrived({ ...head, batches: parts }, log('x/0+2', 'x/2+1'))).toEqual({ n: 2, rest: [{ id: 'x/3', n: 1, at: [3] }, { id: 'y', n: 1 }] })
+    // (one between them had come to nothing: which are left is told by their places)
+    const gap = { ...record, head: { ...head, batches: [{ id: 'x', n: 2, at: [0, 2] }] }, items: [{ op: 'a' }, { op: 'c' }] }
+    const left = (...ids: string[]) => moveUp<string>(gap, log(...ids), (ops) => ops, (o) => o, () => null)!.items.map((it) => it.op)
+    expect([left('x/1+1'), left('x/2'), left('x/0+2')]).toEqual([['a', 'c'], ['a'], ['c']])
+    // (what comes after one that waited for the hub is moved past it as that one arrives)
+    const waited = { ...record, items: [{ op: 'a' }, { op: 'b', wait: true as const }, { op: 'c' }, { op: 'd' }] }
+    expect(moveUp<string>(waited, log('x/0+2'), (ops) => ops, (o, p) => `${o}>${p}`, () => null)!.items.map((it) => it.op)).toEqual(['c>b', 'd>b'])
+    // (a part of it in the room says that it is the room the record was made in)
+    const at0 = { ops: 1, kind: 'x', rev: 0, last: undefined, tries: 0, file: 'one', batches } as unknown as UnsentHead
+    const against = (id: string) => ({ ops: 1, kind: 'x', rev: 1, file: 'two', log: [{ seq: 1, site: 9, ops: [], id }] })
+    expect([refusal(at0, against('x/0+2')), refusal(at0, against('z/0+2'))]).toEqual([undefined, 'reset'])
+    // (in the document before the record says it was written)
+    expect(moveUp<string>({ ...record, head: { ...head, rev: 5 } }, log('x'), (ops) => ops, (o) => o, () => null)!.batches).toEqual([{ id: 'y', n: 1 }])
+  })
+
+  /** two edits named as one batch while the hub took many characters; `next` takes them up, or goes on with them, where it takes few */
+  const twoInOne = async (hub: CollabHub) => {
+    const disk = new Disk()
+    const a = await open('xlsx', hub, 'Ann', { disk })
+    await live(a)
+    a.transport.drop()
+    for (const n of [0, 1]) await type(a, `${n}${'x'.repeat(1000)}`, n)
+    await until(() => a.collab.kept, 'kept')
+    expect(disk.list()[0].batches.map((b) => b.n)).toEqual([2])
+    return { a, disk, id: disk.list()[0].batches[0].id }
+  }
+
+  test('the session that takes over a document cuts a batch the record named as the one before would', async () => {
+    const hub = new CollabHub()
+    const { a, disk, id } = await twoInOne(hub)
+    // (the record stays as it is)
+    a.page!.dead = true
+    a.collab.close()
+    const transport = new MemoryTransport(hub)
+    const b: Copy = { ...a, transport, collab: startCollab(a.client, { transport, room: 'r', user: { name: 'Ann' }, keepUnsent: a.page }) }
+    takes(transport, 8000)
+    await live(b)
+    await settle([b])
+    expect(hub.rooms.get('r')!.log.map((x) => [x.id, x.ops.length])).toEqual([[`${id}/0+1`, 1], [`${id}/1`, 1]])
+    a.page!.die()
+    b.collab.close()
+    // (and the next page finds both in the room)
+    const next = await open('xlsx', hub, 'Ann', { disk })
+    await live(next)
+    await type(next, 'LATER', 2)
+    await settle([next])
+    expect(hub.rooms.get('r')!.log.length).toBe(3)
+    await same(hub, [next])
+    next.collab.close()
+  })
+
+  test('the line is lost while a part of a batch waits for the record: the transport is given nothing until it is open again', async () => {
+    const hub = new CollabHub()
+    const { a, disk } = await twoInOne(hub)
+    takes(a.transport, 8000)
+    const page = a.page!
+    const write = page.write.bind(page)
+    let waits = 0
+    let go = () => {}
+    page.write = async (...x) => {
+      waits++
+      await new Promise<void>((r) => (go = r))
+      return write(...x)
+    }
+    let open = true
+    const early: string[] = []
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => {
+      if (m.t === 'hello') open = true
+      else if (!open) early.push(m.t)
+      send(m)
+    }
+    a.transport.connect()
+    await until(() => waits > 0, 'waits')
+    a.transport.drop()
+    open = false
+    page.write = write
+    go()
+    await until(() => disk.list()[0].batches.length === 2, 'recorded')
+    await a.collab.session.idle()
+    await sleep(20)
+    expect(early).toEqual([])
+    a.transport.connect()
+    await settle([a])
+    expect(hub.rooms.get('r')!.log.map((b) => b.ops.length)).toEqual([1, 1])
+    await same(hub, [a])
+    a.collab.close()
+  })
+
+  test('a part of a batch goes once the record names it: a page of an earlier version knows it by that', async () => {
+    const hub = new CollabHub()
+    const { a, disk, id } = await twoInOne(hub)
+    let go = () => {}
+    const write = a.page!.write.bind(a.page)
+    const wait = new Promise<void>((r) => (go = r))
+    a.page!.write = (...x) => wait.then(() => write(...x))
+    takes(a.transport, 8000)
+    a.transport.connect()
+    await sleep(30)
+    expect([hub.rooms.get('r')!.log.length, a.collab.pending]).toEqual([0, 2])
+    const ids: string[] = []
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => (m.t === 'ops' && ids.push(...disk.list()[0].batches.map((b) => b.id)), send(m))
+    go()
+    await settle([a])
+    expect(ids.slice(0, 2)).toEqual([`${id}/0+1`, `${id}/1`])
+    expect(hub.rooms.get('r')!.log.length).toBe(2)
+    a.collab.close()
+  })
+
+  test('a batch sent whole and sequenced only once the next page has cut it: it is there once, and what follows goes on', async () => {
+    const slow = slowHub()
+    const { a, disk, id } = await twoInOne(slow.hub)
+    slow.hold()
+    a.transport.connect()
+    await until(() => slow.batches.length === 1, 'sent')
+    a.page!.die()
+    a.collab.close()
+    // (it takes no parts now, and few characters)
+    const few = (c: Copy) => {
+      takes(c.transport, 0)
+      ;(c.collab.session as unknown as { atMost(bytes: number): number }).atMost = () => 1000
+    }
+    const next = await open('xlsx', slow.hub, 'Ann', { disk, joins: few })
+    await live(next)
+    expect([next.collab.pending, disk.list()[0].batches]).toEqual([2, [{ id: `${id}/0+1`, n: 1 }, { id: `${id}/1`, n: 1 }]])
+    slow.release()
+    await settle([next])
+    await type(next, 'LATER', 2)
+    await settle([next])
+    expect(slow.batches.map((x) => [x.id === id, x.ops.length])).toEqual([[true, 2], [false, 1]])
+    await same(slow.hub, [next])
+    next.collab.close()
+  })
+
+  /** two edits, made offline, that go in two parts; `sending` is told the id of each batch before it is sent */
+  const inTwo = async (hub: CollabHub, sending: (id: string, a: Copy) => unknown) => {
+    const { a, disk, id } = await twoInOne(hub)
+    takes(a.transport, 8000)
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => (m.t === 'ops' && sending(m.id, a), send(m))
+    return { a, disk, id }
+  }
+  const mine = async (c: Copy) => [await times(c, `0${'x'.repeat(1000)}`), await times(c, `1${'x'.repeat(1000)}`), await times(c, 'GUESS')]
+
+  for (const [guess, when] of [['/1', '/1'], ['/1', '/0+1'], ['/0+1', '/0+1'], ['', '/0+1'], ['', '/1'], ['/0+2', '/0+1'], ['/0+2', '/1']]) {
+    test(`another sends a batch under the id <id>${guess} as <id>${when} goes: it is theirs, and what was made here is there once`, async () => {
+      const hub = new CollabHub()
+      const other = await open('xlsx', hub, 'Other')
+      await live(other)
+      const send = other.transport.send.bind(other.transport)
+      let done = false
+      const { a, id } = await inTwo(hub, (sent) => {
+        if (done || sent !== id + when) return
+        done = true
+        send({ t: 'ops', id: id + guess, base: 0, ops: guessed })
+      })
+      let guessed: unknown[] = []
+      other.transport.send = (m) => (m.t === 'ops' ? void (guessed = m.ops as unknown[]) : send(m))
+      await type(other, 'GUESS', 5)
+      await until(() => guessed.length > 0, 'made')
+      a.transport.connect()
+      await until(() => done, 'guessed')
+      await settle([a])
+      other.collab.close()
+      expect(await mine(a)).toEqual([1, 1, 1])
+      const ops = hub.rooms.get('r')!.log.flatMap((b) => b.ops as { id: string }[])
+      expect([ops.length, new Set(ops.map((o) => o.id)).size]).toEqual([3, 3])
+      await same(hub, [a])
+      a.collab.close()
+    })
+  }
+
+  for (const second of ['of the same batch', 'a batch of its own']) {
+    test(`a record is taken up, and its second change (${second}) comes under the id it has there, the first not being in the room: none is lost, none sent twice`, async () => {
+      const hub = new CollabHub()
+      const disk = new Disk()
+      const a = await toy(hub, 'Ann', disk.page())
+      const other = await toy(hub, 'Other', new Disk().page())
+      a.transport.drop()
+      const made = [second === 'of the same batch' ? 'one' : 'wait', 'two']
+      for (const op of made) void a.session.submit(op).catch(() => {})
+      await a.session.idle()
+      await until(() => a.session.kept)
+      const ids = disk.list()[0].batches.map((x) => x.id)
+      a.page.die()
+      a.session.close()
+      const next = await toy(hub, 'Ann', disk.page(), undefined, (transport) => {
+        const send = transport.send.bind(transport)
+        transport.send = (m) => {
+          if (m.t === 'ops' && m.base === 0) other.transport.send({ t: 'ops', id: ids[1] ?? `${ids[0]}/1`, base: 0, ops: ['theirs'] })
+          send(m)
+        }
+      })
+      await until(() => next.session.pending === 0 || next.session.status === 'error')
+      const room = hub.rooms.get('w')!.log.flatMap((x) => x.ops as string[])
+      expect([ids.length, room]).toEqual(ids[1] ? [2, ['theirs', 'wait']] : [1, ['theirs', 'one', 'two']])
+      if (!ids[1]) expect([...next.doc].sort()).toEqual([...room].sort())
+      for (const x of [next, other]) x.session.close()
+    })
+  }
+
+  for (const how of ['the connection breaks', 'and the document is handed over', 'and the next page takes it up', 'and it breaks again before the welcome', 'and it breaks again before the welcome, with a part to send']) {
+    test(`a batch of ours that comes back under a site we had, or were never told of, goes in once: ${how}`, async () => {
+      const slow = slowHub()
+      // (a part of a batch, whose id could be guessed)
+      const { a, disk } = await inTwo(slow.hub, () => {})
+      const again = async (c: Copy) => {
+        // (the server was started again: it knows nobody)
+        slow.hub.rooms.get('r')!.keys.clear()
+        c.transport.connect()
+        await sleep(5)
+      }
+      let b = a
+      if (how.startsWith('and it breaks again before the welcome')) {
+        const on = a.transport.onMessage!
+        // (what the hub takes is known, and the line broke before anything went)
+        if (how.endsWith('with a part to send')) a.transport.onMessage = (m) => (on(m), m.t === 'welcome' && a.transport.drop())
+        a.transport.connect()
+        if (how.endsWith('with a part to send')) await sleep(20)
+        else await settle([a])
+        a.transport.drop()
+        slow.hub.rooms.get('r')!.keys.clear()
+        a.transport.onMessage = () => {}
+        a.transport.connect()
+        await sleep(5)
+        await type(a, 'ONCE', 3)
+        await sleep(20)
+        a.transport.drop()
+        a.transport.onMessage = on
+      } else {
+        slow.hold()
+        a.transport.connect()
+        await until(() => slow.batches.length === 1, 'sent')
+        await type(a, 'ONCE', 3)
+        a.transport.drop()
+        if (how === 'and the document is handed over') b = restart(a, slow.hub, { name: 'Ann' })
+        if (how === 'and the next page takes it up') {
+          await die(a)
+          b = await open('xlsx', slow.hub, 'Ann', { disk })
+          await until(() => b.collab.status === 'live' && b.collab.pending > 0, 'taken up')
+        }
+      }
+      await again(b)
+      b.transport.drop()
+      await again(b)
+      slow.release()
+      await settle([b])
+      const ops = slow.batches.flatMap((x) => x.ops as { id: string }[])
+      expect([await mine(b), await times(b, 'ONCE'), ops.length, new Set(ops.map((o) => o.id)).size]).toEqual([[1, 1, 0], 1, 3, 3])
+      await same(slow.hub, [b])
+      b.collab.close()
+    })
+  }
+
+  /** (a store is waited for some seconds) */
+  const patiently = async (c: Copy) => {
+    for (let i = 0; i < 1000 && c.collab.status !== 'live' && !c.collab.session.error; i++) await sleep(10)
+  }
+
+  for (const [store, says] of [['answers no more', (page: Page) => void Object.assign(page, Object.fromEntries(['write', 'read', 'lock'].map((call) => [call, () => new Promise(() => {})])))], ['refuses', (page: Page) => void (page.refuses = () => true)]] as const) {
+    test(`a session goes on with a document whose store ${store}, and what another page took up meanwhile is there once`, async () => {
+      const hub = new CollabHub()
+      const { a, disk } = await twoInOne(hub)
+      a.collab.close()
+      await a.collab.session.idle()
+      await sleep(5)
+      const next = await open('xlsx', hub, 'Ann', { disk })
+      await live(next)
+      await settle([next])
+      says(a.page!)
+      const b = restart(a, hub, { name: 'Ann' })
+      await patiently(b)
+      await type(b, 'LATER', 2)
+      await settle([b, next])
+      const ops = hub.rooms.get('r')!.log.flatMap((x) => x.ops as { id: string }[])
+      expect([b.collab.session.error, ops.length, await times(b, 'LATER')]).toEqual([undefined, 3, 1])
+      await same(hub, [b, next])
+      for (const c of [b, next]) c.collab.close()
+    }, 20000)
+  }
+
+  test('the store stops answering while a part waits for its record, and the document is handed over: the session goes on', async () => {
+    const hub = new CollabHub()
+    const { a } = await twoInOne(hub)
+    a.page!.write = () => new Promise(() => {})
+    takes(a.transport, 8000)
+    a.transport.connect()
+    await sleep(20)
+    const b = restart(a, hub, { name: 'Ann' })
+    await patiently(b)
+    await settle([b])
+    expect([b.collab.session.error, await mine(b)]).toEqual([undefined, [1, 1, 0]])
+    await same(hub, [b])
+    b.collab.close()
+  }, 20000)
+
+  for (const parts of [1, 2]) {
+    test(`a part (${parts} of 3) of a batch taken up comes late, the record not saying that it was cut: the copies are equal`, async () => {
+      const slow = slowHub()
+      const disk = new Disk()
+      const a = await toy(slow.hub, 'Ann', disk.page())
+      a.transport.drop()
+      const made = ['1', '2', '3'].map((n) => n.repeat(400))
+      for (const op of made) await a.session.submit(op)
+      await until(() => a.session.kept)
+      const [{ id }] = disk.list()[0].batches
+      a.page.dead = true
+      takes(a.transport, parts === 1 ? 4000 : 8000)
+      slow.hold()
+      a.transport.connect()
+      await until(() => slow.batches.length === 1)
+      expect([slow.batches[0].id, slow.batches[0].ops.length]).toEqual([`${id}/0+${parts}`, parts])
+      a.page.die()
+      a.session.close()
+      const next = await toy(slow.hub, 'Ann', disk.page())
+      await until(() => next.session.pending === 3)
+      await next.session.submit('later')
+      slow.release()
+      await until(() => next.session.pending === 0)
+      const late = await toy(slow.hub, 'Late', new Disk().page())
+      await until(() => late.session.rev === next.session.rev)
+      expect(next.doc).toEqual(late.doc)
+      for (const op of [...made, 'later']) expect(late.doc).toContain(op)
+      for (const x of [next, late]) x.session.close()
+    })
+  }
+
+  test('a picture put in the place of another, too large for the room: its format is not blamed', async () => {
+    const hub = new CollabHub()
+    const a = await open('docx', hub, 'Ann')
+    takes(a.transport, 1 << 20)
+    await live(a)
+    const said: unknown[] = []
+    a.collab.on('error', (e) => said.push(e.message))
+    a.editor!.refusedPictures = (formats) => said.push(formats)
+    const p = para(a, 1)
+    await a.editor!.insertImages([new Blob([PNG], { type: 'image/png' })], caret(a, p))
+    const i = (a.st!.blocks[p] as Paragraph).runs.findIndex((r) => r.t === 'img')
+    const o = runsText((a.st!.blocks[p] as Paragraph).runs.slice(0, i) as RRun[]).length
+    a.editor!.input.lastSel = { a: { pa: String(p), o }, f: { pa: String(p), o: o + 1 } }
+    const bytes = new Uint8Array(1 << 20)
+    bytes.set(PNG)
+    await a.editor!.replaceImage(new Blob([bytes], { type: 'image/png' }))
+    expect(said).toEqual([TOO_LARGE])
+    await a.editor!.replaceImage(new Blob(['x'], { type: 'image/tiff' }))
+    expect(said.slice(1)).toEqual([['TIFF']])
+    a.collab.close()
+  })
+
+  test('the format of a picture is named where that is why it cannot be put in', () => {
+    const file = new Blob([PNG], { type: 'image/png' })
+    expect([new Error(TOO_LARGE), new PictureError('HEIC'), new Error('no canvas')].map((e) => refusedFormat(e, file))).toEqual([undefined, 'HEIC', 'PNG'])
+  })
+
+  test('connected again under another site, with changes that do not get through: what is made then is of the new one', async () => {
+    const hub = new CollabHub()
+    const a = await open('docx', hub, 'Ann')
+    await live(a)
+    const site = () => (a.collab.session as unknown as { adapter: { site: number } }).adapter.site
+    const was = site()
+    const send = a.transport.send.bind(a.transport)
+    let shut = true
+    a.transport.send = (m) => (m.t === 'ops' && shut ? queueMicrotask(() => a.transport.drop()) : send(m))
+    await type(a, 'FIRST')
+    for (let i = 0; i < 3; i++) {
+      await until(() => a.collab.status === 'offline', 'closed')
+      await a.collab.session.idle()
+      if (i === 2) shut = false
+      // (the server was started again, and gave the number to somebody else)
+      hub.rooms.get('r')!.keys.clear()
+      if (i === 2) hold(a)
+      a.transport.connect()
+      await sleep(20)
+    }
+    expect([a.collab.status, a.collab.session.site > was, site()]).toEqual(['offline', true, a.collab.session.site])
+    a.collab.close()
+  })
+
+  test('pptx: an undo larger than the room takes is refused and passed by', async () => {
+    const hub = new CollabHub()
+    const a = await open('pptx', hub, 'Ann')
+    takes(a.transport, 60_000)
+    await live(a)
+    const box = (x: number) => a.client.call('pptx.shapes', 0, [{ op: 'xfrm', top: (moved.els.find((e) => e.top !== undefined) as { top: number }).top, box: { x, y: 10, w: 60, h: 60 } }])
+    const moved = await a.client.call('pptx.slide', 0)
+    await box(10)
+    await box(20)
+    await settle([a])
+    const { fits } = a.collab.session
+    a.collab.session.fits = ([op]) => (op as { rec?: unknown }).rec === undefined
+    expect(await a.client.call('pptx.undo').then(() => 'undone', (e: Error) => e.message)).toBe(TOO_LARGE)
+    a.collab.session.fits = fits
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 1, redo: 0 })
+    await a.client.call('pptx.undo')
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 0, redo: 1 })
+    await settle([a])
+    await same(hub, [a])
+    a.collab.close()
+  }, 60_000)
+
+  for (const away of [false, true]) {
+    test(`text larger than the hub takes, in the document already when it is shared, stops the session and says so${away ? ' (typed offline)' : ''}`, async () => {
+      const a = await open('docx', new CollabHub(), 'Ann')
+      takes(a.transport, 1 << 20)
+      await live(a)
+      if (away) a.transport.drop()
+      await type(a, 'x'.repeat(1_100_000))
+      if (away) a.transport.connect()
+      await until(() => a.collab.status === 'error', 'stopped')
+      await a.collab.session.idle()
+      expect([a.collab.status, a.collab.session.error]).toEqual(['error', 'A change is too large to reach the server. One change of yours is not in the shared copy: save this copy first to keep it'])
+      a.collab.close()
     }, 60_000)
   }
 
@@ -1444,11 +2059,12 @@ function halfOpen(t: MemoryTransport) {
 }
 
 describe('a connection that closes on a large batch', () => {
-  /** Ann with a change of 1.5 MB that the hub takes and does not send on */
+  /** Ann with a change of 1.5 MB that the hub (one from before parts) takes and does not send on */
   async function sending(keep: boolean) {
     const slow = slowHub()
     const disk = new Disk()
     const a = await open('docx', slow.hub, 'Ann', keep ? { disk } : {})
+    takes(a.transport, 0)
     await live(a)
     slow.hold()
     a.transport.drop()
@@ -1586,19 +2202,38 @@ describe('asked to be tried again', () => {
 })
 
 /** a toy document: strings in a list; 'del' leaves nothing of a 'gone', 'wait…' waits for the hub */
-async function toy(hub: CollabHub, name: string, page: Page, user?: UserInfo) {
+async function toy(hub: CollabHub, name: string, page: Page, user?: UserInfo, joins?: (t: MemoryTransport) => void) {
   const doc: string[] = []
   const transport = new MemoryTransport(hub)
+  joins?.(transport)
   const session = new CollabSession<string>(
     transport,
     { transform: (o, p) => (p === 'del' && o === 'gone' ? null : o), apply: (o) => ({ undo: doc.push(o) }), revert: () => void doc.pop(), pessimistic: (o) => o.startsWith('wait') },
     { room: 'w', user: user ?? { name }, unsent: { store: page, kind: 'x' } },
   )
-  await until(() => session.status === 'live')
+  await until(() => session.status === 'live' || session.status === 'error')
   return { session, transport, page, doc }
 }
 
 describe('a late batch, and what was typed behind one taken up', () => {
+  test('the record says which of a batch it still holds, where one of them came to nothing', async () => {
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const bo = await toy(hub, 'Bo', disk.page())
+    const a = await toy(hub, 'Ann', disk.page())
+    a.transport.drop()
+    for (const op of ['gone', 'two', 'three']) await a.session.submit(op)
+    await until(() => a.session.kept)
+    const [{ id, n }] = disk.list()[0].batches
+    await bo.session.submit('del')
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => (m.t === 'ops' ? undefined : send(m))
+    a.transport.connect()
+    await until(() => a.session.rev === 1 && a.session.kept)
+    expect([n, disk.list()[0].batches]).toEqual([3, [{ id, n: 2, at: [1, 2] }]])
+    for (const x of [a, bo]) x.session.close()
+  })
+
   for (const pages of [1, 2]) {
     for (const when of ['before it was sent', 'never'] as const) {
       test(`${pages} page${pages > 1 ? 's' : ''} died before it was sent on; an operation in it came to nothing ${when}`, async () => {
@@ -1926,4 +2561,127 @@ describe('random: pages that die at any point and come back', () => {
       })
     }
   }
+})
+
+describe('random: a batch cut after the record named it, and pages that die between its parts', () => {
+  // (what a hub takes: no parts, few characters in them, or many. Where a batch is cut without parts is made small here)
+  const HUBS = [0, 12_000, 1 << 26]
+  const cell = async (c: Copy, r: number, col: number) => (await c.client.call('xlsx.block', 0, r, r + 1)).rows.find((x) => x.r === r)?.cells.find((x) => x[0] === col)?.[1] || ''
+  /** where a cell is that rows are inserted above */
+  const end = async (c: Copy) => (await c.client.call('xlsx.block', 0, 100, 200)).rows.find((x) => x.cells.some((y) => y[1] === 'END'))?.r
+  const long = (mark: string, n: number) => mark.padEnd(n, '.')
+
+  for (let seed = +(process.env.FROM ?? 1), last = seed + +(process.env.CUTS ?? 24); seed < last; seed++)
+    test(`seed ${seed}`, async () => {
+      const rand = rng(seed * 7919)
+      const n = (k: number) => Math.floor(rand() * k)
+      const hub = new CollabHub()
+      const disk = new Disk()
+      let parts = HUBS[n(3)]
+      const page = async () => {
+        const c = await open('xlsx', hub, 'Ann', {
+          disk, latency: n(3),
+          joins: ({ collab, transport }) => {
+            const s = collab.session as unknown as { most: number; atMost(bytes: number): number }
+            s.atMost = (bytes) => (s.most ? Math.min(bytes, s.most / 8) : bytes / 2048)
+            const on = transport.onMessage!
+            transport.onMessage = (m) => on(m.t === 'welcome' ? { ...m, parts } : m)
+          },
+        })
+        await live(c)
+        return c
+      }
+      let a = await page()
+      const bob = await open('xlsx', hub, 'Bob')
+      await live(bob)
+      /** what each cell is to hold in the end, and those Bob may type over once he sees them so */
+      const want = new Map<string, string>()
+      const seen = new Map<string, string>()
+      const cutFrom = { r0: 40, c0: 5, r1: 43, c1: 5 }
+      const cut = async () => {
+        const clip = await a.client.call('xlsx.copy', 0, cutFrom)
+        await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { ...cutFrom, c0: 8, c1: 8 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 40, c0: 5 }, moved: true, clears: true })
+      }
+      await a.client.call('xlsx.set', 0, [{ r: 150, c: 1, input: 'END' }, ...[0, 1, 2, 3].map((i) => ({ r: 40 + i, c: 5, input: long(`cut${i}`, 400) }))])
+      // (undone or made while offline: the undo says the cells in each half)
+      const undo = rand() < 0.5
+      if (undo) await cut()
+      await settle([a, bob])
+
+      a.transport.drop()
+      let inserted = 0
+      let k = 0
+      const act = async (c: Copy) => {
+        const x = rand()
+        if (x < 0.15) {
+          // (it waits for the hub: its batch ends with it)
+          void c.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 120, n: 1 }).catch(() => {})
+          inserted++
+        } else {
+          const mark = long(`m${k}`, 5 + n(3) * 400)
+          await c.client.call('xlsx.set', 0, [{ r: 60 + k, c: 1, input: mark }])
+          want.set(`${60 + k},1`, mark)
+          seen.set(`${60 + k++},1`, mark)
+        }
+      }
+      // (an undo is of the last step)
+      const moved = undo ? 0 : n(4)
+      for (let i = 0, acts = 1 + n(6); i < acts || i <= moved; i++) {
+        if (i === moved) {
+          await (undo ? a.client.call('xlsx.undo') : cut())
+          for (let j = 0; j < 4; j++)
+            for (const [c, there] of [[5, undo], [8, !undo]] as const) {
+              want.set(`${40 + j},${c}`, there ? long(`cut${j}`, 400) : '')
+              seen.set(`${40 + j},${c}`, there ? long(`cut${j}`, 400) : '')
+            }
+        } else await act(a)
+      }
+      let typed = 0
+      const types = async () => {
+        for (const [key, was] of seen) {
+          const [r, c] = key.split(',').map(Number)
+          if (rand() < 0.6 || (await cell(bob, r, c)) !== was) continue
+          const mark = `bob${typed++}`
+          await bob.client.call('xlsx.set', 0, [{ r, c, input: mark }])
+          want.set(key, mark)
+          seen.delete(key)
+          break
+        }
+      }
+
+      for (let deaths = 0, last = 1 + n(2); deaths < last; deaths++) {
+        await a.collab.session.idle()
+        await until(() => a.collab.kept, 'kept')
+        // (the record is not written again, or only now and then)
+        if (rand() < 0.7) a.page!.dead = true
+        if (rand() < 0.6) parts = HUBS[n(3)]
+        // so many batches still leave the page
+        const ids = new Set<string>()
+        const some = n(6)
+        const send = a.transport.send.bind(a.transport)
+        a.transport.send = (m) => (m.t === 'ops' && ids.add(m.id).size > some ? undefined : send(m))
+        if (!deaths) a.transport.connect()
+        for (let i = 0; i < 4; i++) {
+          await sleep(n(8))
+          await types()
+        }
+        a.page!.die()
+        a.collab.close()
+        await sleep(4)
+        await types()
+        if (rand() < 0.4) parts = HUBS[n(3)]
+        a = await page()
+        if (rand() < 0.5) await act(a)
+      }
+      await settle([a, bob])
+      await a.client.call('xlsx.set', 0, [{ r: 100, c: 1, input: 'LATER' }])
+      want.set('100,1', 'LATER')
+      await settle([a, bob])
+      const got = await Promise.all([...want.keys()].map(async (key) => [key, await cell(bob, ...(key.split(',').map(Number) as [number, number]))] as const))
+      expect(got.filter(([key, v]) => v !== want.get(key)).map(([key, v]) => `${key}: ${v.slice(0, 8)} for ${want.get(key)!.slice(0, 8)}`)).toEqual([])
+      expect(await end(bob)).toBe(150 + inserted)
+      expect(await a.collab.unsent()).toEqual([])
+      await same(hub, [a, bob])
+      for (const c of [a, bob]) c.collab.close()
+    }, 30_000)
 })

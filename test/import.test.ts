@@ -119,13 +119,15 @@ describe('delimited text streamed into a sheet', () => {
       [0, T_NUM, 12.5],
       [1, T_BOOL, 0],
       [2, T_STR, '007'],
-      [3, T_STR, '1.234,5'],
+      // (the point between groups of three is a thousands separator, as the number's format says, #232)
+      [3, T_NUM, 1234.5],
       [4, T_STR, '1234567890123456'],
       [5, T_NUM, 42],
     ])
     const c = await load(enc('a,b,c,d,e\n1e3,-.5,+7,TRUE,yes\n'), 3)
     expect(cellsOf(c)[1]).toEqual([
-      [0, T_NUM, 1000],
+      // (a bare exponent is part of what was written, #232; a `+` before a short number is a sign, which its format keeps)
+      [0, T_STR, '1e3'],
       [1, T_NUM, -0.5],
       [2, T_NUM, 7],
       [3, T_BOOL, 1],
@@ -140,6 +142,58 @@ describe('delimited text streamed into a sheet', () => {
       [0, T_STR, 'a,b'],
       [1, T_STR, 'c'],
     ])
+  })
+
+  test('title line, multiline quoted header, pipe delimiter, and Excel sep= line across chunks and pages', async () => {
+    const titled = 'Báo cáo bán hàng\nTên;Giá;SL\nBút;1,5;10\n'
+    for (const chunk of [3, 12, titled.length]) {
+      expect(cellsOf(await load(enc(titled), chunk))).toEqual(expected(titled, ';'))
+    }
+    const multiline = '"Họ và tên\n(đầy đủ)";Tuổi;Lương\nAn;30;1,5\n'
+    expect(cellsOf(await load(enc(multiline), 5))).toEqual(expected(multiline, ';'))
+
+    const sepSemi = 'sep=;\r\na;b;c\r\n1;2;3\r\n4;5;6\r\n7;8;9\r\n'
+    for (const chunk of [1, 5, 6, 7, 16, sepSemi.length]) {
+      expect(cellsOf(await load(enc(sepSemi), chunk))).toEqual(expected(sepSemi, ';'))
+    }
+    // explicit matching sep= with CRLF split across chunk boundary (6 bytes = "sep=;\r")
+    expect(cellsOf(await load(enc(sepSemi), 6, { sep: ';' }))).toEqual(expected(sepSemi, ';'))
+    // paged sheet starting with sep= skips the directive on page 0 and later pages
+    const bigSep = 'sep=;\r\n' + Array.from({ length: 120 }, (_, i) => `${i};${i * 2};${i * 3}`).join('\r\n') + '\r\n'
+    const paged = await load(enc(bigSep), 40, { budget: 150, pageRows: 10 })
+    expect(paged.pages).toBeDefined()
+    expect(await pagedCells(paged)).toEqual(expected(bigSep, ';'))
+    // evict page 0 and load it back from the file to confirm starts[0] is past sep=;
+    await paged.pages!.ensure(100, 109)
+    expect(paged.pages!.has(0)).toBe(false)
+    await paged.pages!.ensure(0, 9)
+    expect(cellsOfRow(paged.rows[0])).toEqual(expected(bigSep, ';')[0])
+
+    const sepPipe = 'sep=|\nname|qty\npen|3\n'
+    const { engine } = await open(enc(sepPipe), 'items.csv')
+    expect(await shown(engine)).toEqual([
+      ['name', 'qty'],
+      ['pen', '3'],
+    ])
+
+    const quotedSemi = 'id,description\n1,"Steps:\nopen; then\nclick; then\nsave; then\nclose; done"\n2,ok\n'
+    for (const chunk of [5, 16, quotedSemi.length]) {
+      expect(cellsOf(await load(enc(quotedSemi), chunk))).toEqual(expected(quotedSemi, ','))
+    }
+    const longQuoted = 'id,description\n1,"Steps:\n' + 'a;b\n'.repeat(50) + 'end"\n2,ok\n'
+    expect(cellsOf(await load(enc(longQuoted), 32))).toEqual(expected(longQuoted, ','))
+
+    const titles = 'title\nHome | Acme\nAbout | Acme\nBlog | Acme\n'
+    expect(cellsOf(await load(enc(titles), 8))).toEqual(expected(titles, ','))
+    const cmds = 'cmd\nls; pwd\ncd x; ls\n'
+    expect(cellsOf(await load(enc(cmds), 8))).toEqual(expected(cmds, ','))
+  })
+
+  test('a quote never closed is named by its line in a file with `sep=`', async () => {
+    const warnings: string[] = []
+    const d = new SheetData()
+    await loadDelimited(d, { source: new Chunked(enc('sep=;\na;b\n"c;d\n'), 4), onWarning: (t) => warnings.push(t) }, quiet)
+    expect(warnings[0]).toContain('row 3 of the file')
   })
 
   test('multi-byte UTF-8 split between chunks', async () => {
@@ -515,7 +569,8 @@ describe('rows past the budget stay in the file, read by pages', () => {
     const texts = (rows: RowOut[]) => rows.map((r) => [r.r, r.cells.map((c) => [c[0], c[1]])])
     const wantTexts = (r0: number, r1: number) => {
       const out: [number, (string | number)[][]][] = []
-      for (let r = r0; r < r1; r++) if (want[r]) out.push([r, want[r]!.map((c) => [c[0], String(c[2])])])
+      // (an amount shows with the decimal its field has: `4308.0`)
+      for (let r = r0; r < r1; r++) if (want[r]) out.push([r, want[r]!.map((c) => [c[0], c[0] === 2 && c[1] === T_NUM ? (c[2] as number).toFixed(1) : String(c[2])])])
       return out
     }
     const far = (await eng.call('xlsx.block', [0, 2900, 2960])) as BlockOut
@@ -1350,7 +1405,10 @@ describe('a quote that is never closed (#656)', () => {
       await loadDelimited(d, { source: new Chunked(enc(text), 1 << 16), budget, pageRows: 2, onWarning: (t) => warnings.push(t) }, quiet)
       expect(d.maxRow).toBe(2)
     }
-    expect(warnings).toEqual(Array(2).fill('A quote in row 3 of the file is never closed: everything after it is in one cell. Correct that row and open the file again.'))
+    const quote = 'A quote in row 3 of the file is never closed: everything after it is in one cell. Correct that row and open the file again.'
+    // (and that one cell is more than a cell holds: said in the same message)
+    expect(warnings.map((w) => w.slice(0, quote.length))).toEqual([quote, quote])
+    expect(warnings[0]).toContain('Cell B3 of the file holds 2,600,007 characters')
     await load(enc('a,"end"'), 2, {}, quiet)
   }, 30000)
 

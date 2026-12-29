@@ -23,9 +23,10 @@ test('DOCX: the first Enter of a new search selects the first match (#287)', asy
   await count(v, '1 / 3')
   for (const line of ['needle first', 'needle second', 'needle third', 'needle first']) {
     await field(v).press('Enter')
+    // (the keyboard stays in the field: the match is marked, not selected in the page)
     await v.page.waitForFunction((t) => {
-      const s = getSelection()
-      return s?.toString() === 'needle' && s.anchorNode?.textContent === t
+      const r = [...((CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get('de-find-cur') ?? [])][0]
+      return r?.toString() === 'needle' && r.startContainer.textContent === t && !!document.activeElement?.closest('.de-find')
     }, line, { timeout: 4000 })
   }
   await field(v).fill('ir')

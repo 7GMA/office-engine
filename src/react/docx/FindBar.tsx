@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { isTextEntry, useIsoLayoutEffect } from '../common/hooks'
 import { cmd, keyOf } from '../common/keys'
 import { Btn } from '../edit/Toolbar'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 
 export interface Match {
   pa: string
@@ -53,7 +53,8 @@ export function FindBar(props: {
     if (props.tick === 0) return
     ref.current?.focus()
     ref.current?.select()
-  }, [props.tick])
+    if (props.replace) setShowRep(true)
+  }, [props.tick]) // eslint-disable-line react-hooks/exhaustive-deps
   // a button that has the keyboard and nothing left to do is disabled, and its keys would go nowhere: to the field
   useIsoLayoutEffect(() => {
     const bar = ref.current?.closest('.de-find')
@@ -67,6 +68,7 @@ export function FindBar(props: {
   return (
     <div
       className="de-find"
+      lang={langOf(t)}
       role="search"
       onInput={(e) => {
         if (isTextEntry(e.target)) replaced.current = false
@@ -96,7 +98,7 @@ export function FindBar(props: {
             }
           }}
         />
-        <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : props.more ? '0+' : '0 / 0') : ''}</span>
+        <span className="de-find-count" role="status">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : props.more ? '0+' : '0 / 0') : ''}</span>
         <Btn icon="up" title={t.find.prev} onClick={() => nav(-1)} disabled={!props.count} />
         <Btn icon="down" title={t.find.next} onClick={() => nav(1)} disabled={!props.count} />
         {props.editable && <Btn icon="replace" title={t.find.replace} active={showRep} onClick={() => setShowRep((v) => !v)} />}

@@ -11,6 +11,10 @@ export interface ByteSource {
   stream(offset: number, length: number): ReadableStream<Uint8Array>
   /** Zero-copy sub-Blob when available (used when re-zipping unchanged entries). */
   slice?(offset: number, length: number): Blob
+  /** its bytes are fetched as they are asked for: what is not needed to show the document is not read with its opening */
+  readonly ranged?: boolean
+  /** `read` for a small piece that nothing else is likely to want: fetched as it is, not in the blocks `read` fetches */
+  peek?(offset: number, length: number): Promise<Uint8Array>
 }
 
 export type ProgressFn = (loaded: number, total: number) => void
@@ -131,6 +135,7 @@ export class HttpRangeSource implements ByteSource {
   private modified: string | null = null
   /** when something of a watched file came last: a request the browser holds back behind others is not a silent one */
   private heardAt = 0
+  readonly ranged = true
 
   private constructor(
     readonly url: string,
@@ -347,6 +352,13 @@ export class HttpRangeSource implements ByteSource {
       const oldest = this.cache.keys().next().value as number
       this.cache.delete(oldest)
     }
+  }
+
+  async peek(offset: number, length: number): Promise<Uint8Array> {
+    const end = Math.min(offset + length, this.size)
+    if (end <= offset) return new Uint8Array(0)
+    for (let k = Math.floor(offset / this.blockSize); k <= Math.floor((end - 1) / this.blockSize); k++) if (!this.cache.has(k)) return this.fetchRange(offset, end)
+    return this.read(offset, end - offset)
   }
 
   async read(offset: number, length: number): Promise<Uint8Array> {

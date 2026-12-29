@@ -170,21 +170,108 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 77: Mermaid, PlantUML and Graphviz texts are drawn as other pictures (lines that are now read, a note of those that
+ *   are not), and some that could not be drawn are: a Markdown, HTML or diagram file with one opens as another document
+ *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
+ * - 78: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
+ *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
+ * - 79: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
+ *   workbook: that of the locale it was typed in
+ * - 80: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
+ * - 81: a check box or a drop-down list of a form in a document is one character, where each of its field's marks was one
+ * - 82: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
+ *   when its cell is cut and pasted on a sheet that is not protected
+ * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
+ * - 84: a sort takes the conditional formats of its cells with them
+ * - 85: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
+ *   `*`, `?` and `~` as wildcards
+ * - 86: a workbook converted from XLS has its charts of every kind but surfaces, its chart sheets and its charts in
+ *   groups, so it has other drawings than before (each copy converts the upload itself)
+ * - 87: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
+ *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
+ *   gets another layout (`layout`), and a new slide takes the layout of the one before it
+ * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
+ *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
+ * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
+ * - 90: a column break of a document cuts its paragraph in two parts, as a page break does (it was a character of it)
+ * - 91: a sheet is hidden or shown (`book` operation `hide`)
+ * - 92: groups of rows and columns are folded (`sheet` operation `outline`)
+ * - 93: a cell holds 32,767 characters at most: a formula that gives more is `#VALUE!`, and a longer field of a CSV file
+ *   is cut (each copy reads the upload itself); a Numbers sheet without a table is a sheet of the workbook too
+ * - 94: a formula typed into a cell without a format takes that of the amounts it computes with (`=A1*2`, `=SUM(…)`);
+ *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
+ * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
+ *   into a hidden row
+ * - 96: a paragraph hidden whole takes no number in its list
+ * - 97: INDIRECT of an array of addresses gives a reference for each, and an error given to a function in place of a
+ *   range (`#REF!`) is its result
+ * - 98: an answer typed over the prompt of a content control is saved as one: the control does not say any more that it
+ *   shows its prompt, and the text is not in the prompt's style
+ * - 99: in a table cell, a paragraph typed, joined, pasted or put back beside a content control or a bookmark has one
+ *   place in the file, in or out of it, however the edits of two people met
+ * - 100: two formats given to the same text or paragraphs of a document at once are put together by attribute
+ *   (`given` of `text` and `paras`)
+ * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
+ *   given for one
+ * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
+ * - 103: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
+ *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
+ * - 104: "Clear formatting" of a document takes off all that is set on the text (`RunSet.clear`), and a numbered item
+ *   begins a new list at 1 (`ParaDirty.restart`)
+ * - 105: rows or columns deleted with the formula of a spilled array in them take along what it filled
+ * - 106: rows or columns deleted over the first cell of a conditional format or a validation: its formula is that of a
+ *   cell further in where the first one left loses what it reads (`A2<>A1`)
+ * - 107: the separator of a CSV file is told from its first rows, `sep=` names it and is no row, and it may be `|`: some
+ *   files open as another table (each copy reads the upload itself). The history of a room of one of those made before
+ *   cannot be applied to it: see `CSV_REV`
+ * - 108: tables pasted in a document while someone deletes across another table or pastes in the same paragraph are both
+ *   kept, and a paragraph with a page break in it that is typed in, split or joined meanwhile (`docx-both`)
+ * - 109: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
+ *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`); a comment op that leaves the text
+ *   of its comment as it was says so (`kept`), and takes the text the comment has where it is applied (none there: nothing)
+ * - 110: the widths of many columns come as one operation (`widen` with no edit it is a part of), which is moved with the
+ *   columns others insert or delete meanwhile; `rowHeight` without `px` takes the heights of rows away
+ * - 111: a footnote of a Markdown file is a mark in the text and a note of its own (it was text, and a paragraph for the
+ *   definition), so older operations do not apply to the document: see `MARKDOWN_REV`
+ * - 112: a paragraph made of a heading or another by Enter, while someone's table on its way splits that one, keeps the
+ *   style and alignment given to it since (`blocksOverStarts`)
+ * - 113: a cell format says indent, shrink, reading order, pattern, protection and the lines of a range one by one
+ *   (`FmtPatch`): a copy of before would leave them out. On a protected sheet a format given, painted or cleared leaves
+ *   each cell locked or hidden as it was: a copy of before would take that from the format given. In a document, of two
+ *   texts put in at one place the new text of a tracked change that struck what is before it comes first (`mergeParas`)
+ * - 114: in a document, a change of a table (a row added, cells merged) sequenced after edits that replaced the paragraphs
+ *   of a cell takes those they left for that cell (`cellsFollow`): the cell no longer gets its old text back
+ * - 115: a tracked move is reviewed as one change, made in the hub's order by every copy from the document it has
+ *   then (`review` ops); a save takes out the ranges of a move that was reviewed
+ * - 116: a web or mail address typed into a cell is saved as its link, with the look of one
+ *   (`CellInput.link`), and a sheet has the operation `link`
+ * - 117: in a document, lines pasted over one while someone deletes across a table leave the id that line had on one
+ *   paragraph, not on two (`ofRow`): a copy of before would go on with both
  */
-export const OPS_REV = 76
+export const OPS_REV = 117
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 76
+export const MARKDOWN_REV = 111
+
+/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 49
+export const HTML_REV = 80
+
+/**
+ * The same for a CSV or TSV file that opens as another table now (`OpenResult.readAnew`): another separator, or a `sep=`
+ * line that was its first row. Every other one reads as it did, and its room goes on.
+ */
+export const CSV_REV = 107
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean } | undefined): number =>
+  info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
@@ -255,6 +342,19 @@ export interface Snapshot<Op = unknown> {
   rev?: number
 }
 
+/**
+ * Operations too large to go in one message (a server closes the connection on a message past its limit, and the client
+ * would send it again for ever): `s` is piece `at` of the `of` their JSON was cut into. The pieces come in order, on one
+ * connection, with other messages between them or not; the hub reads the whole as if it had come at once. Sent only to a
+ * hub that says how much it takes so (`welcome.parts`). It stands where the operations do, and is no list: a server that
+ * refuses `ops` messages itself refuses these, and one that looks through their operations fails instead of finding none.
+ */
+export interface OpsPart {
+  at: number
+  of: number
+  s: string
+}
+
 export type ClientMsg =
   /**
    * Joins a room. `base`: on the first join, the snapshot the client joins from (default 0, the original upload), whose
@@ -268,7 +368,8 @@ export type ClientMsg =
    * stays as it is for the clients that made them.
    */
   | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number; needs?: number }
-  | { t: 'ops'; id: string; base: number; ops: unknown[] }
+  /** `ops`: the operations, or a part of them (see `OpsPart`) */
+  | { t: 'ops'; id: string; base: number; ops: unknown[] | OpsPart }
   | { t: 'presence'; data: unknown }
   /**
    * A fingerprint of the document as the client holds it after batch `seq`, with no change of its own pending (see
@@ -276,9 +377,52 @@ export type ClientMsg =
    */
   | { t: 'digest'; seq: number; d: string }
 
+/** the characters of one part: at three bytes each still under 1 MB, which is what the strictest servers take */
+export const PART = 256 * 1024
+/** those of the smallest one: a batch whose connection keeps closing is sent in smaller and smaller ones */
+export const SMALLEST_PART = 8 * 1024
+/**
+ * What a hub puts together of one message's parts, in characters: a full column of a sheet put back by an undo (about 53
+ * million) goes through. It bounds what a connection makes the hub hold, and how long reading it holds everybody up.
+ */
+export const MAX_PARTS = 64 * 1024 * 1024
+/** how long a hub waits for the next part (ms) before it lets go of those it has: a line of 25 kbit/s brings one in that */
+export const PART_WAIT = 5 * 60_000
+/** what it says then: the batch in flight is sent again, from its first part */
+export const PARTS_LOST = 'The rest of a change did not come; send it again'
+
+/**
+ * A batch that was named (on the device, see unsent.ts) and then cut goes in pieces, whose ids say which: `X/0+2` the
+ * first two operations of `X`, `X/2` those from there to its end, which is where what is typed next still goes. So a
+ * page that finds `X` in a record, and pieces of it in the room, knows what of it arrived.
+ */
+export interface Piece {
+  root: string
+  /** its operations: from this number of the root to before that */
+  from: number
+  to: number
+}
+export function pieceOf(id: string): Piece {
+  const m = /^(.+)\/(\d+)(?:\+(\d+))?$/.exec(id)
+  if (!m) return { root: id, from: 0, to: Infinity }
+  return { root: m[1], from: +m[2], to: m[3] === undefined ? Infinity : +m[2] + +m[3] }
+}
+export function pieceId({ root, from, to }: Piece): string {
+  return to === Infinity ? (from ? `${root}/${from}` : root) : `${root}/${from}+${to - from}`
+}
+
+/** why an edit larger than that is not made: said where it was asked for */
+export const TOO_LARGE = 'This change is too large for a shared document, so it was not made.'
+
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 const optCount = (v: unknown): v is number | undefined => v === undefined || count(v)
 const optText = (v: unknown): v is string | undefined => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 200)
+
+/** (so many and no more, none of them empty: parts that add up to nothing would fill the hub all the same) */
+function checkPart(raw: unknown): OpsPart | null {
+  const p = (raw ?? {}) as Record<string, unknown>
+  return count(p.at) && count(p.of) && p.at < p.of && p.of <= 10_000 && typeof p.s === 'string' && p.s ? { at: p.at, of: p.of, s: p.s } : null
+}
 
 /**
  * A message as a client may send it, or null: what arrives on a connection is whatever its sender wrote. A hub reads
@@ -310,7 +454,10 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
     }
   }
   if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null
-  if (m.t === 'ops') return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && Array.isArray(m.ops) ? { t: 'ops', id: m.id, base: m.base, ops: m.ops } : null
+  if (m.t === 'ops') {
+    const ops = Array.isArray(m.ops) ? m.ops : checkPart(m.ops)
+    return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && ops ? { t: 'ops', id: m.id, base: m.base, ops } : null
+  }
   if (m.t === 'presence') return { t: 'presence', data: m.data }
   return null
 }
@@ -321,9 +468,9 @@ export type HubMsg =
    * base file to it (first join from a snapshot; see `Snapshot`); `reset` when the hub can't continue from the client's state (history lost or dropped, or another
    * history than the client's); `key`, what gives the client its `site` again when it reconnects; `digest`, the hub
    * compares fingerprints: a client sends its `digest` only then (a hub from before them refuses the message as
-   * malformed, which stops the client)
+   * malformed, which stops the client); `parts`, the characters of one batch's operations the hub takes in parts (see `OpsPart`)
    */
-  | { t: 'welcome'; site: number; key?: string; digest?: boolean; seq: number; from: number; log: Batch[]; peers: PeerInfo[]; reset?: boolean; ctx?: Entry[]; init?: unknown[]; origin?: string }
+  | { t: 'welcome'; site: number; key?: string; digest?: boolean; parts?: number; seq: number; from: number; log: Batch[]; peers: PeerInfo[]; reset?: boolean; ctx?: Entry[]; init?: unknown[]; origin?: string }
   | { t: 'batch'; b: Batch }
   /** the client's copy of the document after `seq` is not the one the others hold (their `digest`s differ) */
   | { t: 'diverged'; seq: number }
@@ -334,6 +481,8 @@ export type HubMsg =
 
 export const PEER_COLORS = ['#1a73e8', '#e8710a', '#188038', '#d93025', '#9334e6', '#c5221f', '#007b83', '#b06000', '#3f51b5', '#e52592']
 
+/** a batch came once more from a client that had it from the room already, and did not see that it is its own */
+export const ALREADY = 'This change is in the shared document already; reopen the document'
 /** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
 export const TOO_OLD = 'Operation is too old to merge; reopen the document'
 export const MALFORMED = 'Malformed message'

@@ -2,13 +2,16 @@ import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, type Framed } from '../../core/pptx/textframe'
-import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
+import { safeHref, typedHref } from '../../core/url'
 import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
 import { stepSize } from '../edit/format-values'
 import { symbolShown, symbolTyped } from '../../core/symbol'
 import { clipHtml, clipRead, type ClipPara, type ClipRun } from './clipboard'
-import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
+import { Repeat } from '../edit/repeat'
+import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, rlen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of what was copied, for pasting into the same text (see `copy`) */
 const CLIP = 'application/x-office-engine-slide-text'
@@ -70,9 +73,76 @@ export interface PptxFormat {
   bullet?: 'none' | 'bullet' | 'number'
   lvl: number
   lnPct?: number
+  /** the address of the link the selection starts in; '' for one to a slide */
+  link?: string
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
+/** the commands of the toolbar on text: the box being edited has them, and so does a selection of whole shapes */
+export type TextCommands = Pick<PptxEditor, 'toggle' | 'setFont' | 'setSize' | 'stepSize' | 'setColor' | 'setHighlight' | 'toggleBaseline' | 'setAlign' | 'setLineSpacing' | 'toggleBullet' | 'setList' | 'indentLevel' | 'clearFormat'>
+
+/** what a command of the text says (see `shapeText`) */
+export interface TextOp {
+  set?: PRunSet
+  step?: 1 | -1
+  para?: ParaSet
+  /** change of case: of the text being edited only, whole shapes have none */
+  letters?: LetterCase
+}
+
+/** where a command is done again (see repeat.ts): the text being edited, else that of the shapes selected */
+export interface PptxNow {
+  words(op: TextOp): void
+}
+
+const TEXT_COMMANDS = ['toggle', 'setFont', 'setSize', 'stepSize', 'setColor', 'setHighlight', 'toggleBaseline', 'setAlign', 'setLineSpacing', 'toggleBullet', 'setList', 'indentLevel', 'clearFormat'] as const
+
+/** what the toolbar says of a text that is not being edited: that of its start */
+export function formatOf(body: TextBody): PptxFormat {
+  const p = body.paras.find((x) => x.runs.some((r) => r.text && !r.br)) ?? body.paras[0]
+  const r = p?.runs.find((x) => x.text && !x.br) ?? p?.end ?? p?.plain
+  const sz = r?.sz ?? p?.endSz
+  return {
+    b: !!r?.b,
+    i: !!r?.i,
+    u: !!r?.u,
+    strike: !!r?.strike,
+    sz: sz ? fileSize(sz / (body.fontScale ?? 1)) : undefined,
+    color: r?.color,
+    font: r?.font,
+    algn: p?.algn,
+    hl: r?.hl,
+    baseline: r?.baseline,
+    bullet: p?.buKind ?? 'none',
+    lvl: p?.lvl ?? 0,
+    lnPct: p?.lnPct,
+  }
+}
+
+/** the commands on all the text of whole shapes: `run` writes what a command says of each, `st` is what they go by */
+export function shapeText(st: PptxFormat, run: (op: TextOp) => void): TextCommands {
+  const set = (s: PRunSet) => run({ set: s })
+  const list = (bullet: 'none' | 'bullet' | 'number') => run({ para: { bullet } })
+  return {
+    toggle: (key) => set({ [key]: !st[key] }),
+    setFont: (font) => set({ font }),
+    setSize: (sz) => set({ sz }),
+    stepSize: (step) => run({ step }),
+    setColor: (color) => set({ color }),
+    setHighlight: (hl) => set({ hl }),
+    toggleBaseline: (kind) => {
+      const cur = st.baseline ?? 0
+      set({ baseline: (kind === 'sup' ? (cur > 0 ? 0 : 30) : cur < 0 ? 0 : -25) || null })
+    },
+    setAlign: (algn) => run({ para: { algn } }),
+    setLineSpacing: (lnPct) => run({ para: { lnPct } }),
+    toggleBullet: (kind) => list(st.bullet === kind ? 'none' : kind),
+    setList: (kind) => list(kind ?? 'none'),
+    indentLevel: (lvlBy) => run({ para: { lvlBy } }),
+    clearFormat: () => set({ clear: true }),
+  }
+}
+
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -111,6 +181,26 @@ function linksOf(runs: TRun[]): { lk?: string }[] {
     from = i
   })
   return out
+}
+
+/** the address of a run's link; '' for a link to a slide, undefined for none */
+const linkHref = (r: RRun | undefined) => (r?.lk === undefined ? undefined : r.lk.startsWith('url:') ? r.lk.slice(4) : '')
+
+/** the runs of the link at place `o` of a paragraph (at either end of it too) */
+function spanAt(runs: RRun[], o: number): number[] | undefined {
+  let pos = 0
+  let at = -1
+  for (let i = 0; i < runs.length && at < 0; i++) {
+    const end = pos + rlen(runs[i])
+    if (runs[i].lk !== undefined && pos <= o && o <= end) at = i
+    pos = end
+  }
+  if (at < 0) return undefined
+  const same = (i: number) => runs[i]?.lk === runs[at].lk
+  let [i, j] = [at, at]
+  while (same(i - 1)) i--
+  while (same(j + 1)) j++
+  return Array.from({ length: j - i + 1 }, (_, k) => i + k)
 }
 
 function toEdit(p: TPara): EPara {
@@ -222,17 +312,44 @@ const flat = (paras: EPara[]) => paras.map((p) => p.runs.map((r) => (r.t === 'fl
 function movedPoint(at: Sel['a'], was: EPara[], now: EPara[]): Sel['a'] {
   const a = flat(was)
   const b = flat(now)
-  const before = was.slice(0, Number(at.pa))
-  const off = before.reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
+  const off = placeIn(was, at)
   const most = Math.min(a.length, b.length)
   let head = 0
   while (head < most && a[head] === b[head]) head++
   let tail = 0
   while (tail < most - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
-  let to = off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail
+  return pointAt(now, off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail)
+}
+
+/** a point as its place in the text of all paragraphs, and back */
+const placeIn = (paras: EPara[], at: Sel['a']) => paras.slice(0, Number(at.pa)).reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
+function pointAt(paras: EPara[], to: number): Sel['a'] {
   let pa = 0
-  while (pa < now.length - 1 && to > plen(now[pa].runs)) to -= plen(now[pa++].runs) + 1
-  return { pa: String(pa), o: Math.max(0, Math.min(to, plen(now[pa].runs))) }
+  while (pa < paras.length - 1 && to > plen(paras[pa].runs)) to -= plen(paras[pa++].runs) + 1
+  return { pa: String(pa), o: Math.max(0, Math.min(to, plen(paras[pa].runs))) }
+}
+
+/**
+ * The text from `a` to `f` of the paragraphs `was` in the paragraphs `now`: what is put in before or after it is no part
+ * of it, what is put in within it is. Undefined: none of it is left.
+ */
+function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
+  const [x, y] = [flat(was), flat(now)]
+  const [from, to] = [placeIn(was, a), placeIn(was, f)]
+  const most = Math.min(x.length, y.length)
+  let head = 0
+  while (head < most && x[head] === y[head]) head++
+  let tail = 0
+  while (tail < most && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
+  const by = y.length - x.length
+  // (written over as a whole, it is another text)
+  const kept = Math.min(tail, most - head)
+  if (from >= head && to <= x.length - kept) return undefined
+  // what reads the same from there to the end, or from the start to there, is the same text
+  const start = from >= x.length - tail ? from + by : from <= head ? from : y.length - kept
+  // (all of it reads the same both ways, among equal letters: one of the two, for both ends)
+  const end = from >= x.length - tail && to <= head ? to + by : to <= head ? to : to >= x.length - tail ? to + by : head
+  return start < end && y.slice(start, end).replaceAll('\n', '') ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined
 }
 
 /**
@@ -356,6 +473,13 @@ export class PptxEditor implements RichHost<EPara> {
   cell?: [number, number]
   pendingSel: Sel | null = null
   pendingNoRefocus = false
+  /**
+   * What a link is asked for while its dialog has the focus: the caret or the selection (`sel`), and the text the link is
+   * for (`text`; none: a caret beside links, where the address is put in). It goes with what others write meanwhile.
+   */
+  private held: { sel: Sel; text?: Sel } | null = null
+  /** the text a link is asked for is gone, with its box or without */
+  onHeldGone?: () => void
   private history: Entry[] = []
   private future: Entry[] = []
   private pend: (Patch & { at: { pa: string; o: number } }) | null = null
@@ -405,8 +529,96 @@ export class PptxEditor implements RichHost<EPara> {
     for (const fn of this.stateSubs) fn(s)
   }
 
+  /** the last command, for F4: of the text here, and of the view's shapes and slides */
+  readonly lastCommand = new Repeat<PptxNow>()
+  /** F4 with nothing typed here to bring back: the view's to do */
+  onAgain?: () => void
+
   constructor(private client: DocumentClient) {
     this.input = new RichInput(this)
+    // (kept as what the command says of the text, so that shapes selected whole take it too)
+    for (const name of TEXT_COMMANDS) {
+      const run = this[name] as (...a: unknown[]) => void
+      ;(this as Record<typeof name, unknown>)[name] = (...a: unknown[]) => {
+        const st = this.state()
+        let op: TextOp | undefined
+        if (st) (shapeText(st, (o) => (op = o))[name] as (...a: unknown[]) => void)(...a)
+        this.lastCommand.command((on) => op && on.words(op), () => run.apply(this, a))
+      }
+    }
+  }
+
+  /** does what a command of the toolbar says (see `shapeText`) to the text selected */
+  apply({ set, step, para, letters }: TextOp) {
+    if (letters) return this.setCase(letters)
+    if (step) return this.stepSize(step)
+    if (para) {
+      if (para.algn) this.setAlign(para.algn as TPara['algn'])
+      else if (para.lnPct !== undefined) this.setLineSpacing(para.lnPct)
+      else if (para.bullet) this.setList(para.bullet === 'none' ? null : para.bullet)
+      else if (para.lvlBy) this.indentLevel(para.lvlBy as 1 | -1)
+      return
+    }
+    if (!set) return
+    if (set.clear) return this.clearFormat()
+    if (set.color !== undefined) return this.setColor(set.color)
+    if (set.font !== undefined) return this.setFont(set.font as string)
+    if (set.sz !== undefined) return this.setSize(set.sz as number)
+    if (set.hl !== undefined) return this.setHighlight(set.hl)
+    if (set.baseline !== undefined) return this.format({ baseline: set.baseline || undefined }, set)
+    this.format(set as Partial<RunStyle>, set)
+  }
+
+  /** Shift+F3: lower case, Each Word, UPPER CASE, from what the text is */
+  changeCase() {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!r) return
+    const to = nextCase(r.pas.map((pa, i) => caseText(this.para(pa).runs, i ? 0 : r.from, i < r.pas.length - 1 ? Infinity : r.to)).join(' '))
+    if (to) this.setCase(to)
+  }
+
+  /** the letters of what is selected, or of the word at the caret, in case `to`: each run keeps its look. One step */
+  setCase(to: LetterCase) {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!sel || !r) return
+    const after = { a: { ...sel.a }, f: { ...sel.f } }
+    let changed = false
+    const next = r.pas.map((pa, i) => {
+      const p = this.para(pa)
+      const [a, b] = [i ? 0 : r.from, i < r.pas.length - 1 ? plen(p.runs) : r.to]
+      const lang = (x: RRun) => (x.s as RunStyle | undefined)?.lang
+      const out = recase(p.runs, a, b, to, lang)
+      if (!out.changed) return p
+      changed = true
+      for (const end of [after.a, after.f]) if (end.pa === pa && end.o > a) end.o += recase(p.runs, a, Math.min(end.o, b), to, lang).grown
+      return this.withRuns(p, out.runs)
+    })
+    if (changed) this.lastCommand.command((on) => on.words({ letters: to }), () => this.replace(r.pas, next, after, { label: 'case' }))
+  }
+
+  private caseRange(sel: Sel): { pas: string[]; from: number; to: number } | null {
+    if (collapsed(sel)) {
+      const word = wordAt(this.para(sel.a.pa)?.runs ?? [], sel.a.o)
+      return word ? { pas: [sel.a.pa], from: word[0], to: word[1] } : null
+    }
+    const [a, b] = ordered(this, sel)
+    return { pas: this.span(a.pa, b.pa), from: a.o, to: b.o }
+  }
+
+  /** F4, and Ctrl+Y: what was undone is brought back, else the last command is done again */
+  again() {
+    if (this.future.length) this.redo()
+    else this.onAgain?.()
+  }
+
+  /** `fn` deletes what is selected: done again, it deletes what is selected then */
+  deleting(fn: () => void) {
+    this.lastCommand.command(() => {
+      const sel = this.active ? this.input.sel() : null
+      if (sel && !collapsed(sel)) this.deleting(() => opDelete(this, sel))
+    }, fn)
   }
 
   get active() {
@@ -461,6 +673,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.waiting = this.unwritten || this.input.isComposing
     if (this.waiting) return
     const body = textOf(model, this.sid, this.cell)
+    if (!body) this.letGo(true)
     if (!body || said(body) === this.known) return
     const was = this.paras
     // (one not yet drawn from the last time it was taken: the page still shows the paragraphs before those)
@@ -478,6 +691,12 @@ export class PptxEditor implements RichHost<EPara> {
       if (this.pend) this.pend = { ...this.pend, at: movedPoint(this.pend.at, was, this.paras) }
       this.pendingSel = this.input.lastSel = to
       this.pendingNoRefocus = true
+    }
+    if (this.held) {
+      const { sel: was0, text } = this.held
+      const now = text && movedText(text, was, this.paras)
+      if (text && !now) this.letGo(true)
+      else this.held = { sel: collapsed(was0) || !now ? { a: movedPoint(was0.a, was, this.paras), f: movedPoint(was0.f, was, this.paras) } : now, text: now }
     }
     this.onChange?.()
     this.emitState(this.state())
@@ -506,6 +725,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   end() {
     clearTimeout(this.timer)
+    this.letGo(true)
     if (this.sid >= 0) {
       if (this.changedSinceCommit) this.commitInBackground()
       if (this.forgetUndone()) this.commitInBackground()
@@ -703,7 +923,7 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   /** a run that was copied elsewhere, as text typed where the run `there` of paragraph `p` is, with what it says of itself */
-  private pastedRun(p: EPara, there: RRun, { text, d: said }: Extract<RRun, { t: 'text' }>): RRun {
+  private pastedRun(p: EPara, there: RRun, { text, d: said }: RRun): RRun {
     const set = said as PRunSet
     // (the letters of a symbol font are not text: what is pasted there is not in it)
     const run: RRun = drawnStyle(p, there).sym ? { t: 'text', text: '', s: styleOf(drawn(p).base.plain ?? { sz: p.base.endSz }) } : there
@@ -732,6 +952,7 @@ export class PptxEditor implements RichHost<EPara> {
     if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     this.paras = [...before.slice(0, i0), ...next, ...before.slice(i0 + pas.length)]
     if (opts.history !== false) {
+      this.lastCommand.edited()
       const now = Date.now()
       const last = this.history[this.history.length - 1]
       const label = opts.label ?? 'edit'
@@ -752,6 +973,21 @@ export class PptxEditor implements RichHost<EPara> {
     this.emitState(this.state(sel))
   }
 
+  find(p: EPara) {
+    const i = this.paras.indexOf(p)
+    return i < 0 ? undefined : String(i)
+  }
+
+  /** what `fn` edits is one step to undo (text moved by dragging: taken out here, put in there) */
+  together(fn: () => void) {
+    const from = this.history.length
+    fn()
+    const parts = this.history.splice(from)
+    const first = parts[0]
+    const last = parts[parts.length - 1]
+    if (first) this.history.push(parts.length > 1 ? { ...last!, before: first.before, selBefore: first.selBefore, whole: first.whole } : first)
+  }
+
   undo() {
     const e = this.history.pop()
     if (!e) return this.onPast?.(false)
@@ -759,6 +995,9 @@ export class PptxEditor implements RichHost<EPara> {
     // (the selection comes back as what it was: that of a select-all, which a command takes to mean all the text)
     if (e.whole) this.input.holdNext(e.selBefore)
     this.restore(e.before, e.selBefore)
+  }
+  dropRedo() {
+    this.future.pop()
   }
   redo() {
     const e = this.future.pop()
@@ -988,11 +1227,13 @@ export class PptxEditor implements RichHost<EPara> {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
-      const p = this.para(sel.a.pa)
-      const at = lookTyped(this, sel.a) ?? this.mark(p)
+      this.lastCommand.forget()
+      const here = this.input.placed(sel).a
+      const p = this.para(here.pa)
+      const at = lookTyped(this, here) ?? this.mark(p)
       // (with what was already chosen for what is typed here)
       const { s, d } = patch(p, this.pend ? { ...formatted(at, this.pend.s, this.pend.d), view: undefined } as ERun : at)
-      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: sel.a }
+      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: here }
       this.input.restore(sel)
       this.emitState(this.state(sel))
       return
@@ -1194,6 +1435,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   state(sel = this.input.sel()): PptxFormat | null {
     if (!sel || this.sid < 0) return null
+    sel = this.input.placed(sel)
     const [a] = ordered(this, sel)
     const p = this.para(a.pa)
     if (!p) return null
@@ -1218,11 +1460,79 @@ export class PptxEditor implements RichHost<EPara> {
       bullet: bulletOf(p),
       lvl: lvlOf(p),
       lnPct: p.pp?.lnPct ?? p.base.lnPct,
+      link: linkHref(collapsed(sel) ? p.runs[spanAt(p.runs, a.o)?.[0] ?? -1] : run),
     }
   }
 
+  /** Holds the selection for a link that is asked for: `setLink` puts it there. False: there is none. */
+  holdLink(): boolean {
+    const sel = this.input.sel()
+    if (!sel || this.sid < 0) return false
+    const [a, f] = ordered(this, sel)
+    this.held = { sel, text: collapsed(sel) ? this.linkAt(sel.a) : { a, f } }
+    return true
+  }
+
+  /** The link is not asked for any more; the caret goes back to where it was (`back`). `gone`: what it was for is no more. */
+  letGo(gone?: boolean) {
+    const { held } = this
+    this.held = null
+    if (gone && held) this.onHeldGone?.()
+    return held?.sel
+  }
+
+  /** the text of the link at a caret */
+  private linkAt(at: Sel['a']): Sel | undefined {
+    const { runs } = this.para(at.pa)
+    const span = spanAt(runs, at.o)
+    if (!span) return undefined
+    const o = plen(runs.slice(0, span[0]))
+    return { a: { pa: at.pa, o }, f: { pa: at.pa, o: o + plen(span.map((i) => runs[i])) } }
+  }
+
+  /**
+   * Links the selected text to `url` (as typed: `site.test` too), or takes its links off (null). A caret in a link means
+   * all of that link; elsewhere the address is put in as text. While a dialog asks for it, the text is the one held
+   * (`holdLink`). False: nothing changed (the text has this link already).
+   */
+  setLink(url: string | null): boolean {
+    const held = this.held
+    const at = held?.sel ?? this.input.sel()
+    if (!at || this.sid < 0 || !this.para(at.a.pa) || !this.para(at.f.pa)) return false
+    const was = this.state(held?.text ?? at)?.link
+    const to = url === null ? null : url === was ? url : typedHref(url, was)
+    if (to !== null && (!safeHref(to) || to[0] === '#')) throw new Error('This link cannot be used: a presentation takes web, mail and phone links, and files by a relative path')
+    const text = held ? held.text : collapsed(at) ? this.linkAt(at.a) : at
+    if (!text) {
+      if (to === null) return false
+      const p = this.para(at.a.pa)
+      const there = lookTyped(this, at.a) ?? this.mark(p)
+      opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
+      return true
+    }
+    const [a, b] = ordered(this, text)
+    const pas = this.span(a.pa, b.pa)
+    let changed = false
+    const next = pas.map((pa, i) => {
+      const p = this.para(pa)
+      if (!p.runs.length) return p
+      const plain = drawn(p).base.plain
+      const put = (r: RRun): RRun => {
+        if (!formats(r) || r.lk === (to === null ? undefined : `url:${to}`)) return r
+        changed = true
+        const { lk: _, ...rest } = r
+        // (the look of a link is its deck's: what the slide says once it is read again, see `adopt`)
+        return { ...formatted(rest as RRun, to === null ? { u: !!plain?.u, color: plain?.color } : { u: true, uStyle: undefined }, { link: to }), ...(to === null ? {} : { lk: `url:${to}` }) }
+      }
+      return this.withRuns(p, mapRange(p.runs, i === 0 ? a.o : 0, i === pas.length - 1 ? b.o : plen(p.runs), put))
+    })
+    if (!changed) return false
+    this.replace(pas, next, at, { label: 'link' })
+    return true
+  }
+
   onSelection(sel: Sel | null) {
-    if (sel && this.pend && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
+    if (sel && this.pend && !this.input.composingAt(this.pend.at) && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
     this.emitState(sel ? this.state(sel) : null)
   }
 

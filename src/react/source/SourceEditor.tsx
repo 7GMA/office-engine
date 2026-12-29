@@ -1,8 +1,9 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { indentUnit, nextIndent, shiftLines, wholeLines } from '../../core/indent'
 import { HIGHLIGHT_MAX, LANGUAGE_NAME, languageOf, lineHighlighter, type Token } from '../../core/syntax'
+import { WayOut } from '../common/focus'
 import { Icon } from '../edit/Toolbar'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 
 export interface SourceEditorProps {
   text: string
@@ -107,8 +108,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   }, [])
   // (other lines: what is at the place scrolled to may be others)
   useLayoutEffect(look, [lines])
-  // Escape, then Tab or Shift+Tab: leave the editor (alone they indent)
-  const leaving = useRef(false)
+  const [out] = useState(() => new WayOut())
   const insert = (el: HTMLTextAreaElement, s: string) => {
     // execCommand keeps the native undo history; setRangeText where it is gone
     const doc = el.ownerDocument
@@ -136,16 +136,13 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   }
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget
-    if (e.key === 'Escape') {
-      leaving.current = true
-      return
-    }
+    // (Escape then Tab, or Shift+Tab, leaves the field: Tab alone indents)
+    if (e.key === 'Escape') return out.arm()
     // (Shift, on its way to Shift+Tab, is no key of its own)
     if (e.key === 'Shift') return
-    const wasLeaving = leaving.current
-    leaving.current = false
+    const leaves = out.takes(e)
     if (readOnly || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return
-    if (e.key === 'Tab' && !wasLeaving) {
+    if (e.key === 'Tab' && !leaves) {
       e.preventDefault()
       if (e.shiftKey || wholeLines(el.value, el.selectionStart, el.selectionEnd)) shift(el, e.shiftKey)
       else insert(el, indentUnit(el.value))
@@ -166,7 +163,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   }
   return (
     <div className={full ? 'de-src de-src-full' : 'de-src'} data-testid={full ? 'de-code' : 'de-source'} data-language={id ?? ''}>
-      <div className="de-src-head">
+      <div className="de-src-head" lang={langOf(t)}>
         <span className="de-src-title">
           <Icon name="code" size={15} />
           {name}
@@ -186,7 +183,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
           </button>
         )}
       </div>
-      {notice && <div className="de-src-notice">{notice}</div>}
+      {notice && <div className="de-src-notice" lang={langOf(t)}>{notice}</div>}
       <div className="de-src-scroll" ref={scroll} onScroll={look}>
         <pre className="de-src-gutter" aria-hidden="true">
           {gutter}

@@ -10,10 +10,12 @@ import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
 import { AboutDialog } from './file/AboutDialog'
-import { DetailsDialog } from './file/DetailsDialog'
+import { coreXml, DetailsDialog } from './file/DetailsDialog'
+import { givenName } from './unnamed'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
 import { importFile, type Imported } from './file/importFile'
-import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
+import { newFile, type NewFileOptions } from '../core/blank'
+import { parasToDocx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
 import { extOf, fileNameAs, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
@@ -33,12 +35,14 @@ import { openAsking, openedFrom, useDocument, type AskPassword } from './useDocu
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
+import { TOO_LARGE } from '../collab/protocol'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
-import { COMMENT_KEYS, CommentsPanel } from './comments/CommentsPanel'
-import { formatBytes, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
+import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
+import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
-import { cmd, keyOf, shortcut } from './common/keys'
+import { cmd, isApple, keyOf, shortcut } from './common/keys'
+import { activeIn, cycleRegion, focusDocument, focusToolbar, noteFocus, toolbarKey, watchInput } from './common/focus'
 import { cleanName } from '../core/names'
 
 export interface DocViewerProps {
@@ -102,6 +106,8 @@ export interface DocViewerProps {
   fileMenu?: boolean
   /** File → New / Open: replace the document with a blank one or a local file (Office, Pages, Keynote, Numbers, Visio, e-mail, CSV, text, Markdown, HTML). Default true. */
   allowOpen?: boolean
+  /** The files of File → New: the paper and the language of their text (default: those of `locale`, else of the browser's language), who made them. */
+  newFile?: NewFileOptions
   /**
    * OpenDocument files are saved in their own format: what was edited is written into the file, the rest of it stays
    * as it is. Text documents (.odt) for now; .ods, .odp, .ott and .fodt files are saved as Office files, as all of
@@ -109,6 +115,13 @@ export interface DocViewerProps {
    * Default false.
    */
   nativeOdf?: boolean
+  /**
+   * What a document changes as it is typed, each change a step of Undo of its own. `links` (default true): a web or mail
+   * address becomes a link at the space or Enter after it. `typography` (default false): quotes are those of the
+   * document's language, `--` is a dash, `...` one sign, `(c)` `(r)` `(tm)` `1/2` `1/4` `3/4` their signs, `1st` has its
+   * letters raised. false: neither.
+   */
+  autoFormat?: { links?: boolean; typography?: boolean } | false
   /**
    * File → About Office Engine: the library's version, license and website, and where a problem with it is reported
    * (a new issue, started with the version, the browser and the kind of file that is open; nothing of the document).
@@ -363,6 +376,10 @@ function Viewer(props: DocViewerProps) {
       local: 0,
       /** counts the edits of its source: a preview is built from one of them */
       source: 0,
+      /** `docProps/core.xml` of the Office file saved last: what the document's details say from then on */
+      core: undefined as string | undefined,
+      /** the time the last save gave, and the edits it was of */
+      marked: undefined as { of: string; time: Date } | undefined,
       running: null as Running | null,
       next: null as Promise<void> | null,
       /** what was being typed when the last waiting call was made, on its way into the document */
@@ -384,8 +401,18 @@ function Viewer(props: DocViewerProps) {
   const isPdf = client?.kind === 'pdf'
   // an OpenDocument text file that is saved as one (a room joined with it open reports that it cannot be shared)
   const nativeOdt = client?.info?.ext === 'odt'
+  // a document protected by its settings (one without a password can be edited all the same, as in Word)
+  const [unlocked, setUnlocked] = useState<unknown>(null)
+  const protection = unlocked === client ? undefined : client?.info?.protection?.edit
+  const locked = !!protection && protection !== 'trackedChanges'
+  // (until a save took the signature out)
+  const [unsigned, setUnsigned] = useState<unknown>(null)
+  const signatureGone = useRef<unknown>(null)
+  const signed = !!client?.info?.signed && unsigned !== client
+  // (one that takes comments only: "editing" it is to write them, once the reader or the host asks for that)
+  const commentsOnly = protection === 'comments'
   // a mail message, view only as well: the document it is shown as is not shared live (a peer's edits would change it)
-  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit) || (props.comments && props.comments.canComment ? 'comments' : false))
+  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit && !locked) || (editing && commentsOnly && allowEdit ? 'comments' : false) || ((!locked || commentsOnly) && props.comments && props.comments.canComment ? 'comments' : false))
   const srcFormat = client?.info?.imported
   // an SVG file: the picture alone, read only (its text is edited in the source pane)
   const isPicture = srcFormat === 'svg'
@@ -396,7 +423,8 @@ function Viewer(props: DocViewerProps) {
   // converted from another format (Apple Pages, Keynote, Numbers, Microsoft Visio, a mail message): view only
   const readOnly = !!client?.info?.from || isPicture || isPdf || (isCode && !!props.collab)
   // with collaboration, editing waits for the shared history (offline edits sync on reconnect)
-  const canEdit = !readOnly && (!props.collab || collab.status === 'live' || collab.status === 'offline')
+  const joined = !props.collab || collab.status === 'live' || collab.status === 'offline'
+  const canEdit = !readOnly && !locked && joined
   const [statusEl, setStatusEl] = useState<HTMLSpanElement | null>(null)
 
   // ---- source (Markdown, HTML, SVG, diagrams): edited side by side with the document built from it ----
@@ -503,7 +531,7 @@ function Viewer(props: DocViewerProps) {
     cmCtl.opts = cmOpts
     cmCtl.t = t
     cmCtl.me = cmOpts.user ?? props.collab?.user ?? { name: 'Me' }
-    cmCtl.canComment = !readOnly && (cmOpts.canComment ?? (editing && canEdit))
+    cmCtl.canComment = !readOnly && (!locked || commentsOnly) && (cmOpts.canComment ?? (editing && (commentsOnly ? allowEdit && joined : canEdit)))
   }
   const cmState = useCommentsState(cmCtl)
   const cmOpenAtLoad = !!cmOpts.open
@@ -583,6 +611,7 @@ function Viewer(props: DocViewerProps) {
   // a cell being typed in is not an edit of the document yet, and is lost like one; so is a slide's text not yet written
   const [, setTypingState] = useState(false)
   const typingNow = useRef(false)
+  const [noText, setNoText] = useState(false)
   const setTyping = useCallback((typing: boolean) => setTypingState((typingNow.current = typing)), [])
   /** renders again as the room's operations are acknowledged, or wait */
   const [, setUnsent] = useState(0)
@@ -657,7 +686,7 @@ function Viewer(props: DocViewerProps) {
     try {
       // (it is read to its end before it can be written)
       await built.call('docx.start')
-      return await built.call('save')
+      return await built.call('save', undefined, saveMark())
     } finally {
       built.destroy()
     }
@@ -691,6 +720,16 @@ function Viewer(props: DocViewerProps) {
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */
   const [toldUnprotected] = useState(() => new WeakSet<DocumentClient>())
+  /** what a save says of itself: when its edits were first saved, and who edits, when the host said so (never the "Me" of its comments) */
+  const saveMark = () => {
+    const by = givenName((props.comments || undefined)?.user) ?? givenName(props.collab?.user)
+    // (a save with no edit since the last one gives the same time, so the same file: a host may save on a timer)
+    // (in a room: the last batch of the others, not the revision, which one's own edit acknowledged moves on too)
+    const of = `${saveSession.revision}.${room.current?.context(1)[0]?.seq ?? 0}`
+    if (saveSession.marked?.of !== of) saveSession.marked = { of, time: new Date() }
+    // (a source that was edited: what is built from it is new, though no edit reached the document itself)
+    return { time: saveSession.marked.time, ...(by ? { by } : {}), ...(saveSession.source ? { edited: true } : {}) }
+  }
   /** builds the file and hands it over: rejects when it was not stored */
   const writeFile = async (original: boolean, run: Running, keepTyped: boolean) => {
     // (not an error of the document shown: nothing is said of it)
@@ -712,12 +751,14 @@ function Viewer(props: DocViewerProps) {
           ? { blob: await codeDocx(await sourceText(reading), codeLang) }
           : !original && saveFormat
             ? await textBlob(await sourceText(reading), PLAIN_FILE[saveFormat].mime, saveName)
-            : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save')) }
+            : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save', undefined, saveMark())) }
       if (!saveSession.live) throw closed()
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
+      if (!original && !saveFormat) saveSession.core = await coreXml(blob)
       if (saveSession.live && (!original || !onSave)) {
         saveSession.stored = Math.max(saveSession.stored, revision)
+        setUnsigned(signatureGone.current)
         publish()
       }
       if (saveSession.live) said?.()
@@ -788,17 +829,19 @@ function Viewer(props: DocViewerProps) {
     },
     [setDirty],
   )
-  const selectAll = useRef<(() => void) | null>(null)
+  const selectAll = useRef<((fromPage: boolean) => void) | null>(null)
   const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
   // (and not while the document shown is older than the source: the preview to come would take the edit away)
   const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
+  const autoLinks = props.autoFormat !== false && props.autoFormat?.links !== false
+  const typography = props.autoFormat !== false && !!props.autoFormat?.typography
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, setNoText, pictures, currency: props.currency, autoLinks, typography, rebuilt, kept }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, autoLinks, typography, rebuilt],
   )
 
   const editSource = (text: string) => {
@@ -896,7 +939,8 @@ function Viewer(props: DocViewerProps) {
       const target = (e.composedPath()[0] ?? e.target) as Node | null
       if ((target && root.contains(target)) || isTextEntry(target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      // from the page: selected, but the focus stays where it is (a host button, say)
+      selectAll.current(true)
     }
     const doc = root.ownerDocument
     doc.addEventListener('keydown', on)
@@ -954,7 +998,16 @@ function Viewer(props: DocViewerProps) {
   const [toast, setToast] = useState<string | null>(null)
   const clearToast = useCallback(() => setToast(null), [])
   // the file opened but not whole (a CSV with more columns than a sheet holds): what is missing is said, not left to be found
-  useEffect(() => client?.on('warning', (w) => setToast(w.text)), [client])
+  useEffect(
+    () =>
+      client?.on('warning', (w) => {
+        if (w.unsigned) signatureGone.current = client
+        setToast(w.text)
+      }),
+    [client],
+  )
+  // (a workbook's view says why any edit was not made; a picture put in a document or a slide has nobody else to say it)
+  useEffect(() => (client?.kind === 'xlsx' ? undefined : collab.collab?.on('error', (e) => e.message === TOO_LARGE && setToast(tRef.current.collab.tooLarge))), [client, collab.collab, tRef])
   // a protected file is saved without its password: said when it opens, before anything is saved from it
   const unprotects = !!client?.info?.encrypted && canSave
   useEffect(() => {
@@ -1049,13 +1102,14 @@ function Viewer(props: DocViewerProps) {
     canSave,
     canDownload: allowDownload && !!client,
     ops: heldOps || fileOps,
+    noText,
     source: rebuilds
       ? { action: saveFormat === 'html' ? 'html' : 'text:md', ext: saveExt, download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
       : undefined,
     create: (kind: DocKind) =>
       replace(t.bar.replaceNew(t.newWhat[kind]), () => {
-        const blank = kind === 'docx' ? parasToDocx([]) : kind === 'xlsx' ? rowsToXlsx([], 'Sheet1') : blankPptx()
-        blank.then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
+        const author = (props.comments || undefined)?.user?.name ?? props.collab?.user?.name
+        newFile(kind, { author, ...props.newFile }, [t.locale, navigator.language]).then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
       }),
     open: openFile,
     save,
@@ -1063,7 +1117,7 @@ function Viewer(props: DocViewerProps) {
     office: nativeOdt
       ? async () => {
           await fileOps.current?.flush?.()
-          download(await client!.call('save', 'docx'), `${baseName}.docx`)
+          download(await client!.call('save', 'docx', saveMark()), `${baseName}.docx`)
         }
       : undefined,
     picture: isPicture
@@ -1152,7 +1206,40 @@ function Viewer(props: DocViewerProps) {
     }
   }, [fileDrag])
 
+  useEffect(() => {
+    if (rootRef.current) watchInput(rootRef.current)
+  }, [])
+  /** whether `el` is in something of the viewer that `selector` names (a dialog of the host around the viewer is none) */
+  const inside = (root: Element, el: Element, selector: string) => root.contains(el.closest(selector))
+  // from one part of the viewer to another: in capture, before the view's or a field's own keys
+  const onKeyDownCapture = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    const target = e.target as HTMLElement
+    // (an input method has its own use for F6 and the like)
+    if (e.nativeEvent.isComposing) return
+    // (a dialog of the viewer keeps the keyboard, and so does the show)
+    if (!root?.contains(target) || inside(root, target, '.de-dialog-back, [role="dialog"], [role="alertdialog"], .de-present')) return
+    const cycle = e.key === 'F6' && !e.altKey && !e.metaKey
+    if (!cycle && !toolbarKey(e, isApple())) return
+    if (cycle ? cycleRegion(root, e.shiftKey, undefined, true) : focusToolbar(root)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    // Escape on a bar or a panel: back to the document. (A popup open from a control there has the key first.)
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && root) {
+      const at = e.target as HTMLElement
+      const beside = at.closest('.de-bar, .de-ebar-host, .de-cm-panel, .de-tab-bar, .de-zoom, .de-outline')
+      if (beside && !inside(root, at, '[role="dialog"], .de-tb-pop') && !at.closest('.de-tb-color')?.querySelector('[aria-expanded="true"]') && focusDocument(root) && activeIn(at) !== at) {
+        // (used up only where it moved the keyboard: else it is a dialog's around the viewer)
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
+    }
     if (e.defaultPrevented || !cmd(e) || e.altKey || e.shiftKey) return
     const k = keyOf(e)
     // Ctrl/⌘+S in the source: the viewer's Save. And anywhere else in the viewer while a document is edited, where the
@@ -1162,11 +1249,18 @@ function Viewer(props: DocViewerProps) {
       void save()
       return
     }
+    // Ctrl/⌘+R that no editor took (a cell being typed in, a selected shape, a button of the bar has the keyboard): the page
+    // is not loaded again over what is being edited, by a key that Word, Excel and PowerPoint give another meaning. A file
+    // that is only shown (a PDF, a mail, a room still connecting) leaves the key to the browser
+    if (k === 'r' && editing && canEdit && allowEdit) {
+      e.preventDefault()
+      return
+    }
     if (k === 'a') {
       // from the viewer's own chrome: the document, not the whole page (text fields keep their own select-all)
       if (isTextEntry(e.target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      selectAll.current(false)
     } else if (k === 'f') {
       // not from a dialog (it keeps the keyboard), nor from the source beside the document (it is not what the bar searches)
       if (!find.current || (e.target as HTMLElement).closest?.('[role=dialog], .de-src')) return
@@ -1191,16 +1285,16 @@ function Viewer(props: DocViewerProps) {
   const title = cleanName(renamed ?? clientName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
 
   // ---- controller: the viewer's part of the state, and its commands ----
-  const editAllowed = !readOnly && !codeShown
+  const editAllowed = !readOnly && !locked && !codeShown
   useEffect(() => {
     ctl.update({ kind: client?.kind ?? null, loading: busy, editing: docEditable, canEdit: !!client && editAllowed && canEdit, dirty, saving })
   }, [ctl, client, busy, docEditable, editAllowed, canEdit, dirty, saving])
-  const commands = useRef({ editAllowed, save: saveFile, fileActions, cmCtl })
-  commands.current = { editAllowed, save: () => saveFile(), fileActions, cmCtl }
+  const commands = useRef({ editAllowed, commentsOnly, save: saveFile, fileActions, cmCtl })
+  commands.current = { editAllowed, commentsOnly, save: () => saveFile(), fileActions, cmCtl }
   useIsoLayoutEffect(() => {
     return ctl.attachViewer({
       setEditing: (on) => {
-        if (!on || commands.current.editAllowed) setEditing(on)
+        if (!on || commands.current.editAllowed || commands.current.commentsOnly) setEditing(on)
       },
       save: () => commands.current.save(),
       fileAction: (id) => commands.current.fileActions.run(id),
@@ -1216,7 +1310,7 @@ function Viewer(props: DocViewerProps) {
   if (error) {
     body = (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.bar.cannotOpen}</strong>
           <div>{errorText(error)}</div>
           {error instanceof PasswordError && (
@@ -1229,13 +1323,13 @@ function Viewer(props: DocViewerProps) {
     body = src || opened ? (
       <div className="de-center">
         <div className="de-spinner" />
-        <div>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
+        <div lang={langOf(t)}>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
       </div>
     ) : (
-      <div className="de-center">{t.bar.noDocument}</div>
+      <div className="de-center" lang={langOf(t)}>{t.bar.noDocument}</div>
     )
   } else if (isPicture) body = <PictureView key={clientKey(client)} client={client} />
-  else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} />
+  else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} notes={props.comments !== false} />
   else if (isCode)
     body =
       code === null || shownCode === null ? (
@@ -1264,7 +1358,7 @@ function Viewer(props: DocViewerProps) {
   return (
     <IconsProvider icons={props.icons}>
     <UIComponentsProvider components={props.components}>
-    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture} onFocus={(e) => noteFocus(e.currentTarget, e.target)}>
       {toolbar && (
         <div className="de-bar">
           {client && <span className={`de-badge de-badge-${client.kind}`}>{format}</span>}
@@ -1272,13 +1366,14 @@ function Viewer(props: DocViewerProps) {
           <span className="de-title" title={title}>
             {title}
           </span>
-          <span className="de-status" ref={setStatusEl} hidden={!client} />
-          {client && client.size > 0 && <span className="de-status">{fmtBytes(client.size)}</span>}
+          <span className="de-status" lang={langOf(t)} ref={setStatusEl} hidden={!client} />
+          {client && client.size > 0 && <span className="de-status" lang={langOf(t)}>{fmtBytes(client.size)}</span>}
           {client && props.collab && <CollabBar client={client} state={collab} />}
           {toolbarExtra}
           {client && hasSource && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode' + (codeShown ? ' de-mode-on' : '')}
               onClick={() => {
                 // (a text older than the document is not offered for typing: what is typed into it would take the
@@ -1297,9 +1392,10 @@ function Viewer(props: DocViewerProps) {
           {cmCtl && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode de-cm-toggle' + (cmState.open ? ' de-mode-on' : '')}
               onClick={() => cmCtl.toggle()}
-              title={cmCtl.canComment ? t.bar.commentsTitle(COMMENT_KEYS) : t.bar.comments}
+              title={cmCtl.canComment ? t.bar.commentsTitle(commentKeys(t)) : t.bar.comments}
               aria-pressed={cmState.open}
               data-testid="de-comments-toggle"
             >
@@ -1308,23 +1404,24 @@ function Viewer(props: DocViewerProps) {
               {cmCount > 0 && <span className="de-cm-n">{cmCount}</span>}
             </button>
           )}
-          {client && allowEdit && !readOnly && !codeShown && (
-            <button type="button" className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
-              <Icon name={editing ? 'view' : 'edit'} size={16} />
-              {editing ? t.bar.view : t.bar.edit}
+          {client && allowEdit && !readOnly && (!locked || (commentsOnly && !!cmCtl && cmOpts.canComment === undefined)) && !codeShown && (
+            <button type="button" lang={langOf(t)} className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : commentsOnly ? t.bar.toComment : t.bar.toEdit}>
+              <Icon name={editing ? 'view' : commentsOnly ? 'commentAdd' : 'edit'} size={16} />
+              {editing ? t.bar.view : commentsOnly ? t.edit.comment : t.bar.edit}
             </button>
           )}
-          {client && canSave && ((editing && !readOnly) || dirty) && (
+          {client && canSave && ((editing && !readOnly && !locked) || dirty) && (
             // a click leaves the focus in the document (as the toolbar's buttons do), so Ctrl/⌘+Z goes on undoing there;
             // aria-disabled, not disabled, while it saves: a disabled button loses the focus to the page, out of the viewer
             // (a second click waits for the save that runs: see saveFile)
             <button
               type="button"
+              lang={langOf(t)}
               className={dirty ? 'de-mode de-save-dirty' : 'de-mode'}
               aria-disabled={saving}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void saveFromBar()}
-              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s'))}
+              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s', t))}
             >
               <Icon name="save" size={16} />
               {saving ? t.bar.saving : dirty || onSave ? t.bar.save : t.bar.download}
@@ -1337,8 +1434,28 @@ function Viewer(props: DocViewerProps) {
       {/* with the pane closed, for as long as the page is not of the text there is: why, when that is the text which failed
           to open (not one since corrected, whose document is still to come) */}
       {!codeShown && held?.error && builtFrom.get(held.of as object) === saveSession.source && (
-        <div className="de-src-notice" role="status">
+        <div className="de-src-notice" role="status" lang={langOf(t)}>
           {t.bar.pageHeld(held.why)}
+        </div>
+      )}
+      {/* what the file says of its changes, where it is offered for editing */}
+      {client && allowEdit && !readOnly && !codeShown && (locked || editing) && (protection || signed) && (
+        <div className="de-src-notice de-protected" role="status">
+          {[protection && t.bar.protectedBy[protection], signed && !locked && t.bar.signed].filter(Boolean).join(' ')}
+          {/* (where the button that edits would be: without the bar the host has taken editing out) */}
+          {locked && toolbar && !client.info?.protection?.password && (
+            <button
+              type="button"
+              className="de-btn"
+              onClick={() => {
+                client.unlocked = true
+                setUnlocked(client)
+                setEditing(true)
+              }}
+            >
+              {t.bar.editAnyway}
+            </button>
+          )}
         </div>
       )}
       <div className={'de-body' + (codeShown && stacked ? ' de-body-stacked' : '')} ref={bodyRef}>
@@ -1375,6 +1492,7 @@ function Viewer(props: DocViewerProps) {
         {codeShown && (
           <div
             className="de-split-handle"
+            lang={langOf(t)}
             role="separator"
             aria-orientation={stacked ? 'horizontal' : 'vertical'}
             aria-label={t.bar.resizeSource}
@@ -1439,9 +1557,10 @@ function Viewer(props: DocViewerProps) {
       )}
       {details && client && (
         <DetailsDialog
+          saved={saveSession.core}
           client={client}
           file={[
-            [t.details.name, saveName],
+            [t.details.name, saveName, true],
             [
               t.details.type,
               client.info?.from

@@ -10,7 +10,8 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, MALFORMED, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { decode } from './codec'
+import { ALREADY, checkClientMsg, MALFORMED, MAX_PARTS, PART_WAIT, PARTS_LOST, OPS_REV, PEER_COLORS, pieceOf, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type OpsPart, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -40,6 +41,8 @@ export interface RoomState {
   keys: Map<number, string>
   /** snapshots clients can join from, by seq (their context, and what brings the base file to them: see `Snapshot`) */
   snaps: Map<number, Snapshot>
+  /** reads one from storage that the room did not load with (see `RoomLog.snapshotAt`) */
+  snapshotAt?: RoomLog['snapshotAt']
   /**
    * batches based below this are refused: a client that joins from the latest snapshot holds the batches of its
    * context only, and could not merge one based further back (nor could anyone who replays the log later)
@@ -65,6 +68,12 @@ interface Tally {
 export interface RoomLog {
   log: Batch[]
   snapshot?: Snapshot & { sites?: number }
+  /**
+   * An earlier snapshot, when a client joins from one the room does not hold: a room that is loaded has the latest
+   * only, and offered the `keep` latest before it left memory (a page may have opened the file of one of them since).
+   * Asked for one the batches loaded reach back to; nothing when `seq` is not among the `keep` latest stored.
+   */
+  snapshotAt?: (seq: number, keep: number) => Promise<Snapshot | undefined>
 }
 
 type Loaded = Batch[] | RoomLog | undefined
@@ -111,11 +120,17 @@ export interface HubOptions {
    * before the clients; a hub that only relays may set it higher.
    */
   maxRev?: number
+  /**
+   * Takes a large change in parts (default true, see `OpsPart`). False: it offers no client to, and refuses the parts of
+   * one that sends them all the same. Each change comes as one message then, and what the server takes for a message is
+   * the largest there can be.
+   */
+  parts?: boolean
 }
 
 const NEWER = 'This shared document needs a newer version of the editor'
 const MOVED = 'This shared document is now edited with a newer version of the editor: load the page again to go on'
-const earlier = (kind: 'Markdown' | 'HTML') => `This shared document holds changes made with an older version of the editor, which cannot be applied to this ${kind} file as it is read now: save it with the older version and share the saved file`
+const EARLIER = 'This shared document holds changes made with an older version of the editor, which cannot be applied to this file as it is read now: save it with the older version and share the saved file'
 const OLDER = 'The server of this shared document runs an older version than this editor'
 
 export interface ConnectOptions {
@@ -151,6 +166,18 @@ export class CollabHub {
       this.loading.set(id, p)
     }
     return p
+  }
+
+  /**
+   * Gets the room the snapshot a client joins from, when it does not hold it and storage may (see `RoomLog.snapshotAt`);
+   * undefined: there is nothing to wait for
+   */
+  private earlier(r: RoomState, msg: Extract<ClientMsg, { t: 'hello' }>): Promise<void> | undefined {
+    const base = msg.base ?? 0
+    if (!r.snapshotAt || msg.have !== undefined || base <= 0 || base < r.start || base > r.published || r.snaps.has(base)) return undefined
+    return r.snapshotAt(base, this.opts.keep ?? 3).then((snap) => {
+      if (snap?.seq === base) r.snaps.set(base, snap)
+    })
   }
 
   /** forgets a room (its log and peers) — e.g. when a new base file is uploaded */
@@ -291,6 +318,11 @@ export class CollabHub {
     let site = 0
     let rev = 0
     let closed = false
+    /** the batch that comes in parts, and what is here of it */
+    let coming: { id: string; of: number; got: string[]; size: number } | null = null
+    /** the batch whose parts were let go: the rest of them, still on their way, are nothing */
+    let lost: string | undefined
+    let late: ReturnType<typeof setTimeout> | undefined
     /** messages received while the room loads */
     let queued: ClientMsg[] | null = null
     const broadcast = (m: HubMsg, except?: number) => {
@@ -305,7 +337,7 @@ export class CollabHub {
       if (rev > (this.opts.maxRev ?? OPS_REV)) return send({ t: 'error', message: OLDER })
       // (before the room moves to this client's revision: those who made what it holds go on editing it)
       const needs = msg.needs ?? 0
-      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: earlier(needs === HTML_REV ? 'HTML' : 'Markdown') })
+      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: EARLIER })
       let from: number
       let snap: Snapshot | undefined
       let reset: boolean
@@ -334,7 +366,7 @@ export class CollabHub {
       const info: PeerInfo = { ...msg.user, site, color }
       const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}
       send({
-        t: 'welcome', site, key: r.keys.get(site), digest: true, seq: r.published, from, reset,
+        t: 'welcome', site, key: r.keys.get(site), digest: true, ...(this.opts.parts === false ? {} : { parts: MAX_PARTS }), seq: r.published, from, reset,
         log: reset ? [] : r.log.filter((b) => b.seq > from && b.seq <= r.published),
         peers: [...r.peers.values()].map((p) => p.info),
         ...joined,
@@ -358,6 +390,34 @@ export class CollabHub {
         r.digests.clear()
       }
     }
+    /** puts a part of batch `id` with those before it: the operations, once all of them are here */
+    const gather = (id: string, { at, of, s }: OpsPart): unknown[] | undefined => {
+      if (at === 0) [coming, lost] = [{ id, of, got: [], size: 0 }, undefined]
+      else if (id === lost) return
+      clearTimeout(late)
+      const c = coming
+      coming = null
+      if (c?.id === id && c.of === of && c.got.length === at && (c.size += s.length) <= MAX_PARTS) {
+        c.got.push(s)
+        if (c.got.length < of) {
+          coming = c
+          late = setTimeout(() => {
+            ;[coming, lost] = [null, id]
+            send({ t: 'error', message: PARTS_LOST })
+          }, PART_WAIT)
+          // (on a server: a process that is to end does not wait for it)
+          ;(late as { unref?(): void }).unref?.()
+          return
+        }
+        try {
+          const ops = decode(c.got.join(''))
+          if (Array.isArray(ops)) return ops
+        } catch {
+          // (not JSON)
+        }
+      }
+      send({ t: 'error', message: MALFORMED })
+    }
     const receive = (raw: ClientMsg) => {
       if (closed) return
       // (from the network: whatever was sent)
@@ -367,24 +427,37 @@ export class CollabHub {
       if (msg.t === 'hello') {
         if (room) return
         queued = []
-        this.room(msg.room).then(
-          (r) => {
-            const rest = queued!
-            queued = null
-            if (closed) return
-            join(r, msg)
-            rest.forEach(receive)
-          },
-          (e) => {
-            queued = null
-            send({ t: 'error', message: `Room failed to load: ${(e as Error).message}` })
-          },
-        )
+        const enter = (r: RoomState) => {
+          const rest = queued!
+          queued = null
+          if (closed) return
+          join(r, msg)
+          rest.forEach(receive)
+        }
+        const failed = (e: unknown) => {
+          queued = null
+          send({ t: 'error', message: `Room failed to load: ${(e as Error).message}` })
+        }
+        const open = (): void =>
+          void this.room(msg.room).then((r) => {
+            const reading = closed ? undefined : this.earlier(r, msg)
+            if (!reading) return enter(r)
+            // (reset or unloaded while the snapshot was read: join the room there is now)
+            reading.then(() => (this.rooms.get(r.id) === r ? enter(r) : open()), failed)
+          }, failed)
+        open()
         return
       }
       if (!room) return send({ t: 'error', message: 'Not joined' })
       if (msg.t === 'ops') {
-        if (room.ids.has(msg.id)) return
+        // (a batch cut in two since its page sent it whole: that one is here, and tells its sender)
+        const { root } = pieceOf(msg.id)
+        const had = room.ids.has(msg.id) ? msg.id : room.ids.has(root) ? root : undefined
+        if (had !== undefined) {
+          // (its sender has seen it and did not know it for its own: left without a word, it would wait for ever)
+          if (room.log.some((b) => b.id === had && b.seq <= msg.base)) send({ t: 'error', message: ALREADY })
+          return
+        }
         // a room that was reset is gone: what is sent to it would be numbered after the old history and stored with the new
         if (this.rooms.get(room.id) !== room) return send({ t: 'error', message: 'Room was reset' })
         if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })
@@ -392,9 +465,14 @@ export class CollabHub {
         if (msg.base < room.start || msg.base < room.floor || room.seq - msg.base > (this.opts.maxBehind ?? 4000)) {
           return send({ t: 'error', message: TOO_OLD })
         }
+        // (all that is asked of a batch above is asked of its first part: nothing is kept of one that would be refused)
+        const whole = Array.isArray(msg.ops)
+        if (!whole && this.opts.parts === false) return send({ t: 'error', message: MALFORMED })
+        const ops = whole ? (msg.ops as unknown[]) : gather(msg.id, msg.ops as OpsPart)
+        if (!ops) return
         const p = room.peers.get(site)
         const b: Batch = {
-          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops: msg.ops,
+          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops,
           time: Date.now(), user: p?.info.id ?? p?.info.name,
           ...(rev ? { rev } : {}),
         }
@@ -414,6 +492,8 @@ export class CollabHub {
       receive,
       close: () => {
         closed = true
+        clearTimeout(late)
+        coming = null
         if (!room || !room.peers.has(site)) return
         room.peers.delete(site)
         broadcast({ t: 'leave', site })
@@ -456,6 +536,8 @@ function createRoom(id: string, loaded: Loaded): RoomState {
     peers: new Map(),
     keys: new Map(),
     snaps: new Map(snap ? [[snap.seq, snap]] : []),
+    // (a host's own may be a method, and may throw before it gives a promise)
+    snapshotAt: rl.snapshotAt && (async (at, keep) => rl.snapshotAt!(at, keep)),
     floor: snap ? mergeFloor(snap) : 0,
     digests: new Map(),
   }

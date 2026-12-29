@@ -12,15 +12,19 @@ import { multiply, parseColor, rectPath, scale as scaleM, translate } from '../d
 import { svgItems } from '../draw/svg-in'
 import { checkTimeZone } from '../draw/zone'
 import { layoutParagraphs, textLine, type ParaSpec, type RunStyle } from '../draw/text'
-import type { DrawItem, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/types'
+import type { DrawItem, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { safeHref } from '../url'
 import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
 import type { ShownSigns } from './numfmt'
 import { condItems, ICON as ICON_DRAWN } from './cond-draw'
 import { EMPTY_COLS } from './condfmt'
-import { readSheetDrawings, sheetPicture, type SheetDrawing } from './drawings'
+import { readSheetDrawings, type SheetDrawing } from './drawings'
+import { collapsed, sheetPicture, sheetShapes } from './drawing-el'
+import { readSparklines } from './sparkline-read'
+import { sparklineShapes, type SheetSparklines, type Sparkline } from './sparkline'
 import { elementItems } from '../pptx/draw'
+import type { SlideEl } from '../pptx/types'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
 import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted, widenedColumn } from './fit'
@@ -40,6 +44,8 @@ export interface SheetDrawOptions {
   /** a part's bytes (pictures), by its name in the package */
   part: (name: string) => Promise<Uint8Array | null>
   onWarning?: (text: string) => void
+  /** every sheet with its formulas in place of their values, or none (default: as each sheet's view says) */
+  showFormulas?: boolean
   /** the file's name, for `&F` of a header or footer */
   file?: string
   /** the moment the pages are printed, for `&D` and `&T` (default now) */
@@ -335,6 +341,13 @@ export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: Sh
 }
 
 /** a sheet's pages laid out (`plan`) and drawn one by one (`page`) */
+/** the left edge on paper of something `w` wide at `x` of the sheet, in a block `width` wide */
+type Mirror = (x: number, w?: number) => number
+const mirror =
+  (rtl: boolean, width: number): Mirror =>
+  (x, w = 0) =>
+    rtl ? width - x - w : x
+
 export class SheetDrawer {
   plan!: SheetPlan
   private styles: CellCss[]
@@ -356,6 +369,9 @@ export class SheetDrawer {
   private mergeIdx?: MergeIndex
   private drawings: SheetDrawing[] = []
   private drawn = new Map<SheetDrawing, Promise<DrawItem[]>>()
+  /** the sparklines of the sheet, by row */
+  private sparks = new Map<number, Sparkline[]>()
+  private sparkStyles: SheetSparklines['styles'] = []
   private image = imageLoader(
     (name) => this.opts.part(name),
     (msg) => this.warn(msg),
@@ -379,18 +395,23 @@ export class SheetDrawer {
   /** true once a page drawn links to another */
   linksPages = false
 
+  private asFormulas: boolean
+
   private constructor(
     private wb: XlsxWorkbook,
     private sheet: number,
     private d: SheetData,
     private opts: SheetDrawOptions,
   ) {
-    this.styles = wb.styles.xfs.map((x) => x.css)
+    this.asFormulas = opts.showFormulas ?? d.showFormulas
+    // (a sheet that shows its formulas has them at the left, in columns twice as wide, as in Excel)
+    const wide = this.asFormulas ? 2 : 1
+    this.styles = wb.styles.xfs.map((x) => (this.asFormulas ? { ...x.css, textAlign: 'left' } : x.css))
     this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)
     this.rowAxis = new SizeAxis(d.defaultRowH)
-    this.colAxis = new SizeAxis(d.defaultColW)
+    this.colAxis = new SizeAxis(d.defaultColW * wide)
     // the last <col> that covers a column gives its width and style: they are read from the last to the first, each
     // column once (`next`: the first column from i on that none has covered), so a file's <col> elements cost no more
     // than its columns and the elements themselves
@@ -404,7 +425,7 @@ export class SheetDrawer {
       const hi = Math.min(ci.max, MAX_COL - 1)
       const style = ci.x?.style !== undefined ? Number(ci.x.style) : 0
       for (let c = free(Math.min(MAX_COL, Math.max(0, ci.min))); c <= hi; c = free(c)) {
-        this.colAxis.set(c, ci.w)
+        this.colAxis.set(c, ci.w * wide)
         if (style > 0) this.colStyles.set(c, style)
         next[c] = c + 1
       }
@@ -430,6 +451,16 @@ export class SheetDrawer {
       dr.warn(`The pictures and charts of ${info.name} could not be read: ${e.message}`)
       return []
     })
+    const sparks = await readSparklines(wb, sheet).catch((e: Error) => {
+      dr.warn(`The sparklines of ${info.name} could not be read: ${e.message}`)
+      return { styles: [], list: [] } as SheetSparklines
+    })
+    dr.sparkStyles = sparks.styles
+    for (const s of sparks.list) {
+      const row = dr.sparks.get(s.r)
+      if (row) row.push(s)
+      else dr.sparks.set(s.r, [s])
+    }
     const names = printNames(await wb.pkg.xml(wb.mainPath, false), info.name)
     const setup = (dr.setup = pageSetup(d.page, d.shifts))
     for (const { range, link } of await fileLinks(wb, sheet, d)) dr.links.set(range, link)
@@ -483,12 +514,12 @@ export class SheetDrawer {
       if (from < 0) return
       for (let a = from; a <= to; a += 2000) {
         const b = Math.min(to, a + 1999)
-        const block = await this.wb.block(this.sheet, a, b + 1, 'whole', this.opts.signs)
+        const block = await this.wb.block(this.sheet, a, b + 1, 'whole', this.opts.signs, this.asFormulas)
         for (let r = a; r <= b; r++) this.rowCache.set(r, { cells: new Map(), filled: [] })
         for (const row of block.rows) {
           const cells = new Map<number, CellOut>()
           const filled: number[] = []
-          for (const c of row.cells) {
+          for (const c of (row.drawn ?? row.cells)) {
             cells.set(c[0], this.printed(c))
             // (an error printed as nothing is still a value, as is a formula's empty text: text does not run over them)
             if (occupied(c)) filled.push(c[0])
@@ -519,16 +550,18 @@ export class SheetDrawer {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
         const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
-        const key = `${si}|${look.text === undefined ? '' : 'text'}|${JSON.stringify(look.css ?? {})}`
+        // (a formula shown is not hidden or written over by a rule, nor given an icon)
+        const rule: typeof look = this.asFormulas ? { css: look.css, bar: look.bar } : look
+        const key = `${si}|${rule.text === undefined ? '' : 'text'}|${JSON.stringify(rule.css ?? {})}`
         let style = this.lookStyles.get(key)
         if (style === undefined) {
-          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...rule.css }) - 1))
           // (what a rule writes is in a number format of the rule's)
-          this.formats[style] = look.text === undefined ? this.formats[si] : '0'
+          this.formats[style] = rule.text === undefined ? this.formats[si] : '0'
         }
-        const shown = look.hide ? '' : (look.text ?? text)
-        cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, held, look.text === undefined ? fill : look.fill])
-        if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
+        const shown = rule.hide ? '' : (rule.text ?? text)
+        cells.set(c, [c, shown, style, kind, rule.css?.color !== undefined ? undefined : rule.text !== undefined ? rule.color : color, rule.text === undefined ? runs : undefined, held, rule.text === undefined ? fill : rule.fill])
+        if (rule.bar || rule.icon) this.looks.set(row.r * MAX_COL + c, rule)
       }
     }
   }
@@ -575,12 +608,12 @@ export class SheetDrawer {
     const turned = new MergeSweep(byRow)
     for (let a = 0; a <= last; a += 2000) {
       await this.opts.between?.()
-      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs)
+      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs, this.asFormulas)
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
         let font = 0
-        for (const c of row.cells) {
+        for (const c of row.drawn ?? row.cells) {
           const size = this.styles[c[2]]?.fontSize
           if (size !== undefined) font = Math.max(font, fontRowHeight(fontPx(size, this.basePx), this.basePx))
           if (c[1] !== '' || this.shows(c[2])) add(row.r, c[0])
@@ -614,11 +647,12 @@ export class SheetDrawer {
       add(m.r0, m.c0)
       add(m.r1, m.c1)
     }
+    for (const row of this.sparks.values()) for (const s of row) add(s.r, s.c)
     for (const dr of this.drawings) {
       const box = this.drawingBox(dr)
       if (!box) continue
       add(this.rowAt(box.y), this.colAt(box.x))
-      add(this.rowAt(box.y + box.h - 0.5), this.colAt(box.x + box.w - 0.5))
+      add(this.rowAt(box.y + Math.max(0, box.h - 0.5)), this.colAt(box.x + Math.max(0, box.w - 0.5)))
     }
     // text running on past the last column is printed whole, as Excel prints it: the columns it runs over are printed
     for (const { r, cell, stops } of tails) {
@@ -902,7 +936,9 @@ export class SheetDrawer {
     // the page's cells: what is repeated, then its own, side by side (sheet px, before the scale)
     const W = headW + tcW + bodyW
     const roomW = pw - m.left - m.right
-    const ox = m.left + (setup.hCenter ? Math.max(0, (roomW - W * s) / 2) : 0)
+    // (a sheet whose columns run from the right starts at the right of the paper, its headings at the right of it)
+    const ox = setup.hCenter ? m.left + Math.max(0, (roomW - W * s) / 2) : this.d.rtl ? pw - m.right - W * s : m.left
+    const at = mirror(this.d.rtl, W)
     const oy = this.topOf(p)
 
     // rows the page reads: its own, the repeated ones, and the first rows of the merged cells over them
@@ -941,7 +977,7 @@ export class SheetDrawer {
       if (w <= 0 || h <= 0) return
       const inner = await this.region({ r0: rows[0], r1: rows[1], c0: cols[0], c1: cols[1] }, spill, setup.gridLines, room, near)
       if (body) inner.push(...(await this.drawingsIn({ r0: rows[0], r1: rows[1], c0: cols[0], c1: cols[1] })))
-      items.push({ t: 'group', transform: translate(x, y), clip: rectPath(0, 0, w, h), items: inner })
+      items.push({ t: 'group', transform: translate(at(x, w), y), clip: rectPath(0, 0, w, h), items: inner })
     }
     const bx = headW + tcW
     const by = headH + trH
@@ -949,7 +985,7 @@ export class SheetDrawer {
     if (tr) await block(tr, bodyCols, bx, headH, false)
     if (tc) await block(bodyRows, tc, headW, by, false)
     await block(bodyRows, bodyCols, bx, by, true)
-    if (setup.headings) items.push(...(await this.headings(p, headW, headH)))
+    if (setup.headings) items.push(...(await this.headings(p, headW, headH, at)))
 
     if (room.cut && !this.pageCut) {
       this.pageCut = true
@@ -957,11 +993,11 @@ export class SheetDrawer {
     }
     const page: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, pw, ph), fill: { t: 'color', color: { r: 255, g: 255, b: 255, a: 1 } } }]
     page.push({ t: 'group', transform: multiply(scaleM(s), translate(ox, oy)), items })
-    const at = page.length
+    const before = page.length
     this.usedTotal = false
     page.push(...(await this.headerFooter(num, pw, ph)))
     const written: Page = { w: pw, h: ph, items: page }
-    if (this.usedTotal) this.counting.set(written, { at, num })
+    if (this.usedTotal) this.counting.set(written, { at: before, num })
     return written
   }
 
@@ -974,11 +1010,12 @@ export class SheetDrawer {
   }
 
   /** the column letters over the page's cells and the row numbers left of them, in boxes */
-  private async headings(p: PagePlan, headW: number, headH: number): Promise<DrawItem[]> {
+  private async headings(p: PagePlan, headW: number, headH: number, at: Mirror): Promise<DrawItem[]> {
     const out: DrawItem[] = []
     const line = (x0: number, y0: number, x1: number, y1: number) => out.push({ t: 'path', d: [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }], stroke: { paint: { t: 'color', color: this.setup.blackAndWhite ? BLACK : GRID }, width: 0.75 } })
     const style = this.runStyle({}, undefined)
-    const label = async (text: string, x: number, y: number, w: number, h: number) => {
+    const label = async (text: string, from: number, y: number, w: number, h: number) => {
+      const x = at(from, w)
       const t = await textLine(this.opts.fonts, text, style, { onMissing: (f) => this.missing(f) })
       out.push({ t: 'group', transform: translate(x + (w - t.width) / 2, y + h / 2 + style.size * 0.35), items: t.items })
       line(x, y, x + w, y)
@@ -1013,6 +1050,8 @@ export class SheetDrawer {
     const x0 = this.colAxis.pos(b.c0)
     const y0 = this.rowAxis.pos(b.r0)
     const X = (c: number) => this.colAxis.pos(c) - x0
+    // everything is found in the sheet's x, and placed by `at`: a cell's box, a line, but not what is in a box
+    const at = mirror(this.d.rtl, this.colAxis.pos(b.c1 + 1) - x0)
     const Y = (r: number) => this.rowAxis.pos(r) - y0
     const fills: DrawItem[] = []
     const texts: DrawItem[] = []
@@ -1103,6 +1142,9 @@ export class SheetDrawer {
       return sharedBorder(own, other, step > 0)
     }
 
+    /** a border along an edge given in the sheet's x (the pen goes left to right all the same) */
+    const edge = (line: BorderLine | undefined, x0: number, y0: number, x1: number, y1: number) => this.edge(borders, line, Math.min(at(x0), at(x1)), y0, Math.max(at(x0), at(x1)), y1)
+
     /** a link over the cells [r0, r1] × [c0, c1], as far as they are in the region */
     const linkOver = (link: CellLink, r0: number, c0: number, r1: number, c1: number) => {
       const x = X(Math.max(c0, b.c0))
@@ -1113,13 +1155,13 @@ export class SheetDrawer {
       if (link.href !== undefined) {
         // (an address of its own only: a path beside the workbook leads nowhere from a PDF)
         const url = safeHref(link.href)
-        if (url && /^(https?|mailto|tel):/i.test(url.trim())) links.push({ t: 'link', x, y, w, h, url })
+        if (url && /^(https?|mailto|tel):/i.test(url.trim())) links.push({ t: 'link', x: at(x, w), y, w, h, url })
         return
       }
       const to = link.goto && this.placeOf?.(link.goto)
       if (!to) return
       this.linksPages = true
-      links.push({ t: 'link', x, y, w, h, url: '', dest: to })
+      links.push({ t: 'link', x: at(x, w), y, w, h, url: '', dest: to })
     }
     /** the link of a cell's HYPERLINK formula (the file's own links are over their ranges, below) */
     const formulaLinkAt = async (r: number, c: number, x1: Merge) => {
@@ -1158,9 +1200,10 @@ export class SheetDrawer {
       const w = X(m.c1 + 1) - x
       const h = Y(m.r1 + 1) - y
       if (w <= 0 || h <= 0) continue
-      fills.push(...this.fill(css, x, y, w, h))
-      const inset = await this.decorate(texts, key(m.r0, m.c0), css, x, y, w, h)
-      if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, x + inset, y, w - inset, h, null)).items)
+      const left = at(x, w)
+      fills.push(...this.fill(css, left, y, w, h))
+      const inset = await this.decorate(texts, key(m.r0, m.c0), css, left, y, w, h)
+      if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, left + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
       const sideOf = (r: number, c: number, side: Side) => {
@@ -1169,14 +1212,14 @@ export class SheetDrawer {
         return either(lineOf(css2, side), lineOf(css, side))
       }
       for (const c of this.colAxis.shown(Math.max(m.c0, b.c0 - 1), Math.min(m.c1, b.c1 + 1))) {
-        this.edge(borders, lineAt(sideOf(m.r0, c, 'borderTop'), m.r0, c, 'borderTop'), X(c), y, X(c + 1), y)
-        this.edge(borders, lineAt(sideOf(m.r1, c, 'borderBottom'), m.r1, c, 'borderBottom'), X(c), y + h, X(c + 1), y + h)
+        edge(lineAt(sideOf(m.r0, c, 'borderTop'), m.r0, c, 'borderTop'), X(c), y, X(c + 1), y)
+        edge(lineAt(sideOf(m.r1, c, 'borderBottom'), m.r1, c, 'borderBottom'), X(c), y + h, X(c + 1), y + h)
       }
       for (const r of this.rowAxis.shown(Math.max(m.r0, b.r0), Math.min(m.r1, b.r1))) {
-        this.edge(borders, lineAt(sideOf(r, m.c0, 'borderLeft'), r, m.c0, 'borderLeft'), x, Y(r), x, Y(r + 1))
-        this.edge(borders, lineAt(sideOf(r, m.c1, 'borderRight'), r, m.c1, 'borderRight'), x + w, Y(r), x + w, Y(r + 1))
+        edge(lineAt(sideOf(r, m.c0, 'borderLeft'), r, m.c0, 'borderLeft'), x, Y(r), x, Y(r + 1))
+        edge(lineAt(sideOf(r, m.c1, 'borderRight'), r, m.c1, 'borderRight'), x + w, Y(r), x + w, Y(r + 1))
       }
-      borders.push(...this.diagonals(css, x, y, w, h))
+      borders.push(...this.diagonals(css, left, y, w, h))
     }
 
     rows: for (const r of this.rowAxis.shown(b.r0, b.r1)) {
@@ -1191,13 +1234,13 @@ export class SheetDrawer {
         if (!css) continue
         const x = X(c)
         const w = this.colAxis.size(c)
-        fills.push(...this.fill(css, x, y, w, h))
-        await this.decorate(texts, key(r, c), css, x, y, w, h)
-        this.edge(borders, lineAt(lineOf(css, 'borderTop'), r, c, 'borderTop'), x, y, x + w, y)
-        this.edge(borders, lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
-        this.edge(borders, lineAt(lineOf(css, 'borderLeft'), r, c, 'borderLeft'), x, y, x, y + h)
-        this.edge(borders, lineAt(lineOf(css, 'borderRight'), r, c, 'borderRight'), x + w, y, x + w, y + h)
-        borders.push(...this.diagonals(css, x, y, w, h))
+        fills.push(...this.fill(css, at(x, w), y, w, h))
+        await this.decorate(texts, key(r, c), css, at(x, w), y, w, h)
+        edge(lineAt(lineOf(css, 'borderTop'), r, c, 'borderTop'), x, y, x + w, y)
+        edge(lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
+        edge(lineAt(lineOf(css, 'borderLeft'), r, c, 'borderLeft'), x, y, x, y + h)
+        edge(lineAt(lineOf(css, 'borderRight'), r, c, 'borderRight'), x + w, y, x + w, y + h)
+        borders.push(...this.diagonals(css, at(x, w), y, w, h))
       }
       // the row's text: its cells in the region, and those beside it that run over it
       // (the region's own cells always, those beside it within `spill`: repeated columns may lie outside the print area)
@@ -1228,7 +1271,10 @@ export class SheetDrawer {
             for (const cc of this.colAxis.shown(b.c0, b.c1)) if (this.styles[row.cells.get(cc)?.[2] ?? -1]?.background !== undefined && !covered.has(key(r, cc))) cols.push(cc)
             filledAt.set(r, cols)
           }
-          return cols.filter((cc) => cc > c).map((cc) => [X(cc), X(cc + 1)])
+          return cols.filter((cc) => cc > c).map((cc) => {
+            const size = X(cc + 1) - X(cc)
+            return [at(X(cc), size), at(X(cc), size) + size]
+          })
         }
         // centred across the selection: over this cell and the empty ones after it set the same way
         // (and one repeated over them: "Fill")
@@ -1236,12 +1282,15 @@ export class SheetDrawer {
         const span = across ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)], across) + 1) - X(c) : undefined
         // (text beside an icon stays in the room the icon leaves)
         const inset = own ? this.inset(key(r, c)) : 0
-        const { items, reach } = await this.cellText(cell, css, X(c) + inset, y, w - inset, h, inset ? null : { x0: X(left), x1: X(right + 1) }, covers, span)
+        // (the box of the text, and the room it may run over: a text centred across starts at the left of all of them)
+        const room0 = at(X(left), X(right + 1) - X(left))
+        const { items, reach } = await this.cellText(cell, css, at(X(c), Math.max(w, span ?? w)) + inset, y, w - inset, h, inset ? null : { x0: room0, x1: room0 + X(right + 1) - X(left) }, covers, span)
         texts.push(...items)
         if (grid && reach) {
           let set = hiddenLines.get(r)
           if (!set) hiddenLines.set(r, (set = new Set()))
-          for (const cc of crossedColumns(left, right, reach[0], reach[1], X)) set.add(cc)
+          const from = at(reach[0], reach[1] - reach[0])
+          for (const cc of crossedColumns(left, right, from, from + reach[1] - reach[0], X)) set.add(cc)
         }
       }
     }
@@ -1249,7 +1298,7 @@ export class SheetDrawer {
     // (a page cut at the room it has draws no gridlines: the cells they would run along are not drawn)
     if (grid && !room.cut) {
       const stroke: StrokeStyle = { paint: { t: 'color', color: this.setup.blackAndWhite ? BLACK : GRID }, width: 0.75 }
-      const seg = (x0: number, y0: number, x1: number, y1: number) => lines.push({ t: 'path', d: [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }], stroke })
+      const seg = (x0: number, y0: number, x1: number, y1: number) => lines.push({ t: 'path', d: [{ k: 'M', x: at(x0), y: y0 }, { k: 'L', x: at(x1), y: y1 }], stroke })
       // a gridline is drawn in as few pieces as it has runs: the pieces that meet end to end (the cells of a column
       // along it, as far as no merged cell or text running over it breaks it) are one line, not one a cell
       const down = new Map<number, [number, number]>()
@@ -1290,8 +1339,29 @@ export class SheetDrawer {
       for (const [at, run] of down) seg(at, run[0], at, run[1])
       for (const [at, run] of across) seg(run[0], at, run[1], at)
     }
-    room.left -= spent + links.length
-    return [...fills, ...lines, ...texts, ...borders, ...links]
+    // sparklines, over the fills and gridlines and under any text of their cells
+    const sparks: DrawItem[] = []
+    for (const r of this.sparks.size ? this.rowAxis.shown(b.r0, b.r1) : []) {
+      for (const s of this.sparks.get(r) ?? []) {
+        if (s.c < b.c0 || s.c > b.c1 || !this.colAxis.size(s.c) || sparks.length >= room.left - spent) continue
+        const m = this.mergesOver(r, r).find((m) => m.c0 <= s.c && m.c1 >= s.c)
+        // (of a merged cell, the sparkline is its first cell's, as on screen)
+        if (m && (m.r0 !== r || m.c0 !== s.c)) continue
+        const w = (m ? X(m.c1 + 1) : X(s.c + 1)) - X(s.c)
+        sparks.push(...this.sparkline(s, at(X(s.c), w), Y(r), w, (m ? Y(m.r1 + 1) : Y(r + 1)) - Y(r)))
+      }
+    }
+    room.left -= spent + links.length + sparks.length
+    return [...fills, ...lines, ...sparks, ...texts, ...borders, ...links]
+  }
+
+  private sparkline(s: Sparkline, x: number, y: number, w: number, h: number): DrawItem[] {
+    const paint = (color: string): Paint => ({ t: 'color', color: this.setup.blackAndWhite ? BLACK : (parseColor(color) ?? BLACK) })
+    return sparklineShapes(s, this.sparkStyles[s.s], w, h).map((p): DrawItem =>
+      p.t === 'rect'
+        ? { t: 'path', d: rectPath(x + p.x, y + p.y, p.w, p.h), fill: paint(p.color) }
+        : { t: 'path', d: p.points.map(([px, py], i) => ({ k: i ? 'L' : 'M', x: x + px, y: y + py })), stroke: { paint: paint(p.color), width: p.width, join: 'round' } },
+    )
   }
 
   /** the room the icon of a cell takes from its text */
@@ -1663,6 +1733,7 @@ export class SheetDrawer {
 
   /** where a picture or chart is on the sheet, px */
   private drawingBox(dr: SheetDrawing): { x: number; y: number; w: number; h: number } | undefined {
+    if (dr.noPrint || collapsed(dr, (r) => this.rowAxis.size(r), (c) => this.colAxis.size(c))) return undefined
     let x: number
     let y: number
     if (dr.from) {
@@ -1681,10 +1752,10 @@ export class SheetDrawer {
       w = dr.size.w
       h = dr.size.h
     } else return undefined
-    return w > 0 && h > 0 ? { x, y, w, h } : undefined
+    return (dr.flat ? w >= 0 && h >= 0 && w + h > 0 : w > 0 && h > 0) ? { x, y, w, h } : undefined
   }
 
-  /** the pictures and charts over a region, (0, 0) at its top left */
+  /** the pictures, charts and shapes over a region, (0, 0) at its top left */
   private async drawingsIn(b: Band): Promise<DrawItem[]> {
     const x0 = this.colAxis.pos(b.c0)
     const y0 = this.rowAxis.pos(b.r0)
@@ -1693,18 +1764,23 @@ export class SheetDrawer {
     const out: DrawItem[] = []
     for (const dr of this.drawings) {
       const box = this.drawingBox(dr)
-      if (!box || box.x >= x1 || box.y >= y1 || box.x + box.w <= x0 || box.y + box.h <= y0) continue
+      // (a line along the region's edge is in it)
+      const past = (end: number, start: number) => (dr.flat ? end < start : end <= start)
+      if (!box || box.x >= x1 || box.y >= y1 || past(box.x + box.w, x0) || past(box.y + box.h, y0)) continue
       let p = this.drawn.get(dr)
       if (!p) this.drawn.set(dr, (p = this.drawing(dr, box.w, box.h)))
       const items = await p
-      if (items.length) out.push({ t: 'group', transform: translate(box.x - x0, box.y - y0), items })
+      // (its place turns round with the sheet; a picture or a chart is not mirrored)
+      if (items.length) out.push({ t: 'group', transform: translate(mirror(this.d.rtl, x1 - x0)(box.x - x0, box.w), box.y - y0), items })
     }
     return out
   }
 
-  /** a picture or chart as drawing commands in a box w × h at (0, 0) */
+  /** a picture, chart or shapes as drawing commands in a box w × h at (0, 0) */
   private async drawing(dr: SheetDrawing, w: number, h: number): Promise<DrawItem[]> {
     const onMissing = (f: string) => this.missing(f)
+    const slide = (el: SlideEl) => elementItems(el, { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
+    if (dr.kind === 'shapes') return slide(sheetShapes(dr, w, h))
     if (dr.kind === 'chart') {
       if (!dr.model) {
         this.warn(`A chart${dr.chart ? ` of the kind ${dr.chart}` : ''} is not drawn in a PDF`)
@@ -1721,7 +1797,7 @@ export class SheetDrawer {
       this.warn('A picture in a format that is not drawn is left out')
       return []
     }
-    if (dr.look) return elementItems(sheetPicture(dr, w, h), { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
+    if (dr.look) return slide(sheetPicture(dr, w, h))
     const image = await this.image(dr.target)
     if (!image) return []
     if (image.type === 'image/svg+xml') {

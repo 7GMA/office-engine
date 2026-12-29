@@ -136,6 +136,13 @@ export class CommentsCtl {
   }
   /** told after each comment this user wrote, edited, resolved or deleted: the file is unsaved */
   onWrite: (() => void) | null = null
+  private writes = new Set<() => void>()
+
+  /** told of each comment written here (not those of others); returns how to stop */
+  onOwnWrite(fn: () => void): () => void {
+    this.writes.add(fn)
+    return () => void this.writes.delete(fn)
+  }
   loaded = false
   private subs = new Set<() => void>()
   private offs: (() => void)[] = []
@@ -159,6 +166,9 @@ export class CommentsCtl {
     const client = this.client
     this.offs.push(
       client.on('comment', ({ id, c }) => {
+        // (an open box nothing was typed in has the text as it is now: saved, it must not write the old one back)
+        const box = this.unsent.get(`edit:${id}`)
+        if (box && c && box.text === this.list.get(id)?.text && c.text !== box.text) this.unsent.set(`edit:${id}`, { ...box, text: c.text })
         if (c) this.list.set(id, c)
         else this.list.delete(id)
         if (!c && this.state.active === id) this.set({ active: null })
@@ -396,6 +406,7 @@ export class CommentsCtl {
     try {
       await this.client.call('comments.set', id, c)
       this.onWrite?.()
+      this.writes.forEach((f) => f())
       return true
     } catch (e) {
       this.set({ notice: this.t.comments.saveFailed((e as Error).message) })

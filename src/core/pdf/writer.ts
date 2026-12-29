@@ -13,13 +13,17 @@ import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
 import { isHidden } from '../font/text'
 import { isRtlCp } from '../bidi'
-import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Rgba, type Seg, type StdFont, type Stop } from '../draw/types'
+import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Rgba, type Seg, type StdFont, type Stop, type TagNode } from '../draw/types'
+import { Structure, type Marks } from './structure'
 
 export interface PdfOptions {
   /** the document's title (the file's metadata) */
   title?: string
   author?: string
   subject?: string
+  keywords?: string
+  /** the language of the text, a BCP 47 tag */
+  lang?: string
   /** the program that made the document (default "office-engine") */
   producer?: string
   /** a bookmark for each page that has a title (default true) */
@@ -86,6 +90,28 @@ async function deflate(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
+/** objects in one object stream */
+const PACK = 200
+
+function joined(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  let size = 0
+  for (const c of chunks) size += c.length
+  const out = new Uint8Array(size)
+  size = 0
+  for (const c of chunks) out.set(c, size), (size += c.length)
+  return out
+}
+
+/** some item of a page names a node of a structure */
+const tagged = (items: DrawItem[]): boolean => items.some((it) => !!it.tag || (it.t === 'group' && tagged(it.items)))
+
+const firstTag = (items: DrawItem[]): TagNode | undefined => {
+  for (const it of items) {
+    const t = it.tag ?? (it.t === 'group' ? firstTag(it.items) : undefined)
+    if (t) return t
+  }
+}
+
 const latin1 = (s: string): Uint8Array => {
   const b = new Uint8Array(s.length)
   for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i)
@@ -138,6 +164,9 @@ class PdfWriter {
 
   constructor(private opts: PdfOptions) {}
 
+  /** the structure of a tagged file: pages whose items name their nodes (`DrawItem.tag`) */
+  private struct?: Structure
+
   private warn(text: string) {
     if (this.warned.has(text)) return
     this.warned.add(text)
@@ -170,6 +199,7 @@ class PdfWriter {
     const tree = this.alloc()
     // the glyphs every font draws, before any page is written: pages name the subsets' glyphs
     for (const p of pages) this.collect(p.items)
+    if (pages.some((p) => tagged(p.items))) this.struct = new Structure()
     for (const [font, use] of this.fonts) {
       if (this.refused.has(font)) continue
       try {
@@ -211,9 +241,10 @@ class PdfWriter {
       const content = this.alloc()
       const W = page.w * PT
       const H = page.h * PT
-      const ctx: Ctx = { ops: [], m: [PT, 0, 0, -PT, 0, H], base: IDENTITY, page: [W, H], links: [], res: new Set() }
+      const ctx: Ctx = { ops: [], m: [PT, 0, 0, -PT, 0, H], base: IDENTITY, page: [W, H], links: [], res: new Set(), ...(this.struct ? { marks: this.struct.page(pi, ref) } : {}) }
       ctx.ops.push(`${n(PT)} 0 0 ${n(-PT)} 0 ${n(H)} cm`)
       await this.items(page.items, ctx)
+      ctx.marks?.mark(ctx.ops, null, true)
       await this.stream(content, '', latin1(ctx.ops.join('\n')))
       const annots: number[] = []
       for (const l of ctx.links) {
@@ -225,10 +256,13 @@ class PdfWriter {
           action = `/Dest[${kids[l.dest.page]} 0 R/XYZ null ${n((to.h - Math.max(0, Math.min(to.h, l.dest.y ?? 0))) * PT)} null]`
         } else action = `/A<</S/URI/URI${uriString(l.url)}>>`
         const a = this.alloc()
-        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]${action}>>`)
+        // (a tagged link's annotation is in its node, and says where it goes)
+        const at = l.tag && this.struct ? this.struct.link(l.tag, a, pi, ref) : undefined
+        const tags = at === undefined ? '' : `/StructParent ${pages.length + at}/Contents ${pdfString(l.dest ? `Page ${l.dest.page + 1}` : l.url)}`
+        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]${action}${tags}>>`)
         annots.push(a)
       }
-      this.set(ref, `<</Type/Page/Parent ${tree} 0 R/MediaBox[0 0 ${n(W)} ${n(H)}]/Resources ${this.resources(ctx.res)}/Contents ${content} 0 R${annots.length ? `/Annots[${annots.map((a) => `${a} 0 R`).join(' ')}]` : ''}>>`)
+      this.set(ref, `<</Type/Page/Parent ${tree} 0 R/MediaBox[0 0 ${n(W)} ${n(H)}]/Resources ${this.resources(ctx.res)}/Contents ${content} 0 R${this.struct ? `/StructParents ${pi}/Tabs/S` : ''}${annots.length ? `/Annots[${annots.map((a) => `${a} 0 R`).join(' ')}]` : ''}>>`)
       if (page.outline) {
         for (const o of page.outline) {
           if (o.title) outline.push({ title: o.title, level: Math.min(9, Math.max(0, Math.floor(o.level) || 0)), page: ref, top: (page.h - Math.max(0, Math.min(page.h, o.y ?? 0))) * PT })
@@ -270,13 +304,100 @@ class PdfWriter {
       this.set(root, `<</Type/Outlines/First ${top.kids[0].ref} 0 R/Last ${top.kids[top.kids.length - 1].ref} 0 R/Count ${count(top)}>>`)
       outlines = `/Outlines ${root} 0 R/PageMode/UseOutlines`
     }
-    this.set(catalog, `<</Type/Catalog/Pages ${tree} 0 R${outlines}>>`)
+    // (a reader's window then shows the title, not the file's name)
+    const shown = this.opts.title ? '/ViewerPreferences<</DisplayDocTitle true>>' : ''
+    const lang = this.opts.lang ? `/Lang ${pdfString(this.opts.lang)}` : ''
+    const structure = this.struct ? `/MarkInfo<</Marked true>>/StructTreeRoot ${this.structTree(pages.length)} 0 R` : ''
+    this.set(catalog, `<</Type/Catalog/Pages ${tree} 0 R${outlines}${lang}${shown}${structure}>>`)
     const info = this.alloc()
     const d = new Date()
     const date = `D:${d.getUTCFullYear()}${[d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()].map((v) => String(v).padStart(2, '0')).join('')}Z`
-    const meta: [string, string | undefined][] = [['Title', this.opts.title], ['Author', this.opts.author], ['Subject', this.opts.subject], ['Producer', this.opts.producer ?? 'office-engine']]
+    const meta: [string, string | undefined][] = [['Title', this.opts.title], ['Author', this.opts.author], ['Subject', this.opts.subject], ['Keywords', this.opts.keywords], ['Producer', this.opts.producer ?? 'office-engine']]
     this.set(info, `<<${meta.filter(([, v]) => v).map(([k, v]) => `/${k} ${pdfString(v!)}`).join('')}/CreationDate(${date})>>`)
-    return this.file(catalog, info)
+    return this.struct ? this.packedFile(catalog, info) : this.file(catalog, info)
+  }
+
+  /** the structure tree's objects, the number of its root; they are many and small, and are written packed */
+  private structTree(pages: number): number {
+    return this.struct!.write(
+      pages,
+      () => this.alloc(),
+      (ref, body) => {
+        this.set(ref, body)
+        this.packed.add(ref)
+      },
+      pdfString,
+    )
+  }
+
+  /** objects that go into compressed object streams */
+  private packed = new Set<number>()
+
+  /** the file with its packed objects in object streams, and so with a cross-reference stream for its table */
+  private async packedFile(catalog: number, info: number): Promise<Uint8Array<ArrayBuffer>> {
+    const all = [...this.packed]
+    /** of each packed object, its stream and its place in it */
+    const inStream = new Map<number, [number, number]>()
+    for (let i = 0; i < all.length; i += PACK) {
+      const refs = all.slice(i, i + PACK)
+      const stream = this.alloc()
+      let at = 0
+      let index = ''
+      const bodies: Uint8Array[] = []
+      refs.forEach((r, k) => {
+        const body = this.objects[r]!
+        index += `${r} ${at} `
+        at += body.length + 1
+        bodies.push(body)
+        inStream.set(r, [stream, k])
+        this.objects[r] = undefined
+      })
+      const data = new Uint8Array(index.length + at)
+      data.set(latin1(index))
+      let to = index.length
+      for (const b of bodies) {
+        data.set(b, to)
+        data[to + b.length] = 0x0a
+        to += b.length + 1
+      }
+      await this.stream(stream, `/Type/ObjStm/N ${refs.length}/First ${index.length}`, data)
+    }
+    const xref = this.alloc()
+    const chunks: Uint8Array[] = [latin1('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n')]
+    let at = chunks[0].length
+    /** an entry of seven bytes: its type, an offset or a stream's number, a place in the stream */
+    const table = new Uint8Array(this.objects.length * 7)
+    const entry = (i: number, type: number, a: number, b: number) => {
+      const v = new DataView(table.buffer, i * 7, 7)
+      v.setUint8(0, type)
+      v.setUint32(1, a)
+      v.setUint16(5, b)
+    }
+    entry(0, 0, 0, 65535)
+    for (let i = 1; i < xref; i++) {
+      const at_ = inStream.get(i)
+      if (at_) {
+        entry(i, 2, at_[0], at_[1])
+        continue
+      }
+      const body = this.objects[i] ?? latin1('null')
+      const open = latin1(`${i} 0 obj\n`)
+      const close = latin1('\nendobj\n')
+      entry(i, 1, at, 0)
+      chunks.push(open, body, close)
+      at += open.length + body.length + close.length
+    }
+    entry(xref, 1, at, 0)
+    // (each row as its difference from the one above, PNG's "Up": offsets and places run on, and pack to a tenth)
+    const rows = new Uint8Array(this.objects.length * 8)
+    for (let i = 0; i < table.length; i++) {
+      const row = Math.floor(i / 7)
+      rows[row * 8] = 2
+      rows[row * 8 + 1 + (i % 7)] = table[i] - (table[i - 7] ?? 0)
+    }
+    await this.stream(xref, `/Type/XRef/Size ${this.objects.length}/W[1 4 2]/Root ${catalog} 0 R/Info ${info} 0 R/DecodeParms<</Predictor 12/Columns 7>>`, rows)
+    chunks.push(latin1(`${xref} 0 obj\n`), this.objects[xref]!, latin1(`\nendobj\nstartxref\n${at}\n%%EOF\n`))
+    return joined(chunks)
   }
 
   private file(catalog: number, info: number): Uint8Array<ArrayBuffer> {
@@ -296,12 +417,7 @@ class PdfWriter {
     for (let i = 1; i < offsets.length; i++) xref += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
     xref += `trailer\n<</Size ${this.objects.length}/Root ${catalog} 0 R/Info ${info} 0 R>>\nstartxref\n${at}\n%%EOF\n`
     chunks.push(latin1(xref))
-    let size = 0
-    for (const c of chunks) size += c.length
-    const out = new Uint8Array(size)
-    size = 0
-    for (const c of chunks) out.set(c, size), (size += c.length)
-    return out
+    return joined(chunks)
   }
 
   // ---- what the pages use -----------------------------------------------------
@@ -442,25 +558,46 @@ class PdfWriter {
   }
 
   private async item(it: DrawItem, ctx: Ctx) {
+    // what is drawn is marked as its node's content, or as decoration
+    if (it.t === 'path' || it.t === 'text' || it.t === 'image') ctx.marks?.mark(ctx.ops, it.tag ?? null)
     switch (it.t) {
       case 'path':
         return this.path(it, ctx)
       case 'text':
-        return this.text(it, ctx)
+        return it.echo ? this.echo(it, ctx) : this.text(it, ctx)
       case 'image':
         return this.image(it, ctx)
       case 'link': {
         const pts = [apply(ctx.m, it.x, it.y), apply(ctx.m, it.x + it.w, it.y), apply(ctx.m, it.x, it.y + it.h), apply(ctx.m, it.x + it.w, it.y + it.h)]
         const xs = pts.map((p) => p[0])
         const ys = pts.map((p) => p[1])
-        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url, ...(it.dest ? { dest: it.dest } : {}) })
+        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url, ...(it.dest ? { dest: it.dest } : {}), ...(it.tag ? { tag: it.tag } : {}) })
         return
       }
       case 'group': {
-        if (!it.items.length) return
-        if (it.opacity === undefined || it.opacity >= 1) {
+        if (!it.items.length) {
+          // (a picture that is not drawn: an empty sequence in its figure, and the box it would have stood in)
+          if (!it.tag || !ctx.marks) return
+          ctx.marks.mark(ctx.ops, it.tag)
+          const at = it.clip?.flatMap((s) => (s.k === 'Z' ? [] : [apply(ctx.m, s.x, s.y)]))
+          if (at?.length) this.struct!.box(it.tag, [Math.min(...at.map((p) => p[0])), Math.min(...at.map((p) => p[1])), Math.max(...at.map((p) => p[0])), Math.max(...at.map((p) => p[1]))].map(n).join(' '))
+          ctx.marks.mark(ctx.ops, null, true)
+          return
+        }
+        const solid = it.opacity === undefined || it.opacity >= 1
+        // a group of one node is one marked sequence around it; one of several marks inside (a sequence does not
+        // cross the q and Q of the group), but a transparent group, drawn as one picture, is its first node's
+        const marks = ctx.marks
+        const own = it.tag ?? (solid ? undefined : firstTag(it.items))
+        if (own) marks?.mark(ctx.ops, own)
+        else marks?.mark(ctx.ops, null, true)
+        const within = own ? undefined : marks
+        if (solid) {
           ctx.ops.push('q')
+          ctx.marks = within
           await this.groupBody(it, ctx)
+          ctx.marks?.mark(ctx.ops, null, true)
+          ctx.marks = marks
           ctx.ops.push('Q')
           return
         }
@@ -472,8 +609,9 @@ class PdfWriter {
         if (!form) return
         const { name, ref } = form
         ctx.res.add(`X ${name} ${ref}`)
+        if (!own) marks?.mark(ctx.ops, null)
         ctx.ops.push('q')
-        this.alpha(ctx, it.opacity, it.opacity)
+        this.alpha(ctx, it.opacity!, it.opacity!)
         ctx.ops.push(`/${name} Do`, 'Q')
         return
       }
@@ -571,6 +709,28 @@ class PdfWriter {
   }
 
   private patterns = 0
+
+  /**
+   * Text that is only a look of other text (its shadow): a rectangle filled with a pattern that holds the glyphs. No
+   * reader takes what a pattern draws for text, so a search and a copy have it once. (An empty ActualText is not known
+   * to every reader, pdf.js among them.)
+   */
+  private async echo(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+    const back = invert(ctx.base)
+    if (!back) return
+    const inner: Ctx = { ops: [], m: ctx.m, base: ctx.m, page: ctx.page, links: [], res: new Set() }
+    this.text(item, inner)
+    if (!inner.ops.length) return
+    // (room for what hangs out of the letters' own boxes)
+    const room = item.size * 2
+    const w = item.advances.reduce((a, b) => a + b, 0) + room * 2
+    const [x, y, h] = [item.x - room, item.y - room, room * 2]
+    const ref = this.alloc()
+    const name = `P${++this.patterns}`
+    await this.stream(ref, `/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[${[x, y, x + w, y + h].map(n).join(' ')}]/XStep ${n(w)}/YStep ${n(h)}/Matrix[${multiply(ctx.m, back).map(nm).join(' ')}]/Resources ${this.resources(inner.res)}`, latin1(inner.ops.join('\n')))
+    ctx.res.add(`P ${name} ${ref}`)
+    ctx.ops.push('q', `/Pattern cs /${name} scn`, `${[x, y, w, h].map(n).join(' ')} re f`, 'Q')
+  }
 
   /** the gradient's alphas as a soft mask, made current: a mask of the same shading in gray */
   private async gradientMask(ctx: Ctx, p: Exclude<Paint, { t: 'color' }>, clip: string) {
@@ -739,7 +899,7 @@ class PdfWriter {
     if (!xo) return
     ctx.res.add(`X ${xo.name} ${xo.ref}`)
     ctx.ops.push('q')
-    if (it.opacity !== undefined && it.opacity < 1) this.alpha(ctx, it.opacity, it.opacity)
+    if (it.opacity !== undefined && it.opacity < 1) this.alpha(ctx, it.opacity!, it.opacity!)
     ctx.ops.push(`${placed(it, xo.turn).map(nm).join(' ')} cm`, `/${xo.name} Do`, 'Q')
   }
 
@@ -845,7 +1005,9 @@ interface Ctx {
   base: Matrix
   /** the page's size in points: what a form's box must hold */
   page: [number, number]
-  links: { rect: number[]; url: string; dest?: { page: number; y?: number } }[]
+  links: { rect: number[]; url: string; dest?: { page: number; y?: number }; tag?: TagNode }[]
+  /** the page's marked content, of a tagged file (none inside a sequence that is open, and in a form) */
+  marks?: Marks
   /** resources the page uses: "F name ref", "X name ref"… */
   res: Set<string>
 }

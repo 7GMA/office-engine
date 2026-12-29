@@ -64,7 +64,30 @@ export interface ImageData {
   key?: string
 }
 
-export type DrawItem =
+/**
+ * A node of a page's structure (a paragraph, a list item, a table cell, a picture), for a tagged PDF. The items that
+ * are its content name it (`DrawItem.tag`); what names none is decoration (an artifact).
+ */
+export interface TagNode {
+  /** the PDF's standard structure type: P, H1…H6, L, LI, Lbl, LBody, Table, TR, TH, TD, Figure, Link, Span, Note, Document */
+  role: string
+  /** the node it is in (none: the document) */
+  in?: TagNode
+  /** the nodes in it that are no part of its own text, in reading order (a list's items, a row's cells) */
+  kids?: TagNode[]
+  /** in the middle of its parent's own text (a link, a picture): it takes its place where its content is drawn */
+  inline?: boolean
+  /** a picture's description */
+  alt?: string
+  /** the language of its text, where that is not the document's */
+  lang?: string
+  /** the columns and rows a cell spans */
+  span?: [number, number]
+}
+
+export type DrawItem = Item & { tag?: TagNode }
+
+type Item =
   /** `blend`: the fill gives its hue and saturation to what is under it, which keeps its lightness */
   | { t: 'path'; d: Seg[]; fill?: Paint; rule?: 'nonzero' | 'evenodd'; stroke?: StrokeStyle; blend?: 'color' }
   | {
@@ -102,6 +125,8 @@ export type DrawItem =
       outline?: { color: Rgba; width: number }
       /** a regular file stands in for bold or italic text: the backend thickens or slants it */
       synthetic?: { bold?: boolean; italic?: boolean }
+      /** the same text drawn again under itself (a shadow): copy and search have it once */
+      echo?: boolean
     }
   /** the picture stretched over x, y, w, h */
   | { t: 'image'; image: ImageData; x: number; y: number; w: number; h: number; opacity?: number }

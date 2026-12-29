@@ -12,9 +12,11 @@
  * |   the cell (`xtra`: `is`, `c`)         |                  |               |         |                          |       |
  * | formula flags (`xtra`: `f`)            | with the formula | moved         | removed | stay with a formula      | moved |
  * | data table (`xtra`: `dt`)              | its value only   | its value     | removed | replaced                 | stays |
+ * | decimal mark of its own (`xtra`:       | taken            | moved         | removed | replaced                 | moved |
+ * |   `mark`), of a text file              |                  |               |         |                          |       |
  * | one-cell array mark (`arrays`)         | with the formula | moved         | removed | stays with a formula     | moved |
  * | link (`<hyperlink>`, see `follow.ts`)  | taken            | moved         | removed | kept; an address typed   | moved |
- * |                                        |                  |               |         | becomes the link         |       |
+ * |                                        |                  |               |         | is, or becomes, the link |       |
  * | comment (`comments`)                   | left             | moved         | kept    | kept                     | moved |
  * | data validation (`validations`)        | left             | moved         | kept    | kept                     | moved |
  *
@@ -27,7 +29,7 @@ import { findLinks } from '../url'
 import { xtraOf, type CellXtra } from './cellxtra'
 import { cellsOf, MAX_SPLIT, outside, tailNow, type SectionEdit, type TailOf } from './follow'
 import type { ClipHeld, LinkHeld, Range } from './types'
-import { colName, MAX_COL, parseRange, T_EMPTY, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
+import { colName, MAX_COL, parseRange, T_EMPTY, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 // ---------------------------------------------------------------- the content of a cell besides value, format, formula
 
@@ -45,6 +47,7 @@ export function takeCell(wb: XlsxWorkbook, d: SheetData, key: number, e: [number
     const x = d.xtra.size ? xtraOf(d.xtra, key, e?.[0] ?? T_EMPTY, e?.[1] ?? '') : undefined
     if (x?.c) out.c = x.c
     if (x?.is) out.is = x.is
+    if (x?.mark) out.mark = x.mark
   } else {
     const flags = d.xtra.get(key)?.f
     if (flags) out.f = flags
@@ -71,12 +74,13 @@ export function putCell(wb: XlsxWorkbook, d: SheetData, ch: HeldChange, held: Cl
   const f = ch.nextF
   if (held?.sst !== undefined && f === undefined && ch.next?.[0] === T_STR && wb.sst[held.sst] === ch.next[1]) ch.next = [T_SST, held.sst, ch.next[2]]
   let next: CellXtra | undefined
-  if (ch.next && (f !== undefined ? held?.f : held?.c || held?.is)) {
+  if (ch.next && (f !== undefined ? held?.f : held?.c || held?.is || held?.mark)) {
     next = { t: ch.next[0], v: ch.next[1] }
     if (f !== undefined) next.f = held!.f
     else {
       if (held!.c) next.c = held!.c
       if (held!.is && ch.next[0] === T_STR) next.is = held!.is
+      if (held!.mark && ch.next[0] === T_NUM) next.mark = held!.mark
     }
   }
   const prev = d.xtra.get(ch.key)
@@ -154,7 +158,7 @@ function isRuns(s: string): boolean {
   return !open.length
 }
 
-const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 8192 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v) ? v : undefined)
+export const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 8192 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v) ? v : undefined)
 
 /** a link as a peer says it (null: none, or nothing a sheet can hold) */
 export function readLink(v: unknown): LinkHeld | null {
@@ -179,6 +183,7 @@ export function readHeld(v: unknown): ClipHeld | undefined {
   if (typeof x.c === 'string' && XTRA_C.test(x.c)) out.c = x.c
   if (typeof x.f === 'string' && XTRA_F.test(x.f)) out.f = x.f
   if (typeof x.is === 'string' && isRuns(x.is)) out.is = x.is
+  if (x.mark === '.' || x.mark === ',') out.mark = x.mark
   if (x.array === true) out.array = true
   const link = readLink(x.link)
   if (link) out.link = link
@@ -191,7 +196,7 @@ export function readXtra(v: unknown): CellXtra | undefined {
   const x = v as CellXtra
   const held = readHeld(x)
   const dt = x.dt && typeof x.dt === 'object' && Object.entries(x.dt).every(([k, s]) => /^(?:dt2D|dtr|r1|r2|ref|ca|aca|bx|del1|del2|t)$/.test(k) && text(s) !== undefined) ? { ...x.dt } : undefined
-  return { t: Number(x.t), v: x.v, ...(held?.c ? { c: held.c } : {}), ...(held?.f ? { f: held.f } : {}), ...(held?.is ? { is: held.is } : {}), ...(dt ? { dt } : {}) }
+  return { t: Number(x.t), v: x.v, ...(held?.c ? { c: held.c } : {}), ...(held?.f ? { f: held.f } : {}), ...(held?.is ? { is: held.is } : {}), ...(held?.mark ? { mark: held.mark } : {}), ...(dt ? { dt } : {}) }
 }
 
 // ---------------------------------------------------------------- links
@@ -290,6 +295,38 @@ export class SheetLinks {
     return [...out]
   }
 
+  /** how many links the sheet has: entries, of which one may be on many cells */
+  get size(): number {
+    return this.entries.length
+  }
+
+  /** the ranged entries that reach cells of `keys`, with those cells */
+  private cut(keys: Iterable<number>): Map<Placed, number[]> {
+    const cuts = new Map<Placed, number[]>()
+    for (const key of keys)
+      this.over(Math.floor(key / MAX_COL), key % MAX_COL, (e) => {
+        const had = cuts.get(e)
+        if (had) had.push(key)
+        else cuts.set(e, [key])
+      })
+    return cuts
+  }
+
+  /** what is left of an entry over `g` whose `cells` get others: each cell on its own; of one over more than a sheet keeps, the rectangles */
+  private left(g: Range, cells: number[], sets: { has(key: number): boolean }): Range[] {
+    const all = cellsOf(g)
+    return all ? all.filter((x) => !sets.has(x.r0 * MAX_COL + x.c0)) : blocks(cells).reduce((left, block) => left.flatMap((p) => outside(p, block)), [g])
+  }
+
+  /** how many links the sheet has once `edit` gave the cells of `sets` theirs (null: none) */
+  sizeWith(sets: Map<number, unknown>): number {
+    let n = this.entries.length
+    for (const { range: g } of this.entries) if (g && g.r0 === g.r1 && g.c0 === g.c1 && sets.has(g.r0 * MAX_COL + g.c0)) n--
+    for (const link of sets.values()) if (link) n++
+    if (this.ranged.length) for (const [e, cells] of this.cut([...sets.keys()].sort((a, b) => a - b))) n += this.left(e.range!, cells, sets).length - 1
+    return n
+  }
+
   /**
    * The change of `<hyperlinks>` that gives each cell of `sets` the link it says (null: none; `rel`: the attribute
    * naming its relationship). A link over more cells than those is split into the others (see `cellsOf`). Each cell gets an element of its own: what moves cells (a sort, a move) takes an element whole, or leaves it.
@@ -297,14 +334,8 @@ export class SheetLinks {
    */
   edit(sets: Map<number, { link: LinkHeld; rel: string } | null>, path: string, prefix: string): SectionEdit | undefined {
     const changes: SectionEdit['changes'] = []
-    const cuts = new Map<Placed, number[]>()
     const keys = [...sets.keys()].sort((a, b) => a - b)
-    for (const key of keys)
-      this.over(Math.floor(key / MAX_COL), key % MAX_COL, (e) => {
-        const had = cuts.get(e)
-        if (had) had.push(key)
-        else cuts.set(e, [key])
-      })
+    const cuts = this.cut(keys)
     this.entries.forEach((e) => {
       const { i, range: g } = e
       if (!g) return
@@ -315,9 +346,7 @@ export class SheetLinks {
       } else {
         const cells = cuts.get(e)
         if (!cells) return
-        // (the cells left, each on its own; of a link over more than a sheet keeps, the rectangles left)
-        const all = cellsOf(g)
-        pieces = all ? all.filter((x) => !sets.has(x.r0 * MAX_COL + x.c0)) : blocks(cells).reduce((left, block) => left.flatMap((p) => outside(p, block)), [g])
+        pieces = this.left(g, cells, sets)
       }
       // (an id of the element is one element's)
       const a = (p: Range, k: number) => (k ? e.node.a.replace(/\sxr:uid\s*=\s*("[^"]*"|'[^']*')/, '') : e.node.a).replace(/(\sref\s*=\s*)("[^"]*"|'[^']*')/, `$1"${refOf(p)}"`)

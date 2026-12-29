@@ -528,6 +528,30 @@ describe('radial and rectangular gradients (#826)', () => {
     expect(pathFill(fills[5]!, 'darken')).toMatchObject({ rect: [0.5, 0.5, 0.5, 0.5] })
   })
 
+  test('a gradient that does not turn with its shape stays where it is on the slide (#833)', async () => {
+    const lin = (still: string) => `<a:gradFill${still}><a:gsLst><a:gs pos="0">${rgb('FFFF00')}</a:gs><a:gs pos="100000">${rgb('C00000')}</a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>`
+    const at = (id: number, attrs: string, fill: string) => sp(id, fill).replace('<a:xfrm>', `<a:xfrm ${attrs}>`)
+    const still = ' rotWithShape="0"'
+    const cornered = grad('rect', 'l="0" t="0" r="100000" b="100000"').replace('<a:gradFill', `<a:gradFill${still}`)
+    const rows: [string, string][] = [
+      ['rot="1800000"', lin('')], ['rot="1800000"', lin(' rotWithShape="1"')], ['rot="1800000"', lin(still)], ['rot="1800000" flipH="1"', lin(still)], ['rot="1800000" flipV="1"', lin(still)], ['flipH="1" flipV="1"', lin(' rotWithShape="false"')],
+      ['rot="5400000"', cornered], ['rot="10800000" flipH="1"', cornered], ['rot="16200000"', cornered], ['flipV="1"', cornered], ['flipH="1"', cornered],
+    ]
+    const m = await (await open(deck(rows.map(([a, f], i) => at(10 + i, a, f)).join('')))).slide()
+    const fills = rows.map((_, i) => own(m, 10 + i, 'shape').fill as { css: string; rect?: number[] })
+    // the way the colors run, turned and flipped as the shape is: to the right of the slide, but for the first two
+    expect(fills.slice(0, 6).map((f) => /[\d.]+(?=deg)/.exec(f.css)![0])).toEqual(['90', '90', '60', '300', '120', '270'])
+    expect(fills.slice(6).map((f) => f.rect)).toEqual([[0, 1, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1], [0, 1, 1, 0], [1, 0, 0, 1]])
+
+    // the same of the theme's gradient, and of the group's in a shape of the group
+    const style = '<p:style><a:lnRef idx="0"/><a:fillRef idx="1"/><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style>'
+    const themed = deck(at(30, 'flipH="1"', '').replace('</p:sp>', `${style}</p:sp>`) + grp(40, lin(still), at(41, 'flipH="1"', '<a:grpFill/>') + grp(42, '<a:grpFill/>', at(43, 'rot="1800000"', '<a:grpFill/>'))), {
+      'ppt/theme/theme1.xml': (x) => x.replace(/(<a:fillStyleLst>)<a:solidFill>.*?<\/a:solidFill>/s, `$1${lin(still)}`),
+    })
+    const all = (await (await open(themed)).slide()).els.map((e) => (e as { fill: { css: string } }).fill.css)
+    expect(all.map((c) => /[\d.]+(?=deg)/.exec(c)![0])).toEqual(['270', '270', '60'])
+  })
+
   test('the PDF draws the same: a circle from the corner, four sides for a rectangle', async () => {
     const d = await open(deck(sp(10, grad('circle', corner)) + sp(11, grad('rect', corner))))
     const paints: Extract<DrawItem, { t: 'path' }>[] = []

@@ -1,17 +1,21 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
+import { titleIn } from '../../core/markdown/titles'
 import { isPageRun } from '../../core/docx/page-values'
-import { cssColor } from '../../core/color'
+import { shownBlocks } from '../../core/docx/hidden'
+import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
-import { formatNumber } from '../../core/docx/numbering'
+import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
-import { dict } from '../../core/dict'
+import { live } from '../docx/rows'
+import { headerRows, headingLevel, listItem } from '../../core/docx/structure'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
@@ -47,11 +51,14 @@ class Cited {
     const blocks = this.notes[kind].get(id)
     if (label === undefined && blocks) {
       this.labels.set(noteKey(r.note), (label = this.name(kind, ++this.count[kind], r)))
-      this.list.push({ label, blocks })
+      this.list.push({ label, blocks: shownBlocks(blocks) })
     }
     return label
   }
 }
+
+/** the text of a run; guide text over it (furigana, pinyin) is after it in parentheses, as Word writes it to a text file */
+const read = (r: Extract<Inline, { t: 'text' | 'ref' }>) => (r.t === 'ref' && r.ruby ? `${r.text}(${r.ruby.text})` : r.text)
 
 /** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source, a field its result */
 const plain = (runs: Inline[], cited?: Cited) =>
@@ -63,7 +70,7 @@ const plain = (runs: Inline[], cited?: Cited) =>
       if (r.t === 'ref' && r.math) return mathSource(r.math)
       const note = cited?.of(r)
       // (a note with a mark of its own: the mark is the text after its reference)
-      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? r.text : `[${note}]`
+      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? read(r) : `[${note}]`
     })
     .join('')
 
@@ -101,7 +108,7 @@ const unnumbered = (blocks: Block[]): Block[] =>
 function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) => string): { header: string[]; footer: string[] } {
   const out = { header: new Set<string>(), footer: new Set<string>() }
   for (const s of headerFooters(blocks, meta, true)) {
-    const text = write(unnumbered(s.blocks))
+    const text = write(unnumbered(shownBlocks(s.blocks)))
     if (text.trim()) out[s.kind as 'header' | 'footer'].add(text)
   }
   return { header: [...out.header], footer: [...out.footer] }
@@ -112,11 +119,15 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
  * of the body, of table cells at any depth and of text boxes. They differ in how they spell a thing, not in what
  * they find.
  */
-type Item =
+type Item = (
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
   | { t: 'code'; lang: string; paras: Paragraph[] }
-  | { t: 'tbl'; rows: Cell[][]; alt?: string }
+  | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number }
+) & {
+  /** the fill of the text box it is in, and the box's text color, as CSS (asked for by `walk`'s `fills`) */
+  over?: string
+}
 
 interface Cell {
   colSpan: number
@@ -150,19 +161,20 @@ function joined(blocks: Block[]): Block[] {
  * `inCell`: a cell's code paragraphs are paragraphs like its others, written with all they hold (links, footnote
  * numbers, formulas, pictures), which a block of code takes none of.
  */
-function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
+function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
-  for (const b of joined(blocks)) {
+  for (const b of joined(live(blocks))) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
-      if (rows.length) out.push({ t: 'tbl', rows, ...(b.alt ? { alt: b.alt } : {}) })
+      const { rows: shown } = filled(withoutHidden(b))
+      const rows = shown.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
+      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), ...(b.alt ? { alt: b.alt } : {}) })
     }
     if (b.t !== 'p') {
       code = null
       continue
     }
-    const boxes = b.runs.flatMap((r) => (r.t === 'box' && r.tc?.k !== 'del' ? [r.blocks] : []))
+    const boxes = b.runs.flatMap((r) => (r.t === 'box' && r.tc?.k !== 'del' ? [r] : []))
     // a paragraph that only holds its text box is not a line of its own: the box's paragraphs stand where it does
     if (!boxes.length || b.marker || plain(b.runs) || b.runs.some((r) => r.t === 'img' && r.tc?.k !== 'del')) {
       if (b.code === undefined || inCell) {
@@ -172,80 +184,27 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
       else out.push((code = { t: 'code', lang: b.code, paras: [b] }))
     }
     for (const box of boxes) {
-      walk(box, out, inCell)
       code = null
+      if (!fills || !box.frames) {
+        walk(box.blocks, out, inCell, fills)
+        continue
+      }
+      let at = 0
+      for (const f of box.frames) {
+        const over = fillCss(f.fill, f.color)
+        // (a box in the box has its own)
+        for (const i of walk(box.blocks.slice(at, (at += f.n)), [], inCell, true)) out.push(over && !i.over ? { ...i, over } : i)
+      }
     }
   }
   return out
 }
-
-/** whether anything in the blocks is still there once the tracked changes are accepted */
-const hasLive = (blocks: Block[]): boolean =>
-  blocks.some((b) => (b.t === 'p' ? b.runs.some((r) => r.tc?.k !== 'del' && (r.t !== 'text' || !!r.text)) : b.t === 'tbl' && b.rows.some((r) => r.cells.some((c) => hasLive(c.blocks)))))
 
 /** `t` with an empty cell for the columns a row leaves out before its first cell: a row of text has no other way to say it */
 function filled(t: Table): Table {
   if (!t.rows.some((r) => r.before)) return t
   const gaps = gapsOf(t)
   return { ...t, rows: t.rows.map((r, i) => (gaps[i].length ? { ...r, before: 0, cells: [...gaps[i].map(([, colSpan]): TableCell => ({ blocks: [], colSpan, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })), ...r.cells] } : r)) }
-}
-
-/**
- * The cells of a table's rows, without the rows deleted as a tracked change (marked so, and nothing in them that is
- * not: a row whose deletion was rejected keeps the mark). A cell over several rows loses those that are gone.
- */
-function liveRows(t: Table): TableCell[][] {
-  t = filled(t)
-  const gone = t.rows.map((r) => !!r.del && !r.cells.some((c) => hasLive(c.blocks)))
-  if (!gone.includes(true)) return t.rows.map((r) => r.cells)
-  const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
-  /** how many more rows the cell over each column covers */
-  const covered: number[] = []
-  t.rows.forEach((row, ri) => {
-    const under = covered.map((n) => n > 0)
-    let at = 0
-    for (const c of row.cells) {
-      while (under[at]) at++
-      const span = Math.max(1, c.colSpan || 1)
-      const down = Math.max(1, c.rowSpan || 1)
-      const rows: number[] = []
-      for (let k = ri; k < Math.min(t.rows.length, ri + down); k++) if (!gone[k]) rows.push(k)
-      if (rows.length) out[rows[0]].push({ at, cell: { ...c, rowSpan: rows.length } })
-      for (let k = 0; k < span; k++) covered[at + k] = down
-      at += span
-    }
-    for (let k = 0; k < covered.length; k++) if (covered[k] > 0) covered[k]--
-  })
-  return out.filter((_, k) => !gone[k]).map((r) => r.sort((a, b) => a.at - b.at).map((x) => x.cell))
-}
-
-/** the list a paragraph is an item of, and the number it has there */
-interface ListItem {
-  bullet: boolean
-  /** nesting, from the indent: 0 is the first level */
-  depth: number
-  /** the marker the document shows */
-  label: string
-  /** the number and its kind (HTML's `type`), when the marker says nothing but that number: `3.`, `b)`, `iv.` */
-  n?: number
-  type?: string
-  delim: '.' | ')'
-}
-
-const TYPES: Record<string, string> = dict({ decimal: '1', lowerLetter: 'a', upperLetter: 'A', lowerRoman: 'i', upperRoman: 'I' })
-
-function listItem(p: Paragraph): ListItem | null {
-  if (!p.marker) return null
-  const label = p.marker.text.trim()
-  const m = /^([\da-zA-Z]+)([.)])$/.exec(label)
-  const bullet = !label || (p.lst ? p.lst === 'bullet' : !/^[\da-zA-Z]{1,4}[.)]$/.test(label))
-  const item: ListItem = { bullet, depth: Math.max(0, Math.round(((p.ps.indL ?? 36) - 36) / 36)), label, delim: m?.[2] === ')' ? ')' : '.' }
-  if (bullet || !m) return item
-  const num = p.marker.num
-  if (num) {
-    if (TYPES[num.fmt] && formatNumber(num.n, num.fmt) === m[1]) return { ...item, n: num.n, type: TYPES[num.fmt] }
-  } else if (/^\d+$/.test(m[1])) return { ...item, n: Number(m[1]), type: '1' }
-  return item
 }
 
 /**
@@ -305,6 +264,7 @@ const filledLines = (blocks: Block[]) => textLines(blocks).join('\n').replace(/^
  * and the footers after it, then the notes under a rule, each by the mark its references have in the text.
  */
 export function docxToText(blocks: Block[], around?: Around): string {
+  blocks = shownBlocks(blocks)
   if (!around) return textLines(blocks).join('\n') + '\n'
   /** an endnote whose mark a footnote has is told apart */
   const used = new Set<string>()
@@ -437,10 +397,11 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    let text = r.t === 'field' ? (r.result ?? '') : r.text
+    let text = r.t === 'field' ? (r.result ?? '') : read(r)
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
-    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
+    const look = wholeLook(r.s)
+    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
@@ -640,8 +601,11 @@ export function mdFence(lang: string, code: string): string {
   return `${f}${lang}\n${code}${code ? '\n' : ''}${f}`
 }
 
-/** headings are the outline levels 0-5 */
-const headingOf = (p: Paragraph) => (p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0)
+/** a heading of Markdown and of HTML has a level up to 6 */
+const headingOf = (p: Paragraph) => {
+  const level = headingLevel(p)
+  return level && level <= 6 ? level : 0
+}
 
 /**
  * Markdown: headings (outline levels), lists, bold / italic / strike, links, tables, pictures (as data URLs when given),
@@ -655,6 +619,7 @@ const headingOf = (p: Paragraph) => (p.ps.outline !== undefined && p.ps.outline 
  * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
  */
 export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+  blocks = shownBlocks(blocks)
   if (!around) return markdown(blocks, images, saved)
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
   const body = markdown(blocks, images, saved, cited)
@@ -765,7 +730,8 @@ const hEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').repla
  * one run's text with its formatting as elements; a heading's bold and color and a link's color and underline are
  * the look of the heading / link itself, not formatting of the text
  */
-function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link = false, looks = false, edge = false): string {
+function styled(text: string, look: RunStyle, heading: boolean, file: boolean, link = false, looks = false, edge = false): string {
+  const s = wholeLook(look)
   let h = hEsc(text).replace(/\n/g, '<br>')
   // tabs and runs of spaces, which a browser would show as one space
   // (`edge`: a space at an end of the paragraph, which a browser would leave out too)
@@ -778,6 +744,8 @@ function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link
   if (s.strike || s.dstrike) h = `<s>${h}</s>`
   if (s.va === 'sup') h = `<sup>${h}</sup>`
   else if (s.va === 'sub') h = `<sub>${h}</sub>`
+  // (of a page only: `htmlInline` takes it from the runs of the other forms)
+  if (s.lang) h = `<span lang="${hEsc(s.lang)}">${h}</span>`
   // into a style attribute of the page written out: colors only (the text of anything else would be markup there)
   const color = cssColor(s.color)
   const hl = cssColor(s.hl)
@@ -805,12 +773,21 @@ function merged(runs: Inline[]): Inline[] {
   return out
 }
 
+/** on the clipboard, the title of a link or a picture of a Markdown file, for other programs (see markdown/titles) */
+const titled = (mk: string | undefined, kind: 'l' | 'p', address: string, clipboard: boolean) => {
+  const title = clipboard && titleIn(mk, kind, address)
+  return title ? ` title="${hEsc(title)}"` : ''
+}
+
 /** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
 const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
 
 function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false, looks = false): string {
   let out = ''
   let i = 0
+  // (only a web page says the language of a run: nothing else that is written here has it, and runs that differ in it
+  // alone are one there)
+  if (file || clipboard) runs = runs.map((r) => ((r.t === 'text' || r.t === 'ref') && r.s.lang ? { ...r, s: { ...r.s, lang: undefined } } : r))
   runs = merged(groupPictures(runs))
   // (on the clipboard the spaces a paragraph or a line of it begins and ends with are text; a space that is not the
   // plain one, as a no-break or an ideographic one, is text wherever it stands)
@@ -824,7 +801,7 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       const to = safeHref(r.href) ? r.href : webAddress(r.away)
       const words = hEsc(awayWords({ alt: r.alt, away: r.away }))
       const own = clipboard
-        ? `<span data-oe-pic="${hEsc(r.away)}" data-oe-alt="${hEsc(r.alt ?? '')}"${r.href ? ' data-oe-linked' : ''}${r.mk ? ` data-oe-mk="${hEsc(r.mk)}"` : ''}>${words}</span>`
+        ? `<span data-oe-pic="${hEsc(r.away)}" data-oe-alt="${hEsc(r.alt ?? '')}"${r.href ? ' data-oe-linked' : ''}${titled(r.mk, 'p', r.away, clipboard)}${r.mk ? ` data-oe-mk="${hEsc(r.mk)}"` : ''}>${words}</span>`
         : words
       out += to ? `<a href="${hEsc(to)}">${own}</a>` : own
       continue
@@ -852,7 +829,9 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       out += texMathml(r.math.tex, r.math.delim === '$$')
       continue
     }
-    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file)
+    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file, false, clipboard)
+    // (a note goes with no paste of HTML: its number alone would be a dead reference)
+    if (clipboard && r.t === 'ref' && r.note) continue
     if (r.t !== 'text' && r.t !== 'ref') continue
     if (r.s.vanish) continue
     if (r.t === 'text' && safeHref(r.href)) {
@@ -863,7 +842,11 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
         const x = runs[i++] as Inline & { t: 'text' }
         if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true, looks, edge(x)), x, clipboard)
       }
-      out += `<a href="${hEsc(href)}">${inner}</a>`
+      out += `<a href="${hEsc(href)}"${titled(r.mk, 'l', href, clipboard)}>${inner}</a>`
+      continue
+    }
+    if (r.t === 'ref' && r.ruby) {
+      out += `<ruby>${styled(r.text, r.s, heading, file, false, looks)}<rp>(</rp><rt>${hEsc(r.ruby.text)}</rt><rp>)</rp></ruby>`
       continue
     }
     out += tagged(styled(r.text, r.s, heading, file, false, looks, edge(r)), r, clipboard)
@@ -889,21 +872,27 @@ const blankLine = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' 
 
 const HTML_CSS =
   'body{max-width:48em;margin:2em auto;padding:0 1em;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222}' +
-  'table{border-collapse:collapse}td{border:1px solid #ccc;padding:4px 8px;vertical-align:top}img{max-width:100%;height:auto}' +
+  'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:top}th{font-weight:inherit;text-align:start}img{max-width:100%;height:auto}' +
   'code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f3f3f3;padding:0 .2em}pre{background:#f3f3f3;padding:.6em .8em;overflow:auto}pre code{padding:0}' +
-  // MathML table columns in browsers that read only CSS for them (Chromium)
-  'mtd[columnalign=left]{text-align:left}mtd[columnalign=right]{text-align:right}mtable[columnspacing="0em 2em"]>mtr>mtd{padding-left:0;padding-right:0}' +
-  'mtable[columnspacing="0em 2em"]>mtr>mtd[columnalign=right]:not(:first-child){padding-left:2em}merror{border:0;background:none;color:#a33;font-family:ui-monospace,Menlo,Consolas,monospace}'
+  'merror{border:0;background:none;color:#a33;font-family:ui-monospace,Menlo,Consolas,monospace}'
 
 /**
  * A web page of the document: headings (outline levels), paragraphs, nested lists, bold / italic / underline / strike,
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
- * tracked changes accepted. `lang`: the language the document says its text is in.
+ * tracked changes accepted. `lang`: the language the document says its text is in. `back`: the color of its pages.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; asStored?: boolean } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean } = {}): string {
+  blocks = shownBlocks(blocks)
+  const back = cssColor(opts.back)
+  // The page's text was chosen for this color, and that of a cell, a paragraph, a run or a text box for the fill it
+  // has over it: these fills are written too (a page without a color has none of them). Text and links without a
+  // color of their own go by what is behind them; code keeps its light box.
+  const body = back ? htmlBlocks(walk(blocks, [], false, true), { images: opts.images, as: 'page', ids: new Set(), fills: true }) : docxBodyHtml(blocks, opts.images)
+  const dark = autoInk(back) === WHITE_INK
+  const page = back ? `html{background:${back}}${dark ? `body{color:${WHITE_INK}}a{color:inherit}` : '[style*="background:"] a{color:inherit}'}code,pre{color:#222}.box{padding:.1px .6em}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
   )
 }
 
@@ -922,6 +911,29 @@ interface HtmlCtx {
   ids: Set<string>
   /** the size and font a run says are written too: a slide's text has them of its own */
   looks?: boolean
+  /** the pages have a color: what is filled over it has its fill written */
+  fills?: boolean
+}
+
+/** a fill as CSS, with the color of the text on it that has none of its own (one partly clear: the page's); '' for none */
+function fillCss(fill: string | null | undefined, ink?: string): string {
+  const color = cssColor(fill)
+  const text = cssColor(ink) ?? autoInk(color)
+  return color && color !== 'none' && color !== 'auto' ? `background:${color}${text ? `;color:${text}` : ''}` : ''
+}
+
+/** the runs written by `html`, those with a fill in an element with it */
+function overFills(runs: Inline[], ctx: HtmlCtx, html: (runs: Inline[]) => string): string {
+  if (!ctx.fills) return html(runs)
+  const css = (r: Inline) => (('s' in r && fillCss(runFill(r.s))) || '')
+  let out = ''
+  for (let a = 0, b = 0; a < runs.length; a = b) {
+    const over = css(runs[a])
+    while (b < runs.length && css(runs[b]) === over) b++
+    const h = html(runs.slice(a, b))
+    out += over && h ? `<span style="${over}">${h}</span>` : h
+  }
+  return out
 }
 
 /** the places of a paragraph that links go to */
@@ -948,14 +960,36 @@ const alignCss = (p: Paragraph, ctx: HtmlCtx) =>
 
 const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 
+/** what a copy in the editor adds to a paragraph: the style's name (without it, nothing more is said) */
+export interface Copied {
+  copied?: { style?: string }
+}
+
+/** on the clipboard, the indent for other programs, and for another document of ours what HTML does not say (see own-para.ts) */
+function ownAttrs(p: Paragraph, ctx: HtmlCtx, css: string, listed = false): string {
+  const { copied } = p as Paragraph & Copied
+  if (ctx.as !== 'clipboard' || !copied) return styleAttr(css)
+  const { indL, indFirst, align, bidi } = p.ps
+  // (`indL` is the indent at the start of the paragraph: the right side of a right-to-left one)
+  const indent = listed ? [] : [indL ? `margin-${bidi ? 'right' : 'left'}:${indL}pt` : '', indFirst ? `text-indent:${indFirst}pt` : '']
+  // (the side the text is at is said where the direction of where it lands may be another: a right-to-left paragraph)
+  const side = align ?? (bidi ? 'right' : undefined)
+  const own = { ...(copied.style && !headingOf(p) ? { style: copied.style } : {}), ...(side && (bidi || side !== 'left') ? { align: side } : {}), ...(!listed && indL ? { indL, ...(bidi ? { rtl: true } : {}) } : {}) }
+  return styleAttr([css, ...indent].filter(Boolean).join(';')) + ` data-oe-p="${hEsc(JSON.stringify(own))}"`
+}
+
 /** a marker that no element of HTML shows by itself */
 const markerText = (label: string, ctx: HtmlCtx) => (ctx.as === 'clipboard' ? `<span style="mso-list:Ignore">${hEsc(label)} </span>` : `${hEsc(label)} `)
 
-function htmlCell(c: Cell, ctx: HtmlCtx): string {
+function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
+  // (a header cell of a web page is a `th`; nothing else reads one back)
+  const tag = head && ctx.as === 'page' ? 'th' : 'td'
+  const fill = ctx.fills ? fillCss(c.of.shd) : ''
   let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
   // (another program has no style sheet for them: the cell says its fill and its lines)
   const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
+  const scope = tag === 'th' ? ' scope="col"' : ''
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
   /** the paragraphs that show something, and the empty lines between them */
   const shown = (all: { p: Paragraph; h: string }[]) => {
@@ -966,16 +1000,16 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
   // (a saved file's cell is its paragraphs as lines)
   if (ctx.as === 'file') {
     const all = shown(paras.map((p) => ({ p, h: htmlInline(p.runs, false, ctx.images, true).trim() })))
-    return `<td${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</td>`
+    return `<${tag}${scope}${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</${tag}>`
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
-  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
+  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p)) || c.items.some((i) => i.over)) return `<${tag}${scope}${span}${styleAttr(lines || fill)}>${htmlBlocks(c.items, ctx)}</${tag}>`
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + overFills(p.runs, ctx, (runs) => htmlInline(runs, false, ctx.images, false, ctx.as === 'clipboard', ctx.looks)).trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
   const dir = same(dirOf)
-  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`)
+  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr([align === undefined ? alignCss(p, ctx) : '', ctx.fills ? fillCss(p.ps.shd) : ''].filter(Boolean).join(';'))}`)
   const inner = texts.map(({ p, h }, i) => {
     // (its paragraphs stay apart when they are pasted)
     if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h || '<br>'}${lastLine(p.runs)}</p>`
@@ -983,7 +1017,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
     // (a line ends by itself at a <div> and at the end of the cell)
     return h + (i < texts.length - 1 && !own[i + 1] ? '<br>' : h ? lastLine(p.runs) : '<br>')
   })
-  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join('')}</td>`
+  return `<${tag}${scope}${span}${dir ?? ''}${styleAttr([align, lines, fill].filter(Boolean).join(';'))}>${inner.join('')}</${tag}>`
 }
 
 /** an open list, an <li> open in it */
@@ -997,6 +1031,16 @@ interface OpenList {
 
 function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
   const out: string[] = []
+  // the text of a filled text box in an element with the fill
+  if (items.some((i) => i.over)) {
+    for (let a = 0, b = 0; a < items.length; a = b) {
+      const over = items[a].over
+      while (b < items.length && items[b].over === over) b++
+      const h = htmlBlocks(items.slice(a, b).map((i) => ({ ...i, over: undefined })), ctx)
+      if (h) out.push(over ? `<div class="box" style="${over}">\n${h}\n</div>` : h)
+    }
+    return out.join('\n')
+  }
   // closing tags go on the line of the last item
   const lists: OpenList[] = []
   const closeTo = (n: number) => {
@@ -1027,7 +1071,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
-      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
+      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r, ri) => `<tr>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
     const b = i.p
@@ -1036,8 +1080,9 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks).trim() + lastLine(b.runs)
+    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
+    const fill = ctx.fills ? fillCss(b.ps.shd) : ''
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
       const literal = !file && !list.bullet && list.n === undefined
@@ -1065,7 +1110,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the
       // clipboard that is right, it is where the selection ends)
-      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
+      out.push(`<li${value}${dirOf(b, ctx)}${ownAttrs(b, ctx, '', true)}>${take()}${at}${fill && `<div style="${fill}">`}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}${fill && '</div>'}`)
       continue
     }
     closeTo(0)
@@ -1077,10 +1122,11 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     }
     lines()
     const tag = level ? `h${level}` : 'p'
-    out.push(`<${tag}${dirOf(b, ctx)}${styleAttr(alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
+    out.push(`<${tag}${dirOf(b, ctx)}${ownAttrs(b, ctx, [alignCss(b, ctx), fill].filter(Boolean).join(';'))}>${take()}${at}${label}${inner}</${tag}>`)
   }
   closeTo(0)
-  if (ctx.as === 'file') lines()
+  // (empty lines that end what is copied are copied too)
+  if (ctx.as !== 'page') lines()
   if (pending) out.push(pending)
   return out.join('\n')
 }
@@ -1121,10 +1167,14 @@ export async function pictureData(blocks: Block[], part: (target: string) => Pro
 
 // ---------------------------------------------------------------- PPTX
 
+/** the lines of a text's paragraphs, each with its bullet and a tab for each level below the first */
 const bodyText = (t: TextBody | undefined) =>
   t
     ? t.paras
-        .map((p) => (p.bullet ? p.bullet.text + ' ' : '') + p.runs.map((r) => (r.br ? '\n' : r.text)).join(''))
+        .map((p) => {
+          const indent = '\t'.repeat(p.lvl ?? 0)
+          return indent + (p.bullet ? p.bullet.text + ' ' : '') + p.runs.map((r) => (r.br ? '\n' + indent : r.text)).join('')
+        })
         .filter((l) => l.trim())
         .join('\n')
     : ''
@@ -1137,18 +1187,21 @@ function elementsText(els: SlideEl[], out: string[]) {
       const t = bodyText(el.text)
       if (t) out.push(t, '')
     } else if (el.t === 'table') {
-      for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ')).join('\t'))
+      for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ').trim()).join('\t'))
       out.push('')
     } else if (el.t === 'diagram') elementsText(el.els, out)
   }
 }
+
+const isTitle = (el: SlideEl) => el.t === 'shape' && !!el.isTitle
 
 /** Text of each slide (shapes, tables, diagrams, speaker notes). */
 export function slidesToText(slides: SlideModel[]): string {
   const out: string[] = []
   for (const s of slides) {
     out.push(`Slide ${s.number ?? s.index + 1}`, '')
-    elementsText(s.els, out)
+    // the title first, as an outline has it, wherever it is among the shapes
+    elementsText([...s.els].sort((a, b) => Number(isTitle(b)) - Number(isTitle(a))), out)
     if (s.notes?.trim()) out.push('Notes:', s.notes.trim(), '')
     out.push('')
   }

@@ -24,6 +24,11 @@ export interface RRun {
   /** the run of the file it stands where it stands, when that is not `src` (DOCX, see `Stands` of core/docx/types) */
   in?: unknown
   sd?: boolean
+  /** the text of a content control's prompt, shown while it has no answer (DOCX) */
+  ph?: boolean
+  /** a field's result: which field, and of which kind (DOCX) */
+  fld?: string
+  fn?: number
   /** an object's size: one of none shows nothing */
   w?: number
   h?: number
@@ -67,8 +72,17 @@ export function runsText(runs: RRun[]): string {
 
 export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
 
+/**
+ * Whether two runs may be one as to the points of their source paragraphs (a bookmark, a move range: `|p` in `rp`,
+ * which only a document's runs have). The writer places a point by the source runs it stood between, so there, only
+ * text of one source run is one run. The count of the points before a run (`|m`) does not say it: it is that of the XML
+ * the run was last read from, the whole document's on opening and the paragraph's once it was written again, which a
+ * copy has done or not yet by its own history.
+ */
+const samePoints = (a: RRun, b: RRun) => !a.rp?.endsWith('|p') || String(a.src) === String(b.src)
+
 const sameText = (a: RRun, b: RRun) =>
-  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && a.mk === b.mk && sameSource(a.in, b.in)
+  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && samePoints(a, b) && a.mk === b.mk && sameSource(a.in, b.in)
 
 /**
  * Comment threads text inserted at `o` joins: those covering both the character before and the one after (typing at
@@ -187,8 +201,127 @@ export function rebaseRuns<R extends RRun>(cur: R[], from: R[], to: R[]): { runs
   return { runs: normalize([...left, ...sliceRuns(to, mine.at, mine.at + mine.ins), ...right]), at: at + mine.ins }
 }
 
+/** `runs` cut at the places `at` (in order): the runs before the first, between each two, and behind the last */
+export function cutRuns<R extends RRun>(runs: R[], at: number[]): R[][] {
+  const out: R[][] = [[]]
+  let [o, k] = [0, 0]
+  for (let rest of runs) {
+    for (;;) {
+      while (at[k] <= o) (out.push([]), k++)
+      const len = plen([rest])
+      if (!(o + len > at[k])) break
+      const [left, right] = splitRuns([rest], at[k] - o)
+      out[k].push(left[0])
+      o = at[k]
+      rest = right[0]
+    }
+    out[k].push(rest)
+    o += plen([rest])
+  }
+  while (k < at.length) (out.push([]), k++)
+  return out
+}
+
+/** more words than these put in or taken out, and `textDiffs` tells one span of them all */
+const FAR_APART = 2000
+
+/**
+ * The places where the text `a` became `b`, in order, as `textDiff` says each. Word by word (the fewest of them put in and
+ * taken out), then by characters inside the words that differ; one span of it all where they differ in very many.
+ */
+export function textDiffs(a: string, b: string): { at: number; del: number; ins: number }[] {
+  const words = (s: string) => s.match(/[\p{L}\p{M}\p{N}]+|[^]/gu) ?? []
+  const x = words(a)
+  const y = words(b)
+  let head = 0
+  while (head < x.length && head < y.length && x[head] === y[head]) head++
+  let tail = 0
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
+  const [n, m] = [x.length - head - tail, y.length - head - tail]
+  // (Myers: `reach[k]`, how many words of the one are gone through on diagonal `k` with `d` of them put in or taken out)
+  const max = Math.min(n + m, FAR_APART)
+  const reach = new Int32Array(2 * max + 3)
+  const trace: Int32Array[] = []
+  const down = (v: Int32Array, mid: number, k: number, d: number) => k === -d || (k !== d && v[mid + k - 1] < v[mid + k + 1])
+  let found = -1
+  for (let d = 0; d <= max && found < 0; d++) {
+    for (let k = -d; k <= d && found < 0; k += 2) {
+      let i = down(reach, max + 1, k, d) ? reach[max + 1 + k + 1] : reach[max + 1 + k - 1] + 1
+      while (i < n && i - k < m && x[head + i] === y[head + i - k]) i++
+      reach[max + 1 + k] = i
+      if (i >= n && i - k >= m) found = d
+    }
+    trace.push(reach.slice(max + 1 - d, max + 2 + d))
+  }
+  if (found < 0) {
+    const one = textDiff(a, b)
+    return one ? [one] : []
+  }
+  /** the words that stayed, as runs `[in a, in b, how many]`, last first */
+  const same: [number, number, number][] = [[n, m, 0]]
+  for (let d = found, i = n, k = n - m; d >= 0; d--) {
+    const v = d ? trace[d - 1] : undefined
+    const from = v && (down(v, d - 1, k, d) ? k + 1 : k - 1)
+    const before = v ? v[d - 1 + from!] : 0
+    const start = v ? (from! > k ? before : before + 1) : 0
+    if (i > start) same.push([start, start - k, i - start])
+    ;[i, k] = [before, from ?? 0]
+  }
+  const starts = (w: string[]) => {
+    let at = 0
+    return [...w.map((t) => (at += t.length) - t.length), at]
+  }
+  const [p, q] = [starts(x), starts(y)]
+  const out: { at: number; del: number; ins: number }[] = []
+  let [i, j] = [0, 0]
+  for (const [u, v, len] of same.reverse()) {
+    const [from, to, at, end] = [p[head + i], p[head + u], q[head + j], q[head + v]]
+    const d = textDiff(a.slice(from, to), b.slice(at, end))
+    if (d) out.push({ at: from + d.at, del: d.del, ins: d.ins })
+    ;[i, j] = [u + len, v + len]
+  }
+  return out
+}
+
+/**
+ * `rebaseRuns` for a change made in several places of a paragraph: each of `cuts` (`[at, del, ins]` in the text of `from`,
+ * in order) is made in `cur` where it stands now, and left out where their change is of the same characters. `cuts` of
+ * the result: what was replaced of `cur`. Null when nothing can be told apart from theirs.
+ */
+export function rebaseCuts<R extends RRun>(cur: R[], from: R[], to: R[], cuts: [number, number, number][]): { runs: R[]; at: number; cuts: [number, number, number][] } | null {
+  const base = runsText(from)
+  const target = runsText(to)
+  const theirs = textDiffs(base, runsText(cur))
+  // (those behind which the cut looked at is, and how much longer they made the text)
+  let [k, by] = [0, 0]
+  const done: { at: number; del: number; from: number; ins: number }[] = []
+  let grown = 0
+  for (let [at, del, ins] of cuts) {
+    let put = at + grown
+    grown += ins - del
+    // (only what differs: the letters that stay keep the look they have by now)
+    while (del && ins && base[at] === target[put]) (at++, put++, del--, ins--)
+    while (del && ins && base[at + del - 1] === target[put + ins - 1]) (del--, ins--)
+    if (!del && !ins) continue
+    for (; k < theirs.length && theirs[k].at + theirs[k].del <= at; k++) by += theirs[k].ins - theirs[k].del
+    if (k < theirs.length && theirs[k].at < at + del) continue
+    done.push({ at: at + by, del, from: put, ins })
+  }
+  if (!done.length) return null
+  const kept = cutRuns(cur, done.flatMap((c) => [c.at, c.at + c.del]))
+  const put = cutRuns(to, done.flatMap((c) => [c.from, c.from + c.ins]))
+  const out: R[] = []
+  kept.forEach((runs, i) => {
+    // (one at a time: a paragraph may have more runs than a call takes arguments)
+    for (const r of i % 2 ? put[i] : runs) out.push(r)
+  })
+  const last = done[done.length - 1]
+  const grew = done.reduce((n, c) => n + c.ins - c.del, 0)
+  return { runs: normalize(out), at: last.at + last.del + grew, cuts: done.map((c) => [c.at, c.del, c.ins]) }
+}
+
 /** what takes no room and shows nothing: a field's mark, its instruction, markup only carried along (DOCX) */
-const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
+export const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
 
 /** how many fields inside one another a caret is moved out of */
 const MAX_NESTED = 64
@@ -260,6 +393,21 @@ export function outOfField(runs: RRun[], o: number): number {
       continue
     }
     return runs.slice(0, j).reduce((n, r) => n + rlen(r), 0)
+  }
+}
+
+/**
+ * The first text of [a, b) that says how text put in its place looks: not marked as deleted, not a content control's
+ * prompt, not in one of the spans `not` (in order)
+ */
+export function firstText<R extends RRun>(runs: R[], a: number, b: number, not: { at: number; end: number }[] = []): R | undefined {
+  let o = a
+  for (const r of sliceRuns(runs, a, b)) {
+    let from = o
+    o += rlen(r)
+    if (r.t !== 'text' || r.ph || (r.tc as { k?: string } | undefined)?.k === 'del') continue
+    for (const x of not) if (from >= x.at && from < x.end) from = x.end
+    if (from < o) return r
   }
 }
 
@@ -539,13 +687,13 @@ export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r
 /** `run` with a format on it: `s` how it looks, `d` what is written */
 export const formatted = <R extends RRun>(run: R, s: object, d: object): R => ({ ...run, s: { ...(run.s ?? {}), ...s }, d: { ...(run.d ?? {}), ...d } })
 
-/** `fit`: what is written on a run in place of `d`, where that depends on the run */
-export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object): R[] {
+/** `fit`, `look`: what is written on a run in place of `d`, and how it looks in place of `s`, where that depends on the run */
+export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object, look?: (run: R, s: object) => object): R[] {
   return mapRange(runs, a, b, (x) => {
     const not = untaken(x)
     if (!not) return x
     const taken = (o: object) => Object.fromEntries(Object.entries(o).filter(([k]) => !not.includes(k)))
-    return formatted(x, taken(s), taken(fit ? fit(x, d) : d))
+    return formatted(x, taken(look ? look(x, s) : s), taken(fit ? fit(x, d) : d))
   })
 }
 

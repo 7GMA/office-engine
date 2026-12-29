@@ -298,7 +298,10 @@ export class RoomStore {
     })
   }
 
-  /** hub `loadLog`: the latest snapshot and the batches after it (plus `retain` before it) */
+  /**
+   * hub `loadLog`: the latest snapshot and the batches after it (plus `retain` before it). Earlier snapshots are read
+   * only when a client joins from one (`RoomLog.snapshotAt`): each may be large, and few joins ask.
+   */
   load(room: string): Promise<RoomLog | undefined> {
     return this.flushRoom(room).then(() =>
       this.run(room, async () => {
@@ -309,10 +312,24 @@ export class RoomStore {
         const log = await this.batches(room, Math.max(0, head.seq - (this.opts.retain ?? 1000)), Infinity, head.epoch)
         // (one joined by opening the upload whose `init` is gone: offered without it, it would be the upload taken for
         // the document at its seq; the room has no snapshot to join from then)
-        if (!snapshot && head.seq > 0 && (await this.opens(room, head.seq, head.epoch)) === 0) return { log }
-        return { log, snapshot: snapshot ?? { seq: head.seq, ctx: [] } }
+        const snapshotAt = (seq: number, keep: number) => this.earlier(room, head.epoch, seq, keep)
+        if (!snapshot && head.seq > 0 && (await this.opens(room, head.seq, head.epoch)) === 0) return { log, snapshotAt }
+        return { log, snapshot: snapshot ?? { seq: head.seq, ctx: [] }, snapshotAt }
       }),
     )
+  }
+
+  /** snapshot `seq` of the upload `epoch`, when it is one of the `keep` latest and its metadata is still there */
+  private earlier(room: string, epoch: string, seq: number, keep: number): Promise<Snapshot | undefined> {
+    return this.run(room, async () => {
+      const head = await this.readHead(room)
+      if (head?.epoch !== epoch || seq >= head.seq) return undefined
+      const newer = (await this.blobs.list(`${this.epochDir(room, epoch)}snap/`)).filter((k) => {
+        const n = Number(/(\d+)\.json$/.exec(k)?.[1])
+        return n > seq && n <= head.seq
+      })
+      return newer.length < keep ? ((await this.snapshot(room, seq, epoch)) ?? undefined) : undefined
+    })
   }
 
   /**
