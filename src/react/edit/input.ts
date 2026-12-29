@@ -1575,16 +1575,26 @@ export class RichInput {
 
   /**
    * A key that moves the caret: the start and the end of the document are gone to here (the browser has only the pages
-   * drawn), as is the text of a page not drawn yet; else it is noted, for `keepIn`. True: the caret was moved.
+   * drawn), as is the text of a page not drawn yet, and the start and the end of a line on a Mac; else it is noted, for
+   * `keepIn`. True: the key is done with.
    */
   private stepKey(e: KeyboardEvent, from: Sel | null): boolean {
     this.step = null
     const { host } = this
-    if (!host.goTo || !from || e.altKey && !e.key.startsWith('Arrow')) return false
-    const all = host.all?.()
     const extend = e.shiftKey
     const apple = isApple()
     const mod = e.ctrlKey || e.metaKey
+    // (a Mac's browser scrolls with Home and End, and leaves the caret: here they are those of other platforms)
+    if (apple && !mod && !e.altKey && (e.key === 'Home' || e.key === 'End')) {
+      const s = this.root && this.readSel() && getSel(this.root)
+      if (s) {
+        s.modify(extend ? 'extend' : 'move', e.key === 'Home' ? 'backward' : 'forward', 'lineboundary')
+        this.reveal()
+      } else if (from) host.goTo?.(from)
+      return true
+    }
+    if (!host.goTo || !from || e.altKey && !e.key.startsWith('Arrow')) return false
+    const all = host.all?.()
     const up = e.key === 'Home' || e.key === 'ArrowUp'
     if (all && !e.altKey && mod && (e.key === 'Home' || e.key === 'End' || (apple && e.metaKey && !e.ctrlKey && (up || e.key === 'ArrowDown')))) {
       const f = up ? all.a : all.f
