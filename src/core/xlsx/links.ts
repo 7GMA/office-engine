@@ -3,11 +3,12 @@
  * workbook), the HYPERLINK function its formula calls, or the web and mail addresses written in its text.
  */
 import { findLinks } from '../url'
-import { parseFormula, type Ast } from './formula'
+import { parseFormula, stripFunctionPrefixes, type Ast } from './formula'
 import type { Rel } from '../opc'
 import { linksAfter, placeRels, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
 import { MAX_COL } from './limits'
+import { formulaAt } from './structure'
 import { parseRange, type SheetData, type XlsxWorkbook } from './workbook'
 
 /** a link of the file as it is now: its element's attributes, on the cells it is on */
@@ -206,4 +207,35 @@ export async function linksAt(wb: XlsxWorkbook, sheet: number, d: SheetData, r: 
   const f = formula ? await formulaLink(wb, sheet, d, r, c, formula, wait) : undefined
   if (f) return [f]
   return text ? findLinks(text, 5).map((l) => ({ from: 'text' as const, href: l.href })) : []
+}
+
+/**
+ * The addresses outside the workbook the cells of rows [r0, r1) lead to, as [row, column, address]: the links of the
+ * file and those of HYPERLINK formulas. The addresses in a cell's text are not told of: its reader finds them there.
+ */
+export async function hrefsIn(wb: XlsxWorkbook, sheet: number, d: SheetData, r0: number, r1: number): Promise<[number, number, string][]> {
+  await wb.ensure(d, r0, r1 - 1)
+  const end = Math.min(r1, d.rows.length)
+  const at = new Map<number, string | undefined>()
+  // (the last one of the file wins, as in `fileLink`; one to a place in the workbook leads to no address)
+  for (const { range, link } of await fileLinks(wb, sheet, d))
+    for (let r = Math.max(r0, range.r0); r <= Math.min(range.r1, end - 1); r++) {
+      const row = d.rows[r]
+      for (let k = 0; row && k < row.length; k += 4) {
+        const c = row[k] as number
+        if (c >= range.c0 && c <= range.c1) at.set(r * MAX_COL + c, link.href)
+      }
+    }
+  for (let r = r0; r < end; r++) {
+    const row = d.rows[r]
+    for (let k = 0; row && k < row.length; k += 4) {
+      const key = r * MAX_COL + (row[k] as number)
+      if (at.has(key)) continue
+      // (a shared formula is asked for the word as it is written once, before it is written out for this cell: few have it)
+      const written = d.formulas.get(key) ?? (d.sharedExpanded ? undefined : d.shared.get(d.depOf.get(key) ?? -1)?.text)
+      const formula = written && /HYPERLINK\s*\(/i.test(written) ? formulaAt(d, key) : undefined
+      if (formula) at.set(key, (await formulaLink(wb, sheet, d, r, row[k] as number, stripFunctionPrefixes(formula), true))?.href)
+    }
+  }
+  return [...at].flatMap(([key, href]) => (href ? [[Math.floor(key / MAX_COL), key % MAX_COL, href] as [number, number, string]] : []))
 }

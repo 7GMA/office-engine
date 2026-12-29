@@ -9,10 +9,11 @@ import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, runCss, wrapHeights } from './measure'
-import { oneLine } from '../../core/xlsx/rowfit'
+import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
 import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
+import { findLinks, openHref } from '../../core/url'
 import { type Strings } from '../strings/en'
 
 export interface SheetLayout {
@@ -52,6 +53,38 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
   return { data: out, looks, rowStyles }
 }
 
+/** the addresses the cells of the sheet lead to, by cell (row * 16384 + column): those a browser may open */
+async function sheetHrefs(client: DocumentClient, sheet: () => number, rows: number): Promise<Map<number, string>> {
+  const out = new Map<number, string>()
+  for (let r0 = 0; r0 < rows; r0 += CHUNK) {
+    for (const [r, c, address] of await client.call('xlsx.hrefs', sheet(), r0, Math.min(rows, r0 + CHUNK))) {
+      const href = openHref(address)
+      if (href) out.set(r * 16384 + c, href)
+    }
+  }
+  return out
+}
+
+/** the text of a cell with the web and mail addresses in it made links; `own`: the cell has a color of its own */
+function withLinks(text: string, raw: string, wraps: boolean, own: boolean): ReactNode {
+  const out: ReactNode[] = []
+  let at = 0
+  for (const l of findLinks(raw)) {
+    const href = openHref(l.href)
+    if (!href) continue
+    const [start, end] = wraps ? [l.start, l.end] : [oneLineAt(raw, l.start), oneLineAt(raw, l.end)]
+    if (start > at) out.push(text.slice(at, start))
+    out.push(
+      <a key={start} href={href} className={own ? 'de-xlink de-xlink-own' : 'de-xlink'}>
+        {text.slice(start, end)}
+      </a>,
+    )
+    at = end
+  }
+  if (!out.length) return text
+  if (at < text.length) out.push(text.slice(at))
+  return out
+}
 
 /**
  * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
@@ -183,12 +216,16 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
 /** Shown values of the sheet as CSV / TSV (UTF-8 BOM for CSV so Excel reads accents). */
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
-/** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
-export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns): Promise<Printable> {
+/**
+ * The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. `web`: for a web page,
+ * whose cells are links where the sheet's are.
+ */
+export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns, web = false): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   // (the rows that did not arrive would be gone from the file made, without a word)
   if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
+  const hrefs = web ? await sheetHrefs(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS)) : undefined
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
@@ -316,6 +353,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         over = undefined
         if (times > 1) content = inRuns ? Array.from({ length: times }, (_, n) => <Fragment key={n}>{content}</Fragment>) : text.repeat(times)
       }
+      const href = text ? hrefs?.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
+      if (href) content = <a href={href}>{content}</a>
+      else if (hrefs && kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, own.color !== undefined || !!color)
       // "Distributed": every line to both edges, a lone word in the middle
       const lone = !!distributed && !/\s/.test(text)
       if (distributed) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>

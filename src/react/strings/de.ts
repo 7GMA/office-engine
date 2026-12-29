@@ -158,6 +158,7 @@ export const de: Strings = {
     attachments: 'Anlagen',
     pdf: 'PDF-Dokument',
     html: 'Webseite',
+    htmlSheet: 'Webseite (aktuelles Blatt)',
     txt: 'Nur-Text',
     md: 'Markdown',
     csv: 'CSV (aktuelles Blatt)',

@@ -131,7 +131,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       ...(o.picture
         ? [{ value: 'picture', label: o.picture.label, icon: 'image', hint: o.picture.ext } as const]
         : [
-            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
+            ...(kind === 'pdf' ? [] : [{ value: 'html', label: kind === 'xlsx' ? t.file.htmlSheet : t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
             ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
           ]),
     ])
@@ -213,7 +213,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (paper || ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable)) {
       if (!paper) {
         c.notify(action === 'pdf' ? t.file.preparingPdf : t.file.preparing)
-        const p = await ops.printable!()
+        const p = await ops.printable!(action === 'html')
         if (p.notice) c.notify(p.notice)
         if (action === 'html') download(await exportHtml(p, c.base, t), c.base + '.html')
         else await printDocument(p, c.base, t)

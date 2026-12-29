@@ -520,6 +520,8 @@ export class Engine {
         const d = wb.sheetsData.get(args[0] as number)
         return d?.done ? wb.unlocked(d) : undefined
       }
+      case 'xlsx.hrefs':
+        return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':

@@ -26,7 +26,7 @@ import { filteredRow } from './filtered'
 import { unlockedCells } from './unlocked'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
-import { linksAt, readPlaces } from './links'
+import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
@@ -2252,6 +2252,12 @@ export class XlsxWorkbook {
     const links = await linksAt(this, sheet, d, r, c, formula || undefined, t === T_SST || t === T_STR ? out?.value : undefined)
     if (!links.length) return out
     return { ...(out ?? { value: '', type: 'empty' }), links }
+  }
+
+  /** the addresses the cells of rows [r0, r1) link to (see `hrefsIn`) */
+  async hrefs(sheet: number, r0: number, r1: number): Promise<[number, number, string][]> {
+    const d = this.sheetsData.get(sheet)
+    return d ? hrefsIn(this, sheet, d, r0, r1) : []
   }
 
   /**

@@ -160,6 +160,7 @@ export const zhCn: Strings = {
     attachments: '附件',
     pdf: 'PDF 文档',
     html: '网页',
+    htmlSheet: '网页（当前工作表）',
     txt: '纯文本',
     md: 'Markdown',
     csv: 'CSV（当前工作表）',

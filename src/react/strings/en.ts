@@ -165,6 +165,7 @@ export const en = {
     attachments: 'Attachments',
     pdf: 'PDF document',
     html: 'Web page',
+    htmlSheet: 'Web page (current sheet)',
     txt: 'Plain text',
     md: 'Markdown',
     csv: 'CSV (current sheet)',

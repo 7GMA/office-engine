@@ -20,6 +20,7 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.block': 'read',
   'xlsx.cell': 'read',
   'xlsx.unlocked': 'read',
+  'xlsx.hrefs': 'read',
   'xlsx.stats': 'read',
   'xlsx.figures': 'read',
   'xlsx.names': 'read',

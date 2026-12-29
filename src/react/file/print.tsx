@@ -59,6 +59,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
 .de-print-table.de-print-grid td { border: 1px solid #e2e4e7; }
 .de-print-grid + .de-print-grid { margin-top: -1px; }
+/* the link of a cell looks as its cell does; an address in a text is underlined, as in the grid */
+:where(.de-print-table) a { color: inherit; text-decoration: none; }
+.de-print-table { --de-sheet-link: #1155cc; }
 .de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
 .de-print-note { display: flex; gap: 8px; margin-top: 8px; }
 .de-print-note > div { flex: 1; min-width: 0; }
@@ -175,9 +178,11 @@ function fitText(host: HTMLElement, file = false) {
     texts.push([a, a.textContent + gap.textContent!.repeat(one > 0 ? Math.min(1000, Math.floor((room - wide) / one + 1e-6)) : 0)], [gap, ''])
   }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
-    const node = el.firstChild
-    if (!node) continue
     const number = el.dataset.deFit === '#'
+    let node = el.firstChild
+    // (a number that is a link)
+    if (number && node?.nodeName === 'A' && !node.nextSibling) node = node.firstChild
+    if (!node) continue
     /** clipped, whatever is in it; else cut: a text and nothing beside it */
     const whole = !number && (file || el.dataset.deFit === 'runs')
     if (!whole && (node.nodeType !== Node.TEXT_NODE || node.nextSibling)) continue

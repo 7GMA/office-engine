@@ -822,7 +822,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
     paper: (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
-    printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs),
+    printable: (web) => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs, web),
     text: (format) => client.call('xlsx.text', cur, format, undefined, store.signs),
     stats: () => {
       const s = store.sheet(cur)
