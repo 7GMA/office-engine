@@ -4,7 +4,7 @@ import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
-import { CHANGED_FILL } from '../../core/docx/spec'
+import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
 import { columnWidths } from '../../core/docx/table-fit'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
@@ -737,7 +737,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       }}
     >
       {!rest &&
-        c.blocks.map((b, i) => (
+        shownIn(c, t.rows[ri]).map((b, i) => (
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}

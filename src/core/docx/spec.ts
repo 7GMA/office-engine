@@ -1,4 +1,4 @@
-import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, Table, TableSpec, TrackMark } from './types'
+import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, Table, TableCell, TableRow, TableSpec, TrackMark } from './types'
 
 /**
  * A page number field with more than its name: the name and its switches (`PAGE \* roman`, `NUMPAGES \# "00"`), or
@@ -69,6 +69,19 @@ export const CHANGED_FILL = { ins: 'rgba(26, 115, 232, 0.12)', del: 'rgba(217, 4
 /** whether what has the tracked mark `tc` goes when changes are accepted (deleted text) or rejected (inserted text) */
 // (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
 export const goesWith = (tc: TrackMark, accept: boolean): boolean => (accept ? tc.k === 'del' : tc.k === 'ins' || !!tc.ins)
+
+/** what cell `c` of row `r` holds as it is shown: a table in a cell that is deleted is not edited, and is deleted with it */
+export function shownIn(c: TableCell, r: TableRow): Block[] {
+  const tc = [c.tc, r.tc].find((x) => x?.k === 'del')
+  if (!tc || !c.blocks.some((b) => b.t === 'tbl')) return c.blocks
+  const gone = (b: Block): Block =>
+    b.t === 'p'
+      ? { ...b, runs: b.runs.map((x) => (x.tc?.k === 'del' ? x : { ...x, tc })) }
+      : b.t === 'tbl'
+        ? { ...b, rows: b.rows.map((x) => ({ ...x, tc, cells: x.cells.map((y) => ({ ...y, blocks: y.blocks.map(gone) })) })) }
+        : b
+  return c.blocks.map((b) => (b.t === 'tbl' ? gone(b) : b))
+}
 
 /**
  * The section break the paragraph that ends at `blocks[i]` is written with (`ParaSpec.keepSect`): the one shown after it,

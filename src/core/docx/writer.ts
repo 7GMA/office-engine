@@ -1414,6 +1414,41 @@ interface Written {
   typed?: string
 }
 
+/** the element `tag` that says the change `tc` */
+const changeEl = (W: string, tag: string, tc: TrackMark, ids: TrackIds, utc = tc.utc) =>
+  el(W + tag, { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: utc })
+
+/** `n`, a table of the file in a cell, deleted as `tc` says of what is around it: its rows, paragraphs and their text. What is deleted in it already stays so. */
+function struckTable(n: RNode, tc: TrackMark, ids: TrackIds, W: string): RNode {
+  const l = local(n.q)
+  if (l === 'del' || l === 'moveFrom' || APART.has(l)) return n
+  const out: RNode = { ...n, c: [] }
+  let last: RNode | undefined
+  for (const x of n.c) {
+    if (!isNode(x) || local(x.q) !== 'r') {
+      if (isNode(x)) last = undefined
+      out.c.push(isNode(x) ? struckTable(x, tc, ids, W) : x)
+      continue
+    }
+    if (!last) out.c.push((last = changeEl(W, 'del', tc, ids)))
+    last.c.push(textFor(x, true))
+    last.self = false
+  }
+  const props = l === 'tr' ? 'trPr' : l === 'p' ? 'pPr' : undefined
+  if (!props) return out
+  let pr = kidOf(out, props)
+  if (!pr) out.c.splice(l === 'tr' && kidOf(out, 'tblPrEx') ? out.c.indexOf(kidOf(out, 'tblPrEx')!) + 1 : 0, 0, (pr = el(W + props)))
+  else out.c[out.c.indexOf(pr)] = pr = clone(pr)
+  out.self = false
+  if (l === 'p' && !kidsOf(kidOf(pr, 'rPr')).some((c) => CHANGES.has(local(c.q)))) writeMarkChange(pr, tc, ids, W)
+  if (l === 'tr' && !kidOf(pr, 'del')) {
+    const at = pr.c.findIndex((c) => isNode(c) && local(c.q) === 'trPrChange')
+    pr.c.splice(at < 0 ? pr.c.length : at, 0, changeEl(W, 'del', tc, ids))
+    pr.self = false
+  }
+  return out
+}
+
 /** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
 function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, W: string) {
   let rPr = kidOf(pPr, 'rPr')
@@ -1431,7 +1466,7 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   }
   if (!rPr) setOrdered(pPr, (rPr = el(W + 'rPr')), 'rPr', PPR_ORDER)
   // (first in it; a deletion of a mark someone inserted says both)
-  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: utcOf(tc) }))
+  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => changeEl(W, changeTag(tc), tc, ids, utcOf(tc)))
   rPr.c.unshift(...marks)
   rPr.self = false
 }
@@ -3349,7 +3384,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const had = kidsOf(pr).filter((c) => local(c.q) === ins || local(c.q) === del)
     if (had.length === want.length && had.every((c, i) => local(c.q) === (want[i].k === 'ins' ? ins : del) && changeAttr(c, 'id') === want[i].id && changeAttr(c, 'author') === want[i].author && changeAttr(c, 'date') === want[i].date)) return
     removeKids(pr, (l) => l === ins || l === del)
-    const marks = want.map((x) => el(W + (x.k === 'ins' ? ins : del), { [W + 'id']: changeId(x.id, ids), [W + 'author']: x.author, [W + 'date']: x.date, [UTC_ATTR]: x.utc }))
+    const marks = want.map((x) => changeEl(W, x.k === 'ins' ? ins : del, x, ids))
     const at = pr.c.findIndex((c) => isNode(c) && local(c.q) === before)
     pr.c.splice(at < 0 ? pr.c.length : at, 0, ...marks)
     pr.self = !pr.c.length
@@ -3362,8 +3397,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     return { ...tc, c: [...tc.c.slice(0, Math.max(0, at)), ...(none ? [] : [pr]), ...(rest ?? tc.c.slice(at + 1))] }
   }
 
-  /** what a cell holds: its paragraphs and the tables of the file, in the source of the cells of the file they are from */
-  const contentOf = async (cell: CellSpec, inRow: Scope, mine: RNode | undefined): Promise<RChild[]> => {
+  /** what a cell holds: its paragraphs and the tables of the file, in the source of the cells of the file they are from. `gone`: it was deleted here, as a change: those tables with it */
+  const contentOf = async (cell: CellSpec, inRow: Scope, mine: RNode | undefined, gone: TrackMark | undefined): Promise<RChild[]> => {
     const fresh = cell.made || !cell.src
     const next: (Unit & { from?: RNode })[] = []
     const tableAt = (src: [number, number, number]) => {
@@ -3434,6 +3469,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (x.xml === x.of) x.xml = here
       x.of = here
     }
+    if (gone) for (const x of next) if (typeof x.xml !== 'string' && local(x.xml.q) === 'tbl') x.xml = struckTable(x.xml, gone, ids, W)
     const out = rewrite(nodes, units, next, () => [], true)
     // (a cell ends with a paragraph: Word does not open a file where one ends with a table)
     const last = next[next.length - 1]
@@ -3463,6 +3499,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     } else tr = { q: W + 'tr', a: '', c: [], self: false }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     let trPr = kidOf(tr, 'trPr')
+    const rowGone = row.tc?.k === 'del' && !kidOf(trPr, 'del') ? row.tc : undefined
     if (row.tc && !trPr) tr.c.splice(kidOf(tr, 'tblPrEx') ? tr.c.indexOf(kidOf(tr, 'tblPrEx')!) + 1 : 0, 0, (trPr = el(W + 'trPr')))
     if (trPr) setChange(trPr, row.tc, ['ins', 'del'], 'trPrChange')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
@@ -3557,7 +3594,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const vm = cell.rowSpan > 1 ? 'restart' : undefined
       // (the element of a cell that stays: what it declares, its content need not)
       const element = mine && moved(mine, scopeOf(doc, mine), inRow)
-      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine)
+      const cellGone = cell.tc?.k === 'del' && !kidOf(kidOf(mine, 'tcPr'), 'cellDel') ? cell.tc : undefined
+      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, rowGone ?? cellGone)
       const home = mine && rows[source.get(mine)!.row]
       // (else a merged cell that moved down a row, or a new one: in the place of the one that went on from it)
       const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))

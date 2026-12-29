@@ -78,7 +78,7 @@ function blankCell(tpl: TableCell, mk: NewPara, colSpan = 1): TableCell {
   return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true, tc: undefined }
 }
 
-function scaleCols(cols: number[], total: number): number[] {
+export function scaleCols(cols: number[], total: number): number[] {
   const sum = cols.reduce((a, b) => a + b, 0) || 1
   return cols.map((w) => +((w * total) / sum).toFixed(2))
 }

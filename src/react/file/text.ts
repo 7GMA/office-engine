@@ -11,6 +11,7 @@ import { codeText } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
+import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
@@ -134,8 +135,6 @@ function joined(blocks: Block[]): Block[] {
   }
   for (const b of blocks) {
     if (b.t === 'p') run.push(b)
-    // (a table deleted between them is not there)
-    else if (b.t === 'tbl' && b.rows.length && b.rows.every((r) => r.tc?.k === 'del')) continue
     else {
       flush()
       out.push(b)
@@ -152,9 +151,9 @@ function joined(blocks: Block[]): Block[] {
 function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
-  for (const b of joined(blocks)) {
+  for (const b of joined(live(blocks))) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
+      const rows = filled(b).rows.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
       if (rows.length) out.push({ t: 'tbl', rows })
     }
     if (b.t !== 'p') {
@@ -183,36 +182,6 @@ function filled(t: Table): Table {
   if (!t.rows.some((r) => r.before)) return t
   const gaps = gapsOf(t)
   return { ...t, rows: t.rows.map((r, i) => (gaps[i].length ? { ...r, before: 0, cells: [...gaps[i].map(([, colSpan]): TableCell => ({ blocks: [], colSpan, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })), ...r.cells] } : r)) }
-}
-
-/**
- * The cells of a table's rows, without the rows and cells deleted as a tracked change. A cell over several rows loses
- * those that are gone.
- */
-function liveRows(t: Table): TableCell[][] {
-  t = filled(t)
-  const gone = t.rows.map((r) => r.tc?.k === 'del' || (!!r.cells.length && r.cells.every((c) => c.tc?.k === 'del')))
-  const live = (cells: TableCell[]) => (cells.some((c) => c.tc?.k === 'del') ? cells.filter((c) => c.tc?.k !== 'del') : cells)
-  if (!gone.includes(true)) return t.rows.map((r) => live(r.cells))
-  const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
-  /** how many more rows the cell over each column covers */
-  const covered: number[] = []
-  t.rows.forEach((row, ri) => {
-    const under = covered.map((n) => n > 0)
-    let at = 0
-    for (const c of row.cells) {
-      while (under[at]) at++
-      const span = Math.max(1, c.colSpan || 1)
-      const down = Math.max(1, c.rowSpan || 1)
-      const rows: number[] = []
-      for (let k = ri; k < Math.min(t.rows.length, ri + down); k++) if (!gone[k]) rows.push(k)
-      if (rows.length) out[rows[0]].push({ at, cell: { ...c, rowSpan: rows.length } })
-      for (let k = 0; k < span; k++) covered[at + k] = down
-      at += span
-    }
-    for (let k = 0; k < covered.length; k++) if (covered[k] > 0) covered[k]--
-  })
-  return out.filter((_, k) => !gone[k]).map((r) => live(r.sort((a, b) => a.at - b.at).map((x) => x.cell)))
 }
 
 /** the list a paragraph is an item of, and the number it has there */

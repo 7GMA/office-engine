@@ -5,7 +5,8 @@
  */
 import type { Block, Inline, Paragraph, Table, TableRow, TrackMark } from '../../core/docx/types'
 import { normalize, splitRuns, staying, type RRun } from '../edit/rich'
-import { deleteCol, deleteRow, gridOf, type NewPara } from './tables'
+import { GOES, without } from './rows'
+import { gridOf, type NewPara } from './tables'
 
 type WithRuns = (p: Paragraph, runs: RRun[]) => Paragraph
 
@@ -26,33 +27,36 @@ export function struck(p: Paragraph, a: number, b: number, mark: TrackMark, with
 }
 
 /** whether nobody else has anything in these blocks */
-const allMine = (blocks: Block[], mark: TrackMark) => blocks.every((b) => editable(b) && b.runs.every((r) => mine(r.tc, mark)))
+const allMine = (blocks: Block[], mark: TrackMark) => blocks.every((b) => editable(b) && b.runs.every((r) => mine(r.tc, mark)) && (!b.end || mine(b.end, mark)))
 
 /** `t` with its rows `gone` deleted (what is in them has been); null when none is left. A row someone deleted already is left as it is. */
 export function strikeRows(t: Table, gone: (ri: number) => boolean, mark: TrackMark, mk: NewPara): Table | null {
-  const really = new Set<number>()
   const rows = t.rows.map((r, ri): TableRow => {
-    if (!gone(ri) || r.tc?.k === 'del') return r
-    if (mine(r.tc, mark) && r.cells.every((c) => allMine(c.blocks, mark))) {
-      really.add(ri)
-      return r
-    }
-    return { ...r, tc: deletion(r.tc, mark) }
+    if (!gone(ri)) return r
+    return { ...r, tc: mine(r.tc, mark) && r.cells.every((c) => allMine(c.blocks, mark)) ? GOES : deletion(r.tc, mark) }
   })
-  let out: Table | null = { ...t, rows }
-  for (let ri = rows.length - 1; ri >= 0 && out; ri--) if (really.has(ri)) out = deleteRow(out, ri, mk)
-  return out
+  return without({ ...t, rows }, false, mk)
 }
 
 /** `t` with the column at `g` deleted; undefined where the marks of cells cannot say so: a cell goes over more columns, or some of them are a change */
-export function strikeCol(t: Table, g: number, mark: TrackMark): Table | null | undefined {
+export function strikeCol(t: Table, g: number, mark: TrackMark, mk: NewPara): Table | null | undefined {
   const { cells } = gridOf(t)
   const col = cells.filter((c) => c.g <= g && g < c.g + c.cell.colSpan)
   if (col.some((c) => c.cell.colSpan > 1)) return undefined
-  if (col.every((c) => mine(c.cell.tc, mark) && allMine(c.cell.blocks, mark))) return deleteCol(t, g)
-  if (col.some((c) => c.cell.tc)) return col.every((c) => c.cell.tc?.k === 'del') ? t : undefined
+  // (a cell of a row I put in is mine too)
+  const own = col.every((c) => mine(c.cell.tc ?? t.rows[c.ri].tc, mark) && allMine(c.cell.blocks, mark))
+  if (!own && col.some((c) => c.cell.tc)) return col.every((c) => c.cell.tc?.k === 'del') ? t : undefined
   const at = new Set(col.map((c) => c.cell))
-  return { ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (at.has(c) ? { ...c, tc: deletion(undefined, mark) } : c)) })) }
+  const tc = own ? GOES : deletion(undefined, mark)
+  const next = { ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (at.has(c) ? { ...c, tc } : c)) })) }
+  return own ? without(next, true, mk) : next
+}
+
+/** `t`, a table put in, marked so: its rows, and what is in them (`ends`: the marks of its paragraphs too) */
+export function insertedTable(t: Table, mark: TrackMark, ends: boolean): Table {
+  const put = (b: Block, i: number, all: Block[]): Block =>
+    b.t !== 'p' ? b : { ...b, runs: b.runs.map((r) => ({ ...r, tc: mark })), ...(ends && i < all.length - 1 ? { end: mark } : {}) }
+  return insertedRows({ ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(put) })) })) }, mark)
 }
 
 /** `t` with its rows from `from` to `to` (not that one) marked inserted */

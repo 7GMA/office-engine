@@ -6,7 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
-import { CHANGED_FILL } from '../spec'
+import { CHANGED_FILL, shownIn } from '../spec'
 import { columnWidths } from '../table-fit'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
@@ -469,7 +469,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const cw = edges[Math.min(g + span, cols.length)] - cx
       const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
       const inner = Math.max(1, cw - pad[1] - pad[3])
-      const content = await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
+      const content = await stack(over(inCell(env, inner), cell.shd), shownIn(cell, row), inner, f, depth)
       const tc = cell.tc ?? row.tc
       cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
       g += span

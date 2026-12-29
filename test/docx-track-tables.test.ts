@@ -4,8 +4,10 @@
  */
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, Table } from '../src/core/docx/types'
+import { shownIn } from '../src/core/docx/spec'
+import { live } from '../src/react/docx/rows'
 import { docxToText } from '../src/react/file/text'
-import { opBackspace, opDelete, opInsert } from '../src/react/edit/input'
+import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { bareDocx, para } from './docx-builder'
 import { caret, load } from './docx-table-harness'
 import { problems } from './docx-valid'
@@ -189,15 +191,22 @@ describe('the commands of the table menu', () => {
 
   test('a row with a table in a cell stays whole', async () => {
     const d = await open(para('a') + table(1, row([cell(table(1, row(['in'])) + para('under'))]), row(['z1'])) + para('z'))
+    const before = await d.xml()
     at(d, '1.0.0.1')
     d.ed.tableOp('delRow')
     const xml = await d.xml()
     expect(problems(xml)).toEqual([])
-    expect(xml).toContain('>in</w:t>')
-    const [back, gone] = [await decided(d, false), await decided(d, true)]
-    expect(gone).toEqual(['a', ['z1'], 'z'])
-    expect(JSON.stringify(back)).toContain('under')
-    expect(JSON.stringify(back)).toContain('in')
+    // (the table in it is deleted too, in the file and as it is shown)
+    expect(xml).toContain('>in</w:delText>')
+    expect(xml.match(/<w:trPr><w:del /g)).toHaveLength(2)
+    const { rows } = d.blocks[1] as Table
+    const inner = shownIn(rows[0].cells[0], rows[0])[0]
+    expect(shown([inner])).toEqual([['-[-in]']])
+    expect(shownIn(rows[1].cells[0], rows[1])).toBe(rows[1].cells[0].blocks)
+    expect(await decided(d, false)).toEqual(['a', ['in/under', 'z1'], 'z'])
+    expect(await decided(d, true)).toEqual(['a', ['z1'], 'z'])
+    d.ed.undo()
+    expect(await d.xml()).toBe(before)
     d.close()
   })
 
@@ -208,14 +217,80 @@ describe('the commands of the table menu', () => {
     ;(d.ed as any).pasteRich(caret('0', 3), { files: [], getData: (t: string) => (t === 'text/html' ? '<p>x</p><table><tr><td>1</td><td>2</td></tr></table><p>y</p>' : '') })
     await Bun.sleep(20)
     await d.settle()
-    expect(shown(d.blocks).filter(Array.isArray)).toEqual([['+1|2']])
+    expect(shown(d.blocks).filter(Array.isArray)).toEqual([['+[+1]|[+2]']])
     at(d, String(d.blocks.length - 1))
     d.ed.insertTable(2, 1)
     await d.settle()
-    expect(shown(d.blocks).filter(Array.isArray)).toEqual([['+1|2'], ['+', '+']])
-    const back = await decided(d, false)
-    expect(back.filter(Boolean)).toEqual(['one two', 'z'])
+    expect(shown(d.blocks).filter(Array.isArray)).toEqual([['+[+1]|[+2]'], ['+', '+']])
+    expect(shown(d.blocks).slice(-3)).toEqual(['z¶+', ['+', '+'], ''])
+    expect(await decided(d, false)).toEqual(['one two', 'z'])
+    // (my own: a column, and a table, go for good)
+    at(d, '1.0.0.0')
+    const own = d.blocks.findIndex((b) => b.t === 'tbl')
+    at(d, `${own}.0.0.0`)
+    d.ed.tableOp('delCol')
+    await d.settle()
+    expect(shown(d.blocks)[own]).toEqual(['+[+2]'])
+    d.ed.input.lastSel = caret(`${own}.0.0.0`)
+    d.ed.tableOp('delTable')
+    await d.settle()
+    expect(shown(d.blocks).filter(Array.isArray)).toEqual([['+', '+']])
     d.close()
+  })
+
+  test('a table inserted before another one, after a page break, and in a paragraph that ends with a change: nothing stays when it is rejected', async () => {
+    const broken = '<w:p><w:r><w:t>u</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>v</w:t></w:r></w:p>'
+    for (const [body, pa, back] of [
+      [para('one') + table(1, row(['x'])) + para('z'), '0', ['one', ['x'], 'z']],
+      [broken + table(1, row(['x'])) + para('z'), '0', ['u', 'v', ['x'], 'z']],
+      [para('one') + para('last'), '1', ['one', 'last']],
+    ] as const) {
+      const d = await open(body)
+      at(d, pa, 1)
+      d.ed.insertTable(1, 1)
+      expect(await decided(d, false)).toEqual([...back])
+      expect((await decided(d, true)).filter((x) => JSON.stringify(x) === '[""]')).toHaveLength(1)
+      d.ed.undo()
+      expect(await file(d)).toEqual([...back])
+      d.close()
+    }
+  })
+
+  test('paragraphs of a pasted cell are inserted ones, and somebody else\'s end of one in my row is not mine to take out', async () => {
+    const d = await open(para('one') + para('z'))
+    d.ed.input.sel = () => d.ed.input.lastSel
+    ;(d.ed as any).pasteRich(caret('0', 3), { files: [], getData: (t: string) => (t === 'text/html' ? '<table><tr><td><p>p</p><p>q</p></td></tr></table>' : '') })
+    await Bun.sleep(20)
+    await d.settle()
+    expect(shown(d.blocks)).toEqual(['one¶+', ['+[+p]¶+/[+q]'], '', 'z'])
+    expect(await file(d)).toEqual(['one¶+', ['+[+p]¶+/[+q]'], '', 'z'])
+    expect(await decided(d, false)).toEqual(['one', 'z'])
+    d.ed.author = () => 'Eve'
+    opEnter(d.ed, caret('1.0.0.1', 1))
+    await d.settle()
+    d.ed.author = () => 'Bob'
+    at(d, '1.0.0.0')
+    d.ed.tableOp('delRow')
+    await d.settle()
+    expect((d.blocks[1] as Table).rows[0].tc).toMatchObject({ k: 'del', author: 'Bob' })
+    d.close()
+  })
+
+  test('a Markdown or HTML file, which has no tracked changes, is saved without what is deleted in a table', async () => {
+    const cases = [['delRow', [['Item', 'Price'], ['South', '20']]], ['delCol', [['Price'], ['10'], ['20']]], ['delTable', undefined]] as const
+    for (const [op, left] of cases) {
+      const d = await load(new File(['one\n\n| Item | Price |\n| --- | --- |\n| North | 10 |\n| South | 20 |\n\nlast\n'], 'a.md', { type: 'text/markdown' }))
+      d.ed.author = () => 'Bob'
+      d.ed.setTracking(true)
+      at(d, '1.1.0.0')
+      d.ed.tableOp(op)
+      await d.settle()
+      const rows = live(d.blocks).flatMap((b) => (b.t === 'tbl' ? b.rows.map((r) => r.cells.map((c) => shown(c.blocks).join('/'))) : []))
+      expect(rows).toEqual((left ?? []).map((r) => [...r]))
+      expect(live(d.blocks)).toHaveLength(left ? 3 : 2)
+      expect(docxToText(d.blocks)).not.toContain(op === 'delCol' ? 'Item' : 'North')
+      d.close()
+    }
   })
 
   test('cells pasted into a table that is too small: the rows and columns it grows by', async () => {
@@ -228,6 +303,108 @@ describe('the commands of the table menu', () => {
     expect(shown(d.blocks)[1]).toEqual(['Item|Price|+', 'North|[-10][+1]|+[+2]', '+|[+3]|[+4]'])
     expect(await decided(d, false)).toEqual(ORIGINAL)
     expect(await decided(d, true)).toEqual([ORIGINAL[0], ['Item|Price|', 'North|1|2', '|3|4'], ORIGINAL[2]])
+    // (as wide as it was)
+    const back = await d.reopen()
+    await back.ed.reviewAll(false)
+    expect((back.blocks[1] as Table).cols.map(Math.round)).toEqual([100, 100])
+    expect((await back.xml()).match(/<w:gridCol /g)).toHaveLength(2)
+    back.close()
+    d.close()
+  })
+
+  test('a row that merged cells cover whole is there again when a column put in is rejected, or goes', async () => {
+    const vm = (t: string, k = '') => cell(t, `<w:vMerge${k}/>`)
+    const start = ' w:val="restart"'
+    const body = para('a') + table(2, row([vm('L', start), vm('R', start)]), row([vm(''), vm('')]), row(['b', 'c'])) + para('z')
+    const d = await open(body)
+    at(d, '1.2.0.0')
+    d.ed.tableOp('colRight')
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['L|+|R', '+', 'b|+|c'])
+    expect(await decided(d, false)).toEqual(['a', ['L|R', '', 'b|c'], 'z'])
+    at(d, '1.2.1.0')
+    d.ed.tableOp('delCol')
+    expect(await file(d)).toEqual(['a', ['L|R', '', 'b|c'], 'z'])
+    d.close()
+  })
+
+  test('a deleted column of merged cells: each part of one is marked in the file', async () => {
+    const d = await open(para('a') + merged + para('z'))
+    at(d, '1.0.0.0')
+    d.ed.tableOp('delTable')
+    d.ed.undo()
+    // (the wide one is not in this one)
+    const tall = table(2, row([cell('tall', '<w:vMerge w:val="restart"/>'), 'b1']), row([cell('', '<w:vMerge/>'), 'b2']), row(['c', 'b3']))
+    const e = await open(para('a') + tall + para('z'))
+    at(e, '1.0.0.0')
+    e.ed.tableOp('delCol')
+    expect((await e.xml()).match(/<w:cellDel /g)).toHaveLength(3)
+    expect(await decided(e, true)).toEqual(['a', ['b1', 'b2', 'b3'], 'z'])
+    // (a new row in the middle of the merged cell: its part of it is new, and marked as the cell is)
+    at(e, '1.0.1.0')
+    e.ed.setTracking(false)
+    e.ed.tableOp('rowBelow')
+    expect((await e.xml()).match(/<w:cellDel /g)).toHaveLength(4)
+    expect(await decided(e, true)).toEqual(['a', ['b1', '', 'b2', 'b3'], 'z'])
+    d.close()
+    e.close()
+  })
+
+  test('a column deleted already is left as it is, one that is a change in part is refused', async () => {
+    const put = cell('new', `<w:cellIns w:id="4" ${BY}/>`)
+    const gone = (t: string) => cell(`<w:p><w:del w:id="5" ${BY}><w:r><w:delText>${t}</w:delText></w:r></w:del></w:p>`, `<w:cellDel w:id="6" ${BY}/>`)
+    const d = await open(para('a') + table(3, row(['a1', put, gone('g1')]), row(['a2', 'b2', gone('g2')])) + para('z'))
+    const before = await d.xml()
+    at(d, '1.0.1.0')
+    expect(d.ed.tableOp('delCol')).toBe(false)
+    at(d, '1.0.2.0')
+    expect(d.ed.tableOp('delCol')).toBe(true)
+    expect(await d.xml()).toBe(before)
+    // (a row put in beside them, and a cell split, are of no change of theirs)
+    d.ed.setTracking(false)
+    at(d, '1.0.0.0')
+    d.ed.tableOp('rowAbove')
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['||-', 'a1|+new|-[-g1]', 'a2|b2|-[-g2]'])
+    d.close()
+  })
+
+  test('a split cell that was put in: the cells it gives are of no change', async () => {
+    const d = await open(para('a') + table(2, row([cell('wide', `<w:gridSpan w:val="2"/><w:cellIns w:id="4" ${BY}/>`)]), row(['b', 'c'])) + para('z'))
+    d.ed.input.sel = () => d.ed.input.lastSel
+    d.ed.setTracking(false)
+    at(d, '1.0.0.0')
+    d.ed.unmergeCell()
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['+wide|', 'b|c'])
+    d.close()
+  })
+
+  test('the mark of a row stands where the schema has it: after the exceptions of its table, before the change of its format', async () => {
+    const ex = '<w:tblPrEx><w:tblLayout w:type="fixed"/></w:tblPrEx>'
+    const change = `<w:trPrChange w:id="8" ${BY}><w:trPr/></w:trPrChange>`
+    const rows = row(['one']).replace('<w:tr>', `<w:tr>${ex}`) + row(['two'], `<w:cantSplit/>${change}`)
+    const d = await open(para('a') + table(1, rows, row(['three'])) + para('z'))
+    for (const pa of ['1.0.0.0', '1.1.0.0']) {
+      at(d, pa)
+      d.ed.tableOp('delRow')
+      await d.settle()
+    }
+    const xml = await d.xml()
+    expect(problems(xml)).toEqual([])
+    expect(xml).toMatch(/<\/w:tblPrEx><w:trPr><w:del /)
+    expect(xml).toMatch(/<w:cantSplit\/><w:del [^>]*\/><w:trPrChange /)
+    d.close()
+  })
+
+  test('Delete table: the caret is in the paragraph after it; several paragraphs in a cell go with their marks', async () => {
+    const d = await open(para('a') + table(1, row([cell(para('one') + para('two'))])) + para('z'))
+    at(d, '1.0.0.1')
+    d.ed.tableOp('delTable')
+    expect(d.ed.pendingSel).toEqual(caret('2'))
+    expect(await file(d)).toEqual(['a', ['-[-one]¶-/[-two]'], 'z'])
+    expect(await decided(d, false)).toEqual(['a', ['one/two'], 'z'])
+    expect(await decided(d, true)).toEqual(['a', 'z'])
     d.close()
   })
 })
@@ -290,10 +467,50 @@ describe('a selection over a table', () => {
     opDelete(d.ed, { a: { pa: '0', o: 1 }, f: { pa: String(last), o: 1 } })
     await d.settle()
     expect(JSON.stringify(shown(d.blocks))).not.toContain('MINE')
+    expect(shown(d.blocks).slice(-3)).toEqual(['[-two]', '[-three]¶-', '[-e]nd'])
     expect(await decided(d, false)).toEqual(before)
     expect(await decided(d, true)).toEqual(['ond'])
     d.close()
   })
+
+  test('a paragraph with a page break before a table is one with the others that are deleted', async () => {
+    const broken = '<w:p><w:r><w:t>u</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>v</w:t></w:r></w:p>'
+    const d = await open(para('aaa') + broken + table(1, row(['x'])) + para('zzz') + para('after'))
+    const last = d.blocks.length - 2
+    opDelete(d.ed, { a: { pa: '0', o: 2 }, f: { pa: String(last), o: 1 } })
+    await d.settle()
+    // (not the mark of the last one, which goes on)
+    expect(shown(d.blocks).slice(-2)).toEqual(['[-z]zz', 'after'])
+    expect(await decided(d, true)).toEqual(['aazz', 'after'])
+    expect(await decided(d, false)).toEqual(['aaa', 'u', 'v', ['x'], 'zzz', 'after'])
+    d.close()
+  })
+
+  test('all of a document that is only tables I put in: they go, a paragraph is left', async () => {
+    const d = await open(table(2, row(['', ''], '<w:ins w:id="1" w:author="Bob"/>')))
+    expect(d.blocks).toHaveLength(1)
+    d.ed.input.sel = () => d.ed.input.lastSel
+    const s = d.ed.all()!
+    Object.assign(d.ed.input, { lastSel: s, whole: s })
+    opDelete(d.ed, s)
+    expect(shown(d.blocks)).toEqual([''])
+    d.close()
+  })
+
+  test('all of a long document with many tables goes in time that grows as it does', async () => {
+    let body = ''
+    for (let i = 0; i < 2000; i++) body += para(`t${i}`) + para('') + table(1, row(['x']))
+    const d = await open(body + para('z'))
+    d.ed.input.sel = () => d.ed.input.lastSel
+    const s = d.ed.all()!
+    Object.assign(d.ed.input, { lastSel: s, whole: s })
+    const t = performance.now()
+    opDelete(d.ed, s)
+    while (d.ed.busy) await new Promise<void>((r) => setImmediate(r))
+    expect(performance.now() - t).toBeLessThan(4000)
+    expect((d.blocks[2] as Table).rows[0].tc?.k).toBe('del')
+    d.close()
+  }, 30000)
 
   test('from a paragraph into a table, or out of one: as with tracking off, nothing goes', async () => {
     for (const sel of [{ a: { pa: '0', o: 6 }, f: { pa: '1.1.0.0', o: 2 } }, { a: { pa: '1.0.1.0', o: 1 }, f: { pa: '2', o: 3 } }]) {
@@ -329,6 +546,15 @@ describe('a selection over a table', () => {
       for (const t of ['begin', 'separate', 'end']) expect(xml.split(`"${t}"`)).toHaveLength(3)
       e.close()
     }
+    d.close()
+  })
+
+  test('the reference of a note, which is not seen, goes with the mark after it', async () => {
+    const d = await open(`<w:p><w:r><w:t>see</w:t></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>*</w:t></w:r></w:p>` + table(1, row(['t'])) + para('low'))
+    expect((d.blocks[0] as Paragraph).runs.map((r) => (r.t === 'text' ? r.text : r.t))).toEqual(['see', 'ref', '*'])
+    opDelete(d.ed, { a: { pa: '0', o: 4 }, f: { pa: '2', o: 1 } })
+    await d.settle()
+    expect(shown(d.blocks)[0]).toBe('see[-*][-*]¶-')
     d.close()
   })
 

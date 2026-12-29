@@ -278,4 +278,36 @@ describe('docx tracked changes', () => {
     expect(await rows()).toEqual(['|ItemPrice|false', '|Northten|false', '|Wide|false'])
     expect(v.errors).toEqual([])
   })
+  test('a table in a cell of a deleted column is struck through with it (#667)', async () => {
+    const tbl = (cells: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>`
+    const cell = (x: string) => `<w:tc><w:tcPr/>${x}</w:tc>`
+    const P = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+    const blob = await bareDocx(P('Alpha') + tbl(cell(tbl(cell(P('Nested'))) + P('Under')) + cell(P('Beside'))) + P('Omega'))
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    await v.page.locator('.de-pages p, .de-pages .de-p', { hasText: 'Under' }).last().click({ button: 'right' })
+    await v.page.getByRole('menuitem', { name: 'Delete column' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-pages td[data-tc="del"]'))
+    const lines = () => v.page.evaluate(() => ['Nested', 'Under', 'Beside'].map((t) => getComputedStyle([...document.querySelectorAll('.de-pages span[data-o]')].find((x) => x.textContent === t)!).textDecorationLine))
+    expect(await lines()).toEqual(['line-through', 'line-through', 'none'])
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/tracked-nested.png` })
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]'))
+    expect(await lines()).toEqual(['none', 'none', 'none'])
+    expect(v.errors).toEqual([])
+  })
+  test('a row deleted in a Markdown or HTML file while changes are tracked is not in the file saved (#667)', async () => {
+    const files = { 'a.md': '| Item | Price |\n| --- | --- |\n| North | 10 |\n| South | 20 |\n', 'a.html': '<table>\n<tr><td>Item</td><td>Price</td></tr>\n<tr><td>North</td><td>10</td></tr>\n<tr><td>South</td><td>20</td></tr>\n</table>\n' }
+    for (const [name, table] of Object.entries(files)) {
+      const text = name === 'a.md' ? `one\n\n${table}\nlast\n` : `<p>one</p>\n${table}<p>last</p>\n`
+      const v = await viewer({ src: `data:text/${name === 'a.md' ? 'markdown' : 'html'};base64,${btoa(text)}`, name, editable: true, onSave: true })
+      await v.btn('Track changes').click()
+      await v.page.locator('.de-pages td', { hasText: 'North' }).first().click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: 'Delete row' }).click()
+      await v.page.waitForFunction(() => document.querySelector('.de-pages tr[data-tc="del"]'))
+      const out = new TextDecoder().decode((await v.save()).bytes)
+      expect(out).toBe(text.replace(/.*North.*\n/, ''))
+      expect(v.errors).toEqual([])
+    }
+  })
 })
