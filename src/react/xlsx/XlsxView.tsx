@@ -4231,8 +4231,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const defer = (until: Promise<unknown>, again: () => void, theirs?: (res: XlsxEditResult) => boolean) => {
     const wait = { stale: false, cancelled: false, theirs: theirs ?? (() => false) }
     store.waitingPastes.add(wait)
-    // (and once what someone else in a room wrote meanwhile is told: it waits in the worker behind what was asked)
-    const made: Promise<unknown> = until.then(theirs && (() => client.call('xlsx.vet', place(), []).catch(() => {}))).then(() => {
+    // (and once what someone else in a room wrote meanwhile is told: it waits behind what was asked, in the worker and
+    // in the session, which may have more than one thing to ask the worker for it)
+    const told = () => client.call('xlsx.vet', place(), []).catch(() => {}).then(() => client.link?.idle())
+    const made: Promise<unknown> = until.then(theirs && told).then(() => {
       store.waitingPastes.delete(wait)
       const before = lastRun.current
       if (!client.closed && !wait.cancelled && store.editable) {
