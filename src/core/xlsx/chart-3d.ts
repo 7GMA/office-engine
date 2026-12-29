@@ -10,8 +10,9 @@
  */
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
-import { labelsAt, type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, fmt, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, PX, surfaceBands, textOf, type Box } from './chart-svg'
+import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
+import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
 
@@ -303,7 +304,7 @@ function valueScale(m: ChartModel, g: ChartGroup, a: ChartAxis | undefined, len:
   const whole = g.grouping === 'percentStacked'
   const scale = niceScale(lo, hi, { min: a?.min ?? (whole ? lo : undefined), max: a?.max ?? (whole ? hi : undefined), major: a?.major, ticks: intervals(len, textOf(m, a?.text).size, across) })
   const f = a?.format ?? (whole ? '0%' : g.series.find((s) => s.format)?.format)
-  return { scale, labels: scale.ticks.map((t) => fmt(t, f, m.date1904)) }
+  return { scale, labels: tickLabels(scale.ticks, a, f, m.date1904) }
 }
 
 /**
@@ -434,7 +435,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   line(P(sideC, 0, 0), P(sideC, valLen, 0), valAxis?.line ? linePaint(valAxis.line) : { stroke: m.axisColor, sw: 0.75 })
 
   // labels
-  const o = (t: { size: number; color: string; bold?: boolean }) => ({ size: t.size, color: t.color, bold: t.bold })
+  const o = (t: ReturnType<typeof textOf>) => ({ ...t })
   if (showVal)
     scale.ticks.forEach((t, k) => {
       const p = view.at(P(sideC, along(t), 0))
@@ -661,7 +662,7 @@ function axisTitles(svg: Svg, m: ChartModel, leftAxis: ChartAxis | undefined, bo
  * A 3D pie: its first series as a thick disk tipped toward the viewer by `rotX`, the first slice starting at `rotY`
  * degrees clockwise from 12 o'clock, exploded slices pulled out along their middles.
  */
-export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box) {
+export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: { w: number; h: number }) {
   const v3 = m.view3d!
   const s = g.series[0]
   if (!s) return
@@ -687,7 +688,7 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box) {
   // 12 o'clock is the far side; slices run clockwise seen from above
   const point = (a: number, r: number, y: number, o: V3): V3 => [o[0] + Math.sin(a) * r, y, o[2] + Math.cos(a) * r]
   const solids: Solid[] = []
-  const labels: (() => void)[] = []
+  const labels: { label: PointLabel; place: LabelPlace }[] = []
   let a = rad(v3.rotY)
   vals.forEach((v, k) => {
     if (!v) return
@@ -717,22 +718,17 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box) {
       const center = mean([...lo, ...hi])
       solids.push({ faces, center, ring: { lo: rimLo, hi: rimHi, closed: false }, fill, ...(face ? { face } : {}), ref: TOP, line: s.line, key: [-view.depth(point((b0 + b1) / 2, R * 0.7, t / 2, o))] })
     }
-    const l = labelShown(s, k) ? labelsAt(s, k) : undefined
-    if (l) {
-      const parts2: string[] = []
-      if (l.series) parts2.push(s.name)
-      if (l.category) parts2.push(s.cats[k] ?? '')
-      if (l.value) parts2.push(fmt(s.values[k]!, l.format ?? s.format, m.date1904))
-      if (l.percent) parts2.push(fmt(v / total, l.format && l.format.includes('%') ? l.format : '0%', m.date1904))
-      const out = outside || l.pos === 'outEnd'
-      const lt = textOf(m, l.text)
+    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
+    if (label) {
+      const out = outside || label.settings.pos === 'outEnd'
       const p = view.at(point(mid, out ? R * 1.18 : R * 0.65, t, o))
       const anchor = out ? (Math.sin(mid) >= 0 ? 'start' : 'end') : 'middle'
-      const color = l.text?.color ?? (out ? m.textColor : '#ffffff')
-      labels.push(() => svg.text(p.x, p.y, parts2.join(l.sep ?? (out ? '; ' : '\n')).split('\n'), { size: lt.size, color, bold: lt.bold, anchor }))
+      const on = out ? undefined : { fill, look, w: 1.3 * R * Math.sin(Math.min(sweep, Math.PI) / 2), h: R * Math.sin(f) }
+      labels.push({ label, place: { x: p.x, y: p.y, anchor, on } })
     }
     a += sweep
   })
   drawAll(svg, view, solids)
-  for (const l of labels) l()
+  oneColor(m, labels)
+  for (const l of labels) drawLabel(svg, m, l.label, l.place, chart)
 }

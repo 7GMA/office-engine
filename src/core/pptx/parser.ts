@@ -19,7 +19,9 @@ import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
-import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
+import { chartTheme } from '../xlsx/chart-theme'
+import { parseColor } from '../draw/path'
+import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
 import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
@@ -346,6 +348,16 @@ function itemText(c: XEl, now: Date, br = '\n'): string {
   return text.trim() ? text : '\u25A1'
 }
 
+/** the color a slide's background shows through a chart, where it is not white: a gradient's is the mean of its stops */
+function colorUnder(bg: Fill | undefined): string | undefined {
+  const colors = bg?.t === 'solid' ? [bg.c] : bg?.t === 'grad' ? (bg.css.match(/#[0-9a-f]{3,8}|rgba?\([^)]*\)/gi) ?? []) : []
+  const seen = colors.map((c) => parseColor(c)).filter((c): c is NonNullable<typeof c> => !!c)
+  if (!seen.length) return undefined
+  const mean = (of: 'r' | 'g' | 'b') => Math.round(seen.reduce((a, c) => a + c[of] * c.a + 255 * (1 - c.a), 0) / seen.length)
+  const hex = `#${(['r', 'g', 'b'] as const).map((k) => mean(k).toString(16).padStart(2, '0')).join('')}`
+  return hex === '#ffffff' ? undefined : hex
+}
+
 /** the text of the title placeholder in a slide's shape tree (groups included), or '' */
 function titleOf(tree: XEl | undefined, now: Date): string {
   for (const c of tree?.c ?? []) {
@@ -440,7 +452,7 @@ export class PptxPresentation {
   private chartPoints = pointBudget()
   private chartKey = chartKeys()
   /** the points of the charts each slide shows: the slides together have a budget of them (a chart on a master is on every slide) */
-  private shownPoints = new Map<number, number>()
+  private shownPoints = new Map<number, PointBudget>()
   private tableStyles?: Promise<Map<string, XEl>>
   readonly meta: PresentationMeta
 
@@ -597,26 +609,33 @@ export class PptxPresentation {
     // charts take the place of their frames' placeholders where their parts can be read, and while the slides' charts
     // together are within their budget of points
     const models: (ChartModel | null)[] = []
-    for (const c of r.charts) models.push(await this.chart(c.target, theme))
+    for (const c of r.charts) models.push(await this.chart(c.target, theme, r.clrMap))
     // (nothing is awaited from here to the slide's share being set: slides read at the same time must not take the same
     // points; the share it had is given back first, the slide being read again)
     this.shownPoints.delete(index)
-    let others = 0
-    for (const n of this.shownPoints.values()) others += n
-    const room = { left: MAX_READ_POINTS - others }
+    const bg = r.background()
+    const under = colorUnder(bg)
+    const others = { left: 0, spare: 0 }
+    for (const n of this.shownPoints.values()) {
+      others.left += n.left
+      others.spare += n.spare
+    }
+    const room = { left: MAX_READ_POINTS - others.left, spare: MAX_READ_POINTS - others.spare }
     await this.drawDiagrams(r, els)
     r.charts.forEach((c, k) => {
       const i = els.indexOf(c.el)
       const model = models[k]
-      if (i >= 0 && model && showable(room, model)) els[i] = { t: 'chart', box: c.el.box, model, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}) }
+      const shown = i >= 0 && model ? showable(room, model) : undefined
+      // (a chart's labels are colored by what shows through it: a copy per background, with a picture of its own)
+      if (shown) els[i] = { t: 'chart', box: c.el.box, model: under ? { ...shown, under, key: `${shown.key} ${under}` } : shown, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}) }
     })
-    this.shownPoints.set(index, MAX_READ_POINTS - others - room.left)
+    this.shownPoints.set(index, { left: MAX_READ_POINTS - others.left - room.left, spare: MAX_READ_POINTS - others.spare - room.spare })
     return {
       index,
       number: this.meta.firstNumber + index,
       w: this.meta.w,
       h: this.meta.h,
-      bg: r.background(),
+      bg,
       els,
       ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
       ...(r.frames.length ? { frames: r.frames } : {}),
@@ -670,17 +689,21 @@ export class PptxPresentation {
     return out
   }
 
-  private chart(target: string, theme: Theme): Promise<ChartModel | null> {
-    let c = this.charts.get(target)
+  /** a chart in the colors of the slide that shows it: read once per color map */
+  private chart(target: string, theme: Theme, clrMap: Record<string, string>): Promise<ChartModel | null> {
+    const as = `${target} ${Object.entries(clrMap).sort().join(' ')}`
+    let c = this.charts.get(as)
     if (!c) {
       c = (async () => {
-        const model = this.pkg.has(target) ? await readSavedChart(await this.pkg.xml(target), theme, this.chartPoints) : null
-        return model && { ...model, key: this.chartKey(target) }
+        const model = this.pkg.has(target)
+          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, budget: this.chartPoints })
+          : null
+        return model && { ...model, key: this.chartKey(as) }
       })().catch((e: Error) => {
         console.warn('[office-engine] chart not read:', e.message)
         return null
       })
-      this.charts.set(target, c)
+      this.charts.set(as, c)
     }
     return c
   }
@@ -1319,7 +1342,7 @@ class SlideRenderer {
     readonly layout: Layout | undefined,
     readonly master: Master | undefined,
     readonly theme: Theme,
-    private clrMap: Record<string, string>,
+    readonly clrMap: Record<string, string>,
     private index: number,
     private tableStyles: Map<string, XEl>,
     /** the date automatic date fields show */

@@ -26,6 +26,18 @@ export const DEFAULT_THEME: Theme = {
   lineStyles: [],
 }
 
+/** a theme with the schemes a theme override part (`a:themeOverride`, of a chart) gives in place of its own */
+export function overrideTheme(base: Theme, root: XEl | undefined): Theme {
+  if (!root) return base
+  const own = parseTheme({ n: 'theme', a: {}, t: '', c: [{ n: 'themeElements', a: {}, t: '', c: root.c }] })
+  return {
+    ...base,
+    ...(kid(root, 'clrScheme') ? { colors: own.colors } : {}),
+    ...(kid(root, 'fontScheme') ? { major: own.major, minor: own.minor } : {}),
+    ...(kid(root, 'fmtScheme') ? { fillStyles: own.fillStyles, bgFillStyles: own.bgFillStyles, lineStyles: own.lineStyles, effectStyles: own.effectStyles } : {}),
+  }
+}
+
 export function parseTheme(root: XEl | undefined): Theme {
   if (!root) return DEFAULT_THEME
   const te = kid(root, 'themeElements')

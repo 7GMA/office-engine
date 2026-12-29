@@ -21,7 +21,7 @@ const pic = (rid: string, descr: string) =>
   `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="${descr}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${rid}"/></xdr:blipFill><xdr:spPr/></xdr:pic>`
 
 /** a workbook whose sheet has a picture between two cells, a column chart by one cell and a size, an EMF picture at a position, and a text box */
-async function withDrawings(anchors?: string): Promise<Blob> {
+async function withDrawings(anchors?: string, parts: Record<string, string> = {}): Promise<Blob> {
   const base = await rowsToXlsx([['a', 'b'], ['c', 'd']], 'Data')
   const zip = await ZipArchive.open(new BlobSource(base))
   const files = new Map<string, string | Uint8Array>()
@@ -50,6 +50,7 @@ async function withDrawings(anchors?: string): Promise<Blob> {
     '<Default Extension="png" ContentType="image/png"/><Default Extension="emf" ContentType="image/x-emf"/><Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>',
   )
   files.set('[Content_Types].xml', ct)
+  for (const [path, body] of Object.entries(parts)) files.set(path, body)
   return rebuildZip(zip, files as Map<string, string>, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 }
 
@@ -65,6 +66,40 @@ test('a sheet lists its pictures and charts with their anchors, leaving shapes o
   expect(emf).toMatchObject({ kind: 'picture', at: { x: 50, y: 600 }, size: { w: 80, h: 40 } })
   expect(emf.target).toBeUndefined()
   expect(await engine.call('xlsx.drawings', [5])).toEqual([])
+})
+
+test("a chart's theme override or style parts that cannot be read leave the sheet its charts and pictures", async () => {
+  const rels = (type: string, target: string, mode = '') => `${HEAD}<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="${type}" Target="${target}"${mode}/></Relationships>`
+  const at = 'xl/charts/_rels/chart1.xml.rels'
+  const theme = `${R}/themeOverride`
+  const own = (body: string) => ({ [at]: rels(theme, '../theme/themeOverride1.xml'), 'xl/theme/themeOverride1.xml': body })
+  const cases: [string, Record<string, string>][] = [
+    ['truncated', own('<a:themeOverride xmlns:a="x"><a:clrScheme')],
+    ['empty', own('')],
+    ['junk', own('\u0000\u0001garbage')],
+    ['missing', { [at]: rels(theme, '../theme/none.xml') }],
+    ['outside', { [at]: rels(theme, '../../../../etc/passwd') }],
+    ['external', { [at]: rels(theme, 'https://example.invalid/theme.xml', ' TargetMode="External"') }],
+    ['broken rels', { [at]: '<Relationships' }],
+    ['broken style', { [at]: rels('http://schemas.microsoft.com/office/2011/relationships/chartStyle', 'style1.xml'), 'xl/charts/style1.xml': '<cs:chartStyle' }],
+    ['broken colors', { [at]: rels('http://schemas.microsoft.com/office/2011/relationships/chartColorStyle', 'colors1.xml'), 'xl/charts/colors1.xml': '<cs:colorStyle' }],
+  ]
+  const column = `${HEAD}<c:chartSpace ${XDR}><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart></c:plotArea></c:chart></c:chartSpace>`
+  for (const [name, parts] of cases) {
+    const engine = new Engine(() => {})
+    await engine.open(await withDrawings(undefined, { 'xl/charts/chart1.xml': column, ...parts }), {})
+    const list = (await engine.call('xlsx.drawings', [0])) as SheetDrawing[]
+    expect([name, list.map((d) => d.kind), !!list[1]?.model]).toEqual([name, ['picture', 'chart', 'picture'], true])
+  }
+})
+
+test('a chart part that cannot be read leaves the sheet its pictures', async () => {
+  for (const body of ['<c:chartSpace xmlns:c="x"><c:chart', '', '\u0000\u0001garbage']) {
+    const engine = new Engine(() => {})
+    await engine.open(await withDrawings(undefined, { 'xl/charts/chart1.xml': body }), {})
+    const list = (await engine.call('xlsx.drawings', [0])) as SheetDrawing[]
+    expect([body, list.map((d) => d.kind), !!list[1]?.model]).toEqual([body, ['picture', 'chart', 'picture'], false])
+  }
 })
 
 test('a drawing is placed by its cells, so it moves and grows with them', () => {
