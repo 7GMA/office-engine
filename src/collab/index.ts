@@ -99,7 +99,10 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'
-  if (adapter instanceof XlsxCollab) adapter.live = live
+  if (adapter instanceof XlsxCollab) {
+    adapter.live = live
+    adapter.fits = (op) => session.fits(op)
+  }
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle() }
   client.interceptor = (method, args) => {
     if (!adapter.captures(method)) return undefined

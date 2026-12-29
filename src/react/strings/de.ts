@@ -808,6 +808,7 @@ export const de: Strings = {
     offline: 'Offline · Seite geöffnet lassen',
     error: 'Nicht synchronisiert',
     stopped: 'Zusammenarbeit beendet',
+    tooLarge: 'Diese Änderung ist zu groß für ein geteiltes Dokument und wurde deshalb nicht ausgeführt.',
     offlineKept: 'Offline · Änderungen sind auf diesem Gerät gespeichert',
     unsent: (n: number) => `${n} Änderung${n > 1 ? 'en' : ''} nicht übernommen`,
     unsentNote: 'Diese Änderungen waren auf diesem Gerät gespeichert und konnten nicht in das geteilte Dokument übernommen werden. Kopieren Sie, was Sie brauchen, und entfernen Sie sie dann.',

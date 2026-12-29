@@ -4,7 +4,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { CollabHub } from '../src/collab/hub'
 import { compact, startCollab, type Collab } from '../src/collab'
 import { decode, encode } from '../src/collab/codec'
-import type { Snapshot } from '../src/collab/protocol'
+import { TOO_LARGE, type Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { conflictsX, transformX, type XOp } from '../src/collab/xlsx-ops'
 import { INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
@@ -1592,4 +1592,106 @@ describe('collab xlsx: a sort where a formula fills cells', () => {
     expect(sorts).toBeGreaterThan(20)
     expect(filled).toBeGreaterThan(5)
   }, 180_000)
+})
+
+describe('collab xlsx: an edit larger than the room takes', () => {
+  /** two copies in a room; Ann's hears of a hub that takes `parts` characters */
+  const pair = async (parts: number) => {
+    const hub = new CollabHub()
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(await book({ sheets: [{ name: 'Data', rows: rows([['first']]) }] }), { worker: false })
+      await client.call('xlsx.load', 0)
+      await sleep(20)
+      const transport = new MemoryTransport(hub)
+      const collab = startCollab(client, { transport, room: 'x', user: { name } })
+      const on = transport.onMessage!
+      if (name === 'Ann') transport.onMessage = (m) => on(m.t === 'welcome' ? { ...m, parts } : m)
+      return { client, collab, transport }
+    }
+    const a = await join('Ann')
+    const b = await join('Bob')
+    await settle([a.collab, b.collab])
+    return { a, b, hub }
+  }
+  type Copy = Awaited<ReturnType<typeof pair>>['a']
+  const said = (p: Promise<unknown>) => p.then(() => 'made', (e: Error) => e.message)
+  const at = async (x: Copy, r: number, c: number) => (await x.client.call('xlsx.block', 0, r, r + 1)).rows.find((y) => y.r === r)?.cells.find((y) => y[0] === c)?.[1] || undefined
+  const same = async (a: Copy, b: Copy) => {
+    await settle([a.collab, b.collab])
+    expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+  }
+  const fill = async (x: Copy, from: number, n: number) => x.client.call('xlsx.set', 0, Array.from({ length: n }, (_, i) => ({ r: from + i, c: 0, input: `row ${from + i} ${'x'.repeat(200)}` })))
+  const column: Range = { r0: 0, c0: 0, r1: 399, c1: 0 }
+
+  test('an undo of it is refused and passed by: the copies stay equal, and undo, redo and later edits go on', async () => {
+    const { a, b } = await pair(60_000)
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 3, input: 'before' }])
+    for (let i = 0; i < 4; i++) await fill(a, i * 100, 100)
+    await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: column })
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 4, input: 'after' }])
+    await a.client.call('xlsx.undo')
+    await settle([a.collab, b.collab])
+    expect(await said(a.client.call('xlsx.undo'))).toBe(TOO_LARGE)
+    expect([a.collab.status, a.collab.pending, await at(a, 0, 0)]).toEqual(['live', 0, undefined])
+    await same(a, b)
+    // (the step before it is what the next undo takes: the last rows filled, which the clear emptied since)
+    expect(getLocalHistory(a.client)).toEqual({ undo: 5, redo: 1 })
+    await a.client.call('xlsx.redo')
+    await a.client.call('xlsx.set', 0, [{ r: 5, c: 5, input: 'later' }])
+    await same(a, b)
+    expect([await at(b, 0, 4), await at(b, 5, 5)]).toEqual(['after', 'later'])
+    // typed at once, it is refused before anything of it is there
+    expect(await said(fill(a, 0, 400))).toBe(TOO_LARGE)
+    expect(await at(a, 1, 0)).toBeUndefined()
+    expect(getLocalHistory(a.client)).toEqual({ undo: 7, redo: 0 })
+    // and so while the connection is down, from what the hub said before
+    a.transport.drop()
+    expect(await said(fill(a, 0, 400))).toBe(TOO_LARGE)
+    await fill(a, 0, 50)
+    a.transport.connect()
+    await same(a, b)
+    expect(await at(b, 49, 0)).toStartWith('row 49')
+    for (const x of [a, b]) x.collab.close()
+  })
+
+  test('cells cut and pasted are never left half done', async () => {
+    const { a, b } = await pair(60_000)
+    for (let i = 0; i < 4; i++) await fill(a, i * 100, 100)
+    const paste = async (r1: number, c: number) => {
+      const clip = await a.client.call('xlsx.copy', 0, { ...column, r1 })
+      return a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: c, r1, c1: c }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true })
+    }
+    // too large: nothing is cleared
+    await settle([a.collab, b.collab])
+    const { rev } = a.collab.session
+    expect(await said(paste(399, 2))).toBe(TOO_LARGE)
+    await same(a, b)
+    expect([a.collab.session.rev, (await at(b, 399, 0))?.slice(0, 7), await at(b, 399, 2)]).toEqual([rev, 'row 399', undefined])
+    // one half of its undo, or of its redo, is refused: the other is taken back
+    const { fits } = a.collab.session
+    for (const which of ['undo', 'redo'] as const)
+      for (const half of [0, 1]) {
+        await paste(49, 2)
+        if (which === 'redo') await a.client.call('xlsx.undo')
+        await a.collab.session.idle()
+        const held = [await at(a, 9, 0), await at(a, 9, 2)]
+        expect(held.filter((x) => x).length).toBe(1)
+        let n = 0
+        const seen = new Set<unknown>()
+        a.collab.session.fits = (op) => {
+          const o = op as XOp
+          if (o.t !== 'revert' || o.rec === undefined || seen.has(o)) return fits.call(a.collab.session, op)
+          seen.add(o)
+          return n++ !== half
+        }
+        expect(await said(a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
+        a.collab.session.fits = fits
+        await same(a, b)
+        expect([await at(a, 9, 0), await at(a, 9, 2), a.collab.status]).toEqual([...held, 'live'])
+        // (back to column A for the next round)
+        await fill(a, 0, 50)
+        await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 2, r1: 49, c1: 2 } })
+      }
+    for (const x of [a, b]) x.collab.close()
+  })
 })

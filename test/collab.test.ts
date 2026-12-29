@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
 import { MemoryTransport, type Transport } from '../src/collab/transport'
-import { OPS_REV, PEER_COLORS, type ClientMsg, type HubMsg } from '../src/collab/protocol'
+import { MAX_PARTS, OPS_REV, PART, PEER_COLORS, type Batch, type ClientMsg, type HubMsg } from '../src/collab/protocol'
 import { decode, encode } from '../src/collab/codec'
 
 type TOp = { t: 'ins'; at: number; s: string } | { t: 'del'; at: number; n: number } | { t: 'set'; k: string; v: number } | { t: 'clear' }
@@ -491,6 +491,68 @@ describe('a session or a room that stops', () => {
     b.conn.receive(ops('gone', 4))
     expect(b.last()).toEqual({ t: 'error', message: 'Operation is too old to merge; reopen the document' })
     expect(room.seq).toBe(6)
+  })
+
+  /** `msg` cut into `of` parts, the last one the longest */
+  const cut = (msg: ClientMsg, of: number): ClientMsg[] => {
+    const text = encode(msg)
+    const n = Math.floor(text.length / of)
+    return Array.from({ length: of }, (_, at) => ({ t: 'part', at, of, s: text.slice(at * n, at === of - 1 ? undefined : (at + 1) * n) }))
+  }
+
+  test('a message in parts is one message, whatever is said between them', async () => {
+    const stored: Batch[] = []
+    const hub = new CollabHub({ onBatch: (_room, b) => stored.push(b) })
+    const a = await joined(hub)
+    const b = await joined(hub)
+    expect(a.got[0]).toMatchObject({ t: 'welcome', parts: MAX_PARTS })
+    // (cut inside a character of two units, and inside bytes)
+    const op = { t: 'ins', at: 0, s: '😀"\\é'.repeat(40), bytes: new Uint8Array([1, 2, 3, 255]) }
+    const parts = cut({ t: 'ops', id: 'p1', base: 0, ops: [op] }, 90)
+    for (const [i, p] of parts.entries()) {
+      a.conn.receive(p)
+      if (i === 40) a.conn.receive({ t: 'presence', data: 'here' })
+      if (i === 50) b.conn.receive(ops('b1', 0))
+    }
+    expect(b.got.slice(1).map((m) => m.t)).toEqual(['presence', 'batch', 'batch'])
+    expect(stored.map((x) => [x.id, x.site, x.base])).toEqual([['b1', 2, 0], ['p1', 1, 0]])
+    expect(stored[1].ops).toEqual([op])
+    // sent again after a connection that broke: once in the room
+    parts.forEach((p) => a.conn.receive(p))
+    expect(stored.length).toBe(2)
+  })
+
+  test('parts that do not make a message are refused, and none of them stays', async () => {
+    const stored: Batch[] = []
+    const hub = new CollabHub({ onBatch: (_room, b) => stored.push(b) })
+    const a = await joined(hub)
+    const bad: HubMsg = { t: 'error', message: 'Malformed message' }
+    const parts = cut(ops('x', 0), 4)
+    const said = (msgs: unknown[]) => {
+      const from = a.got.length
+      for (const m of msgs) a.conn.receive(m as ClientMsg)
+      return a.got.slice(from)
+    }
+    // one missing; one that comes twice; the end of one never begun; none in it; more than there can be; not operations
+    expect(said([parts[0], parts[2]])).toEqual([bad])
+    expect(said([parts[0], parts[1], parts[1]])).toEqual([bad])
+    expect(said([parts[3]])).toEqual([bad])
+    expect(said([{ ...parts[0], s: '' }, { ...parts[0], of: 1e9 }, { ...parts[0], at: 4 }])).toEqual([bad, bad, bad])
+    expect(said(cut({ t: 'presence', data: 1 }, 2))).toEqual([bad])
+    expect(said(cut(cut(ops('x', 0), 1)[0], 2))).toEqual([bad])
+    expect(said([{ t: 'part', at: 0, of: 1, s: '{"t":"ops"' }])).toEqual([bad])
+    // more than it takes: refused when it is passed, and what was here is let go
+    const s = 'x'.repeat(PART)
+    const of = MAX_PARTS / PART + 2
+    expect(said(Array.from({ length: of - 1 }, (_, at) => ({ t: 'part', at, of, s })))).toEqual([bad])
+    expect(stored).toEqual([])
+    // begun again, as after one that was broken off, it is read
+    expect(said([parts[0], parts[1], ...parts]).map((m) => m.t)).toEqual(['batch'])
+    // who may not edit sends none in parts either
+    const reader = await joined(hub, { readOnly: true })
+    reader.conn.receive(cut(ops('r', 0), 3)[0])
+    expect(reader.last()).toEqual({ t: 'error', message: 'This connection cannot edit the document' })
+    expect(stored.length).toBe(1)
   })
 
   test('a connection that reads sends no ops; a room that was reset takes none from those who were in it', async () => {

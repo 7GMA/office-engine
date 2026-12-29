@@ -5,7 +5,7 @@ import { registerHost } from '../src/collab/hosts'
 import { MemoryTransport } from '../src/collab/transport'
 import { encode } from '../src/collab/codec'
 import { CollabSession } from '../src/collab/session'
-import { OPS_REV, type Batch, type Snapshot, type UserInfo } from '../src/collab/protocol'
+import { OPS_REV, TOO_LARGE, type Batch, type Snapshot, type UserInfo } from '../src/collab/protocol'
 import { DocumentClient } from '../src/core/worker/client'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import type { PParaSpec, SlideModel } from '../src/core/pptx/types'
@@ -1104,8 +1104,15 @@ describe('a batch the record names', () => {
 
 // ---------------------------------------------------------------- sizes, late users, late batches
 
-/** closes, as a server does, on a message larger than `max`; `said`: and says that was why */
+/** the hub takes `parts` characters of a message in parts (0: none, as one from before them) */
+function takes(t: MemoryTransport, parts: number) {
+  const on = t.onMessage!
+  t.onMessage = (m) => on(m.t === 'welcome' ? { ...m, parts } : m)
+}
+
+/** closes, as a server that takes no parts does, on a message larger than `max`; `said`: and says that was why */
 function limit(t: MemoryTransport, max: number, said: boolean) {
+  takes(t, 0)
   const send = t.send.bind(t)
   const out = { closes: 0, largest: 0 }
   let tooBig = false
@@ -1191,6 +1198,82 @@ describe('what is larger than a server takes', () => {
       await settle([next])
       expect([await times(next, 'AFTER'), (await next.collab.unsent()).map((u) => u.reason)]).toEqual([1, ['large']])
       next.collab.close()
+    }, 60_000)
+  }
+
+  test('with nothing kept, a batch that closes the connection again and again is not sent for ever: it stops, and says so', async () => {
+    const a = await open('docx', new CollabHub(), 'Ann')
+    const seen = limit(a.transport, 4 * 1024 * 1024, false)
+    await live(a)
+    await pictures(a, [5])
+    await until(() => a.collab.status === 'error', 'stopped')
+    expect(a.collab.session.error).toContain('A change is too large to reach the server')
+    expect(a.collab.session.error).toContain('not in the shared copy: save this copy first')
+    expect(seen.closes).toBe(5)
+    a.collab.close()
+  }, 60_000)
+
+  test('what was set aside by a server that took no parts is sent to one that does, when asked', async () => {
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const a = await open('docx', hub, 'Ann', { disk })
+    limit(a.transport, 4 * 1024 * 1024, true)
+    await live(a)
+    const before = await pics(a)
+    await pictures(a, [5])
+    await until(() => a.collab.status === 'error' && disk.list()[0]?.refused === 'large', 'set aside')
+    a.page!.die()
+    a.collab.close()
+    const again = await open('docx', hub, 'Ann', { disk })
+    let largest = 0
+    const send = again.transport.send.bind(again.transport)
+    again.transport.send = (m) => ((largest = Math.max(largest, encode(m).length)), send(m))
+    await live(again)
+    await again.collab.retryUnsent((await again.collab.unsent())[0].id)
+    await until(() => again.collab.session.rev > 0, 'sent')
+    await settle([again])
+    expect([(await pics(again)) - before, await again.collab.unsent()]).toEqual([1, []])
+    expect(largest).toBeLessThan(1 << 20)
+    await same(hub, [again])
+    again.collab.close()
+  }, 60_000)
+
+  for (const kind of ['docx', 'pptx'] as const) {
+    test(`${kind}: a picture larger than the hub takes is refused where it is put in, and the session goes on`, async () => {
+      const hub = new CollabHub()
+      const a = await open(kind, hub, 'Ann')
+      takes(a.transport, 1 << 20)
+      const b = await open(kind, hub, 'Bob')
+      await Promise.all([live(a), live(b)])
+      const said: string[] = []
+      a.collab.on('error', (e) => said.push(e.message))
+      const bytes = new Uint8Array(1 << 20)
+      bytes.set(PNG)
+      const put = (x: Uint8Array) => (kind === 'docx' ? a.editor!.insertImages([new Blob([x as BlobPart], { type: 'image/png' })], caret(a, para(a, 1))) : a.client.call('pptx.image', 0, x.slice().buffer as ArrayBuffer, 'png'))
+      expect(await put(bytes).then(() => 'put', (e: Error) => e.message)).toBe(TOO_LARGE)
+      expect(said).toEqual([TOO_LARGE])
+      expect([a.collab.pending, a.collab.status]).toEqual([0, 'live'])
+      await put(bytes.slice(0, 700_000))
+      await type(a, 'AFTER', 1)
+      await settle([a, b])
+      expect(await times(b, 'AFTER')).toBe(1)
+      await same(hub, [a, b])
+      for (const c of [a, b]) c.collab.close()
+    }, 60_000)
+  }
+
+  for (const away of [false, true]) {
+    test(`text larger than the hub takes, in the document already when it is shared, stops the session and says so${away ? ' (typed offline)' : ''}`, async () => {
+      const a = await open('docx', new CollabHub(), 'Ann')
+      takes(a.transport, 1 << 20)
+      await live(a)
+      if (away) a.transport.drop()
+      await type(a, 'x'.repeat(1_100_000))
+      if (away) a.transport.connect()
+      await until(() => a.collab.status === 'error', 'stopped')
+      await a.collab.session.idle()
+      expect([a.collab.status, a.collab.session.error]).toEqual(['error', 'A change is too large to reach the server. One change of yours is not in the shared copy: save this copy first to keep it'])
+      a.collab.close()
     }, 60_000)
   }
 

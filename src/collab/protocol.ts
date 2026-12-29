@@ -233,12 +233,30 @@ export type ClientMsg =
    */
   | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number; needs?: number }
   | { t: 'ops'; id: string; base: number; ops: unknown[] }
+  /**
+   * An `ops` message too large to go as one (a server closes the connection on a message past its limit, and the client
+   * would send it again for ever): `s` is piece `at` of the `of` its JSON was cut into. They come in order, on one
+   * connection, with other messages between them or not; the hub reads the whole as if it had come at once. Sent only
+   * to a hub that says how much it takes so (`welcome.parts`).
+   */
+  | { t: 'part'; at: number; of: number; s: string }
   | { t: 'presence'; data: unknown }
   /**
    * A fingerprint of the document as the client holds it after batch `seq`, with no change of its own pending (see
    * `Adapter.digest`): the hub compares those of the same `seq` and tells a client whose copy differs (`diverged`).
    */
   | { t: 'digest'; seq: number; d: string }
+
+/** the characters of one `part`: at three bytes each still under 1 MB, which is what the strictest servers take */
+export const PART = 256 * 1024
+/**
+ * What a hub puts together of one message's parts, in characters: a full column of a sheet put back by an undo (about 53
+ * million) goes through. It bounds what a connection makes the hub hold, and how long reading it holds everybody up.
+ */
+export const MAX_PARTS = 64 * 1024 * 1024
+
+/** why an edit larger than that is not made: said where it was asked for */
+export const TOO_LARGE = 'This change is too large for a shared document, so it was not made.'
 
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 const optCount = (v: unknown): v is number | undefined => v === undefined || count(v)
@@ -275,6 +293,8 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
   }
   if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null
   if (m.t === 'ops') return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && Array.isArray(m.ops) ? { t: 'ops', id: m.id, base: m.base, ops: m.ops } : null
+  // (so many and no more, none of them empty: parts that add up to nothing would fill the hub all the same)
+  if (m.t === 'part') return count(m.at) && count(m.of) && m.at < m.of && m.of <= 10_000 && typeof m.s === 'string' && m.s ? { t: 'part', at: m.at, of: m.of, s: m.s } : null
   if (m.t === 'presence') return { t: 'presence', data: m.data }
   return null
 }
@@ -285,9 +305,9 @@ export type HubMsg =
    * base file to it (first join from a snapshot; see `Snapshot`); `reset` when the hub can't continue from the client's state (history lost or dropped, or another
    * history than the client's); `key`, what gives the client its `site` again when it reconnects; `digest`, the hub
    * compares fingerprints: a client sends its `digest` only then (a hub from before them refuses the message as
-   * malformed, which stops the client)
+   * malformed, which stops the client); `parts`, the characters of a message the hub takes in `part`s
    */
-  | { t: 'welcome'; site: number; key?: string; digest?: boolean; seq: number; from: number; log: Batch[]; peers: PeerInfo[]; reset?: boolean; ctx?: Entry[]; init?: unknown[]; origin?: string }
+  | { t: 'welcome'; site: number; key?: string; digest?: boolean; parts?: number; seq: number; from: number; log: Batch[]; peers: PeerInfo[]; reset?: boolean; ctx?: Entry[]; init?: unknown[]; origin?: string }
   | { t: 'batch'; b: Batch }
   /** the client's copy of the document after `seq` is not the one the others hold (their `digest`s differ) */
   | { t: 'diverged'; seq: number }

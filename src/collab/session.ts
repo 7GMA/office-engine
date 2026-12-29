@@ -15,7 +15,8 @@
  * sequenced them.
  */
 import { cssColor } from '../core/color'
-import { OPS_REV, PEER_COLORS, REFUSED_OPS, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
+import { encode } from './codec'
+import { OPS_REV, PART, PEER_COLORS, REFUSED_OPS, TOO_LARGE, type Batch, type ClientMsg, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
 import type { Transport } from './transport'
 import { arrived, Keeper, moveUp, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
 
@@ -109,6 +110,11 @@ export interface Adapter<Op> {
    * would stop clients whose documents are the same. Without it, nothing is compared.
    */
   digest?(): Promise<string | undefined> | string | undefined
+  /**
+   * An op that is not refused for its size: it completes, or takes back, what was shared already. Too large for the hub,
+   * it stops the session, with the document whole and the person told.
+   */
+  must?(op: Op): boolean
   /**
    * An op its caller finishes once it is answered (a style made, then applied): put back after a reload it would be a
    * half of what was done, so it is not kept on the device, and nothing says it is.
@@ -260,10 +266,11 @@ function beyond<Op>(batch: Op[], mine: Op[]): Op[] {
 /**
  * A batch is cut where its operations pass this size: a server takes messages up to a limit (Bun's WebSocket, which
  * `scripts/collab-server.ts` uses, 16 MB) and says nothing of it beforehand. `record` names the batches at this size,
- * `flush` cuts at twice it at the latest (a named batch is never cut inside), both well under that limit.
+ * `flush` cuts at twice it at the latest (a named batch is never cut inside). One operation that is larger is not cut:
+ * a hub that takes messages in parts is sent it so (see `send`).
  */
 const BATCH_BYTES = 4 * 1024 * 1024
-/** how often the connection may close on a batch of more than a quarter of that before it is taken to be too large */
+/** how often the connection may close on a large batch before it is taken to be too large (see `closedOn`) */
 const DROPS = 5
 
 const sizes = new WeakMap<object, number>()
@@ -322,6 +329,8 @@ export class CollabSession<Op = unknown> {
   private digestTimer?: ReturnType<typeof setTimeout>
   /** the hub compares fingerprints (`welcome.digest`): one that does not is sent none */
   private hubDigests = false
+  /** the characters of a message the hub takes in parts (`welcome.parts`; 0: it takes each as one) */
+  private most = 0
   /** the last `rev` whose fingerprint was reported */
   private digested = -1
   /** the `pending` last told to the listeners */
@@ -481,6 +490,13 @@ export class CollabSession<Op = unknown> {
         if (!this.asked.delete(make)) return
         if (this.status === 'error') return reject(new Error(this.error ?? 'Collaboration stopped'))
         if (this.closed) return reject(new Error('Collaboration closed'))
+        // (shared, it would never arrive, nor anything after it)
+        const refuse = () => {
+          const e = new Error(TOO_LARGE)
+          reject(e)
+          this.emit('error', e)
+        }
+        if (!this.fits(op)) return refuse()
         if (this.adapter.pessimistic?.(op)) {
           try {
             await this.adapter.vet?.(op)
@@ -495,6 +511,12 @@ export class CollabSession<Op = unknown> {
             res = await this.adapter.apply(op, 'local')
           } catch (e) {
             return reject(e)
+          }
+          // (once more: applied, an undo carries what it took back)
+          if (!this.fits(op)) {
+            await this.adapter.revert(res.undo)
+            this.adapter.settled?.()
+            return refuse()
           }
           this.buffer.push({ op, applied: true, undo: res.undo })
           // (what follows from it is applied before anything else asked of the session, and before its caller goes on)
@@ -569,6 +591,15 @@ export class CollabSession<Op = unknown> {
       if (this.keeping && this.joined) void this.keeping.keeper.keep(this.record())
       this.keeping?.keeper.close()
     })
+  }
+
+  /** whether the hub takes `op` as it is now, in parts if need be (one that takes none does not say what it takes) */
+  fits(op: Op): boolean {
+    if (!this.most || this.adapter.must?.(op)) return true
+    // (what it says may have changed since it was measured)
+    if (op && typeof op === 'object') sizes.delete(op)
+    // (`wireSize` is off by the characters JSON escapes, up to six for one; the rest is for what the message says besides)
+    return wireSize(op) <= this.most / 8 || encode(op).length <= this.most - 1000
   }
 
   // ---------------------------------------------------------------- changes kept on the device (see unsent.ts)
@@ -760,20 +791,31 @@ export class CollabSession<Op = unknown> {
   private send() {
     const batch = this.inflight!
     this.sentBy = this.link
-    this.transport.send({ t: 'ops', id: batch.id, base: batch.base, ops: batch.items.map((i) => i.op).filter(notNull) })
+    const msg: ClientMsg = { t: 'ops', id: batch.id, base: batch.base, ops: batch.items.map((i) => i.op).filter(notNull) }
+    if (!this.most || this.weight(batch) <= PART) return this.transport.send(msg)
+    const text = encode(msg)
+    // (an edit the caller had applied already, or one that grew as it was moved past others': `submit` refuses the rest)
+    if (text.length > this.most) return this.fail('A change is too large to reach the server', 'large')
+    const of = Math.ceil(text.length / PART)
+    for (let at = 0; at < of; at++) this.transport.send({ t: 'part', at, of, s: text.slice(at * PART, (at + 1) * PART) })
+  }
+
+  private weight(batch: { items: Item<Op>[] }): number {
+    return batch.items.reduce((a, it) => a + wireSize(it.op), 0)
   }
 
   /**
    * The open connection closed with `batch` sent by it and not acknowledged. Closed because a message was too large
-   * (the server says so), or, where changes are kept, again and again on a large batch: sent once more it would close
-   * it once more, for ever, with everything behind it waiting. The session stops, and what is pending is set aside for
-   * the person to copy, or to try again (`retry`): the count is a guess, which a poor link may give as well.
+   * (the server says so, and the client hears it: it may still be sending when the connection goes), or again and again
+   * on a large batch: sent once more it would close it once more, for ever, with everything behind it waiting. The
+   * session stops, and what is pending is set aside for the person to copy, or to try again (`retry`): the count is a
+   * guess, which a poor link may give as well. Where nothing is kept a wrong one costs more, and it is made only of a
+   * batch that can be past the 16 MB of `BATCH_BYTES`, at three bytes for a character.
    */
   private closedOn(batch: { items: Item<Op>[] }, link: number, tooBig: boolean) {
     if (this.inflight !== batch || this.sentBy !== link || this.status === 'error') return
     if (!tooBig) {
-      if (!this.keeping) return
-      if (batch.items.reduce((a, it) => a + wireSize(it.op), 0) <= BATCH_BYTES / 4) return
+      if (this.weight(batch) <= (this.keeping ? BATCH_BYTES / 4 : BATCH_BYTES)) return
       this.drops++
       if (this.drops < DROPS) return
     }
@@ -1056,6 +1098,7 @@ export class CollabSession<Op = unknown> {
         this.site = m.site
         this.key = m.key
         this.hubDigests = m.digest === true
+        this.most = typeof m.parts === 'number' ? m.parts : 0
         this.joined = true
         if (first) {
           this.log = (m.ctx ?? []) as Entry<Op>[]
@@ -1087,6 +1130,8 @@ export class CollabSession<Op = unknown> {
           this.send()
         }
         await this.flush()
+        // (what was to be sent was more than this hub takes)
+        if (this.statusNow() === 'error') return
         if (this.presence !== undefined) this.transport.send({ t: 'presence', data: this.presence })
         this.setStatus('live')
         this.scheduleDigest()

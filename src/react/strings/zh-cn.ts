@@ -826,6 +826,7 @@ export const zhCn: Strings = {
     offline: '离线 · 请勿关闭页面',
     error: '未同步',
     stopped: '协作已停止',
+    tooLarge: '此更改对于共享文档来说过大，因此未执行。',
     offlineKept: '离线 · 更改已保存在此设备上',
     unsent: (n: number) => `${n} 项更改未能放回`,
     unsentNote: '这些更改保存在此设备上，但无法放回共享文档。请复制需要的内容，然后将其移除。',

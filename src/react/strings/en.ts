@@ -833,6 +833,7 @@ export const en = {
     offline: 'Offline · keep this page open',
     error: 'Not synced',
     stopped: 'Collaboration stopped',
+    tooLarge: 'This change is too large for a shared document, so it was not made.',
     offlineKept: 'Offline · changes are kept on this device',
     unsent: (n: number) => `${n} change${n > 1 ? 's' : ''} not put back`,
     unsentNote: 'These changes were kept on this device and could not be put back into the shared document. Copy what you need, then remove them.',

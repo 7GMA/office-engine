@@ -41,12 +41,16 @@ While the room has not acknowledged a change, a copy of it is in the browser's I
 
 What arrived is not listed: a batch the page had sent is found in the room by its id. Where the room's history no longer reaches that far back (after a deploy or a [snapshot](#storage-snapshots-and-version-history)), the list says that some of it may be in the document already.
 
-**Large changes.** A batch is cut at about 4 MB, well under the 16 MB a message may have on `scripts/collab-server.ts` (Bun's WebSocket limit; the server does not tell its clients, and a proxy before it may allow less). One change that is larger still, a picture of 12 MB, cannot be cut. The session stops with "A change is too large to reach the server" and what was pending is listed to copy on the next page, when either:
+**Large changes.** A batch is cut at about 4 MB, well under the 16 MB a message may have on `scripts/collab-server.ts` (Bun's WebSocket limit; a proxy before it may allow less). One change can be larger still: the undo of a column cleared, a picture of 12 MB. What is over 256 K characters goes in parts (`part` messages), which `CollabHub` puts together, up to 64 M characters for one change: a column of a million cells. A change larger than that is not made: the person is told where they asked for it, an undo of it is passed by, and the session goes on.
 
-- the server closes the connection and says the message was too large (WebSocket code 1009, as `collab-server.ts` does), with `keepUnsent: false` too;
-- it does not say why, and an open connection has closed five times on a batch above 1 MB with no acknowledgement. This is a guess, which a poor link may give as well: it is made only while changes are kept (tries to reach a server that is down do not count).
+A hub from before parts gets each change as one message. The session stops with "A change is too large to reach the server" and what was pending is listed to copy on the next page, when either:
 
-Such changes are tried again when the user asks (*Try again* in that list, or `collab.retryUnsent(id)`), not by themselves: a change that really is too large would stop each visit. Until they are sent they stay in the list; where this visit cannot send them, the next one does. Save the copy first: a picture cannot be copied from the list. Give your server a larger limit if such files are to be shared.
+- the server closes the connection and says the message was too large (WebSocket code 1009, where it reaches the client), with `keepUnsent: false` too;
+- it does not say why, and an open connection has closed five times on a batch above 1 MB (above 4 MB with `keepUnsent: false`) with no acknowledgement. This is a guess, which a poor link may give as well (tries to reach a server that is down do not count).
+
+So it does for text typed or pasted into a document that turns out larger than the hub takes: it is in the document already when it is shared.
+
+Such changes are tried again when the user asks (*Try again* in that list, or `collab.retryUnsent(id)`), not by themselves: a change that really is too large would stop each visit. Until they are sent they stay in the list; where this visit cannot send them, the next one does. Save the copy first: a picture cannot be copied from the list.
 
 One case cannot be told and is set aside: changes made before the room had any batch, taken up from a snapshot that does not say which upload it came from (one taken by an earlier version).
 
@@ -164,6 +168,7 @@ async function takeSnapshot(room: string) {
 - `hub.snapshot()` keeps `retain` (1000) batches below the latest snapshot in memory for clients reconnecting from older states; older ones must reopen the document.
 - A batch based further back than `maxBehind` (4000) batches, or below what the room still has, is refused: the sender is told to reopen the document. Sequenced, it would stop every client that receives it, and every one that replays the log later.
 - `send` must deliver every message, in order: a client that misses a batch is out of the session. An import or a large paste is many MB in a moment, more than a WebSocket may hold for a client on a slow line (Bun's drops what comes past 16 MB, `send` returning 0; others grow, or close). Keep the messages in a queue of your own and send the next ones as the socket drains, as `scripts/collab-server.ts` does, or close the connection: the client comes back and is sent what it missed.
+- A large change comes in parts (`{ t: 'part', at, of, s }`), which `receive` puts together: `welcome.parts` says that the hub does, and the clients need nothing else. Pass every message on. A server of your own that looks at the messages before the hub (to refuse `ops`, say) sees the parts instead of the whole.
 - Who may edit is the server's to say: `hub.connect(send, { readOnly: true })` relays presence and refuses ops (a viewer that cannot edit is otherwise only kept from editing by its own page).
 - `compact` works headless, DOCX included (with an editor that has no view). Run it on a worker (`DocumentClient.open(file, { worker: () => new Worker(…) })`) so large sheets don't block the server.
 

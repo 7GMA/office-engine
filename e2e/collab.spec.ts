@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
-import { SAMPLES, useBrowser, viewer, fromB64, xlsxSheet, docxParas, paraText, runsOf } from './harness'
+import { decode, encode } from '../src/collab/codec'
+import { CollabHub, type HubConnection } from '../src/collab/hub'
+import { SAMPLES, useBrowser, viewer, fromB64, xlsxSheet, docxParas, paraText, runsOf, PNG } from './harness'
 
 useBrowser()
 
@@ -630,3 +632,49 @@ for (const control of ['input', 'button'] as const) {
     }
   })
 }
+
+test('an edit larger than the room takes is refused with a message, in a sheet and in a document', async () => {
+  // (a hub that takes little: the pages would need 64 million characters for the server's own)
+  const hub = new CollabHub()
+  const own = Bun.serve<{ conn?: HubConnection }>({
+    port: 0,
+    fetch: (req, s) => (s.upgrade(req, { data: {} }) ? undefined : new Response()),
+    websocket: {
+      open: (ws) => void (ws.data.conn = hub.connect((m) => ws.send(encode(m.t === 'welcome' ? { ...m, parts: 3000 } : m)))),
+      message: (ws, data) => ws.data.conn?.receive(decode(String(data))),
+      close: (ws) => ws.data.conn?.close(),
+    },
+  })
+  const SAID = 'This change is too large for a shared document, so it was not made.'
+  try {
+    const enter = (id: string, user: string) => viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.xlsx', collab: `ws://localhost:${own.port}`, room: id, user, base: 0, editable: true })
+    const sheet = await room('sample.xlsx')
+    const a = await enter(sheet, 'Ann')
+    const b = await enter(sheet, 'Bob')
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    // three cells of a long text each, cleared together: an undo would send them all
+    for (const ref of ['J10', 'J11', 'J12']) await a.typeCell(ref, `${ref} ${'long '.repeat(180)}`)
+    await a.selectRange('J10', 'J12')
+    await a.page.keyboard.press('Delete')
+    await a.waitShown('J10', '')
+    await a.page.keyboard.press('ControlOrMeta+z')
+    expect(await a.toast()).toBe(SAID)
+    await a.waitShown('J10', '')
+    await a.typeCell('J13', 'later')
+    await b.waitShown('J13', 'later')
+    expect(await a.page.locator('.de-collab-live').count()).toBe(1)
+
+    const doc = await room('sample.docx')
+    const c = await enter(doc, 'Ann')
+    await c.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    await c.selectText('Quarterly Report', 'end')
+    const pictures = await c.page.locator('.de-pages img').count()
+    // (what follows the picture's data is not read)
+    await c.chooseFile(() => c.btn('Insert image').click(), { name: 'dot.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.alloc(3000)]) })
+    expect(await c.toast()).toBe(SAID)
+    expect(await c.page.locator('.de-pages img').count()).toBe(pictures)
+    expect(await c.page.locator('.de-collab-live').count()).toBe(1)
+  } finally {
+    void own.stop(true)
+  }
+})

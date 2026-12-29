@@ -10,7 +10,8 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, MALFORMED, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { decode } from './codec'
+import { checkClientMsg, MALFORMED, MAX_PARTS, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -291,6 +292,9 @@ export class CollabHub {
     let site = 0
     let rev = 0
     let closed = false
+    /** what is here of a message that comes in parts */
+    let parts: string[] = []
+    let size = 0
     /** messages received while the room loads */
     let queued: ClientMsg[] | null = null
     const broadcast = (m: HubMsg, except?: number) => {
@@ -334,7 +338,7 @@ export class CollabHub {
       const info: PeerInfo = { ...msg.user, site, color }
       const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}
       send({
-        t: 'welcome', site, key: r.keys.get(site), digest: true, seq: r.published, from, reset,
+        t: 'welcome', site, key: r.keys.get(site), digest: true, parts: MAX_PARTS, seq: r.published, from, reset,
         log: reset ? [] : r.log.filter((b) => b.seq > from && b.seq <= r.published),
         peers: [...r.peers.values()].map((p) => p.info),
         ...joined,
@@ -358,7 +362,7 @@ export class CollabHub {
         r.digests.clear()
       }
     }
-    const receive = (raw: ClientMsg) => {
+    const receive = (raw: ClientMsg): void => {
       if (closed) return
       // (from the network: whatever was sent)
       const msg = checkClientMsg(raw)
@@ -382,7 +386,30 @@ export class CollabHub {
         )
         return
       }
-      if (!room) return send({ t: 'error', message: 'Not joined' })
+      if (!room) {
+        parts = []
+        return send({ t: 'error', message: 'Not joined' })
+      }
+      if (msg.t === 'part') {
+        if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })
+        if (msg.at === 0) [parts, size] = [[], 0]
+        size += msg.s.length
+        if (msg.at !== parts.length || size > MAX_PARTS) {
+          parts = []
+          return send({ t: 'error', message: MALFORMED })
+        }
+        parts.push(msg.s)
+        if (parts.length < msg.of) return
+        const text = parts.join('')
+        parts = []
+        let whole: ClientMsg | undefined
+        try {
+          whole = decode<ClientMsg>(text)
+        } catch {
+          // (not JSON: said below)
+        }
+        return whole?.t === 'ops' ? receive(whole) : send({ t: 'error', message: MALFORMED })
+      }
       if (msg.t === 'ops') {
         if (room.ids.has(msg.id)) return
         // a room that was reset is gone: what is sent to it would be numbered after the old history and stored with the new
@@ -414,6 +441,7 @@ export class CollabHub {
       receive,
       close: () => {
         closed = true
+        parts = []
         if (!room || !room.peers.has(site)) return
         room.peers.delete(site)
         broadcast({ t: 'leave', site })

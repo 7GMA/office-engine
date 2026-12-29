@@ -5,6 +5,8 @@ import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startCollab, type Collab } from '../src/collab'
+import { decode, encode } from '../src/collab/codec'
+import { CollabHub, type HubConnection } from '../src/collab/hub'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
 import type { Paragraph } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
@@ -359,6 +361,79 @@ describe('reference collab server', () => {
       x.collab.close()
       x.client.destroy()
     }
+  }, 60_000)
+
+  /** column A of `rows` rows: 30,000 characters each, what an undo of clearing them sends in one operation */
+  const wide = (rows: number) => Array.from({ length: rows }, (_, r) => `${r}`.padEnd(30_000, 'long text ')).join('\n')
+  const enterWide = async (http: string, ws: string, room: string, name: string) => {
+    const client = await DocumentClient.open(new File([await (await fetch(`${http}/rooms/${room}/file?base=0`)).arrayBuffer()], 'wide.csv'), { worker: false })
+    await client.call('xlsx.load', 0)
+    const collab = startCollab(client, { transport: ws, room, user: { name }, keepUnsent: false })
+    const seen: string[] = []
+    collab.on('status', (s) => void seen.push(s))
+    for (let i = 0; i < 500 && collab.status !== 'live'; i++) await sleep(10)
+    expect(collab.status).toBe('live')
+    seen.length = 0
+    return { client, collab, seen, text: async (r: number, c: number) => (await client.call('xlsx.block', 0, r, r + 1)).rows.find((x) => x.r === r)?.cells.find((x) => x[0] === c)?.[1] }
+  }
+
+  // (a message of 16 MiB is the most its WebSocket takes)
+  for (const rows of [555, 565]) {
+    test(`an undo ${rows * 30_000 > 16 << 20 ? 'larger' : 'a little smaller'} than one message to the server arrives, and what is done after it`, async () => {
+      const http = await start(15_000 + Math.floor(Math.random() * 1000))
+      const room = `wide${rows}`
+      await fetch(`${http}/rooms/${room}/file`, { method: 'PUT', body: wide(rows), headers: { 'X-File-Name': 'wide.csv' } })
+      const ws = http.replace('http', 'ws') + '/collab'
+      const a = await enterWide(http, ws, room, 'Ann')
+      const b = await enterWide(http, ws, room, 'Bob')
+      await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 0, r1: rows - 1, c1: 0 } })
+      await settle([a.collab, b.collab])
+      expect(await b.text(rows - 1, 0)).toBeUndefined()
+      await a.client.call('xlsx.undo')
+      await a.client.call('xlsx.set', 0, [{ r: 1, c: 4, input: 'later edit' }])
+      await settle([a.collab, b.collab])
+      expect(await b.text(rows - 1, 0)).toStartWith(`${rows - 1}long`)
+      expect(await b.text(1, 4)).toBe('later edit')
+      expect([a.seen, b.seen]).toEqual([[], []])
+      expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+      // one who comes now is sent it with the room's history
+      const c = await enterWide(http, ws, room, 'Cid')
+      expect(await c.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+      for (const x of [a, b, c]) {
+        x.collab.close()
+        x.client.destroy()
+      }
+    }, 60_000)
+  }
+
+  test('a server that takes no parts closes on such an undo: the person is told, and it is not sent for ever', async () => {
+    const http = await start(15_000 + Math.floor(Math.random() * 1000))
+    await fetch(`${http}/rooms/old/file`, { method: 'PUT', body: wide(565), headers: { 'X-File-Name': 'wide.csv' } })
+    let opened = 0
+    const old = new CollabHub()
+    const own = Bun.serve<{ conn?: HubConnection }>({
+      port: 0,
+      fetch: (req, s) => (s.upgrade(req, { data: {} }) ? undefined : new Response()),
+      websocket: {
+        open(ws) {
+          opened++
+          ws.data.conn = old.connect((m) => ws.send(encode(m.t === 'welcome' ? { ...m, parts: undefined } : m)))
+        },
+        message: (ws, data) => ws.data.conn?.receive(decode(String(data))),
+        close: (ws) => ws.data.conn?.close(),
+      },
+    })
+    const a = await enterWide(http, `ws://localhost:${own.port}`, 'old', 'Ann')
+    await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 0, r1: 564, c1: 0 } })
+    await settle([a.collab])
+    await a.client.call('xlsx.undo')
+    for (let i = 0; i < 1000 && a.collab.status !== 'error'; i++) await sleep(10)
+    expect(a.collab.session.error).toBe('A change is too large to reach the server. One change of yours is not in the shared copy: save this copy first to keep it')
+    expect(opened).toBeLessThanOrEqual(5)
+    expect(await a.client.call('xlsx.set', 0, [{ r: 1, c: 4, input: 'x' }]).then(() => 'made', (e: Error) => e.message)).toContain('too large to reach the server')
+    a.collab.close()
+    a.client.destroy()
+    void own.stop(true)
   }, 60_000)
 
   // what is sent at once is more than a socket holds for a line that takes nothing for a while

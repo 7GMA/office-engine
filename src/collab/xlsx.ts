@@ -13,6 +13,7 @@ import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { TOO_LARGE } from './protocol'
 
 const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
 
@@ -118,6 +119,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private steps = new Map<XOp, Inverse>()
   /** cells being cut and pasted, by both operations that do it */
   private moves = new WeakMap<XOp, Move>()
+  /** operations that take back the half of a step whose other half was refused */
+  private halves = new WeakSet<XOp>()
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
@@ -223,8 +226,9 @@ export class XlsxCollab implements Adapter<XOp> {
     return undefined
   }
 
-  /** whether the session is live (set by it) */
+  /** whether the session is live, and whether the room takes an operation of this size (set by it) */
   live: () => boolean = () => true
+  fits: (op: XOp) => boolean = () => true
 
   /**
    * `Tab` in the last cell of a table: a row of the sheet inserted where needed, which like any inserted row waits for
@@ -338,7 +342,7 @@ export class XlsxCollab implements Adapter<XOp> {
       if (this.undoStack.some((x) => x.kind === 'op' && x.id === clear.id)) {
         // (refused once the cells were cleared: they are put back)
         this.undoStack = this.undoStack.filter((x) => x.kind !== 'op' || x.id !== clear.id)
-        await this.submit!({ t: 'revert', id: this.id(), target: clear.id, which: 'prev', follows: true })
+        await this.restore(clear.id, 'prev')
       }
       if (this.done === done) this.redoStack = redo
       this.publishHistory()
@@ -418,10 +422,37 @@ export class XlsxCollab implements Adapter<XOp> {
       to.push(next)
       this.publishHistory()
       const both = [this.back(e, which, true), this.back(next, which, true)] as Promise<XlsxEditResult | null>[]
-      return Promise.all(which === 'prev' ? both : both.reverse()).then(([paste, clear]) => (paste ? withCleared(paste, clear) : clear))
+      return Promise.all(which === 'prev' ? both : [...both].reverse()).then(
+        ([paste, clear]) => (paste ? withCleared(paste, clear) : clear),
+        async (err) => {
+          // (one of them refused, too large: the other alone would leave the cells nowhere, or twice)
+          const done = await Promise.allSettled(both)
+          for (const [i, x] of [e, next].entries()) if (done[i].status === 'fulfilled') await this.restore(x.id, which === 'prev' ? 'next' : 'prev')
+          this.pass(e, next)
+          throw err
+        },
+      )
     }
     this.publishHistory()
     return this.back(e, which)
+  }
+
+  /** takes back (or makes again) one half of a step, the other half of which was refused */
+  private restore(target: string, which: 'prev' | 'next'): Promise<unknown> {
+    const op: XOp = { t: 'revert', id: this.id(), target, which, follows: true }
+    this.halves.add(op)
+    return this.submit!(op)
+  }
+
+  must(op: XOp): boolean {
+    return this.halves.has(op)
+  }
+
+  /** these steps cannot be taken: passed by, so that the next undo is of what was done before them */
+  private pass(...steps: UndoEntry[]) {
+    this.undoStack = this.undoStack.filter((x) => !steps.includes(x))
+    this.redoStack = this.redoStack.filter((x) => !steps.includes(x))
+    this.publishHistory()
   }
 
   /** takes `e` back, or makes it again. `paired`: one of two that are one step, so none before it is taken in its place */
@@ -433,11 +464,13 @@ export class XlsxCollab implements Adapter<XOp> {
         this.idle.delete(op)
         if (op.rec !== null) return this.trim().then(() => (this.publishHistory(), r))
         // nothing of it is here to take back, what it changed is gone: the step is left, and the one before it taken
-        this.undoStack = this.undoStack.filter((x) => x !== e)
-        this.redoStack = this.redoStack.filter((x) => x !== e)
-        this.publishHistory()
+        this.pass(e)
         if (paired || this.done !== done) return r
         return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
+      }, (err: Error) => {
+        // (too large to share, and it stays so)
+        if (err.message === TOO_LARGE) this.pass(e)
+        throw err
       })
     }
     const op: XOp = { t: 'sheet', id: this.id(), sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo, ...(which === 'prev' ? { ifEmpty: true } : {}) }
@@ -549,6 +582,7 @@ export class XlsxCollab implements Adapter<XOp> {
       // (a paste that would be refused clears nothing. Over the very cells cut, that is known only once they are cleared)
       const { clear, paste } = move
       const [g, to] = [(clear.op as { range: Range }).range, (paste.op as { range: Range }).range]
+      if (!this.fits(paste)) throw new Error(TOO_LARGE)
       const over = paste.sheet === clear.sheet && g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0
       if (!over) await this.client.direct('collab.xlsx.vet', paste)
       const res = await this.write(op, kind)
