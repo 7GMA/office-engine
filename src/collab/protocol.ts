@@ -179,8 +179,9 @@
  *   workbook: that of the locale it was typed in
  * - 80: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
  *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
+ * - 81: a check box or a drop-down list of a form in a document is one character, where each of its field's marks was one
  */
-export const OPS_REV = 80
+export const OPS_REV = 81
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

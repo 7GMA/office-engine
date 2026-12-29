@@ -36,6 +36,7 @@ import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
 import { CLOSE, isPageValue, MAX_CODE, OPEN, resolveStyles } from './page-values'
+import { formFields } from './form'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -491,13 +492,15 @@ function textOfRuns(e: XEl): string {
  * `begin` marks of the fields that end in the paragraph, and of those PAGE / NUMPAGES ones. A field left open at the
  * end of the list is none of them: the file never ends it, as far as can be told, and nothing is hidden because of it.
  */
-function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl> } {
+function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl>; form?: boolean } {
   type Open = { instr: string; gone?: string; from: number; phase: 'instr' | 'result'; mark: XEl; ended?: boolean }
   const out = new Set<XEl>()
   const closed = new Set<XEl>()
   const paged = new Set<XEl>()
   // (the runs read so far, once; a field keeps where its own start: the work does not grow with the fields left open)
   const all: XEl[] = []
+  /** one of them has the data of a form field */
+  let form = false
   const open: Open[] = []
   /** the open fields still in their instruction (the last is the innermost) */
   const inInstr: Open[] = []
@@ -513,6 +516,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
           const f: Open = { instr: '', from: all.length - 1, phase: 'instr', mark: c }
           open.push(f)
           inInstr.push(f)
+          form ||= c.c.some((x) => x.n === 'ffData')
         } else if (c.a.fldCharType === 'separate' && open.length) {
           const top = open[open.length - 1]
           if (top.phase === 'instr') inInstr.pop()
@@ -537,7 +541,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
   // part with fields that are never ended (`cut`), inside one of those it is: nothing makes it part of an instruction)
   const spans = found.filter(({ around }) => (cut ? !around?.ended : !around))
   for (const { f } of spans) paged.add(f.mark)
-  if (!spans.length) return { runs: out, closed, paged }
+  if (!spans.length) return { runs: out, closed, paged, form }
   const edge = new Int32Array(all.length + 1)
   for (const { f, to } of spans) {
     edge[f.from]++
@@ -547,7 +551,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
     inside += edge[i]
     if (inside > 0) out.add(all[i])
   }
-  return { runs: out, closed, paged }
+  return { runs: out, closed, paged, form }
 }
 
 /**
@@ -668,6 +672,8 @@ export class Converter {
   private inField = new Set<XEl>()
   /** the `begin` marks of the paragraph being read: those of fields that end in it, and of PAGE / NUMPAGES ones among them */
   private fieldMarks = { closed: new Set<XEl>(), paged: new Set<XEl>() }
+  /** what the check boxes and lists of a form in it show, by the mark of their field (see `formFields`) */
+  private forms?: ReturnType<typeof formFields>['shown']
   /** comment threads whose range is open at this point of the body, in the order they opened */
   private open: string[] = []
   /** threads whose range was seen */
@@ -822,6 +828,11 @@ export class Converter {
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
     this.inField = scan.runs
     this.fieldMarks = scan
+    // (not in what is not shown, or is a page number's: the instruction of a field begun in a paragraph before)
+    const savedForms = this.forms
+    const form = scan.form && !this.fields[this.fields.length - 1]?.hid ? formFields(el, this.cur.runs.keys(), (instr) => !!fieldKind(instr), (r) => !!this.lookOf(r, base).vanish) : undefined
+    this.forms = form?.shown
+    for (const r of form?.runs ?? []) scan.runs.add(r)
     const parts: Paragraph[] = [cur]
     // comments without a range whose reference stands before any text: they take the next character
     let waiting: string[] = []
@@ -892,6 +903,7 @@ export class Converter {
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
+    this.forms = savedForms
     // the change of the paragraph mark: w:ins / w:del (or a move) in its properties, both for a deleted insertion
     let end: TrackMark | undefined
     for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
@@ -1080,9 +1092,15 @@ export class Converter {
     }
   }
 
+  /** the look of a run, in text of the look `base` */
+  private lookOf(r: XEl, base: RunStyle): RunStyle {
+    const rPr = kid(r, 'rPr')
+    return merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+  }
+
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+    const s = this.lookOf(r, base)
     const { src, d, cm, in: stands } = this.srcOf(r)
     // every object of the run is in the comment ranges its text is in, and stands where it does
     const sink: Sink =
@@ -1177,6 +1195,8 @@ export class Converter {
       switch (c.n) {
         case 'fldChar': {
           const type = c.a.fldCharType
+          // (a check box or a list of a form: one object, which stands for its field)
+          const form = this.forms?.get(c)
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
@@ -1212,7 +1232,7 @@ export class Converter {
               // (a field nothing was made of, one with an empty result, still has its place in a header)
               // (in a header, a result that is empty on one page may show text on another)
               if (this.hooks.partFields && !f.resulted && isPageValue(f.value)) sink.push({ t: 'ref', text: '', s, src, fld: f.value, ...(d ? { d } : {}), ...(f.fi ? { fi: f.fi } : {}) })
-              else if (f.fi && !f.named && !f.kind) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
+              else if (f.fi && !f.named && !f.kind && !form) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
               otherChanges(f)
               // (the runs of a field inside another are that one's too)
               const around = this.fields[this.fields.length - 2]
@@ -1223,6 +1243,8 @@ export class Converter {
             this.openFields.delete(f?.n ?? 0)
           }
           part(c, type?.[0])
+          // (at its end the field is no longer an open one, and says itself which it is)
+          if (form) sink.push({ t: 'ref', text: form.text, s: form.sz ? { ...s, sz: form.sz } : s, form: true, src, ...(d ? { d } : {}), ...(f?.fi && !this.fields.length ? { fi: f.fi } : {}) })
           break
         }
         case 'instrText':

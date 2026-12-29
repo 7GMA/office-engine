@@ -23,6 +23,7 @@ import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { partFieldList } from './hf-fields'
+import { FORM_FIELD } from './form'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
@@ -1666,14 +1667,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     return out
   }
 
-  /** a page number field as the file has it, with the format the user gave it; false: not one that can be */
-  const fileField = (run: Extract<SpecRun, { obj: 'field' }>): boolean => {
+  /** a page number field, or a form's, as the file has it, with the format the user gave it; false: not one that can be */
+  const fileField = (run: Extract<SpecRun, { obj: 'field' | 'form' }>): boolean => {
     const node = origRun(doc, run.src)
     const p = run.src && origPara(doc, run.src[0])
     if (!node || !p || run.src![2] !== undefined) return false
     nameControls(run.src![0], p)
+    const form = run.obj === 'form'
     if (local(node.q) === 'fldSimple') {
-      if (!sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
+      if (form || !sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
       // (changes around part of its result are kept while the model still says there are some: accepted or rejected, the
       // field is written anew)
       const all = changesInside(node)
@@ -1693,7 +1695,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }
     const at = run.src![1]
     const f = fieldsOf(p).get(at)
-    if (!f?.plain || !sameField(f.instr, run)) return false
+    if (!f?.plain || !(form ? FORM_FIELD.test(f.instr) : sameField(f.instr, run))) return false
     const runs = runsOfPara(p)
     const around = aroundRuns(p)
     const anchor = around.get(runs[at]) ?? []
@@ -1702,10 +1704,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const relinked = run.lk !== (hl && linkKey(hl))
     // A field whose runs are in different changes stays so while the model says of it what the file does, and that there
     // are others (`other`): under another link too. Accepted or rejected, it is written anew with the mark the model has
-    // left it.
+    // left it. (Those of a form's are changes of one kind by one person: each stays, or all of them are as the model says.)
     let mixed = false
-    for (let k = f.from; k <= f.to && !mixed; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
-    if (mixed && (marked || !run.other)) return false
+    for (let k = f.from; k <= f.to && !mixed && !form; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
+    if (mixed && (marked || run.obj === 'form' || !run.other)) return false
     for (let k = f.from; k <= f.to; k++) {
       const source = runs[k]
       const nodes = around.get(source) ?? []
@@ -1807,6 +1809,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           out.field = true
           out.made = true
         }
+      } else if (run.obj === 'form') {
+        fileField(run)
       } else if (run.obj === 'sym') {
         // (from the clipboard or a peer: checked)
         const y = run.sym

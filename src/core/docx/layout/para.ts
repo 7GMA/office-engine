@@ -613,6 +613,26 @@ async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: Sym
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
+/**
+ * A check box of a form: its character where a font has it (then the look it is set in), else a box drawn as large: the
+ * built-in fonts have none, and a form that prints `?` says nothing of what was ticked.
+ */
+async function formBox(env: Env, text: string, s: RunStyle): Promise<RunStyle | ObjSeg> {
+  const look = runLook(env, s)
+  const got = await foundOnce(env, [text, '', look.font, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0'), () => servingFont(env.fonts, text, look.font, [], look))
+  if (got) return { ...s, font: got }
+  const w = look.size * 0.7
+  const gap = look.size * 0.08
+  return {
+    k: 'obj', w: w + 2 * gap, asc: w,
+    draw(x, base, out) {
+      const [l, t] = [x + gap, base - w]
+      const cross: Seg[] = text === '\u2612' ? [{ k: 'M', x: l + w * 0.2, y: t + w * 0.2 }, { k: 'L', x: l + w * 0.8, y: t + w * 0.8 }, { k: 'M', x: l + w * 0.8, y: t + w * 0.2 }, { k: 'L', x: l + w * 0.2, y: t + w * 0.8 }] : []
+      out.push({ t: 'path', d: [...rectPath(l, t, w, w), ...cross], stroke: { paint: { t: 'color', color: look.color }, width: Math.max(0.5, look.size * (s.b ? 0.09 : 0.06)) } })
+    },
+  }
+}
+
 /** what `obj` draws, its first `width` px of it, and what reaches `past` px beyond its frame */
 function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number, past = 0): typeof obj {
   return {
@@ -800,7 +820,13 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || !!x.eq
-        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
+        const look = x.form && /^[\u2610\u2612]$/.test(text) ? await formBox(env, text, x.s) : x.s
+        if ('k' in look) {
+          const d = dirs.get(ri)?.[0]
+          segs.push({ ...look, ...(d !== undefined ? { lvl: d } : {}) })
+          break
+        }
+        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)
