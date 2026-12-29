@@ -4,7 +4,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { SlideSlot } from './PptxView'
 import { keyOf } from '../common/keys'
 import { Icon } from '../edit/Toolbar'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 
 /** the keys of the show that are named; any other it knows types a character */
 const SHOW_KEYS = new Set(['Escape', 'Enter', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
@@ -314,7 +314,7 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
           <SlideSlot key={path} client={client} index={at} meta={meta} scale={scale} live />
         </div>
       )}
-      {show.end && <div className="de-present-end">{str.pptx.endOfShow}</div>}
+      {show.end && <div className="de-present-end" lang={langOf(str)}>{str.pptx.endOfShow}</div>}
       {/* a hidden slide, asked for by number or link, has no place among the ones counted */}
       {!show.end && pos >= 0 && (
         <div className="de-present-n">
@@ -322,7 +322,7 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
         </div>
       )}
       {show.blank && <div className="de-present-blank" data-blank={show.blank} />}
-      <div className="de-show-ctls" onClick={(e) => e.stopPropagation()}>
+      <div className="de-show-ctls" lang={langOf(str)} onClick={(e) => e.stopPropagation()}>
         {control(str.pptx.previousSlide, previous, arrow(90))}
         {control(str.pptx.nextSlide, forward, arrow(-90))}
         {control(str.pptx.endShow, close, <Icon name="close" size={22} />)}

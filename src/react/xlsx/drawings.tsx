@@ -59,11 +59,14 @@ function releaseCharts(list: ShownDrawing[]) {
   for (const d of list) releaseChart(d.model)
 }
 
+/** where something lies on a sheet */
+export type Placed = Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size'>
+
 /**
  * Where a drawing lies on the sheet, px from its top left: anchored to cells it moves and grows with their rows and
  * columns (a hidden one is 0 wide); given by a size it keeps that size.
  */
-export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
+export function drawingBox<D extends Placed>(d: D, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
   let x: number
   let y: number
   if (d.from) {
@@ -79,7 +82,7 @@ export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number
 }
 
 /** How many rows and columns the sheet needs to reach every drawing (a drawing given by a size taken over default-sized cells) */
-export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { rows: number; cols: number } {
+export function drawingExtent<D extends Placed>(list: D[], cols: Axis, rows: Axis): { rows: number; cols: number } {
   let r = 0
   let c = 0
   for (const d of list) {

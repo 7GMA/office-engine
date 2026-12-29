@@ -112,6 +112,38 @@ async function broken(p: Paragraph, width: number): Promise<{ text: string[]; li
   return { text, lines: ls }
 }
 
+describe('the color of the pages (#763)', () => {
+  const back = async (el: string, settings = '<w:displayBackgroundShape/>') => {
+    const body = para('Invitation') + table([['cell']], { tcPr: () => '<w:shd w:val="clear" w:fill="FFFFFF"/>' })
+    const parts = { settings, files: { 'word/document.xml': wordPart('document', `${el}<w:body>${body}<w:sectPr>${sect()}</w:sectPr></w:body>`) } }
+    const { input } = await open('', parts)
+    const [page] = await layout('', parts)
+    const hex = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('')
+    const first = page.items[0] as Extract<DrawItem, { t: 'path' }>
+    const ink = (t: string) => texts(page.items).filter((x) => t.includes(x.text)).map((x) => hex(x.fill))[0]
+    return [input.meta.back, hex((first.fill as { color: { r: number; g: number; b: number } }).color), ink('Invitation'), ink('cell')]
+  }
+
+  test('they are painted with it, and automatic text is white on a dark one', async () => {
+    expect(await back('<w:background w:color="1F3864"/>')).toEqual(['#1f3864', '1f3864', 'ffffff', '000000'])
+    expect(await back('<w:background w:color="FFF2CC"/>')).toEqual(['#fff2cc', 'fff2cc', '000000', '000000'])
+  })
+
+  test('a color of the theme, darker or lighter', async () => {
+    expect((await back('<w:background w:themeColor="accent1"/>'))[0]).toBe('#4472c4')
+    expect((await back('<w:background w:color="auto" w:themeColor="text1"/>'))[0]).toBe('#000000')
+    expect((await back('<w:background w:themeColor="background1" w:themeShade="80"/>'))[0]).toBe('#808080')
+    expect((await back('<w:background w:themeColor="text1" w:themeTint="33"/>'))[0]).toBe('#cccccc')
+  })
+
+  test('white when the settings do not have it shown, or it is no color', async () => {
+    const white = [undefined, 'ffffff', '000000', '000000']
+    expect(await back('<w:background w:color="1F3864"/>', '')).toEqual(white)
+    expect(await back('<w:background w:color="1F3864"/>', '<w:displayBackgroundShape w:val="0"/>')).toEqual(white)
+    for (const a of ['w:color="auto"', 'w:color="red;x"', 'w:themeColor="toString"', 'w:themeColor="none"', '']) expect(await back(`<w:background ${a}/>`)).toEqual(white)
+  })
+})
+
 describe('line breaking', () => {
   test('a line ends at the last space that fits; the spaces stay on it', async () => {
     // "aaa bbb ccc" is 3 + 3 + 3 characters and two spaces: 152 px
@@ -2541,6 +2573,27 @@ test('the paragraphs of one box have one straight edge, where the first line of 
   // of another box, or beside none: each its own
   const other = shd.replace('FFF2CC', 'DDEEFF')
   expect(await edges(shd + plain, other + hung, shd + plain)).toMatchObject({ left: [l, l - 24, l] })
+})
+
+test('paragraphs with the same borders are one box: a line between them only when the file asks for one (#324)', async () => {
+  const side = (s: string) => `<w:${s} w:val="single" w:sz="16" w:space="6" w:color="0000FF"/>`
+  const box = (more = '') => `<w:pBdr>${['top', 'left', 'bottom', 'right'].map(side).join('')}${more}</w:pBdr><w:spacing w:before="0" w:after="240"/>`
+  /** where the lines across are, and the texts' baselines, px from the first line */
+  const read = async (pPr: string) => {
+    const [page] = await layout([para('one', pPr), para('two', pPr), para('behind')].join(''))
+    const ys = page.items.flatMap((x) => (x.t === 'path' && x.stroke && x.d.length === 2 && x.d[0].k === 'M' && x.d[1].k === 'L' && x.d[0].y === x.d[1].y ? [x.d[0].y] : []))
+    return { ys: ys.map((y) => Math.round(y - ys[0])), text: texts(page.items).map((t) => t.y - ys[0]) }
+  }
+  const [plain, between] = [await read(box()), await read(box(side('between')))]
+  expect(plain.ys).toHaveLength(2)
+  expect(between.ys).toHaveLength(3)
+  // (its distance of 6 pt above it, 2 pt of line and 6 pt below it)
+  expect(between.text[1] - between.text[0] - (plain.text[1] - plain.text[0])).toBeCloseTo((14 * 96) / 72, 3)
+  // the 12 pt after the first are above the line between, those after the last behind the box
+  const down = (a: { ys: number[]; text: number[] }) => a.text[2] - a.text[1]
+  expect(down(between)).toBeCloseTo(down(plain), 3)
+  expect(Math.abs(between.ys[2] - between.text[1] - (plain.ys[1] - plain.text[1]))).toBeLessThanOrEqual(1)
+  expect(between.ys[1] - between.text[0]).toBeGreaterThan(between.ys[2] - between.text[1] + 14)
 })
 
 test('a run that says its color is automatic does not take that of its style (#319)', async () => {

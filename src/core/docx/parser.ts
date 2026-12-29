@@ -11,6 +11,7 @@ import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
+import { latinLook, wholeLook } from './scripts'
 import { emuToPt } from '../units'
 import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
@@ -23,7 +24,7 @@ import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
-  border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
+  border, borderCss, hexColor, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, themeHex, type NumPr,
   mirrored,
 } from './styles'
 import type {
@@ -36,6 +37,7 @@ import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
 import { CLOSE, isPageValue, MAX_CODE, OPEN, resolveStyles } from './page-values'
+import { formFields } from './form'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -337,7 +339,7 @@ function notePr(pr: XEl | undefined): NotePr | undefined {
   return Object.keys(out).length ? out : undefined
 }
 
-/** a section's headers / footers, page numbers, page borders and vertical alignment (for the PDF layout) */
+/** a section's headers / footers, page numbers, page borders, vertical alignment and line numbers */
 export function sectExtra(sectPr: XEl): SectExtra {
   const hf: SectExtra['hf'] = {}
   for (const tag of ['headerReference', 'footerReference'] as const) {
@@ -374,6 +376,20 @@ export function sectExtra(sectPr: XEl): SectExtra {
   const endnotes = notePr(kid(sectPr, 'endnotePr'))
   if (footnotes) out.footnotePr = footnotes
   if (endnotes) out.endnotePr = endnotes
+  const ln = kid(sectPr, 'lnNumType')
+  const by = num(ln?.a.countBy)
+  if (by !== undefined && by >= 1 && by <= 1e6) {
+    // (the file gives the number before the first one)
+    const before = num(ln!.a.start)
+    const at = num(ln!.a.distance)
+    const restart = ln!.a.restart
+    out.lineNumbers = {
+      by: Math.floor(by),
+      first: before !== undefined && before >= 0 && before <= 1e6 ? Math.floor(before) + 1 : 1,
+      restart: restart === 'newSection' || restart === 'continuous' ? restart : 'newPage',
+      ...(at !== undefined && at > 0 ? { distance: Math.min(at, 31680) / 20 } : {}),
+    }
+  }
   return out
 }
 
@@ -495,13 +511,15 @@ function textOfRuns(e: XEl): string {
  * `begin` marks of the fields that end in the paragraph, and of those PAGE / NUMPAGES ones. A field left open at the
  * end of the list is none of them: the file never ends it, as far as can be told, and nothing is hidden because of it.
  */
-function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl> } {
+function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl>; form?: boolean } {
   type Open = { instr: string; gone?: string; from: number; phase: 'instr' | 'result'; mark: XEl; ended?: boolean }
   const out = new Set<XEl>()
   const closed = new Set<XEl>()
   const paged = new Set<XEl>()
   // (the runs read so far, once; a field keeps where its own start: the work does not grow with the fields left open)
   const all: XEl[] = []
+  /** one of them has the data of a form field */
+  let form = false
   const open: Open[] = []
   /** the open fields still in their instruction (the last is the innermost) */
   const inInstr: Open[] = []
@@ -517,6 +535,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
           const f: Open = { instr: '', from: all.length - 1, phase: 'instr', mark: c }
           open.push(f)
           inInstr.push(f)
+          form ||= c.c.some((x) => x.n === 'ffData')
         } else if (c.a.fldCharType === 'separate' && open.length) {
           const top = open[open.length - 1]
           if (top.phase === 'instr') inInstr.pop()
@@ -541,7 +560,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
   // part with fields that are never ended (`cut`), inside one of those it is: nothing makes it part of an instruction)
   const spans = found.filter(({ around }) => (cut ? !around?.ended : !around))
   for (const { f } of spans) paged.add(f.mark)
-  if (!spans.length) return { runs: out, closed, paged }
+  if (!spans.length) return { runs: out, closed, paged, form }
   const edge = new Int32Array(all.length + 1)
   for (const { f, to } of spans) {
     edge[f.from]++
@@ -551,7 +570,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
     inside += edge[i]
     if (inside > 0) out.add(all[i])
   }
-  return { runs: out, closed, paged }
+  return { runs: out, closed, paged, form }
 }
 
 /**
@@ -682,6 +701,8 @@ export class Converter {
   private inField = new Set<XEl>()
   /** the `begin` marks of the paragraph being read: those of fields that end in it, and of PAGE / NUMPAGES ones among them */
   private fieldMarks = { closed: new Set<XEl>(), paged: new Set<XEl>() }
+  /** what the check boxes and lists of a form in it show, by the mark of their field (see `formFields`) */
+  private forms?: ReturnType<typeof formFields>['shown']
   /** comment threads whose range is open at this point of the body, in the order they opened */
   private open: string[] = []
   /** threads whose range was seen */
@@ -782,9 +803,10 @@ export class Converter {
     if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
     const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
+    const markLook = wholeLook(markRs)
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
     const code = this.styles.code(sid)
-    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, sid, ...(code !== undefined ? { code } : {}) }
+    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markLook.sz, markFont: markLook.font, sid, ...(code !== undefined ? { code } : {}) }
     if (ps.pageBreakBefore) cur.pb = true
     // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
     const bm = this.bookmarks
@@ -836,6 +858,11 @@ export class Converter {
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
     this.inField = scan.runs
     this.fieldMarks = scan
+    // (not in what is not shown, or is a page number's: the instruction of a field begun in a paragraph before)
+    const savedForms = this.forms
+    const form = scan.form && !this.fields[this.fields.length - 1]?.hid ? formFields(el, this.cur.runs.keys(), (instr) => !!fieldKind(instr), (r) => !!this.lookOf(r, base).vanish) : undefined
+    this.forms = form?.shown
+    for (const r of form?.runs ?? []) scan.runs.add(r)
     const parts: Paragraph[] = [cur]
     // comments without a range whose reference stands before any text: they take the next character
     let waiting: string[] = []
@@ -886,7 +913,7 @@ export class Converter {
       },
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
+        cur = { t: 'p', ps, runs: [], markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -906,6 +933,7 @@ export class Converter {
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
+    this.forms = savedForms
     // the change of the paragraph mark: w:ins / w:del (or a move) in its properties, both for a deleted insertion
     let end: TrackMark | undefined
     for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
@@ -1087,7 +1115,7 @@ export class Converter {
         case 'oMathPara': {
           const text = ommlText(c)
           // (the runs of an equation say their look each for itself: it is shown as the first says)
-          const s = { ...kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
+          const s = { ...latinLook(kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base)), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
           // a formula of a Markdown file (ours): its TeX comes along, to be drawn and saved as it was written
           const math = mathOf(c.a)
           // an equation is one object: it is written back as it was, not as the flat text shown here
@@ -1099,9 +1127,15 @@ export class Converter {
     }
   }
 
+  /** the look of a run, in text of the look `base` */
+  private lookOf(r: XEl, base: RunStyle): RunStyle {
+    const rPr = kid(r, 'rPr')
+    return merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+  }
+
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+    const s = this.lookOf(r, base)
     const { src, d, cm, in: stands } = this.srcOf(r)
     // every object of the run is in the comment ranges its text is in, and stands where it does
     const sink: Sink =
@@ -1197,6 +1231,8 @@ export class Converter {
       switch (c.n) {
         case 'fldChar': {
           const type = c.a.fldCharType
+          // (a check box or a list of a form: one object, which stands for its field)
+          const form = this.forms?.get(c)
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
@@ -1232,7 +1268,7 @@ export class Converter {
               // (a field nothing was made of, one with an empty result, still has its place in a header)
               // (in a header, a result that is empty on one page may show text on another)
               if (this.hooks.partFields && !f.resulted && isPageValue(f.value)) sink.push({ t: 'ref', text: '', s, src, fld: f.value, ...(d ? { d } : {}), ...(f.fi ? { fi: f.fi } : {}) })
-              else if (f.fi && !f.named && !f.kind) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
+              else if (f.fi && !f.named && !f.kind && !form) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
               otherChanges(f)
               // (the runs of a field inside another are that one's too)
               const around = this.fields[this.fields.length - 2]
@@ -1243,6 +1279,8 @@ export class Converter {
             this.openFields.delete(f?.n ?? 0)
           }
           part(c, type?.[0])
+          // (at its end the field is no longer an open one, and says itself which it is)
+          if (form) sink.push({ t: 'ref', text: form.text, s: form.sz ? { ...s, sz: form.sz } : s, form: true, src, ...(d ? { d } : {}), ...(f?.fi && !this.fields.length ? { fi: f.fi } : {}) })
           break
         }
         case 'instrText':
@@ -1311,7 +1349,7 @@ export class Converter {
           // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
           // a space is as wide as that of the symbol font)
           const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
-          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, fontEa: undefined, fontCs: undefined, ...(picture ? { caps: false, smallCaps: false } : {}) }
           sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           break
         }
@@ -1998,7 +2036,10 @@ export class DocxDocument {
   static async open(pkg: OpcPackage, mainPath: string): Promise<DocxDocument> {
     const rels = await pkg.rels(mainPath)
     const themeRel = relOfType(rels, 'theme')
-    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
+    const setRel = relOfType(rels, 'settings')
+    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
+    const langs = kid(settings, 'themeFontLang')?.a
+    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined, { ea: langs?.eastAsia, cs: langs?.bidi })
     const stylesRel = relOfType(rels, 'styles')
     const numRel = relOfType(rels, 'numbering')
     const styles = new StyleSheet(stylesRel ? await pkg.xml(stylesRel.target) : undefined, theme)
@@ -2010,8 +2051,6 @@ export class DocxDocument {
     const doc = new DocxDocument(pkg, mainPath, rels, styles, numbering, theme, comments)
     await doc.readCharts()
     await doc.readDiagrams(mainPath, rels)
-    const setRel = relOfType(rels, 'settings')
-    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
@@ -2026,6 +2065,7 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
         const fmt = kid(pr, 'numFmt')?.a.val
@@ -2075,6 +2115,8 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file has the color of its pages shown (w:displayBackgroundShape) */
+  private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
@@ -2369,7 +2411,18 @@ export class DocxDocument {
       if (!firstSect) for (const b of made) if (b.t === 'sect') firstSect = b.page
     }
     let capture: Capture | undefined
-    const tb = new TreeBuilder({ understood: DOCX_UNDERSTOOD, emitDepth: 2, onElement: (el) => capture!.element(el) })
+    /** the color of the pages, which stands before the body */
+    let back: { back?: string } = {}
+    const tb = new TreeBuilder({
+      understood: DOCX_UNDERSTOOD,
+      emitDepth: 2,
+      onElement: (el) => capture!.element(el),
+      onShallowOpen: (name, a, depth) => {
+        if (depth !== 1 || name !== 'background' || !this.showsBack) return
+        const color = hexColor(a.color) ?? themeHex(this.theme, a)
+        back = color ? { back: color } : {}
+      },
+    })
     capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
@@ -2386,7 +2439,7 @@ export class DocxDocument {
         if (held) {
           if (now - started < hold) return
           held = false
-          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta })
+          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta, ...back })
           flush()
           return
         }
@@ -2410,7 +2463,7 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
