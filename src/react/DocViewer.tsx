@@ -1089,6 +1089,12 @@ function Viewer(props: DocViewerProps) {
       void save()
       return
     }
+    // Ctrl/⌘+R that no editor took (a cell being typed in, a selected shape, a button of the bar has the keyboard): the page
+    // is not loaded again over what is being edited, by a key that Word, Excel and PowerPoint give another meaning
+    if (k === 'r' && editing) {
+      e.preventDefault()
+      return
+    }
     if (k === 'a') {
       // from the viewer's own chrome: the document, not the whole page (text fields keep their own select-all)
       if (isTextEntry(e.target) || !selectAll.current) return

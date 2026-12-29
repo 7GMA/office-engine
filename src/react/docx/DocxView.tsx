@@ -41,6 +41,7 @@ import { docxFonts, docxPageFonts } from '../../core/fonts'
 import { useDocFonts } from '../common/fonts'
 import { countBlocks } from './count'
 import { cmd, keyOf, shortcut } from '../common/keys'
+import { textCommand, type TextCommand } from '../edit/text-keys'
 
 const PX = 4 / 3
 const GAP = 16
@@ -150,8 +151,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
-  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number }>({ open: false, q: '', idx: 0, tick: 0 })
-  const openFind = () => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))
+  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; replace?: boolean }>({ open: false, q: '', idx: 0, tick: 0 })
+  const openFind = (replace = false) => setFind((f) => ({ ...f, open: true, replace, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -669,7 +670,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     else if (pagesRef.current) getSel(pagesRef.current)?.selectAllChildren(pagesRef.current)
   })
 
-  useFind(openFind)
+  useFind(() => openFind())
   const closeFind = () => {
     setFind((f) => ({ ...f, open: false, idx: 0 }))
     // the keyboard goes back to where it was in the document (a caret on a page not shown stays there, without a scroll)
@@ -690,8 +691,46 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (at && !editor.input.restore({ a: at, f: at })) editor.pendingSel = { a: at, f: at }
   }, [isEditing, rendered]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** a command given with one of Word's keys */
+  const onCommand = (c: TextCommand) => {
+    switch (c) {
+      case 'replace': return openFind(true)
+      case 'left': case 'center': case 'right': case 'justify': {
+        // (pressed again it is taken off, as in Word)
+        const align = editor.state()?.align === c ? 'left' : c
+        return editor.setPara({ align }, { align })
+      }
+      case 'single': case 'double': case 'oneAndHalf': {
+        const line = c === 'single' ? 1 : c === 'double' ? 2 : 1.5
+        return editor.setPara({ line }, { line, lineRule: 'auto' })
+      }
+      case 'indent': return editor.indent(1)
+      case 'outdent': return editor.indent(-1)
+      case 'normal': return void editor.applyCanon('normal')
+      case 'bullets': return editor.toggleList('bullet')
+      // (Word's Font dialog: here the list of fonts, where the toolbar shows it)
+      case 'font': {
+        const bar = pagesRef.current?.closest('.de-root')?.querySelectorAll<HTMLElement>('.de-ebar button')
+        return [...(bar ?? [])].find((b) => b.title === str.edit.font)?.click()
+      }
+      case 'larger': return editor.growFont(1)
+      case 'smaller': return editor.growFont(-1)
+      case 'sub': case 'sup': return editor.toggleScript(c)
+      case 'clear': return editor.clearFormat()
+      case 'copyFormat': return editor.copyKeyFormat()
+      case 'pasteFormat': return editor.pasteKeyFormat()
+      case 'nbsp': return editor.insertText('\u00a0')
+      case 'nbHyphen': return editor.insertText('\u2011')
+    }
+  }
+
   useEffect(() => {
     editor.shortcut = (e: KeyboardEvent) => {
+      const command = textCommand(e)
+      if (command) {
+        onCommand(command)
+        return true
+      }
       const mod = cmd(e)
       const k = keyOf(e)
       if (mod && k === 's') {
@@ -726,7 +765,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       return false
     }
-  }, [editor, viewer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editor, viewer, str]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useIsoLayoutEffect(() => {
     if (relayout.current) {
@@ -1544,6 +1583,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
           onClose={closeFind}
           tick={find.tick}
+          replace={find.replace}
           onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}
           onReplace={(text, all) => {
             if (!matches.length) return
@@ -1557,7 +1597,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         <DocxToolbar
           editor={editor}
           styles={meta?.styles ?? []}
-          onFind={openFind}
+          onFind={() => openFind()}
           outline={outline}
           onOutline={headless ? undefined : () => setOutline((o) => !o)}
           painter={painter}

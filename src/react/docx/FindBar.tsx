@@ -41,7 +41,8 @@ export function FindBar(props: {
   useEffect(() => {
     ref.current?.focus()
     ref.current?.select()
-  }, [props.tick])
+    if (props.replace) setShowRep(true)
+  }, [props.tick]) // eslint-disable-line react-hooks/exhaustive-deps
   // a button that has the keyboard and nothing left to do is disabled, and its keys would go nowhere: to the field
   useIsoLayoutEffect(() => {
     const bar = ref.current?.closest('.de-find')
