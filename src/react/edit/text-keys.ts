@@ -6,7 +6,7 @@ export type TextCommand =
   | 'single' | 'double' | 'oneAndHalf'
   | 'indent' | 'outdent' | 'normal' | 'bullets' | 'font'
   | 'larger' | 'smaller' | 'sub' | 'sup' | 'clear' | 'copyFormat' | 'pasteFormat'
-  | 'nbsp' | 'nbHyphen'
+  | 'nbsp' | 'nbHyphen' | 'case'
 
 const PLAIN: Record<string, TextCommand> = { l: 'left', e: 'center', r: 'right', j: 'justify', d: 'font', '[': 'smaller', ']': 'larger', '=': 'sub' }
 const LINES: Record<string, TextCommand> = { 1: 'single', 2: 'double', 5: 'oneAndHalf' }
@@ -18,6 +18,7 @@ const LINES: Record<string, TextCommand> = { 1: 'single', 2: 'double', 5: 'oneAn
  */
 export function textCommand(e: KeyPress & { shiftKey: boolean }): TextCommand | undefined {
   const apple = isApple()
+  if (e.key === 'F3') return e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey ? 'case' : undefined
   const k = usSign(e)
   // (Word for Mac: Replace and Indent are on Control, as Cmd+H hides the application and Cmd+M its window)
   if (apple && e.ctrlKey && !e.metaKey && !e.altKey) return !e.shiftKey && k === 'h' ? 'replace' : e.shiftKey && k === 'm' ? 'indent' : undefined

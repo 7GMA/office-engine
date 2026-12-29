@@ -364,7 +364,8 @@ function parasOp(e: ParaEdit, op?: Paras): Paras {
 function replacedBy(before: Paragraph[], next: Paragraph[], c: Extract<DocxCommit, { kind: 'paras' }>): Pick<Paras, 'cuts' | 'look' | 'given'> {
   const size = (ps: Paragraph[]) => ps.reduce((n, p) => n + plen(p.runs as RRun[]) + 1, 0)
   const at = before.indexOf(c.before[0])
-  let cuts = c.keep && cutOf(before, next, [c.keep[0] + size(before.slice(0, at)), c.keep[1] + size(before.slice(at + c.before.length))])
+  const from = size(before.slice(0, at))
+  let cuts = c.cuts?.map(([x, del, ins]): Cut => [from + x, del, ins]) ?? (c.keep && cutOf(before, next, [c.keep[0] + from, c.keep[1] + size(before.slice(at + c.before.length))]))
   // (changes accepted or rejected: each is its own)
   if (!cuts && !c.over) cuts = reviewCuts(before, next)
   // (text taken out in several paragraphs, tracked deletions accepted: which of equal characters, their look tells)
@@ -961,7 +962,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (driven.has(this.client) || !this.push) return
     if (c.kind === 'paras') {
       const { before: b, next: n } = this.whole(c.before, c.next)
-      if (b.length === 1 && n.length === 1 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
+      // (an edit in several places of one paragraph is told as a change of paragraphs, which carries each of them)
+      if (b.length === 1 && n.length === 1 && (c.cuts?.length ?? 0) < 2 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
         const d = editedAt(b[0], n[0], c.keep)
         if (!d) return
         const steps = !c.over && !c.keep && reviewSteps(b[0], n[0])

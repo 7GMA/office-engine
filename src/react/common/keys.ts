@@ -65,6 +65,9 @@ const US_SIGNS: Record<string, string> = { BracketLeft: '[', BracketRight: ']' }
 /** `keyOf`, and for `[` and `]` too the key at their place where it types a letter of another script (`х`, `ъ`) */
 export const usSign = (e: Pick<KeyPress, 'key' | 'code'>): string => (NON_LATIN.test(e.key) && US_SIGNS[e.code]) || keyOf(e)
 
+/** F4 on its own: Repeat (with Alt or Ctrl it is the window's) */
+export const repeatKey = (e: KeyPress & { shiftKey: boolean }) => e.key === 'F4' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+
 const APPLE_NAMES: Record<string, string> = { mod: '⌘', ctrl: '⌃', shift: '⇧', alt: '⌥' }
 
 /**

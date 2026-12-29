@@ -15,7 +15,7 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellFormat, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
 import type { SheetDrawing } from '../xlsx/drawings'
@@ -50,6 +50,8 @@ export interface PdfExport {
   hidden?: boolean
   /** a workbook: the sheets written, by index, or the active one, or all of them (default all); hidden ones only with `hidden` */
   sheets?: number[] | 'active' | 'all'
+  /** a workbook: every sheet written with its formulas in place of their values, or none (default: as each sheet's view says) */
+  showFormulas?: boolean
   /**
    * a document or a workbook: the pages written, from 0 (default all); a workbook's by their place among all the
    * pages of the sheets written
@@ -239,7 +241,7 @@ export interface Methods {
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
-  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
+  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns, formulas?: boolean): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** the cells of a protected sheet that can be typed in, in runs of rows; undefined: it is not protected, or not read yet */
   'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
@@ -313,6 +315,8 @@ export interface Methods {
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
+  /** what the cells of a range have of their formats; what they differ in is left out (`CellFormat`) */
+  'xlsx.formatOf'(sheet: number, range: Range): CellFormat
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult

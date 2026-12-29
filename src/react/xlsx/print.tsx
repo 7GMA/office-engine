@@ -100,10 +100,10 @@ function withLinks(text: string, raw: string, wraps: boolean, own: boolean): Rea
  * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print. `signal` gives
  * the pages up.
  */
-export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string, t: Strings, signs?: ShownSigns, signal?: AbortSignal): Promise<Printable | Blob> {
+export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string, t: Strings, signs?: ShownSigns, signal?: AbortSignal, showFormulas?: boolean): Promise<Printable | Blob> {
   signal?.throwIfAborted()
   // (the sheet on screen is printed, also one of a file whose sheets are all hidden)
-  const pages = client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, shown: signs, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  const pages = client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, shown: signs, showFormulas, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
   const given = new Promise<never>((_, reject) => {
     signal?.addEventListener('abort', () => (client.call('pages.cancel').catch(() => {}), reject(signal.reason)), { once: true })
   })

@@ -1219,6 +1219,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       case 'smaller': return editor.growFont(-1)
       case 'sub': case 'sup': return editor.toggleScript(c)
       case 'clear': return editor.clearFormat()
+      case 'case': return editor.changeCase()
       case 'copyFormat': return editor.copyKeyFormat()
       case 'pasteFormat': return editor.pasteKeyFormat()
       case 'nbsp': return editor.insertText('\u00a0')
@@ -1874,6 +1875,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // tracked changes are signed like comments: the collaboration user, else "Me"
   editor.author = () => cm?.me.name ?? 'Me'
   const cmState = useCommentsState(cm)
+  // (a comment written here is the last thing done, and none that is done again)
+  useEffect(() => cm?.onOwnWrite(() => editor.forgetCommand()), [cm, editor])
   // the footnotes and endnotes, read once a thread is found nowhere else (a failed reading leaves those unlisted)
   const notesRef = useRef<{ client: DocumentClient; notes?: Notes; waits?: Promise<void> } | null>(null)
   const readNotes = () => (notesRef.current?.client === client ? notesRef.current.notes : undefined)
