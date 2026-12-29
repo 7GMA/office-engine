@@ -52,7 +52,7 @@ const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
-  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
+  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
@@ -373,15 +373,10 @@ export class Engine {
         return this.xed().filterValues(args[0] as number, args[1] as number, signsOf(args[2]))
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
-      case 'xlsx.sheetOp': {
-        const [sheet, op] = [args[0] as number, args[1] as SheetOp]
-        let grows: SheetOp | undefined
-        const growth = async () => void (grows = op.op === 'paste' && op.grow ? await this.xed().growthOfPaste(sheet, op) : undefined)
-        // (cells cut are gone from where they were when it is asked what a table takes in)
-        if (op.op === 'paste' && op.moved && op.clears) return this.withHistory(this.xed().pasteCut(sheet, op, growth).then((res) => this.grown(sheet, res, grows)))
-        await growth()
-        return this.withHistory(this.grown(sheet, await this.xed().sheetOp(sheet, op), grows))
-      }
+      case 'xlsx.sheetOp':
+        return this.withHistory(this.sheetOp(args[0] as number, args[1] as SheetOp))
+      case 'xlsx.sheetOps':
+        return this.withHistory(this.xed().sheetOps(args[1] as SheetOp[], (op) => this.sheetOp(args[0] as number, op)))
       case 'xlsx.tableRow':
         return this.xed().tableRow(args[0] as number, args[1] as string)
       case 'xlsx.addRow':
@@ -676,6 +671,16 @@ export class Engine {
     if (!grows) return res
     const more = await this.xed().sheetOp(sheet, grows)
     return more.layout ? { ...joined(res, more), range: res.range } : res
+  }
+
+  /** one operation of a sheet, with the growth of the table it asks for */
+  private async sheetOp(sheet: number, op: SheetOp): Promise<XlsxEditResult> {
+    let grows: SheetOp | undefined
+    const growth = async () => void (grows = op.op === 'paste' && op.grow ? await this.xed().growthOfPaste(sheet, op) : undefined)
+    // (cells cut are gone from where they were when it is asked what a table takes in)
+    if (op.op === 'paste' && op.moved && op.clears) return this.xed().pasteCut(sheet, op, growth).then((res) => this.grown(sheet, res, grows))
+    await growth()
+    return this.grown(sheet, await this.xed().sheetOp(sheet, op), grows)
   }
 
   /**

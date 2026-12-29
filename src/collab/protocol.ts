@@ -157,8 +157,9 @@
  * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
  *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
  *   written into the shape
+ * - 69: a number entered with a format of its own (`fmt` with `value`: today's date by a key) gives its cell that format
  */
-export const OPS_REV = 68
+export const OPS_REV = 69
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
