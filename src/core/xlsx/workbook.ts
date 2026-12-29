@@ -1071,10 +1071,22 @@ class SstHandler implements SaxHandler {
   private runs: TextRun[] | null = null
   private run: TextRun | null = null
   private inPr = false
-  constructor(private color: (a: Attrs) => string | undefined = () => undefined) {}
-  open(name: string, a: Attrs): boolean | void {
+  /** the content of the strings of `keep`, by index, as the file has it (but for the phonetic guides) */
+  kept = new Map<number, string>()
+  private raw = ''
+  private self = false
+  constructor(
+    private color: (a: Attrs) => string | undefined = () => undefined,
+    private keep?: Set<number>,
+  ) {}
+  open(name: string, a: Attrs, selfClosing = false): boolean | void {
+    if (this.keep?.has(this.strings.length) && name !== 'si' && name !== 'rPh' && name !== 'phoneticPr') {
+      this.raw += openTag(name, a, selfClosing)
+      this.self = selfClosing
+    }
     if (name === 'si') {
       this.cur = ''
+      this.raw = ''
       this.runs = null
     } else if (name === 't') {
       this.capture = true
@@ -1101,11 +1113,16 @@ class SstHandler implements SaxHandler {
     }
   }
   close(name: string): void {
+    if (this.keep?.has(this.strings.length) && name !== 'si' && name !== 'rPh' && name !== 'phoneticPr') {
+      this.raw += this.self ? '' : `</${name}>`
+      this.self = false
+    }
     if (name === 't') this.capture = false
     else if (name === 'rPr') this.inPr = false
     else if (name === 'r') this.run = null
     else if (name === 'si') {
       const runs = this.runs?.filter((r) => r.t)
+      if (this.keep?.has(this.strings.length)) this.kept.set(this.strings.length, this.raw)
       // (a string of one font is a plain one)
       if (runs?.some((r) => r.own)) this.rich.set(this.strings.length, runs.map((r) => ({ ...r, t: decodeX(r.t) })))
       this.strings.push(decodeX(this.cur))
@@ -1113,6 +1130,7 @@ class SstHandler implements SaxHandler {
     }
   }
   text(t: string): void {
+    if (this.keep?.has(this.strings.length)) this.raw = held(this.raw, escText(t))
     if (!this.capture) return
     this.cur = held(this.cur, t)
     if (this.runs?.length) this.runs[this.runs.length - 1].t += t
@@ -1661,6 +1679,15 @@ export class XlsxWorkbook {
       this.inlineRuns.set(x, runs)
     }
     return runs ?? undefined
+  }
+
+  /** the content of the `<si>` of each shared string in `of`, as the file has it: read again, for the few asked */
+  async sharedRuns(of: Set<number>): Promise<Map<number, string>> {
+    const rel = relOfType(this.rels, 'sharedStrings')
+    if (!of.size || !rel || !this.pkg.has(rel.target)) return new Map()
+    const h = new SstHandler((a) => this.runColor(a), of)
+    await parseXmlStream(await this.pkg.stream(rel.target), h)
+    return h.kept
   }
 
   private loadSst(onProgress?: (loaded: number, total: number) => void): Promise<void> {

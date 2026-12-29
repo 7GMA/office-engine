@@ -5938,9 +5938,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /**
    * After Replace of the one cell `m`, the `at`th match: the search goes on behind it, also when it still matches (cat
-   * replaced by cats). Asked of the worker for the sheet as it is now: the count shown may still be that of before.
+   * replaced by cats); before it when the matches were being gone through upward (`back`). Asked of the worker for the
+   * sheet as it is now: the count shown may still be that of before.
    */
-  const findOn = async (m: FindMatch, at: number) => {
+  const findOn = async (m: FindMatch, at: number, back: boolean) => {
     const opts = { ...findOpts, shown: store.signs }
     let stays = false
     /** rows of a sheet still being read are yet to be searched */
@@ -5956,11 +5957,40 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         r0 = res.rows
       }
     }
-    let next = await first(m.r, (x) => x.r > m.r || x.c > m.c)
-    // (none among the rows read, and more to come: the first of the sheet is not the next one)
-    const waits = !next && more
-    const idx = next || waits ? at + (stays ? 1 : 0) : 0
-    if (!waits) next ??= await first(0, () => true)
+    /** the match before `m`, else the last one (`m` itself where no other is left), and its place among them */
+    const previous = async (): Promise<[FindMatch | undefined, number]> => {
+      const before = (x: FindMatch) => x.r < m.r || (x.r === m.r && x.c < m.c)
+      let found: FindMatch | undefined
+      let self: FindMatch | undefined
+      let n = 0
+      for (let r0 = 0; ; ) {
+        const res = await client.call('xlsx.findPart', place(), find.q, opts, { ms: 50, r0, limit: 20_000 })
+        for (const x of res.matches) {
+          // (past `m` with one before it: that one)
+          if (!before(x) && found && before(found)) return [found, n - 1]
+          if (x.r === m.r && x.c === m.c) {
+            stays = true
+            self = x
+          } else {
+            found = x
+            n++
+          }
+        }
+        // (one after `m` is the last of the sheet: `m` is counted before it, where it still matches)
+        if (res.done || res.rows === r0) return found ? [found, n - 1 + (stays && !before(found) ? 1 : 0)] : [self, 0]
+        r0 = res.rows
+      }
+    }
+    let next: FindMatch | undefined
+    let idx: number
+    if (back) [next, idx] = await previous()
+    else {
+      next = await first(m.r, (x) => x.r > m.r || x.c > m.c)
+      // (none among the rows read, and more to come: the first of the sheet is not the next one)
+      const waits = !next && more
+      idx = next || waits ? at + (stays ? 1 : 0) : 0
+      if (!waits) next ??= await first(0, () => true)
+    }
     // (the bar was closed, or another word typed, meanwhile: nothing is moved)
     if (!findNow.current.open || findNow.current.q !== find.q) return
     setFind((f) => ({ ...f, idx }))
@@ -6771,14 +6801,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             focusGrid()
           }}
           onUndo={(again) => void step(again ? 'redo' : 'undo')}
-          onReplace={async (text, all) => {
+          onReplace={async (text, all, back) => {
             const at = Math.min(find.idx, (found?.total ?? 0) - 1)
             // (all of them needs none held; one of them is asked for where it is not)
             const m = all ? undefined : await finder.current?.matchAt(at).catch(() => undefined)
             if (!all && !m) return
             void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, m && { r: m.r, c: m.c })).then((done) => {
               // (also from a match that is not replaced in, a result of a formula, or Replace would stay on it)
-              if (done && m) void findOn(m, at).catch(() => {})
+              if (done && m) void findOn(m, at, back).catch(() => {})
               if (done && all) {
                 const { cells, left, long } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total, long: undefined }
                 setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left), long && str.xlsx.replaceTooLong(long.slice(0, 3).join(', '), long.length - 3)].filter(Boolean).join(' '))

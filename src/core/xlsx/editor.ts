@@ -63,10 +63,19 @@ import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
+import { replaceInRuns } from './runs'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 type Entry = [number, unknown, number]
+/** what *Replace* did to the text of a cell: `places` of `text` say `by`, which makes it `next` */
+interface Replaced {
+  text: string
+  places: [number, number][]
+  by: string
+  next: string
+}
+
 interface CellChange {
   key: number
   prev: Entry | null
@@ -2562,7 +2571,7 @@ export class XlsxEditor {
 
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }): Promise<XlsxEditResult> {
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2638,7 +2647,10 @@ export class XlsxEditor {
       if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       const had = d.xtra.size ? d.xtra.get(key) : undefined
       // (what is typed has the decimal mark of the text file, also where the same number had the other one)
-      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark ? { x: { prev: had } } : {}) })
+      // (the parts of a rich text replaced in go with the text they were made for, and with no other)
+      const rich = runs?.get(key)
+      const made = rich && !f && e?.[0] === T_STR && e[1] === rich.text ? { t: T_STR, v: e[1], is: rich.is } : undefined
+      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark || made ? { x: { prev: had, ...(made ? { next: made } : {}) } } : {}) })
       range.r0 = Math.min(range.r0, r)
       range.c0 = Math.min(range.c0, c)
       range.r1 = Math.max(range.r1, r)
@@ -5344,6 +5356,8 @@ export class XlsxEditor {
     const asText = new Set<number>()
     /** cells that say what they are to say already */
     const same = new Set<number>()
+    /** where in the text of a cell it was replaced, for the parts of a rich text (see `replacedRuns`) */
+    const changedAt = new Map<number, Replaced>()
     const found = at ? [] : (await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches
     const signs = signsOf(opts.shown)
     // (matched as `find` matches: the same spaces count as one)
@@ -5359,13 +5373,15 @@ export class XlsxEditor {
         const t = spaced(text, signs)
         let next = text
         let all = false
+        let places: [number, number][]
         if (opts.whole) {
           if (!q.has(comparable(t, opts.matchCase), true)) continue
           next = by
+          places = [[0, t.length]]
           all = true
         } else {
           // from the last match on, so that the positions of the others stay
-          const places = q.all(t)
+          places = q.all(t)
           if (!places.length) continue
           for (const [from, to] of places.reverse()) next = next.slice(0, from) + by + next.slice(to)
           all = places.length === 1 && places[0][0] === 0 && places[0][1] === t.length
@@ -5381,6 +5397,7 @@ export class XlsxEditor {
         // would be another date, or a text no sum counts; one of which a part is no date any more stays)
         else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
         if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
+        if (!f) changedAt.set(r * MAX_COL + c, { text, places, by, next })
         break
       }
     }
@@ -5404,7 +5421,7 @@ export class XlsxEditor {
     /** the numbers the cells hold: one may change with nothing of it shown (1.234 as 1.2) */
     const numbers = () => typed.map(({ r, c }) => [getEntry(d, r, c)].map((e) => (e?.[0] === T_NUM ? e[1] : undefined))[0])
     const were = numbers()
-    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
+    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText, undefined, await this.replacedRuns(d, typed, changedAt)), skip)
     if (at) return res
     // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
     // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
@@ -5416,6 +5433,31 @@ export class XlsxEditor {
     // (those left for their length are named, not counted with the rest)
     for (const { r, c } of long) stayed.delete(r * MAX_COL + c)
     return { ...res, replaced: { cells: changed, left: stayed.size, ...(longAt.length ? { long: longAt } : {}) } }
+  }
+
+  /** of the cells `typed` whose text has parts with fonts of their own: those parts once it is replaced in them */
+  private async replacedRuns(d: SheetData, typed: CellInput[], changedAt: Map<number, Replaced>): Promise<Map<number, { text: string; is: string }>> {
+    const inline: [number, string, Replaced][] = []
+    const shared: [number, number, Replaced][] = []
+    for (const { r, c } of typed) {
+      const key = r * MAX_COL + c
+      const was = changedAt.get(key)
+      const e = was && getEntry(d, r, c)
+      if (!was || !e) continue
+      if (e[0] === T_SST && this.wb.rich.has(e[1] as number) && this.wb.sst[e[1] as number] === was.text) shared.push([key, e[1] as number, was])
+      else if (e[0] === T_STR && e[1] === was.text) {
+        const is = xtraOf(d.xtra, key, T_STR, e[1])?.is
+        if (is) inline.push([key, is, was])
+      }
+    }
+    const read = await this.wb.sharedRuns(new Set(shared.map(([, i]) => i)))
+    for (const [key, i, was] of shared) inline.push([key, read.get(i) ?? '', was])
+    const out = new Map<number, { text: string; is: string }>()
+    for (const [key, xml, { text, places, by, next }] of inline) {
+      const is = replaceInRuns(xml, text, places, by)
+      if (is !== undefined) out.set(key, { text: next, is })
+    }
+    return out
   }
 
   private async fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): Promise<XlsxEditResult> {

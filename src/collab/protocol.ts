@@ -250,8 +250,10 @@
  *   paragraph, not on two (`ofRow`): a copy of before would go on with both
  * - 118: in a document, tracked replacements say which of the author's insertions they removed, and undoing a change
  *   of case keeps letters outside the Basic Multilingual Plane whole
+ * - 119: *Replace* in a cell whose text has parts with fonts of their own keeps those parts (`replaceInRuns`): a copy of
+ *   before would make the cell plain
  */
-export const OPS_REV = 118
+export const OPS_REV = 119
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
