@@ -523,3 +523,18 @@ describe('in a room, every copy computes the same', () => {
     ;[a, b, server].forEach((c) => c.destroy())
   })
 })
+
+test('dates in the names of a workbook and of a sheet, by their own definition', async () => {
+  const names = '<definedName name="Cutoff">DATEVALUE("12/25/2026")</definedName><definedName name="Next" localSheetId="0">DATEVALUE("12/25/2026")+S!$A1</definedName><definedName name="Source">INDIRECT("S!A"&amp;DAY("02/03/2026"))</definedName>'
+  const styles =
+    '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs></styleSheet>'
+  const tail =
+    '<conditionalFormatting sqref="A1:A3"><cfRule type="expression" dxfId="0" priority="1"><formula>AND($A1&gt;0,Cutoff&gt;0,DAY("25/12/2026")=25)</formula></cfRule></conditionalFormatting><dataValidations count="1"><dataValidation type="list" sqref="C1"><formula1>IF(DAY("25/12/2026")=25,Source)</formula1></dataValidation></dataValidations>'
+  const src = await book({ sheets: [{ name: 'S', rows: rows([[1], [2], [3]]), tail }], names, styles })
+  const c = await DocumentClient.open(src, { worker: false })
+  await c.call('xlsx.set', 0, ['=IF(DAY("25/12/2026")=25,Cutoff,0)', '=IF(DAY("25/12/2026")=25,Next,0)'].map((input, r) => ({ r, c: 1, input })))
+  expect([(await c.call('xlsx.cell', 0, 0, 1))?.value, (await c.call('xlsx.cell', 0, 1, 1))?.value]).toEqual(['46381', '46383'])
+  expect((await c.call('xlsx.block', 0, 0, 4, true)).rows.map((r) => !!(r as { cf?: unknown }).cf)).toEqual([true, true, true])
+  expect((await c.call('xlsx.listValues', 0, 0, 2))?.inputs).toEqual(['3'])
+  c.destroy()
+})

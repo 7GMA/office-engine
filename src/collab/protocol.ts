@@ -166,8 +166,10 @@
  * - 73: what a reader does not implement in `mc:AlternateContent` is read from its Fallback: ink of a document is a
  *   picture, whose new size or words go to the ink too; on a slide ink is moved with its picture
  * - 74: a fill or an outline of a slide's object shown from its `mc:Fallback` goes to the Fallback's shape too
+ * - 75: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
+ *   a LAMBDA written without any reads as the formula that calls it
  */
-export const OPS_REV = 74
+export const OPS_REV = 75
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
