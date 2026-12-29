@@ -9,7 +9,7 @@ import { unitsOfSource, type Run } from '../src/core/markdown/held'
 import { parseSource } from '../src/core/markdown/blocks'
 import type { Inline } from '../src/core/markdown/tree'
 import { quoted, titleIn, titleMark } from '../src/core/markdown/titles'
-import { opInsert } from '../src/react/edit/input'
+import { opDelete, opInsert } from '../src/react/edit/input'
 import { plen, type RRun, type Sel } from '../src/react/edit/rich'
 import { bareDocx, para } from './docx-builder'
 import { load } from './docx-table-harness'
@@ -129,6 +129,122 @@ test('two links side by side with one address and two titles stay two', async ()
   expect((await across('[a](http://e.example "1")[b](http://e.example "2")')).text).toBe('to\n\nend[a](http://e.example "1")[b](http://e.example "2")\n')
 })
 
+describe('a link whose text is its own address', () => {
+  /** `link` pasted into paragraph `pa` of `other` at `o` */
+  async function put(link: string, other: string, pa: string, o: number, tracked = false) {
+    const c = copied(await open(link))
+    const d = await open(other)
+    if (tracked) d.ed.tracking = true
+    await pasteIn(d, c, pa, o)
+    if (tracked) expect(d.ed.para(pa)!.runs.some((r) => r.tc?.k === 'ins')).toBe(true)
+    return text(d, other)
+  }
+  const OWN = ['http://a.test', 'www.a.test', 'a@b.test']
+  const linkOf = (t: string) => `[${t}](${t.startsWith('www') ? 'http://' : t.includes('@') ? 'mailto:' : ''}${t} "w2")`
+  // what is before it in the file, and behind it; where it goes: the paragraph and the characters before it there
+  const PLACES: [string, string, string, string, number][] = [
+    ['between two spaces', 'Read ', ' today.\n', '0', 5],
+    ['at the end', 'Intro text.', '\n', '0', 11],
+    ['at the start', '', 'Intro text.\n', '0', 0],
+    ['in a word', 'In', 'tro\n', '0', 2],
+    ['in brackets', 'say (', ') and\n', '0', 5],
+    ['in a heading', '# Head ', ' x\n\nb\n', '0', 5],
+    ['in an item', '- one ', ' two\n- b\n', '0', 4],
+    ['in a task', '- [ ] do ', ' it\n', '0', 5],
+    ['in a quote', '> q ', ' r\n', '0', 2],
+    ['in a cell', '| a | b |\n|---|---|\n| x ', ' y |  |\n', '0.1.0.0', 2],
+    ['in a footnote', 'x[^1]\n\n[^1]: note ', ' here\n', '1', 11],
+    ['in a block of HTML', '<div>\nsome ', ' text\n</div>\n', '0', 11],
+    ['behind a bare address', 'own <http://a.test>', ' z\n', '0', 17],
+    ['before one', 'own ', '<http://a.test> z\n', '0', 4],
+  ]
+  for (const [what, before, after, pa, o] of PLACES)
+    test(what, async () => {
+      for (const own of OWN)
+        for (const tracked of [false, true]) {
+          // (a bare address of the file gets its brackets only where something stands against it)
+          const { text: t, lost } = await put(linkOf(own), (before + after).replace(/<(http.*?)>/, '$1'), pa, o, tracked)
+          expect([own, t, lost.filter((l) => l.what !== 'html')]).toEqual([own, before + linkOf(own) + after, []])
+        }
+    })
+  test('with a word on both sides, and in one with bold', async () => {
+    expect(await put('see [http://a.test](http://a.test "w2") now', 'Intro text.\n', '0', 11)).toEqual({ text: 'Intro text.see [http://a.test](http://a.test "w2") now\n', lost: [] })
+    expect(await put('**[http://a.test](http://a.test "w2")**', 'Read  today.\n', '0', 5)).toEqual({ text: 'Read [**http://a.test**](http://a.test "w2") today.\n', lost: [] })
+  })
+  test('written by its reference in the first file', async () => {
+    expect(await put('[http://a.test][r]\n\n[r]: http://a.test "w2"\n', 'Read  today.\n', '0', 5)).toEqual({ text: 'Read [http://a.test](http://a.test "w2") today.\n', lost: [] })
+  })
+  test('without a title it is bare, as before', async () => {
+    for (const link of ['http://a.test', '<http://a.test>', '[http://a.test](http://a.test)']) expect(await put(link, 'Read  today.\n', '0', 5)).toEqual({ text: 'Read http://a.test today.\n', lost: [] })
+  })
+  test('over the same address of the file, which has no title', async () => {
+    const c = copied(await open('[http://a.test](http://a.test "w2")'))
+    const d = await open('Read http://a.test today.\n')
+    d.ed.pasteRich((d.ed.input.lastSel = { a: { pa: '0', o: 5 }, f: { pa: '0', o: 18 } }), c)
+    await Bun.sleep(5)
+    expect(await text(d, 'Read http://a.test today.\n')).toEqual({ text: 'Read [http://a.test](http://a.test "w2") today.\n', lost: [] })
+  })
+})
+
+test('an address that is text does not take in the "[" of a link behind it', async () => {
+  const md = '- http://a.test [b](http://c.test "T")\n'
+  const d = await open(md)
+  opDelete(d.ed, { a: { pa: '0', o: 9 }, f: { pa: '0', o: 14 } })
+  const { text: t, lost } = await text(d, md)
+  expect([t, lost]).toEqual(['- http\\://a.[b](http://c.test "T")\n', []])
+})
+
+test('two links to one address, of which one has a title, are two', async () => {
+  for (const md of ['[a](http://e.example "1")[b](http://e.example)', '[b](http://e.example)[a](http://e.example "1")']) expect((await across(md)).text).toBe(`to\n\nend${md}\n`)
+  // (one of the file, and one pasted behind it)
+  const md = '[a](http://e.example "1")\n'
+  const d = await open(md)
+  await pasteIn(d, copied(await open('[b](http://e.example)')), '0', 1)
+  expect(await text(d, md)).toEqual({ text: '[a](http://e.example "1")[b](http://e.example)\n', lost: [] })
+})
+
+describe('in its own file', () => {
+  test('a part of a link copied keeps the title, or the reference', async () => {
+    const DEF = '\n[l]: http://e.example (L)\n'
+    for (const [link, part] of [
+      [`[site](http://e.example 'T')`, '[si](http://e.example "T")'],
+      ['[site][l]', '[si][l]'],
+      ['[l][]', '[l][]'],
+      ['[l]', '[l]'],
+      ['[http://e.example](http://e.example "T")', '[ht](http://e.example "T")'],
+    ]) {
+      const md = `${link} b\n\nend\n${DEF}`
+      const d = await open(md)
+      const c = copied(d, '0', 0, Math.min(2, plen(d.ed.para('0')!.runs as RRun[]) - 2))
+      await pasteIn(d, c)
+      expect(await text(d, md)).toEqual({ text: `${link} b\n\nend${part}\n${DEF}`, lost: [] })
+      // (and right behind it they are two)
+      d.ed.undo()
+      await d.settle()
+      await pasteIn(d, c, '0', plen(d.ed.para('0')!.runs as RRun[]) - 2)
+      expect(await text(d, md)).toEqual({ text: `${link}${link === '[l]' ? '[]' : ''}${part} b\n\nend\n${DEF}`, lost: [] })
+    }
+  })
+  test('another alt text leaves the title of a picture', async () => {
+    const md = `![logo](i/l.png 'T') b\n`
+    const d = await open(md)
+    const p = d.ed.para('0')!
+    d.ed.replace(['0'], [{ ...p, runs: p.runs.map((r) => (r.t === 'img' ? { ...r, alt: 'new' } : r)), edited: true }], { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } })
+    expect(await text(d, md)).toEqual({ text: '![new](i/l.png "T") b\n', lost: [] })
+  })
+  test('a link of another file written alike, with the title of that file', async () => {
+    const c = copied(await open('[site][l]\n\n[l]: http://e.example (theirs)\n'))
+    const md = '[site][l] b\n\nend\n\n[l]: http://e.example (ours)\n'
+    const d = await open(md)
+    await pasteIn(d, c)
+    expect(await text(d, md)).toEqual({ text: '[site][l] b\n\nend[site](http://e.example "theirs")\n\n[l]: http://e.example (ours)\n', lost: [] })
+  })
+})
+
+test('a title that names a character is written so that every reader reads the name', async () => {
+  expect((await across('[a](u "&amp;copy; & &amp;amp;")')).text).toBe('to\n\nend[a](u "&amp;copy; & &amp;amp;")\n')
+})
+
 test('in its own file a copy is written as the file has it', async () => {
   const md = `[site](http://e.example 'Title') ![logo][l]\n\nend\n\n[l]: i/l.png (T)\n`
   const d = await open(md)
@@ -178,8 +294,9 @@ test('any title, written and read, is the same', () => {
   for (let i = 0; i < 20000; i++) {
     const title = 'x' + Array.from({ length: rnd(12) }, () => PARTS[rnd(PARTS.length)]).join('') + 'y'
     expect(titleIn(titleMark('l', 'u', title), 'l', 'u')).toBe(title)
-    for (const cell of [false, true]) {
-      const link = `before $ [s](u${quoted(title, cell)}) after $ *`
+    for (const [cell, html] of [[false, false], [true, false], [false, true]]) {
+      const link = `before $ [s](u${quoted(title, cell, html)}) after $ *`
+      if (html && /[<>\\`"]/.test(quoted(title, cell, html).slice(2, -1))) throw new Error(link)
       const nodes = parseSource(cell ? `| h |\n|---|\n| ${link} |\n` : link, true).blocks[0]
       const list = (nodes.t === 'table' ? nodes.rows[0][0] : (nodes as { children: Inline[] }).children) as Inline[]
       const l = list.find((n): n is Inline & { t: 'link' } => n.t === 'link')

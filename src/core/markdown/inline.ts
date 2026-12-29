@@ -671,7 +671,7 @@ export function parseInline(s: string, refs: References, math: boolean, tags = f
           const end = mark.lastIndex
           const c = note('footnote', i, end)!
           // (nothing makes a link of it: it is one piece of the text)
-          if (s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          if (s[end] !== '(' && s[end] !== '[' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue

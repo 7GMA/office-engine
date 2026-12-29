@@ -54,7 +54,9 @@ export function titlesOf(table: Map<string, Construct>): Record<string, string> 
 }
 
 /** a title as it is written after an address, with its quotes */
-export const quoted = (title: string, cell = false): string => {
-  const text = title.replace(/[\\"`$<]/g, '\\$&').replace(/&(?=#?[a-z\d]+;)/gi, '\\&')
+export const quoted = (title: string, cell = false, html = false): string => {
+  // (`&amp;` and not `\&`: a reader may look for `&copy;` before it looks at backslashes. In a block of HTML those say nothing)
+  const signs = title.replace(/&(?=#?[a-z\d]+;)/gi, '&amp;')
+  const text = html ? signs.replace(/[\\"`$<>]/g, (c) => `&#${c.charCodeAt(0)};`) : signs.replace(/[\\"`$<]/g, '\\$&')
   return ` "${cell ? text.replace(/\|/g, '\\|') : text}"`
 }
