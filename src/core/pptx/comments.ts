@@ -6,11 +6,11 @@
  *
  * A thread points at a point of its slide, in slide pixels (96 per inch, as the slide model).
  */
-import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, isDateTime } from '../comments'
+import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, hasZone, isDateTime, isoOf } from '../comments'
 import { relsOfType, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import { EMU_PER_PX } from '../units'
-import { kid, kids, num, textOf, type XEl } from '../xml'
+import { kid, kids, num, parseXml, textOf, type XEl } from '../xml'
 
 const P188 = 'http://schemas.microsoft.com/office/powerpoint/2018/8/main'
 const PC = 'http://schemas.microsoft.com/office/powerpoint/2013/main/command'
@@ -141,6 +141,16 @@ const writeTime = (v: string) => asDateTime(v).replace(/(\.\d+)?Z$/, '.000')
  */
 const NO_TIME = '1970-01-01T00:00:00.000'
 const createdOf = (c: DocComment) => writeTime(c.time) || NO_TIME
+/**
+ * The time of a legacy comment: that of its author's clock, which `timeZoneBias` tells from UTC (PowerPoint 2013 and
+ * later; [MS-PPTX] 2.4.3.2). A file that does not say it is read as UTC: a modern comment, as which it is saved, has
+ * no other time.
+ */
+function legacyTime(cm: XEl): string | undefined {
+  const t = asDateTime(cm.a.dt ?? '')
+  const bias = kids(kid(cm, 'extLst'), 'ext').map((x) => kid(x, 'threadingInfo')?.a.timeZoneBias).find((v) => v !== undefined)
+  return t && !hasZone(t) && bias && /^-?\d{1,3}$/.test(bias) ? isoOf(Date.parse(`${t}Z`) + Number(bias) * 60_000) : cm.a.dt
+}
 const timeOf = (v: string | undefined, undated: string) => (v !== NO_TIME && readTime(v)) || undated
 
 /** when the presentation was last saved, as `docProps/core.xml` says it ('' where it does not) */
@@ -225,7 +235,8 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
       }
     }
     for (const r of rels.filter((x) => isLegacy(x.type))) {
-      for (const cm of kids(await pkg.xml(r.target), 'cm')) {
+      // (with its extension lists: `legacyTime`)
+      for (const cm of kids(parseXml(await pkg.text(r.target)), 'cm')) {
         const id = legacyId(s.path, `${cm.a.authorId}:${cm.a.idx}`)
         if (store.map.has(id)) continue
         const pos = kid(cm, 'pos')
@@ -234,7 +245,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         if (a?.initials) u.initials = a.initials
         // legacy positions are in master units (576 per inch)
         const { x, y } = store.point((num(pos?.a.x, 0)! * 96) / 576, (num(pos?.a.y, 0)! * 96) / 576)
-        store.map.set(id, { id, author: u, time: timeOf(cm.a.dt, store.undated), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
+        store.map.set(id, { id, author: u, time: timeOf(legacyTime(cm), store.undated), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
         store.orig.set(id, { slide: s.path })
       }
     }
