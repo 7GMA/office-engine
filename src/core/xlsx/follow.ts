@@ -173,6 +173,10 @@ export interface Rewrite {
   brk(id: number, axis: 'row' | 'col', home: string): number
   /** the data of a pivot cache: cells of a sheet */
   source(sheet: string, ref: string): { sheet: string; ref: string }
+  /** what an element that says its cells becomes, word for word, where that is known (a sort taken back, see `toldBy`) */
+  told?(xml: string): string[] | undefined
+  /** set when a rule stays on its cells though they move (see `sortedRule`): one who takes the change back is to know */
+  stayed?: boolean
 }
 
 /** the cells a link is split into, at most: as many links as Excel keeps on a sheet */
@@ -274,9 +278,9 @@ const SORTED_MAX = 1000
 /**
  * A rule after the rows of `range` were sorted (row `i` of it went to row `to[i]`): each cell takes it along, as it
  * takes its format. Undefined where it is on the same cells as before, as a rule on whole columns of the range is, and
- * where it would be scattered over more than `SORTED_MAX` ranges: that one stays on the cells it is on.
+ * where it would be scattered over more than `SORTED_MAX` ranges: that one stays on the cells it is on (`stays`).
  */
-function sortedRule(sheet: string, areas: string, range: Range, to: number[], byCorner?: boolean): Piece | undefined {
+function sortedRule(sheet: string, areas: string, range: Range, to: number[], byCorner: boolean | undefined, stays: () => void): Piece | undefined {
   const list = areasOf(areas)
   if (!list) return undefined
   let moved = false
@@ -284,6 +288,11 @@ function sortedRule(sheet: string, areas: string, range: Range, to: number[], by
   for (const g of list) {
     if (!meets(g, range)) continue
     const [r0, r1] = [Math.max(g.r0, range.r0), Math.min(g.r1, range.r1)]
+    // (on all the rows: in any order they are the same)
+    if (r0 === range.r0 && r1 === range.r1) {
+      inside.push({ r0, c0: Math.max(g.c0, range.c0), r1, c1: Math.min(g.c1, range.c1) })
+      continue
+    }
     const rows: number[] = []
     for (let r = r0; r <= r1; r++) rows.push(range.r0 + to[r - range.r0])
     const runs = runsOf(rows)
@@ -292,7 +301,10 @@ function sortedRule(sheet: string, areas: string, range: Range, to: number[], by
   }
   if (!moved) return undefined
   const next = topFirst(joined([...list.flatMap((g) => outside(g, range)), ...inside]))
-  if (next.length > Math.max(SORTED_MAX, list.length)) return undefined
+  if (next.length > Math.max(SORTED_MAX, list.length)) {
+    stays()
+    return undefined
+  }
   const origin = byCorner ? originOf(list) : list[0]
   return { sheet, areas: next.map(areaText).join(' '), formula: (f) => writtenFor(f, origin, next[0]), first: next[0] }
 }
@@ -417,7 +429,9 @@ export function rewriteFor(t: Transform): Rewrite {
     case 'sort': {
       const { sheet, range, to } = t
       same.place = (areas, home, kind, _leaves, safe, byCorner) => {
-        if (kind === 'rule' && sameName(home, sheet)) return [(!safe && sortedRule(home, areas, range, to, byCorner)) || as(home, areas, (f) => f)]
+        const stays = () => void (same.stayed = true)
+        // (`safe`: where they would go its formulas read before the first row)
+        if (kind === 'rule' && sameName(home, sheet)) return [(safe ? stays() : sortedRule(home, areas, range, to, byCorner, stays)) ?? as(home, areas, (f) => f)]
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
         const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
         // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,
@@ -504,6 +518,11 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
       const areas = sq ? textContent(sq) : attr ? getAttr(n, attr) : undefined
       if (areas === undefined) {
         content(n, formula, out)
+        continue
+      }
+      const told = rw.told?.(serialize([n]))
+      if (told) {
+        out.push(...told.map(nodeOf))
         continue
       }
       const kind = HOLDERS[name] ?? 'block'
@@ -1164,16 +1183,67 @@ export function tailNow(s: TailOf): RChild[] | undefined {
   }
 }
 
+/** the elements of `nodes` that say which cells they are on, each as it is written */
+function placedIn(nodes: RChild[], out: string[] = []): string[] {
+  for (const n of nodes) {
+    if (!isNode(n)) continue
+    const attr = REF_ATTR[local(n.q)]
+    if ((attr && getAttr(n, attr) !== undefined) || n.c.some((k) => isNode(k) && local(k.q) === 'sqref')) out.push(serialize([n]))
+    else placedIn(n.c, out)
+  }
+  return out
+}
+
+/**
+ * What the elements of a sheet become when the sort that made the changes `made` is taken back (`which` 'next': made
+ * again): by the text of each that reads as the sort left it (`Rewrite.told`). An entry may hold several (`extLst`):
+ * each is on its own. One split by the sort (a link) comes back when all its parts are there. `stays`: told of one the
+ * sort left where it was.
+ */
+function toldBy({ edits, which }: Made, nodes: RChild[], stays: () => void): NonNullable<Rewrite['told']> {
+  const there = new Map<string, number>()
+  for (const name of SECTIONS) for (const x of placedIn(entriesOf(nodes, name))) there.set(x, (there.get(x) ?? 0) + 1)
+  const becomes = new Map<string, string[][]>()
+  const pair = (was: string[], next: string[]) => {
+    const [from, to] = which === 'prev' ? [next, was] : [was, next]
+    if (from.some((x) => !there.get(x))) return
+    from.forEach((x, i) => {
+      there.set(x, there.get(x)! - 1)
+      becomes.set(x, [...(becomes.get(x) ?? []), i ? [] : to])
+    })
+  }
+  for (const e of edits) for (const [, was, next] of e.changes) {
+    const [before, after] = [placedIn(parseRaw(was)), placedIn(next.flatMap((x) => parseRaw(x)))]
+    if (before.length === 1 || after.length === 1) pair(before, after)
+    else if (before.length === after.length) before.forEach((x, i) => pair([x], [after[i]]))
+  }
+  return (xml) => {
+    const to = becomes.get(xml)?.shift()
+    if (to?.[0] === xml) stays()
+    return to
+  }
+}
+
+/** a sort that is taken back (`prev`) or made again (`next`), by what it changed */
+export interface Made {
+  edits: SectionEdit[]
+  which: 'prev' | 'next'
+}
+
 /**
  * What a move of a range, a sort or a deleted sheet changes in what follows the rows of the sheets: for each section
  * that changes, its text before and after. Elements that leave a sheet come to the one they went to (`relink` gives a
  * link with an address outside the file its relationship there; `rootOf`, the namespaces the root of a sheet declares).
+ * `made`: the sort that `t` takes back or makes again: the elements that still read as it left them are as they were
+ * before it, word for word. The others somebody changed since (another sort of cells they are on too), or put there:
+ * they go with their cells, as the values do.
  */
 export async function followChange(
   sheets: TailOf[],
   t: Transform,
   relink: (from: string, to: string, id: string) => Promise<string | undefined>,
   rootOf: (path: string) => Promise<Namespaces> = async () => new Map(),
+  made?: Made,
 ): Promise<SectionEdit[]> {
   const rw = rewriteFor(t)
   const named = t.kind === 'move' ? t.move.from : t.kind === 'drop' ? t.sheet : t.kind === 'rename' ? t.from : undefined
@@ -1196,14 +1266,16 @@ export async function followChange(
     }
     const nodes = tailNow(s)
     if (!nodes) continue
+    if (made) rw.told = toldBy(made, nodes, () => (rw.stayed = true))
     for (const name of SECTIONS) {
       const holder = HELD.has(name) ? nodes.find((n): n is RNode => isNode(n) && local(n.q) === name) : undefined
       entriesOf(nodes, name).forEach((entry, i) => {
         const was = serialize([entry])
         if (!concerns(scan(was), s.name, t)) return
         const left: { sheet: string; node: RNode }[] = []
+        rw.stayed = false
         const now = followNodes([clone(entry)], rw, s.name, left).map((n) => serialize([n]))
-        if (now.length !== 1 || now[0] !== was) change(s, name, holder).changes.push([i, was, now])
+        if (now.length !== 1 || now[0] !== was || rw.stayed) change(s, name, holder).changes.push([i, was, now])
         for (const x of left) arriving.push({ sheet: x.sheet, from: s.path, node: x.node, around: declared(holder?.a ?? '') })
       })
     }

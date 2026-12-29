@@ -44,7 +44,7 @@ import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtr
 import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
-import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, placeRels, resizeRules, rewriteFor, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   followColumns,
   parseRange,
@@ -3180,7 +3180,11 @@ export class XlsxEditor {
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
     // the cell the change had vacated) keeps that thread, and the one that moved stays where it is (a cell holds one
     // thread: two on one would be one thread and its answer in the file, and not what the copies hold).
-    const cm = ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after)
+    // What a sort moves beside the cells (threads, rules, links) is moved by the order the rows go back in, as the cells
+    // are: somebody may have changed it since, or put it there.
+    const sort: Change['sort'] = ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort)
+    const at = sort && inverse(sort.order)
+    const cm = !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
     const counter: Change = {
       sheet: ch.sheet,
       cells,
@@ -3191,7 +3195,7 @@ export class XlsxEditor {
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
       // (the cells of the change as they were; what others set on other cells since is theirs, and so are the cells whose
       // rules somebody else changed since: as for a cell somebody typed over, they are left as they left them)
-      rules: ch.rules?.map((v) => {
+      rules: at ? this.sortedRules(ch.sheet, d, ch.range, at) : ch.rules?.map((v) => {
         const now = this.wb.sheetsData.get(v.sheet)?.validations ?? []
         const [left, to] = which === 'prev' ? [v.after, v.before] : [v.before, v.after]
         if (v.byRule) return { ...v, before: now, after: restoreRules(now, left, to) }
@@ -3219,10 +3223,10 @@ export class XlsxEditor {
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
       moved: ch.moved && (which === 'prev' ? relocationBack(ch.moved) : ch.moved),
       // (what follows the rows of the sheets: the entries that still read as the change left them are turned back)
-      ref: ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
+      ref: at ? await this.sortedTail(ch.sheet, ch.range, at, { edits: ch.ref?.kind === 'sections' ? ch.ref.edits : [], which }) : ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
       sections: ch.sections && { kind: 'sections', edits: turned(ch.sections.edits, which) },
       // (the rows as they are now, put back in the order they had)
-      sort: ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort),
+      sort,
       cm: cm?.length ? { before: cm.map(([id]) => [id, this.wb.comments.get(id) ?? null]), after: cm } : undefined,
     }
     const res = this.step(counter, 'next')
@@ -4791,20 +4795,18 @@ export class XlsxEditor {
         after.push([(range.r0 + at[i]) * MAX_COL + c, translateFormula(f, at[i] - i, 0)])
       }
     }
-    const cm = this.sortComments(this.wb.sheets[sheet].path, range, at)
+    const moved = this.sortedComments(this.wb.sheets[sheet].path, range, at)
+    const cm = moved.length ? { before: moved.map(([id]): [string, DocComment | null] => [id, this.wb.comments.get(id) ?? null]), after: moved } : undefined
+    for (const [id, c] of moved) this.wb.comments.set(id, c)
     // (the links and the conditional formats of the rows go with them)
-    const info = this.wb.sheets[sheet]
-    const edits = await followChange([this.tailEntry(info, await this.tailOf(info.path))], { kind: 'sort', sheet: info.name, range, to: at }, async () => undefined)
+    const ref = await this.sortedTail(sheet, range, at)
     this.moveRows(sheet, d, range, order, before, after)
     const lay = this.sortHidden(d, range, order)
-    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay, ...(edits.length ? { ref: { kind: 'sections', edits } as RefChange } : {}) }
+    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay, ...(ref ? { ref } : {}) }
     if (ch.ref) this.follow(ch.ref)
     // (and their validations)
-    const rules = sortValidations(d.validations, range, at)
-    if (rules.some((v, i) => v !== d.validations[i])) {
-      ch.rules = [{ sheet, range, before: d.validations, after: rules }]
-      setValidations(d, rules)
-    }
+    ch.rules = this.sortedRules(sheet, d, range, at)
+    if (ch.rules) setValidations(d, ch.rules[0].after)
     const sized = this.newStep(ch)
     if (before.length) this.formulaTouched = true
     return { sheet, range, relocated: { kind: 'sort', sheet: this.wb.sheets[sheet].path, range }, recalc: this.recalcAll(), ...(lay || sized ? { layout: this.layout(sheet) } : {}), ...sorted }
@@ -4900,21 +4902,28 @@ export class XlsxEditor {
   }
 
   /** the comments on the cells a sort moves go with them (`at[i]`: where row `i` of the range goes) */
-  private sortComments(path: string, range: Range, at: number[]): Change['cm'] {
-    const store = this.wb.comments
-    const before: [string, DocComment | null][] = []
-    const after: [string, DocComment | null][] = []
-    for (const t of store.threads()) {
-      const a = t.root.at
+  private sortedComments(path: string, range: Range, at: number[]): [string, DocComment | null][] {
+    const out: [string, DocComment | null][] = []
+    for (const { root } of this.wb.comments.threads()) {
+      const a = root.at
       if (!a || !('sheet' in a) || a.sheet !== path || a.r < range.r0 || a.r > range.r1 || a.c < range.c0 || a.c > range.c1) continue
       const r = range.r0 + at[a.r - range.r0]
-      if (r === a.r) continue
-      const moved = { ...t.root, at: { ...a, r } }
-      before.push([t.root.id, t.root])
-      after.push([t.root.id, moved])
+      if (r !== a.r) out.push([root.id, { ...root, at: { ...a, r } }])
     }
-    for (const [id, c] of after) store.set(id, c)
-    return before.length ? { before, after } : undefined
+    return out
+  }
+
+  /** what follows the rows of the sheet once those of `range` are sorted (row `i` of it goes to row `at[i]`); `made`: see `followChange` */
+  private async sortedTail(sheet: number, range: Range, at: number[], made?: Made): Promise<RefChange | undefined> {
+    const info = this.wb.sheets[sheet]
+    const edits = await followChange([this.tailEntry(info, await this.tailOf(info.path))], { kind: 'sort', sheet: info.name, range, to: at }, async () => undefined, undefined, made)
+    return edits.length ? { kind: 'sections', edits } : undefined
+  }
+
+  /** the data validations then */
+  private sortedRules(sheet: number, d: SheetData, range: Range, at: number[]): Change['rules'] {
+    const [before, after] = [d.validations, sortValidations(d.validations, range, at)]
+    return after.every((v, i) => v === before[i]) ? undefined : [{ sheet, range, before, after }]
   }
 
   // ---------------------------------------------------------------- workbook (sheet list)

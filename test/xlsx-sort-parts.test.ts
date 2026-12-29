@@ -3,10 +3,8 @@ import { describe, expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
-import { openSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
 import type { BlockOut } from '../src/core/xlsx/types'
-import { ZipArchive } from '../src/core/zip'
 import { book, openBook, rows, type CellSpec, type Opened } from './xlsx-builder'
 
 const STYLES =
@@ -119,9 +117,9 @@ test('the steps of the issue: a hidden row stays, the link and the list go with 
   expect(xml).toContain('sqref="A4"')
 })
 
-test('in a shared room both copies have the rule on the same cells, also undone after another edit', async () => {
+/** two people in one room; `both`: what `read` finds in the sheet each of them saves, which is the same */
+const pair = async (file: Blob) => {
   const hub = new CollabHub()
-  const file = await make(cf('A1', 'B1&gt;3'))
   const join = async (name: string) => {
     const client = await DocumentClient.open(file, { worker: false })
     await client.call('xlsx.load', 0)
@@ -137,21 +135,125 @@ test('in a shared room both copies have the rule on the same cells, also undone 
     }
     throw new Error('did not settle')
   }
-  const both = async () =>
-    Promise.all([a, b].map(async ({ client }) => {
-      const zip = await ZipArchive.open(await openSource(await client.call('save')))
-      return rules(new TextDecoder().decode(await zip.bytes('xl/worksheets/sheet1.xml'))).join()
-    }))
   await settle()
+  const both = async (read: (xml: string) => string[]) => {
+    const [x, y] = await Promise.all([a, b].map(async ({ client }) => {
+      const o = await openBook((await client.call('save')) as Blob)
+      const xml = await (await o.save()).text('xl/worksheets/sheet1.xml')
+      return [(await Promise.all(Array.from({ length: 6 }, (_, r) => o.shown(0, r, 0)))).join(''), (await Promise.all([0, 1].map((r) => o.shown(0, r, 3)))).join(''), ...read(xml)].join(' | ')
+    }))
+    expect(y).toBe(x)
+    return x
+  }
+  const run = async (who: 'a' | 'b', ...args: unknown[]) => {
+    await (who === 'a' ? a : b).client.call(...(args as ['xlsx.undo']))
+    await settle()
+  }
+  const sorts = (who: 'a' | 'b', c0: number, c1: number, r1: number) => run(who, 'xlsx.sheetOp', 0, { op: 'sort', range: { r0: 0, c0, r1, c1 }, col: c0 })
+  return { a, b, settle, both, run, sorts, close: () => (a.collab.close(), b.collab.close()) }
+}
+
+test('in a shared room both copies have the rule on the same cells, also undone after another edit', async () => {
+  const { a, b, settle, both, run, close } = await pair(await make(cf('A1', 'B1&gt;3')))
   // at one moment: a value typed by one, the sort by the other
   await Promise.all([a.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 0, c0: 0, r1: 3, c1: 1 }, col: 0 }), b.client.call('xlsx.set', 0, [{ r: 5, c: 4, input: 'x' }])])
   await settle()
-  expect(await both()).toEqual(['A3: B3&gt;3', 'A3: B3&gt;3'])
-  await b.client.call('xlsx.set', 0, [{ r: 6, c: 4, input: 'y' }])
-  await settle()
-  await a.client.call('xlsx.undo')
-  await settle()
-  expect(await both()).toEqual(['A1: B1&gt;3', 'A1: B1&gt;3'])
-  a.collab.close()
-  b.collab.close()
+  expect(await both(rules)).toBe('abdz |  | A3: B3&gt;3')
+  await run('b', 'xlsx.set', 0, [{ r: 6, c: 4, input: 'y' }])
+  await run('a', 'xlsx.undo')
+  expect(await both(rules)).toBe('dzba |  | A1: B1&gt;3')
+  close()
+})
+
+describe('two sorts of one sheet in a shared room, each taken back by who made it', () => {
+  const WIDE: CellSpec[][] = [['d', 4, '', 'y'], ['z', 99, '', 'x'], ['b', 2], ['a', 1]]
+  const bar = (at: string, n: number) =>
+    `<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{00000000-0000-0000-0000-00000000000${n}}"><x14:dataBar><x14:cfvo type="num"><xm:f>${at.replace('A', 'B')}</xm:f></x14:cfvo><x14:cfvo type="max"/></x14:dataBar></x14:cfRule><xm:sqref>${at}</xm:sqref></x14:conditionalFormatting>`
+  const EXT = (...bars: string[]) => `<extLst><ext xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}"><x14:conditionalFormattings>${bars.join('')}</x14:conditionalFormattings></ext></extLst>`
+  const bars = (xml: string) => [...xml.matchAll(/<xm:f>([^<]*)<.*?<xm:sqref>([^<]*)</g)].map((m) => `${m[2]}: ${m[1]}`)
+  const sorted = (at: string) => at.split(' ').sort().join(' ')
+  const places = (xml: string) => rules(xml).map((r) => sorted(r.split(':')[0]))
+
+  const CASES: [string, string, (xml: string) => string[], (ann: boolean, bo: boolean) => string][] = [
+    ['one rule on cells of both', cf('A1 D1', 'TRUE'), places, (ann, bo) => sorted(`${ann ? 'A3' : 'A1'} ${bo ? 'D2' : 'D1'}`)],
+    ['two rules of the extension list', EXT(bar('A1', 1), bar('D1', 2)), bars, (ann, bo) => `${ann ? 'A3: B3' : 'A1: B1'} | ${bo ? 'D2: D2' : 'D1: D1'}`],
+  ]
+  for (const [what, tail, read, want] of CASES) {
+    for (const first of ['a', 'b'] as const) {
+      test(`${what}, ${first === 'a' ? 'the first sort' : 'the second sort'} taken back first`, async () => {
+        const { both, run, sorts, close } = await pair(await make(tail, WIDE))
+        const state = { a: true, b: true }
+        const check = async () => expect(await both(read)).toBe(`${state.a ? 'abdz' : 'dzba'} | ${state.b ? 'xy' : 'yx'} | ${want(state.a, state.b)}`)
+        await sorts('a', 0, 1, 3)
+        await sorts('b', 3, 3, 1)
+        await check()
+        const step = async (who: 'a' | 'b', on: boolean) => {
+          await run(who, on ? 'xlsx.redo' : 'xlsx.undo')
+          state[who] = on
+          await check()
+        }
+        const second = first === 'a' ? 'b' : 'a'
+        await step(first, false)
+        await step(second, false)
+        await step(first, true)
+        await step(second, true)
+        await step(second, false)
+        await step(first, false)
+        close()
+      })
+    }
+  }
+
+  test('a rule that a sort leaves where it is stays there when that sort is taken back, whatever happened beside it', async () => {
+    // (B1 of the rule on A3 would be read above the first row from A1)
+    const grid: CellSpec[][] = [['c', 1, '', 'y'], ['b', 2, '', 'x'], ['a', 3]]
+    const tail = EXT(bar('A3', 1).replace('B3', 'B1'), bar('D1', 2), bar('A2', 3))
+    const { both, run, sorts, close } = await pair(await make(tail, grid))
+    await sorts('a', 0, 1, 2)
+    await sorts('b', 3, 3, 1)
+    expect(await both(bars)).toBe('abc | xy | A3: B1 | D2: D2 | A2: B2')
+    await run('a', 'xlsx.undo')
+    expect(await both(bars)).toBe('cba | xy | A3: B1 | D2: D2 | A2: B2')
+    await run('b', 'xlsx.undo')
+    expect(await both(bars)).toBe('cba | yx | A3: B1 | D1: D1 | A2: B2')
+    close()
+  })
+
+  test('what somebody put on the sorted cells since goes back with them: a rule for typing, a link, a comment', async () => {
+    const { a, both, run, sorts, close } = await pair(await make('<hyperlinks><hyperlink ref="A1" location="S!B1"/></hyperlinks>', WIDE))
+    await sorts('a', 0, 1, 3)
+    // on d, which is in A3 now, and on z, in A4
+    await run('b', 'xlsx.sheetOp', 0, { op: 'validate', range: { r0: 2, c0: 0, r1: 2, c1: 0 }, rule: { values: ['d', 'e'] } })
+    await run('b', 'comments.set', 'k', { id: 'k', author: { name: 'Bo' }, time: '2026-01-01T00:00:00Z', text: 'on z', at: { sheet: 'xl/worksheets/sheet1.xml', r: 3, c: 0 } })
+    await run('a', 'xlsx.undo')
+    const read = (xml: string) => [/<dataValidation [^>]*sqref="([^"]*)"/.exec(xml)?.[1] ?? '', /<hyperlink ref="([^"]*)"/.exec(xml)?.[1] ?? '']
+    expect(await both(read)).toBe('dzba | yx | A1 | A1')
+    expect(((await a.client.call('comments.list')) as any[]).map((c) => c.at.r)).toEqual([1])
+    await run('a', 'xlsx.redo')
+    expect(await both(read)).toBe('abdz | yx | A3 | A3')
+    close()
+  })
+
+  test('taken back after rows were put in above', async () => {
+    const { both, run, sorts, close } = await pair(await make(cf('A1 D1', 'TRUE'), WIDE))
+    await sorts('a', 0, 1, 3)
+    await run('b', 'xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 1 })
+    expect(await both(places)).toBe('abdz | y | A4 D2')
+    await run('a', 'xlsx.undo')
+    expect(await both(places)).toBe('dzba | y | A2 D2')
+    close()
+  })
+})
+
+test('100 rules over all the rows cost a sort next to nothing', async () => {
+  const took = async (n: number) => {
+    const grid = Array.from({ length: 20_000 }, (_, i): CellSpec[] => [(i * 7919) % 20_000, i])
+    const o = await openBook(await make(Array.from({ length: n }, () => cf('A1:B20000', '$B1&lt;0')).join(''), grid))
+    const t = performance.now()
+    await sort(o, 0, 19_999)
+    return performance.now() - t
+  }
+  await took(1)
+  const [one, many] = [Math.min(await took(1), await took(1)), Math.min(await took(100), await took(100))]
+  expect(many).toBeLessThan(one * 2 + 100)
 })

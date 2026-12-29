@@ -155,6 +155,8 @@ export function sortValidations(list: DataValidation[], range: Range, to: number
       if (!meet(g, range)) return []
       const [r0, r1] = [Math.max(g.r0, range.r0), Math.min(g.r1, range.r1)]
       const [c0, c1] = [Math.max(g.c0, range.c0), Math.min(g.c1, range.c1)]
+      // (on all the rows: in any order they are the same)
+      if (r0 === range.r0 && r1 === range.r1) return [{ r0, c0, r1, c1 }]
       const rows: number[] = []
       for (let r = r0; r <= r1; r++) rows.push(range.r0 + to[r - range.r0])
       const runs = runsOf(rows)
