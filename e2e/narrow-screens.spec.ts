@@ -14,8 +14,8 @@ const opened = (body: Uint8Array, name: string, width: number, height = 700) =>
   viewer({ src: `gen/${name}`, name, controller: 1 }, { viewport: { width, height }, touch: true, setup: (v) => v.ctx.route('**/gen/*', (r) => r.fulfill({ body: Buffer.from(body) })) })
 
 /** a workbook of `n` sheets, the first of which gives long figures */
-const sheets = (n: number) =>
-  book({ sheets: Array.from({ length: n }, (_, i) => ({ name: `Region ${i + 1}`, rows: rows([i ? [i] : [123456789012.25, 987654321098.75, 555555555555.5]]) })) })
+const sheets = (n: number, name = (i: number) => `Region ${i + 1}`) =>
+  book({ sheets: Array.from({ length: n }, (_, i) => ({ name: name(i), rows: rows([i ? [i] : [123456789012.25, 987654321098.75, 555555555555.5]]) })) })
 
 /** the left and right sides of page `n`, scrolled to */
 async function sides(v: Viewer, n: number) {
@@ -98,6 +98,24 @@ describe('a narrow viewer (#449)', () => {
     await v.page.locator('.de-tabs input').fill('A')
     await v.page.keyboard.press('Enter')
     await is('whole')
+    expect(v.errors).toEqual([])
+  })
+
+  test('sheet: a sheet deleted that is not the open one gives its room back to the figures', async () => {
+    const v = await viewer({ src: 'gen/three.xlsx', name: 'three.xlsx', editable: true }, { viewport: { width: 700, height: 500 }, setup: async (v) => { const b = Buffer.from(await (await sheets(3, (i) => ['A', 'A sheet with quite a long name', 'B'][i]!)).arrayBuffer()); await v.ctx.route('**/gen/*', (r) => r.fulfill({ body: b })) } })
+    const whole = () => v.page.waitForFunction(() => ['.de-tabs', '.de-tab-stats'].every((x) => { const el = document.querySelector(x)!; return el.scrollWidth <= el.clientWidth }), undefined, { timeout: 5000 })
+    await v.page.locator('.de-cell').first().click()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
+    expect(Math.abs((await v.page.locator('.de-tabs').boundingBox())!.width - 280)).toBeLessThan(2)
+    await v.page.getByRole('tab', { name: 'A sheet' }).click({ button: 'right' })
+    await v.page.getByRole('menuitem', { name: 'Delete' }).click()
+    await v.page.locator('.de-dialog button', { hasText: 'Delete' }).click()
+    await v.page.getByRole('tab', { name: 'A sheet' }).waitFor({ state: 'detached' })
+    // (the first sheet is still open, so no other tab has changed)
+    expect(await v.page.locator('.de-tab[aria-selected=true]').textContent()).toBe('A')
+    await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
+    await whole()
     expect(v.errors).toEqual([])
   })
 

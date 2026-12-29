@@ -774,22 +774,26 @@ function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) 
   const [ref, size] = useSize<HTMLDivElement>()
   // What the tabs take side by side, for the part of the row they keep (`--de-tabs-need` in styles.css). Each tab is
   // watched, whose width the row has no say in: a new name, another font. Set before the browser paints.
-  const watch = useRef<{ ro: ResizeObserver; tabs: Set<Element> } | null>(null)
+  const watch = useRef<{ ro: ResizeObserver; tabs: Set<Element>; measure: () => void } | null>(null)
   useLayoutEffect(() => {
     const row = ref.current?.querySelector('.de-tabs')
     if (!row) return
-    const { ro, tabs } = (watch.current ??= {
-      ro: new ResizeObserver(() => {
+    if (!watch.current) {
+      const measure = () => {
         const css = getComputedStyle(row)
         const own = [...row.children].map((t) => t.getBoundingClientRect().width)
         const need = own.reduce((sum, w) => sum + w, 0) + (own.length - 1) * (parseFloat(css.columnGap) || 0) + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight)
         ref.current?.style.setProperty('--de-tabs-need', `${Math.ceil(need)}px`)
-      }),
-      tabs: new Set(),
-    })
+      }
+      watch.current = { ro: new ResizeObserver(measure), tabs: new Set(), measure }
+    }
+    const { ro, tabs, measure } = watch.current
     const now = new Set(row.children)
-    for (const t of tabs) if (!now.has(t)) (tabs.delete(t), ro.unobserve(t))
+    const gone = [...tabs].filter((t) => !now.has(t))
+    for (const t of gone) (tabs.delete(t), ro.unobserve(t))
     for (const t of now) if (!tabs.has(t)) (tabs.add(t), ro.observe(t))
+    // (the observer says nothing of a tab that went when no other changes its width)
+    if (gone.length) measure()
   })
   useEffect(
     () => () => {
