@@ -243,9 +243,9 @@ describe('the notes of a PDF file (#392)', () => {
 
   test('a note far outside its page: its mark at the edge of the page, and the card at the mark', async () => {
     const far = (rect: string, more = '') => `<< /Type /Annot /Subtype /Text /Rect [${rect}] /Contents (far) ${more} >>`
-    const v = await open(notedPdf([[far('100 -5000 120 -4980'), far('9000 600 9020 620'), far('-900 5000 -880 5020'), highlight('/Contents (x)').replace('/Rect [100 695 220 720]', '/Rect [100 -3000 220 -2975]')], []]), {}, { width: 700, height: 600 })
-    await marks(v).nth(3).waitFor()
-    for (let i = 0; i < 4; i++) {
+    const v = await open(notedPdf([[far('100 -5000 120 -4980'), far('9000 600 9020 620'), far('-900 5000 -880 5020'), far('100 -900 120 -880', '/AP << /N 4 0 R >>'), highlight('/Contents (x)').replace('/Rect [100 695 220 720]', '/Rect [100 -3000 220 -2975]')], []]), {}, { width: 700, height: 600 })
+    await marks(v).nth(4).waitFor()
+    for (let i = 0; i < 5; i++) {
       await marks(v).nth(i).evaluate((el) => el.scrollIntoView({ block: 'center' }))
       await marks(v).nth(i).focus()
       await v.page.keyboard.press('Enter')
