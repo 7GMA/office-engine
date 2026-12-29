@@ -490,6 +490,10 @@ export const en = {
     listEmpty: 'The list has no values',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: 'This cell takes a value of its list only.',
+    limitChars: 'A formula can be 8,192 characters long at most, Excel’s limit.',
+    limitNest: 'A formula can nest 64 functions inside one another at most, Excel’s limit.',
+    limitArgs: 'A function can take 255 arguments at most, Excel’s limit.',
+    limitText: 'A text inside a formula can be 255 characters long at most, Excel’s limit.',
     listCapped: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} values are listed`,
     paint: 'Paint format (click, then select cells)',
     currency: 'Format as currency',

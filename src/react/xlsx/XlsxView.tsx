@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
-import { TABLE_FILTER } from '../../core/xlsx/types'
+import { LIMIT_MESSAGE, TABLE_FILTER } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -1642,7 +1642,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       console.error('[office-engine]', e)
       const said = (e as Error).message
       // (the file's own message is said as it is)
-      setToast(said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
+      const limit = said === LIMIT_MESSAGE.chars ? str.xlsx.limitChars : said === LIMIT_MESSAGE.nest ? str.xlsx.limitNest : said === LIMIT_MESSAGE.args ? str.xlsx.limitArgs : said === LIMIT_MESSAGE.text ? str.xlsx.limitText : undefined
+      setToast(said === TABLE_FILTER ? str.xlsx.filterTable : limit ?? (said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said))
       return false
     }
   }

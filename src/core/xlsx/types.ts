@@ -404,4 +404,17 @@ export interface FindMatch {
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
+/** Excel's limits a typed formula is refused over (the messages the view says in the user's language) */
+export const EXCEL_CHARS = 8192
+export const EXCEL_NEST = 64
+export const EXCEL_ARGS = 255
+export const EXCEL_TEXT = 255
+
+export const LIMIT_MESSAGE = {
+  chars: `A formula can be ${EXCEL_CHARS.toLocaleString('en-US')} characters long at most, Excel's limit.`,
+  nest: `A formula can nest ${EXCEL_NEST} functions inside one another at most, Excel's limit.`,
+  args: `A function can take ${EXCEL_ARGS} arguments at most, Excel's limit.`,
+  text: `A text inside a formula can be ${EXCEL_TEXT} characters long at most, Excel's limit.`,
+}
+
 export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'

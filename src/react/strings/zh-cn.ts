@@ -486,6 +486,10 @@ export const zhCn: Strings = {
     listEmpty: '列表中没有值',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: '此单元格只接受其列表中的值。',
+    limitChars: '公式最多可以有 8,192 个字符，这是 Excel 的限制。',
+    limitNest: '公式中的函数最多可以相互嵌套 64 层，这是 Excel 的限制。',
+    limitArgs: '一个函数最多可以有 255 个参数，这是 Excel 的限制。',
+    limitText: '公式中的文本最多可以有 255 个字符，这是 Excel 的限制。',
     listCapped: (n: number, locale: string | undefined = undefined) => `仅列出前 ${n.toLocaleString(locale)} 个值`,
     paint: '格式刷（点击后选择单元格）',
     currency: '设置为货币格式',

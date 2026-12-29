@@ -196,6 +196,25 @@ describe('xlsx data validation', () => {
     expect(rulesOf(await sheetXml(o))).toContain(`<formula1>'Wood kinds'!$A$1:$A$2</formula1>`)
   })
 
+  test("a typed formula over one of Excel's limits is refused with the limit named", async () => {
+    const o = await open()
+    const nest = (n: number) => `=${'IF(1,'.repeat(n)}1${')'.repeat(n)}`
+    const args = (n: number) => `=SUM(${Array(n).fill('1').join(',')})`
+    const text = (n: number) => `=IF(A2="","${'y'.repeat(n)}")`
+    // over each limit: refused as typed, the cell left as it was
+    expect(await failure(type(o, 'H1', `=${'1+ '.repeat(3000)}1`))).toContain('8,192')
+    expect(await failure(type(o, 'H1', nest(70)))).toContain('64')
+    expect(await failure(type(o, 'H1', args(300)))).toContain('255')
+    expect(await failure(type(o, 'H1', text(300)))).toContain('255')
+    expect(await o.shown(0, 0, 7)).toBe('')
+    // at each limit: let through
+    expect(await failure(type(o, 'H1', nest(64)))).toBeNull()
+    expect(await failure(type(o, 'H1', args(255)))).toBeNull()
+    expect(await failure(type(o, 'H1', text(255)))).toBeNull()
+    // what comes with a file is not typed: it goes in as it is
+    expect(await failure(o.set(0, 'H2', nest(70)))).toBeNull()
+  })
+
   test('only what is typed is checked: a paste, a program, go in as they are', async () => {
     const o = await open()
     expect(await failure(o.set(0, 'B2', 'Purple'))).toBeNull()
