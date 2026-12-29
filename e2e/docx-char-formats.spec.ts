@@ -139,7 +139,7 @@ test('text of two scripts keeps its marks in a line of an exact height, and a gu
 })
 
 test('raised text of a ruby has its guide over it, on screen as far as over other text (#326)', async () => {
-  const v = await serve(p(run('a ') + RUBY) + p(run('a ') + RUBY.replace('<w:r>', '<w:r><w:rPr><w:position w:val="12"/></w:rPr>')))
+  const v = await serve(p(run('a ') + RUBY) + p(run('a ') + RUBY.replaceAll('<w:r>', '<w:r><w:rPr><w:position w:val="12"/></w:rPr>') + run(' b ') + RUBY))
   const gaps = await v.page.evaluate(() => [...document.querySelectorAll('.de-page ruby')].map((e) => {
     const r = document.createRange()
     r.selectNode(document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode()!)

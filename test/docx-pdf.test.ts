@@ -214,14 +214,16 @@ describe('rarer character formats (#326)', () => {
   })
 
   test('raised, lowered or small text has its guide with it, as far over it as over other text', async () => {
-    const drawn = async (rPr: string) => {
-      const p = await page(r('a') + `<w:r><w:rPr>${rPr}</w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>kk</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BB</w:t></w:r></w:rubyBase></w:ruby></w:r>`)
+    // (Word sets a format on the runs of the guide too)
+    const drawn = async (rPr: string, guide = rPr) => {
+      const p = await page(r('a') + `<w:r><w:rPr>${rPr}</w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:rPr>${guide}</w:rPr><w:t>kk</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BB</w:t></w:r></w:rubyBase></w:ruby></w:r>`)
       return Object.fromEntries(texts(p.items).map((x) => [x.text, x]))
     }
     const plain = await drawn('')
     const gap = plain.BB.y - plain.kk.y
     for (const [rPr, up] of [['<w:position w:val="12"/>', 8], ['<w:position w:val="-12"/>', -8]] as const) {
       const at = await drawn(rPr)
+      expect((await drawn(rPr, '')).kk.y).toBeCloseTo(at.kk.y, 3)
       expect(at.a.y - at.BB.y).toBeCloseTo(up, 3)
       expect(at.BB.y - at.kk.y).toBeCloseTo(gap, 3)
       // (the line has the room for it, and no more)

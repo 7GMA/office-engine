@@ -404,6 +404,8 @@
 .de-doc rt[data-guide]::before { content: attr(data-guide); }
 /* (the browser puts it down to the top of the letters, by its baseline: what hangs below that would be in them) */
 .de-doc rt[data-guide] { position: relative; bottom: 0.2em; }
+/* raised or lowered text with guide text over it: a line of its own, or the browser puts all guide texts of the line at one height */
+.de-apart { display: inline-block; text-indent: 0; text-decoration: inherit; }
 /* text with guide text over it in a line of an exact height: a box of no height, whose foot is on the line */
 .de-flat {
   display: inline-block;

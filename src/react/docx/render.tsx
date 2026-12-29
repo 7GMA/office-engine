@@ -646,7 +646,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact, s), s, box)}>
           {x.ruby ? (
-            <span className={exact ? 'de-flat' : undefined}>
+            <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
                 {letters(s, text)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
