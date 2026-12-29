@@ -356,6 +356,13 @@ describe('rows and cells', () => {
       expect(xml.match(/<w:vMerge[^>]*>/g)).toEqual(one ? ['<w:vMerge w:val="restart"/>', '<w:vMerge/>'] : null)
       expect((blocks[0] as Table).rows.map((r) => r.cells.map((c) => [textOf(c.blocks[0]), c.rowSpan]))).toEqual(one ? [[['a', 1], ['b', 2]], [['c', 1]]] : [[['a', 1], ['b', 1]], [['c', 1], ['d', 1]]])
     }
+    // the table written again: what the cell merged into another holds is still there to be brought back
+    const d = await load(await bareDocx(merged))
+    d.ed.input.lastSel = caret('0.0.0.0')
+    d.ed.tableOp('colLeft')
+    await d.settle()
+    expect(await d.xml()).toMatch(/w:vMerge="cont"\/>(?:(?!<w:tc>)[^])*>d</)
+    d.close()
   })
 })
 
@@ -367,6 +374,7 @@ test('taken back by one and decided by another, it is not decided the first way 
   await settle('one', null)
   await settle('two', false)
   await settle('one', true, true)
+  expect((await d.client.call('comments.list')).map((x) => x.text)).toEqual(['old'])
   const get = await parts(await d.save())
   for (const path of ['document', 'header1', 'comments']) {
     expect(await get(`word/${path}.xml`)).toContain('old')
