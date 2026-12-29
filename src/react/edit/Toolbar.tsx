@@ -18,6 +18,7 @@ import {
 import { fontSize } from './format-values'
 import { focusWithSelection } from './input'
 import { useDismiss, useOnlyPopup, usePopup } from './popup'
+import { PALETTES } from './palettes'
 import { cssColor } from '../../core/color'
 import { useStrings } from '../strings'
 import { useHostUI, type ButtonProps, type SelectProps } from '../ui'
@@ -741,14 +742,6 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   )
 }
 
-const PALETTE = [
-  '#000000', '#434343', '#666666', '#999999', '#b7b7b7', '#cccccc', '#d9d9d9', '#ffffff',
-  '#980000', '#ff0000', '#ff9900', '#ffff00', '#00ff00', '#00ffff', '#4a86e8', '#0000ff',
-  '#9900ff', '#ff00ff', '#e6b8af', '#f4cccc', '#fce5cd', '#fff2cc', '#d9ead3', '#d0e0e3',
-  '#c9daf8', '#cfe2f3', '#d9d2e9', '#ead1dc', '#cc4125', '#e06666', '#f6b26b', '#ffd966',
-  '#93c47d', '#76a5af', '#6d9eeb', '#6fa8dc', '#8e7cc3', '#c27ba0', '#1155cc', '#38761d',
-]
-
 // custom colors picked by the user: shared by every color button, kept across sessions
 const CUSTOM_KEY = 'office-engine:custom-colors'
 const MAX_CUSTOM = 7
@@ -785,7 +778,7 @@ const subscribeCustom = (f: () => void) => {
   }
 }
 
-export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: string[]; noneLabel?: string; disabled?: boolean }) {
+export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: keyof typeof PALETTES; noneLabel?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLSpanElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
@@ -821,7 +814,7 @@ export function ColorBtn(props: { icon: IconName; title: string; value?: string;
       el.click()
     }
   }
-  const palette = props.palette ?? PALETTE
+  const palette = PALETTES[props.palette ?? 'colors']
   // one stop for Tab in each grid (the arrows move in it): the colour there is, else the first
   const swatch = (c: string, _: number, all: string[]) => {
     const name = (t.toolbar.colors as Record<string, string | undefined>)[c] ?? c

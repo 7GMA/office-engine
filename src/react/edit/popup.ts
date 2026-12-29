@@ -31,7 +31,15 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, cl
   return onMouseDownCapture
 }
 
-/** the open popups of the toolbars: opening one closes the others, but for those it is in */
+/**
+ * A field with a use of its own for the arrows: Find, a comment, the formula bar, a name, a cell being edited, a field of
+ * the host. Not the page of a document, the text of a slide or the grid (its hidden field): the popup is for what is
+ * selected there.
+ */
+export const isOtherField = (el: Element) =>
+  el.matches('input, textarea, select') ? !el.matches('.de-cell-sink') : (el as HTMLElement).isContentEditable && !el.closest('.de-pages, .de-txt-edit')
+
+/** the open popups of the toolbars: opening one closes the others, but for those it is in; so does a field or a dialog that takes the focus */
 const shown = new Set<{ ref: RefObject<HTMLElement | null>; close: () => void }>()
 
 export function useOnlyPopup(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
@@ -42,7 +50,18 @@ export function useOnlyPopup(ref: RefObject<HTMLElement | null>, open: boolean, 
     for (const o of [...shown]) if (!o.ref.current?.contains(ref.current)) o.close()
     const me = { ref, close: () => cb.current() }
     shown.add(me)
-    return () => void shown.delete(me)
+    // (Find or a dialog, opened with a shortcut over a popup that the mouse opened. Not the field that had the focus before)
+    const had = (ref.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
+    const on = (e: FocusEvent) => {
+      const to = e.composedPath()[0]
+      if (!(to instanceof Element) || to === had || ref.current?.contains(to) || !ref.current?.closest('.de-root')?.contains(to)) return
+      if ((isOtherField(to) && !to.matches('.de-cell-edit')) || to.closest('dialog, [role="dialog"], [role="alertdialog"]')) cb.current()
+    }
+    window.addEventListener('focusin', on, true)
+    return () => {
+      shown.delete(me)
+      window.removeEventListener('focusin', on, true)
+    }
   }, [open, ref])
 }
 
@@ -80,7 +99,8 @@ export function neighbor(all: { x: number; y: number; h: number }[], from: numbe
 /**
  * The keyboard of a popup under a toolbar button (the wrapper `ref` holds both), the same for all of them:
  * opened from its button it takes the focus, on the choice that is on; the arrows, Home and End move among the choices,
- * from the document too, which keeps the focus when the popup is opened with the mouse; Escape closes it, as does Tab
+ * from the document too, which keeps the focus when the popup is opened with the mouse (another field keeps its arrows,
+ * see `isOtherField`); Escape closes it, as does Tab
  * out of it, and the focus goes back to where it came from (its button, or the document with its selection).
  * `keepArrows`: with the focus outside of the popup the arrows stay where they are.
  */
@@ -133,7 +153,7 @@ export function usePopup(ref: RefObject<HTMLElement | null>, open: boolean, setC
       else if (e.key === 'Enter' && e.repeat && inside && !isTextEntry(target)) {
         // (the Enter that opened it, held down: not a choice)
       } else if (ARROWS.includes(e.key)) {
-        if (inside ? isTextEntry(target) || (e.key === 'ArrowDown' && target.matches('[aria-haspopup]')) : keepArrows && !ref.current?.contains(target)) return
+        if (inside ? isTextEntry(target) || (e.key === 'ArrowDown' && target.matches('[aria-haspopup]')) : !ref.current?.contains(target) && (keepArrows || isOtherField(target))) return
         const all = choices()
         const at = all.indexOf(target)
         if (at < 0) enter()

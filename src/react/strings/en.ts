@@ -246,6 +246,8 @@ export const en = {
       '#808000': 'Dark yellow',
       '#808080': 'Gray 50%',
       '#c0c0c0': 'Gray 25%',
+      '#ffc000': 'Gold',
+      '#92d050': 'Apple green',
     },
   },
 

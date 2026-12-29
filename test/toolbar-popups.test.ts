@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
+import { PALETTES } from '../src/react/edit/palettes'
 import { neighbor } from '../src/react/edit/popup'
+import { de } from '../src/react/strings/de'
+import { en } from '../src/react/strings/en'
+import { zhCn } from '../src/react/strings/zh-cn'
 
 const box = (x: number, y: number, h = 10) => ({ x, y, h })
 /** a grid of `n` cells in rows of `cols` */
@@ -37,4 +41,13 @@ describe('#372 the arrows in a popup', () => {
     expect(neighbor(g, 10, 'Home', true)).toBe(8)
     expect(neighbor(g, 10, 'End', true)).toBe(15)
   })
+})
+
+test('#372 every color of every palette has a name in each language, and no two of a palette the same', () => {
+  for (const t of [en, de, zhCn])
+    for (const [palette, colors] of Object.entries(PALETTES)) {
+      const names = colors.map((c) => (t.toolbar.colors as Record<string, string | undefined>)[c])
+      expect({ palette, unnamed: colors.filter((_, i) => !names[i]) }).toEqual({ palette, unnamed: [] })
+      expect(new Set(names).size).toBe(colors.length)
+    }
 })

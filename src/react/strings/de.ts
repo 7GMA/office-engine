@@ -237,6 +237,8 @@ export const de: Strings = {
       '#808000': 'Dunkelgelb',
       '#808080': 'Grau 50 %',
       '#c0c0c0': 'Grau 25 %',
+      '#ffc000': 'Gold',
+      '#92d050': 'Apfelgrün',
     },
   },
 
