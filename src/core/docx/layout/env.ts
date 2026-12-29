@@ -15,6 +15,8 @@ export interface Env {
   warn(text: string): void
   /** the fill behind the text laid out (a cell's, a text box's, a paragraph's): the automatic color goes by it */
   behind?: string
+  /** in a table cell: the width (px) it gives its content */
+  cell?: number
   /** the color of a tracked change's author (as the view gives it) */
   authorColor(author: string | undefined): string
   /**
@@ -33,6 +35,17 @@ export function over(env: Env, fill: string | undefined): Env {
   if (!byFill) envs.set(env, (byFill = new Map()))
   let e = byFill.get(fill)
   if (!e) byFill.set(fill, (e = { ...env, behind: fill }))
+  return e
+}
+
+const cells = new WeakMap<Env, Map<number, Env>>()
+
+/** `env` for what is laid out in a cell that gives `width` px. The same one each time, as `over`. */
+export function inCell(env: Env, width: number): Env {
+  let byWidth = cells.get(env)
+  if (!byWidth) cells.set(env, (byWidth = new Map()))
+  let e = byWidth.get(width)
+  if (!e) byWidth.set(width, (e = { ...env, cell: width }))
   return e
 }
 

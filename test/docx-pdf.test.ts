@@ -2172,3 +2172,33 @@ test('the mark behind a page break takes no line in the body, and keeps it in a 
   const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
   expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
 })
+
+describe('a picture wider than its table cell (#777)', () => {
+  const parts: DocxParts = { files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' }
+  const pic = (pt: number) => `<w:r><w:drawing><wp:inline><wp:extent cx="${pt * 12700}" cy="457200"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+  // two cells 100 pt wide, margins 5.4 pt
+  const two = (first: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${first}</w:tc><w:tc><w:tcPr/>${para('1,250')}</w:tc></w:tr></w:tbl>${para('')}`
+  const found = async (body: string) => {
+    const [page] = await layout(body, parts)
+    const group = page.items.find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.items.some((x) => x.t === 'image'))
+    const image = (group?.items ?? page.items).find((i): i is Extract<DrawItem, { t: 'image' }> => i.t === 'image')!
+    return { group, image }
+  }
+  const clipped = (g: Extract<DrawItem, { t: 'group' }>) => {
+    const xs = (g.clip as { x?: number }[]).flatMap((s) => (s.x === undefined ? [] : [s.x]))
+    return Math.max(...xs) - Math.min(...xs)
+  }
+
+  test('is cut at the inner edge of the cell, and keeps its size', async () => {
+    const { group, image } = await found(two(`<w:p>${pic(255)}</w:p>`))
+    expect(image.w).toBeCloseTo(255 * (96 / 72), 0)
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8) * (96 / 72), 1)
+  })
+
+  test('the indents of its paragraph are not its room; one that fits is not cut', async () => {
+    const { group } = await found(two(`<w:p><w:pPr><w:ind w:left="200" w:right="200"/></w:pPr>${pic(255)}</w:p>`))
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8 - 20) * (96 / 72), 1)
+    expect((await found(two(`<w:p>${pic(80)}</w:p>`))).group).toBeUndefined()
+    expect((await found(`<w:p>${pic(700)}</w:p>`)).group).toBeUndefined()
+  })
+})

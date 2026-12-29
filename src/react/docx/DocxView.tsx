@@ -685,8 +685,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     }
     // typing needs a caret: at the start of the document once its first page has content
     if (!rendered || !claimFocus(pagesRef.current) || editor.input.readSel()) return
-    const all = editor.all()
-    if (all && !editor.input.restore({ a: all.a, f: all.a })) editor.pendingSel = { a: all.a, f: all.a }
+    const at = editor.textStart()
+    if (at && !editor.input.restore({ a: at, f: at })) editor.pendingSel = { a: at, f: at }
   }, [isEditing, rendered]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

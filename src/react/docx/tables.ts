@@ -428,7 +428,9 @@ export function mergeCells(t: Table, r: CellRect): Table | null {
       if (ri === first.ri && ci === first.ci) {
         const last = inside.find((c) => c.ri === r.r0 && c.g + c.cell.colSpan - 1 === r.g1)?.cell ?? cell
         const bottom = inside.find((c) => c.ri + c.cell.rowSpan - 1 === r.r1)?.cell ?? cell
-        return [{ ...cell, blocks, colSpan: r.g1 - r.g0 + 1, rowSpan: r.r1 - r.r0 + 1, borders: { ...cell.borders, r: last.borders.r, b: bottom.borders.b } }]
+        // (lines set here are written as the cell's own: those of the sides the merged cell now has)
+        const own = cell.set?.borders ? { own: { ...cell.own, borders: { ...cell.own?.borders, r: last.own?.borders?.r, b: bottom.own?.borders?.b } } } : {}
+        return [{ ...cell, blocks, colSpan: r.g1 - r.g0 + 1, rowSpan: r.r1 - r.r0 + 1, borders: { ...cell.borders, r: last.borders.r, b: bottom.borders.b }, ...own }]
       }
       return [cell]
     }),
@@ -468,7 +470,7 @@ export function setBorders(t: Table, r: CellRect, preset: BorderPreset, css: str
   const rows = t.rows.map((row) => ({ ...row, cells: [...row.cells] }))
   const put = (gc: GridCell, side: Side, v: string) => {
     const c = rows[gc.ri].cells[gc.ci]
-    rows[gc.ri].cells[gc.ci] = { ...c, borders: { ...c.borders, [side]: v }, set: { ...c.set, borders: true } }
+    rows[gc.ri].cells[gc.ci] = { ...c, borders: { ...c.borders, [side]: v }, own: { ...c.own, borders: { ...c.own?.borders, [side]: v } }, set: { ...c.set, borders: true } }
   }
   for (const gc of cellsIn(t, r)) {
     const edge: Record<Side, boolean> = {
