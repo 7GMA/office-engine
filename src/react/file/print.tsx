@@ -136,13 +136,18 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
 }
 
 const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+/** how much wider a text may be in the font of who reads the web page */
+const WIDER = 1.4
 
 /**
- * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###).
+ * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###; "runs" a
+ * text in spans, which is clipped), and as many px past them as `data-de-over` says (under 0: to the left).
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
- * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped.
+ * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped,
+ * and every text of a web page (`file`): nothing of it is missing there. One that fills most of its room is clipped there
+ * too, as the page may be read with a wider font.
  */
-function fitText(host: HTMLElement) {
+function fitText(host: HTMLElement, file = false) {
   const view = host.ownerDocument.defaultView!
   const range = host.ownerDocument.createRange()
   const box = (text: Text, i: number) => {
@@ -151,7 +156,8 @@ function fitText(host: HTMLElement) {
     return range.getBoundingClientRect()
   }
   const cuts: [Text, string][] = []
-  const clips: HTMLElement[] = []
+  /** and how far past its cell a text may run */
+  const clips: [HTMLElement, number][] = []
   const texts: [Element, string][] = []
   // a number at the two edges of its cell (a format with a fill), and between them the character it repeats, once
   for (const el of host.querySelectorAll('.de-spread')) {
@@ -170,24 +176,30 @@ function fitText(host: HTMLElement) {
   }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
     const node = el.firstChild
-    if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
-    const text = node as Text
-    const s = text.data
-    range.selectNodeContents(text)
+    if (!node) continue
+    const number = el.dataset.deFit === '#'
+    /** clipped, whatever is in it; else cut: a text and nothing beside it */
+    const whole = !number && (file || el.dataset.deFit === 'runs')
+    if (!whole && (node.nodeType !== Node.TEXT_NODE || node.nextSibling)) continue
+    const s = el.textContent!
+    range.selectNodeContents(el)
     const t = range.getBoundingClientRect()
     const b = el.getBoundingClientRect()
+    const over = Number(el.dataset.deOver ?? 0)
     // the padding box: what overflow: hidden would show
-    const left = b.left + el.clientLeft - 0.5
-    const right = b.left + el.clientLeft + el.clientWidth + 0.5
-    if (t.left >= left && t.right <= right) continue
+    const left = b.left + el.clientLeft + Math.min(0, over) - 0.5
+    const right = b.left + el.clientLeft + el.clientWidth + Math.max(0, over) + 0.5
     const cs = view.getComputedStyle(el)
-    if (el.dataset.deFit === '#') {
+    const wraps = cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap'
+    if (t.left >= left && t.right <= right && !(file && !number && !wraps && t.width * WIDER > right - left)) continue
+    if (number) {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-      cuts.push([text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
-    } else if (RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
+      cuts.push([node as Text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
+    } else if (whole || over < 0 || wraps || RTL.test(s)) {
       // characters out of visual order, or lines wrapped
-      clips.push(el)
+      clips.push([el, over])
     } else {
+      const text = node as Text
       const lines: string[] = []
       let start = 0
       for (const line of s.split('\n')) {
@@ -205,7 +217,10 @@ function fitText(host: HTMLElement) {
   }
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
-  for (const el of clips) el.style.overflow = 'hidden'
+  for (const [el, over] of clips) {
+    if (over) el.style.clipPath = over > 0 ? `inset(0 ${-over}px 0 0)` : `inset(0 0 0 ${over}px)`
+    else el.style.overflow = 'hidden'
+  }
   for (const [el, s] of texts) el.textContent = s
 }
 
@@ -234,7 +249,7 @@ async function addFonts(doc: Document, fonts: NonNullable<Printable['fonts']>) {
 }
 
 /** renders the printable into an off-screen same-origin iframe (keeps host page CSS out) */
-async function mount(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<Mounted> {
+async function mount(p: Printable, title: string, strings: Strings, { signal, file = false }: { signal?: AbortSignal; file?: boolean } = {}): Promise<Mounted> {
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
@@ -272,7 +287,7 @@ async function mount(p: Printable, title: string, strings: Strings, signal?: Abo
       await sleep(0)
     }
     await settle(doc, host)
-    fitText(host)
+    fitText(host, file)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
     signal?.throwIfAborted()
@@ -288,7 +303,7 @@ let printing: Mounted | null = null
 /** Opens the browser print dialog for the content (choose "Save as PDF" there). */
 export async function printDocument(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<void> {
   printing?.dispose()
-  const m = await mount(p, title, strings, signal)
+  const m = await mount(p, title, strings, { signal })
   printing = m
   const w = m.frame.contentWindow!
   const cleanup = () => {
@@ -342,10 +357,10 @@ function linkNotes(host: HTMLElement) {
 
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
-  const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings)
+  const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings, { file: true })
   try {
     linkNotes(m.host)
-    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-fit="#?"/g, '')
+    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="-?[\d.]+")/g, '')
     const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
       try {
