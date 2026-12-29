@@ -125,6 +125,8 @@ type Item =
       outline?: { color: Rgba; width: number }
       /** a regular file stands in for bold or italic text: the backend thickens or slants it */
       synthetic?: { bold?: boolean; italic?: boolean }
+      /** the same text drawn again under itself (a shadow): copy and search have it once */
+      echo?: boolean
     }
   /** the picture stretched over x, y, w, h */
   | { t: 'image'; image: ImageData; x: number; y: number; w: number; h: number; opacity?: number }

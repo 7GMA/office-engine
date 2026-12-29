@@ -62,6 +62,8 @@ export function border(el: XEl | undefined): Border | undefined | null {
 export const borderCss = (b: Border | null | undefined): string | undefined =>
   b === null ? 'none' : b ? `${b.w}pt ${b.style} ${b.color}` : undefined
 
+const EMPHASIS: Record<string, RunStyle['em']> = dict({ dot: 'dot', comma: 'comma', circle: 'circle', underDot: 'underDot' })
+
 /** the font an rFonts element names for Latin text (theme fonts resolved) */
 export function fontName(rf: XEl, theme: Theme): string | undefined {
   return themeFont(rf.a.asciiTheme ?? rf.a.hAnsiTheme, theme) ?? rf.a.ascii ?? rf.a.hAnsi
@@ -91,7 +93,14 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'caps': s.caps = onOff(c); break
       case 'smallCaps': s.smallCaps = onOff(c); break
       case 'vanish': s.vanish = onOff(c); break
-      case 'u': s.u = c.a.val ?? 'single'; break
+      case 'u': s.u = c.a.val ?? 'single'; s.uc = hexColor(c.a.color); break
+      case 'outline': s.outline = onOff(c); break
+      case 'shadow': s.shadow = onOff(c); break
+      case 'emboss': s.emboss = onOff(c); break
+      case 'imprint': s.imprint = onOff(c); break
+      case 'bdr': s.bdr = border(c) ?? undefined; break
+      case 'position': { const v = num(c.a.val); if (v !== undefined) s.pos = v ? Math.max(-1584, Math.min(1584, v / 2)) : undefined; break }
+      case 'em': s.em = EMPHASIS[c.a.val]; break
       case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
       case 'rFonts': {
