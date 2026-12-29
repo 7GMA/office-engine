@@ -54,7 +54,7 @@ export interface RichHost<P extends RichPara = RichPara> {
   enterAtStart?(pa: string, p: P): boolean
   /** Backspace at offset 0 (e.g. leave a list); true when handled */
   backspaceAtStart?(pa: string, p: P): boolean
-  /** Tab inside a paragraph (e.g. indent list); true when handled */
+  /** Tab inside a paragraph (e.g. indent list); true when handled. When not, Tab types a tab character */
   tab?(sel: Sel, shift: boolean): boolean
   /**
    * The input moved the caret itself (not the browser): an edit still to be drawn does not take it back. null: it holds
@@ -93,6 +93,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   onSelection?(sel: Sel | null): void
   /** the whole document (select all); null when there is nothing to select */
   all?(): Sel | null
+  /** all of the text is selected (see `RichInput.selectingAll`) */
+  allSelected?(): boolean
   /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported */
   deleteAcross?(s: Pos, e: Pos): Pos | null
   /** an IME composition ended and its text was put in: what waited for the end of it can be applied */
@@ -107,6 +109,14 @@ export function ordered(host: RichHost, s: Sel): [Pos, Pos] {
   const c = host.cmp(s.a.pa, s.f.pa)
   if (c < 0 || (c === 0 && s.a.o <= s.f.o)) return [s.a, s.f]
   return [s.f, s.a]
+}
+
+/** `sel` goes over the end of a paragraph, or takes in all of one: Tab indents what it is in, as in Word (a tab character would take its place) */
+export function holdsParas(host: RichHost, sel: Sel): boolean {
+  const [s, e] = ordered(host, sel)
+  if (s.pa !== e.pa) return true
+  const p = host.para(s.pa)
+  return !!p && !collapsed(sel) && !s.o && e.o >= plen(p.runs)
 }
 
 const caret = (p: Pos): Sel => ({ a: p, f: p })
@@ -214,6 +224,36 @@ const goingOn = new WeakMap<RichHost, { id: string; o: number; style: string | u
 const styleAt = (host: RichHost, pa: string) => {
   const p = host.para(pa)
   return p && host.styleKey?.(p)
+}
+
+/**
+ * The paragraph a line begins in when `pos` is at its start; undefined when text is before it. (What is marked as deleted
+ * is not there: struck text at the start, and paragraphs before it with their marks.)
+ */
+function lineStart(host: RichHost, { pa, o }: Pos): string | undefined {
+  const deleted = (tc: object | undefined) => (tc as { k?: string } | undefined)?.k === 'del'
+  while (sliceRuns(host.para(pa)?.runs ?? [], 0, o).every((r) => deleted(r.tc))) {
+    const prev = host.prev(pa)
+    const p = prev === undefined ? undefined : (host.para(prev) as (RichPara & { end?: object }) | undefined)
+    if (!deleted(p?.end)) return pa
+    pa = prev!
+    o = plen(p!.runs)
+  }
+  return undefined
+}
+
+/**
+ * What text typed or pasted over `sel` takes the place of. A triple click, or Shift+↓ from the start of a paragraph, ends
+ * the selection at the start of a later one, of which nothing is selected: that one (`next`) stays a paragraph of its
+ * own. (Not with all of the text selected, where an empty last paragraph goes too; and a deletion takes the paragraph's
+ * end along.)
+ */
+export function typedOver(host: RichHost, sel: Sel): { sel: Sel; next?: string } {
+  const [s, e] = ordered(host, sel)
+  if (s.pa === e.pa || host.allSelected?.() || lineStart(host, s) === undefined || !host.span(s.pa, e.pa)) return { sel }
+  const next = lineStart(host, e)
+  const last = next === undefined || host.cmp(next, s.pa) <= 0 ? undefined : host.prev(next)
+  return last === undefined ? { sel } : { sel: { a: s, f: { pa: last, o: plen(host.para(last)!.runs) } }, next }
 }
 
 /** the look of what starts at `a` of `runs` and is about to be deleted; undefined: an object, or a link (what is typed where one was is not in it) */
@@ -328,13 +368,20 @@ function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null 
 
 /**
  * Inserts runs at the selection; `lines[i]` (i > 0) start new paragraphs.
- * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML).
+ * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML). One line alone is a
+ * paragraph where it goes into an empty one, elsewhere it is text of the paragraph it goes into.
  */
 export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: ReplaceOpts = {}, props?: ((p: RichPara) => RichPara)[]) {
+  const over = typedOver(host, sel)
+  sel = over.sel
+  // (what is pasted ends with a line break: the paragraph after it is there already, and the caret goes to it)
+  const next = lines.length > 1 && !plen(lines[lines.length - 1]) && !props?.[lines.length - 1] ? over.next : undefined
+  const after = next === undefined ? undefined : host.para(next)
+  if (after) lines = lines.slice(0, -1)
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
   const kept = lookKept(host, sel)
-  const plan = planAt(host, sel, lines.length > 1)
+  const plan = planAt(host, sel, lines.length > 1 || !!after)
   if (!plan) return
   const p = plan.paras[0]
   const o = plan.at.o
@@ -345,10 +392,11 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
   // pasted runs join the comment threads covering both sides of the paste, nothing else
   const cm = marksAt(p.runs, o)
   const fill = (runs: RRun[]) => runs.map((r) => standing(withMarks(r.t === 'text' && !r.s && fallback ? { ...fallback, ...r, s: fallback.s, src: fallback.src } : r, cm), held))
-  if (lines.length === 1) {
+  if (lines.length === 1 && !after) {
     const ins = fill(lines[0])
     const runs = normalize([...left, ...ins, ...right])
-    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
+    const now = host.withRuns(p, runs)
+    host.replace(plan.pas, [props?.[0] && !plen(p.runs) ? props[0](now) : now], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
     return
   }
   const out: RichPara[] = []
@@ -362,10 +410,14 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
     cur = props?.[i] ? props[i](b0) : b0
   }
   out.push(cur)
-  host.replace(plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
+  // (of the last paragraph nothing changed, nor of the line break before it)
+  if (after) out.push(after)
+  host.replace(after ? [...plan.pas, next!] : plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: after ? 0 : plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, after ? plen(after.runs) + 1 : plen(right)] })
 }
 
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts) {
+  const chosen = sel
+  if (text) sel = typedOver(host, sel).sel
   const within = linkIn(host, sel, text)
   const held = heldIn(host, sel)
   const kept = lookKept(host, sel)
@@ -392,7 +444,7 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     return
   }
   const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
-  opInsertRuns(host, sel, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
+  opInsertRuns(host, chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
@@ -548,8 +600,13 @@ function atPartEnd(root: HTMLElement, node: Node | null, pos: Pos | null): boole
  * a page does not take in what is between the parts (footer, header).
  */
 export function paraRanges(root: HTMLElement, pa: string, a: number, b: number): Range[] {
+  return rangesIn(root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`), a, b)
+}
+
+/** `paraRanges` over the elements of a paragraph however they are found */
+export function rangesIn(els: Iterable<HTMLElement>, a: number, b: number): Range[] {
   const out: Range[] = []
-  for (const el of root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`)) {
+  for (const el of els) {
     const [from, to] = partOf(el)
     const x = Math.max(a, from)
     const y = Math.min(b, to)
@@ -584,6 +641,20 @@ export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null 
     if (d < least) [best, least] = [p, d]
   }
   return best && posFromDom(root, best, best.childNodes.length)
+}
+
+/**
+ * The end of a selection that is before a table, in no paragraph (Chromium, a triple click on the paragraph above it):
+ * the end of the text before the table.
+ */
+function aboveTable(root: HTMLElement, node: Node, offset: number): Pos | null {
+  if (offset || node.nodeType !== 1 || !(node as Element).classList.contains('de-tbl-wrap')) return null
+  let last: HTMLElement | undefined
+  for (const p of root.querySelectorAll<HTMLElement>('[data-pa]')) {
+    if (!(p.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) break
+    last = p
+  }
+  return last ? posFromDom(root, last, last.childNodes.length) : null
 }
 
 export function posFromDom(root: HTMLElement, node: Node, offset: number): Pos | null {
@@ -893,8 +964,10 @@ export class RichInput {
     const s = root ? selPoints(root) : null
     if (!root || !s || !s.anchorNode || !s.focusNode) return null
     if (!root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
-    const a = posFromDom(root, s.anchorNode, s.anchorOffset)
-    const f = posFromDom(root, s.focusNode, s.focusOffset)
+    let a = posFromDom(root, s.anchorNode, s.anchorOffset)
+    let f = posFromDom(root, s.focusNode, s.focusOffset)
+    if (a && !f) f = aboveTable(root, s.focusNode, s.focusOffset)
+    else if (f && !a) a = aboveTable(root, s.anchorNode, s.anchorOffset)
     if (a && f) {
       this.seen = s.anchorNode
       this.upstream = atPartEnd(root, s.focusNode, f)

@@ -630,7 +630,8 @@ function ChartView({ el }: { el: Extract<SlideEl, { t: 'chart' }> }) {
   )
 }
 
-function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; client: DocumentClient; live: boolean }) {
+/** `own`: the key a document's picture carries to the clipboard (see docx/own-pictures.ts) */
+export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: 'pic' }>; client: DocumentClient; live: boolean; own?: string }) {
   const file = useMediaUrl(client, el.target, live)
   // (one color made another is worked into the pixels, the rest of the effects with it; others are a filter)
   const keyed = el.fx?.change ? el.fx : undefined
@@ -665,7 +666,7 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   const levels = keyed ? undefined : pictureSteps(el.fx)
   if (levels) img.filter = `url(#${id})`
   if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
-  const shown = url && url !== 'unsupported' ? <img src={url} alt="" style={img} draggable={false} /> : null
+  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} alt="" style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top} data-de-painting={(file && !url) || undefined}>
       {levels && (
@@ -777,21 +778,21 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
  * A diagram's drawing: one object, at its frame. What it holds is placed in the space it was laid out for, and has no
  * `data-top` of its own, so a click on any of it is a click on the frame.
  */
-export function DiagramView({ el, client, live }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean }) {
+export function DiagramView({ el, client, live, own }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean; own?: { at: number; key: string } }) {
   const at = fitDiagram(el)
   return (
     <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top}>
       <div style={{ position: 'absolute', left: 0, top: 0, width: el.w, height: el.h, transformOrigin: '0 0', transform: at.k === 1 ? undefined : `translate(${at.x}px, ${at.y}px) scale(${at.k})` }}>
-        <Els els={el.els} client={client} live={live} />
+        <Els els={el.els} client={client} live={live} own={own} />
       </div>
     </div>
   )
 }
 
 /** elements one over the other, each with what a click on it does in a slide show */
-function Els({ els, client, live, editing }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
   return els.map((el, i) => {
-    const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
+    const view = own && own.at === i && el.t === 'pic' ? <PicView key={i} el={el} client={client} live={live} own={own.key} /> : <ElView key={i} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)
     return data ? (
