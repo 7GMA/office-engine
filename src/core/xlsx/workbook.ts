@@ -22,7 +22,7 @@ import { panesRead } from './panes'
 import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
-import { linksAt } from './links'
+import { linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
@@ -1449,6 +1449,7 @@ export class XlsxWorkbook {
         // (one form of the columns, whatever runs the file cut them in: see `joinCols`)
         d.colInfo = joinCols(d.colInfo)
         const rels = await this.pkg.rels(info.path).catch(() => undefined)
+        readPlaces(d, rels)
         if ([...(rels?.values() ?? [])].some((r) => !r.external && r.type.endsWith('/drawing'))) d.measure = measureOf(d)
         watchDataTables(d)
         d.done = true

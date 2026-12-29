@@ -142,8 +142,10 @@
  * - 61: a fill counts the numbered texts of a mixed block on; a change of what a cell asks of its row takes away a
  *   height the file gave without saying it was set by hand; two lines typed in a cell write no row height; a paint format
  *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
+ * - 62: a link of a sheet whose relationship names a place in the workbook (`#Other!A1`) follows the changes of sheets,
+ *   rows and columns as one with that `location`
  */
-export const OPS_REV = 61
+export const OPS_REV = 62
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
