@@ -162,12 +162,16 @@ export function contextual(p: Block | undefined, prev: Block | undefined, next: 
 function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
   // 'distribute': justified, and the last line is stretched as well (text-align-last does it where the browser knows it)
   const dist = ps.align === 'distribute'
+  // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right.) One
+  // below zero takes the paragraph out past the margin: a margin of the element, as there is no padding below zero
+  const [left, right] = (ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]).map((v) => v ?? 0)
   const css: CSSProperties = {
     paddingTop: sp.includes('b') ? undefined : pt(ps.before),
     paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
-    // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right)
-    paddingLeft: pt(ps.bidi ? ps.indR : ps.indL),
-    paddingRight: pt(ps.bidi ? ps.indL : ps.indR),
+    paddingLeft: pt(Math.max(0, left)),
+    paddingRight: pt(Math.max(0, right)),
+    ...(left < 0 ? { marginLeft: pt(left) } : {}),
+    ...(right < 0 ? { marginRight: pt(right) } : {}),
     textIndent: pt(ps.indFirst),
     // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
     textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
