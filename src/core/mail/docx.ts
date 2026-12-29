@@ -5,9 +5,10 @@
  */
 import { parasToDocx, parasXml, type ImportCell, type ImportPara, type ImportRun } from '../convert'
 import { htmlToParas } from '../html'
-import { importParas } from '../htmlimport'
+import { dataPicture, importParas, type PictureBytes, readPicture, sizedPicture } from '../htmlimport'
 import { rtfToDocx } from '../legacy/rtf'
-import { pictureExt } from './picture'
+import { sameBytes } from '../opc'
+import { crc32 } from '../zipwrite'
 import type { MailAddress, MailAttachment, MailBody, MailMessage, MailTexts } from './types'
 
 const GREY = '#595959'
@@ -19,6 +20,9 @@ interface Ctx {
   locale?: string
   /** attachments a body shows (its pictures): not listed */
   shown: Set<MailAttachment>
+  /** the attachments looked at as pictures, and the pictures met by length and CRC-32 (see `sharedBytes`) */
+  attached: Map<MailAttachment, PictureBytes | null>
+  met: Map<string, Uint8Array>
   /** false: the document cannot hold pictures (the parts around an RTF body): cid: ones are not drawn, and stay listed */
   pictures?: false
 }
@@ -81,73 +85,87 @@ function row(label: string, value: ImportPara[]): ImportCell[] {
 
 // ---------------------------------------------------------------- bodies
 
-/** the `src` of a picture loaded from the web, and any `src` (its quote and address) */
+/** the `src` of a picture loaded from the web */
 const REMOTE_SRC = /\bsrc\s*=\s*(?:["']\s*)?(?:https?:)?\/\//gi
-const ANY_SRC = /\bsrc\s*=\s*(["']?)([^"'\s>]+)\1/gi
 
 /**
- * The `<img … src=…>` of an HTML text: where the `<img` starts, and `src` matched inside its tag. As one pattern
+ * How many pictures an HTML text loads from the web: `<img … src=…>`, the `src` matched inside its tag. As one pattern
  * (`<img\b[^>]*?\bsrc…`) the end of the tag was looked for from every `<img`, to the end of a text without a ">".
  */
-function* imgSources(html: string, src: RegExp): Generator<{ start: number; m: RegExpExecArray }> {
+function remotePictures(html: string): number {
   const img = /<img\b/gi
+  let n = 0
   let gt = -1
   let head = ''
-  for (let tag = img.exec(html); tag; tag = img.exec(html)) {
+  while (img.exec(html)) {
     const from = img.lastIndex
     if (gt < from) {
       gt = html.indexOf('>', from)
       if (gt < 0) gt = html.length
       head = html.slice(0, gt)
     }
-    src.lastIndex = from
-    const m = src.exec(head)
+    REMOTE_SRC.lastIndex = from
     // (none before the tag's end: none for a later `<img` before it either)
-    img.lastIndex = m ? src.lastIndex : gt
-    if (m) yield { start: tag.index, m }
+    const found = REMOTE_SRC.test(head)
+    img.lastIndex = found ? REMOTE_SRC.lastIndex : gt
+    if (found) n++
   }
+  return n
 }
 
-/** an HTML body: its cid: pictures made data: URLs from the attachments; how many pictures it loads from the web */
+/** the bytes of a picture, or the equal ones met before: a logo each reply of a thread brings along is in the document once */
+function sharedBytes(data: Uint8Array, { met }: Ctx): Uint8Array {
+  const key = `${data.length} ${crc32(data)}`
+  const first = met.get(key)
+  if (!first) met.set(key, data)
+  return first && sameBytes(first, data) ? first : data
+}
+
+/** an attachment as a picture (null: it is none), looked at once however often it is shown */
+function pictureIn(a: MailAttachment, ctx: Ctx): PictureBytes | null {
+  let p = ctx.attached.get(a)
+  if (p === undefined) {
+    p = a.data ? readPicture(a.data) : null
+    if (p) p.data = sharedBytes(p.data, ctx)
+    ctx.attached.set(a, p)
+  }
+  return p
+}
+
+/** an HTML body, with the pictures the message carries; how many pictures it loads from the web */
 function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { paras: ImportPara[]; remote: number } {
-  const find = (ref: string): MailAttachment | undefined => {
-    const r = decodeURIComponent(ref.replace(/^cid:/i, '')).trim().toLowerCase()
-    return attachments.find((a) => a.data && ((a.cid && a.cid.toLowerCase() === r) || (a.location && a.location.toLowerCase() === r) || a.name.toLowerCase() === r))
+  // what the HTML can name an attachment by (its Content-ID, location or name): the first that has it
+  const named = new Map<string, MailAttachment>()
+  for (const a of attachments) {
+    if (a.data) for (const n of [a.cid, a.location, a.name]) if (n && !named.has(n.toLowerCase())) named.set(n.toLowerCase(), a)
   }
-  const byUrl = new Map<string, MailAttachment>()
-  const resolve = (all: string, pre: string, src: string): string => {
-    if (ctx.pictures === false || /^(?:data:|https?:|\/\/)/i.test(src)) return all
-    let a: MailAttachment | undefined
+  const find = (src: string): MailAttachment | undefined => {
+    if (ctx.pictures === false || /^(?:data:|https?:|\/\/)/i.test(src)) return undefined
     try {
-      a = find(src)
+      return named.get(decodeURIComponent(src.replace(/^cid:/i, '')).trim().toLowerCase())
     } catch {
-      return all
+      return undefined
     }
-    const ext = a?.data && pictureExt(a.data)
-    if (!a?.data || !ext) return all
-    let bin = ''
-    for (let k = 0; k < a.data.length; k += 0x8000) bin += String.fromCharCode(...a.data.subarray(k, k + 0x8000))
-    // (the type its bytes say, not the one the message gives it: that text is the sender's)
-    const url = `data:image/${ext};base64,${btoa(bin)}`
-    byUrl.set(url, a)
-    return `${pre}"${url}"`
   }
-  let resolved = ''
-  let at = 0
-  for (const { start, m } of imgSources(html, ANY_SRC)) {
-    const end = m.index + m[0].length
-    const address = end - m[2].length - 2 * m[1].length
-    resolved += html.slice(at, start) + resolve(html.slice(start, end), html.slice(start, address), m[2])
-    at = end
+  const picture: typeof dataPicture = (src, w, h, alt) => {
+    const a = find(src)
+    if (!a) {
+      const p = dataPicture(src, w, h, alt)
+      return p && { ...p, data: sharedBytes(p.data, ctx) }
+    }
+    const bytes = pictureIn(a, ctx)
+    const p = bytes && sizedPicture(bytes, w, h, alt)
+    // a picture the body shows is not listed with the attachments; one it names and cannot draw (no size to be read) stays listed
+    if (p) ctx.shown.add(a)
+    return p
   }
-  resolved += html.slice(at)
-  const remote = [...imgSources(resolved, REMOTE_SRC)].length
-  // a picture the body shows is not listed with the attachments; one it names and cannot draw (no size to be read) stays listed
-  const drawn = (url: string) => {
-    const a = byUrl.get(url)
-    if (a) ctx.shown.add(a)
+  const known = (src: string) => {
+    const a = find(src)
+    return !!a && !!pictureIn(a, ctx)
   }
-  return { paras: importParas(htmlToParas(resolved, false, { tables: true, layout: true }), { levels: true, drawn }), remote }
+  // (a picture is named by the HTML's own address until its bytes are taken: as a data: URL each use was a copy of it)
+  const paras = importParas(htmlToParas(html, false, { tables: true, layout: true, picture: known }), { levels: true, picture })
+  return { paras, remote: remotePictures(html) }
 }
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'}]/g
@@ -232,7 +250,7 @@ export function savedAttachments(msg: MailMessage, shown: Set<MailAttachment>): 
 
 /** Builds the document a message is shown as; also the attachments listed in it that can be saved. */
 export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: string): Promise<{ docx: Blob; attachments: MailAttachment[] }> {
-  const ctx: Ctx = { texts, locale, shown: new Set() }
+  const ctx: Ctx = { texts, locale, shown: new Set(), attached: new Map(), met: new Map() }
   const only = msg.body.length === 1 ? msg.body[0] : null
   if (only && 'rtf' in only) {
     // Outlook rich text: the RTF converted, the header and the attached messages around it (direct formatting only)
