@@ -156,6 +156,12 @@ export interface RunSet {
    * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
    */
   link?: null
+  /**
+   * What is set on the text itself goes, all of it (a character style, capitals and spacing too), before the rest of
+   * this is set. 'link': of text in a link its look stays, the color and the underline. 'note': the mark of a note stays
+   * raised, by its style or its own. 'math': an equation keeps its font. (The prompt of a content control keeps all)
+   */
+  clear?: true | 'link' | 'note' | 'math'
 }
 
 /** the direct formatting "Insert link" (and a Markdown file's import) gives a link: both together are the link's look */
@@ -546,6 +552,11 @@ export interface ParaDirty {
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
+  /**
+   * It is an item of the list that starts at 1 again, not of the one it was in: `id` names that new list (one for each
+   * "Restart at 1"; all items moved there have the same), `lvl` is the level that starts at 1
+   */
+  restart?: { id: number; lvl: number }
   indL?: number
   /** the indent at the end of the lines, in pt */
   indR?: number

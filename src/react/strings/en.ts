@@ -400,6 +400,7 @@ export const en = {
     headerFooter: 'Header & footer, page numbers',
     symbols: 'Special characters',
     pageBreak: 'Page break',
+    restartList: 'Restart at 1',
     outline: 'Document outline',
     outlineHead: 'Outline',
     closeOutline: 'Close outline',

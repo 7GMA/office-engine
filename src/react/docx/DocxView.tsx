@@ -1800,6 +1800,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
       )
     }
+    if (editor.restartable()) items.push({ label: str.docx.restartList, icon: 'numbers', sep: true, run: () => editor.restartList() })
     // the style takes the look of the selection; every paragraph of that style follows
     const match = (label: string, value: string) => () =>
       void editor

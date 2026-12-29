@@ -2273,7 +2273,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return out
   }
 
-  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
+  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object; look?: (p: Paragraph, run: RRun, s: object) => object } = {}) {
     const sel = this.input.sel()
     if (!sel) return
     s = everyScript(s)
@@ -2289,7 +2289,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
-      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit))
+      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit, opts.look && ((run, x) => opts.look!(p, run, x))))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
   }
@@ -2346,8 +2346,64 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.format({ hl: c ?? undefined, shd: undefined }, { hl: c ?? 'none' })
   }
 
+  /**
+   * Takes away what is set on the text itself: it looks as its paragraph style gives it. A link keeps the look of one.
+   * (Said twice, `clear` and each property: a copy of a shared document that does not know `clear` does the most of it.)
+   */
   clearFormat() {
-    this.format({ b: false, i: false, u: 'none', strike: false, hl: undefined, shd: undefined }, { b: false, i: false, u: 'none', strike: false, color: null, hl: null, va: null }, { want: true })
+    const none: RunSet = { clear: true, b: null, i: null, u: null, strike: null, color: null, sz: null, font: null, hl: null, va: null }
+    const { color: _color, u: _u, ...inLink } = none
+    // how it looks until the engine has said: as the list of styles shows the paragraph's
+    const plain = (p: Paragraph | undefined): RunStyle => {
+      const style = this.styles.find((x) => (p?.sid ? x.id === p.sid : x.canon === 'normal'))?.preview
+      return { b: undefined, i: undefined, u: undefined, strike: undefined, dstrike: undefined, hl: undefined, shd: undefined, va: undefined, caps: undefined, smallCaps: undefined, spacing: undefined, color: style?.color, sz: style?.sz ?? this.defaultSz, font: cssFont(style?.font ?? '') || this.defaultFont, ...(style?.b ? { b: true } : {}), ...(style?.i ? { i: true } : {}) }
+    }
+    const sel = this.input.sel()
+    this.format(plain(sel ? this.para(sel.a.pa) : undefined), none, {
+      want: true,
+      fit: (run, d) => {
+        // (a note's mark, an equation: see `untaken`)
+        const { note, eq, math } = run as RRun & { note?: unknown; eq?: boolean; math?: object }
+        if (note) return { ...d, clear: 'note' }
+        if (eq || math) return { ...d, clear: 'math' }
+        return linkOf(run) === undefined ? d : { ...inLink, clear: 'link' }
+      },
+      look: (p, run) => {
+        const { color, u, ...s } = plain(p)
+        return linkOf(run) === undefined ? { ...s, color, u } : s
+      },
+    })
+  }
+
+  /** the numbered item the caret, or the start of the selection, is in, when its number is not 1 already */
+  restartable(sel = this.input.sel()): string | undefined {
+    if (!sel) return undefined
+    let { pa } = ordered(this, sel)[0]
+    for (let p = this.para(pa); p; pa = shiftPa(pa, -1)) if (path(pa).pop() === 0 || !samePara(this.container(pa)?.list[this.container(pa)!.at - 1], p)) break
+    const p = this.para(pa)
+    return listOf(p) === 'number' && p!.pid !== undefined && p!.marker?.num?.n !== 1 ? pa : undefined
+  }
+
+  /**
+   * "Restart at 1": that item is the first of a new list, and those after it in the same list are items of it too (as in
+   * Word: it holds when the first one goes). What a restart after it, or another list, has stays.
+   */
+  restartList() {
+    const sel = this.input.sel()
+    const pa = this.restartable(sel)
+    if (!sel || !pa) return
+    const p = this.para(pa)!
+    const all = this.parasIn(0, this.st.blocks.length - 1)
+    const taken = new Set(all.map((x) => this.para(x)!.pd?.restart?.id))
+    // (a page opened again may count from an id it gave before)
+    let id = this.nextPid++
+    while (taken.has(id)) id = this.nextPid++
+    const pas = all.slice(all.indexOf(pa)).filter((x) => {
+      const q = this.para(x)!
+      return x === pa || (q.pid !== undefined && listOf(q) && q.marker?.list === p.marker?.list && q.pd?.restart?.id === p.pd?.restart?.id)
+    })
+    const restart = { id, lvl: levelOf(p) }
+    this.replace(pas, pas.map((x) => ({ ...this.para(x)!, pd: { ...this.para(x)!.pd, restart }, edited: true })), sel, { label: 'para', want: true })
   }
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
@@ -2359,6 +2415,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const pd = { ...(patch.style !== undefined ? restyled(p, patch.style) : p.pd), ...patch }
       // (a multiple of the line height: a height in points given before is gone)
       if (patch.line !== undefined && !patch.lineRule) delete pd.lineRule
+      // (put in a list, or out of it: it is no item of the one that was restarted)
+      if (patch.list !== undefined) delete pd.restart
       return { ...p, pd, ps: { ...p.ps, ...optimistic }, edited: true, sid: patch.style ?? p.sid }
     })
     this.replace(pas, next, sel, { label: 'para', want: true })

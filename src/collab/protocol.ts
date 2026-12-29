@@ -217,8 +217,10 @@
  * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
  * - 103: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
  *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
+ * - 104: "Clear formatting" of a document takes off all that is set on the text (`RunSet.clear`), and a numbered item
+ *   begins a new list at 1 (`ParaDirty.restart`)
  */
-export const OPS_REV = 103
+export const OPS_REV = 104
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

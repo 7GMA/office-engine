@@ -1967,6 +1967,8 @@ export class DocxDocument {
   madeFrom = new Map<number, number>()
   /** paragraphs removed with nothing in their place → the member of their group they followed (undefined: none), see applyEdit */
   gone = new Map<number, number | undefined>()
+  /** lists made to start at 1 again: `ParaDirty.restart` and the list its items were in → the new one */
+  restarted = new Map<string, string>()
   /** the XML of the paragraphs written otherwise than as read (new ones, those whose content changed), see `paraXml` */
   genXml = new Map<number, string>()
   /** the paragraphs written as read but for the section break they end with → the paragraph of the file that has it there (undefined: none) */
