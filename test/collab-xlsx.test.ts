@@ -1700,4 +1700,204 @@ describe('collab xlsx: an edit larger than the room takes', () => {
       }
     for (const x of [a, b]) x.collab.close()
   })
+
+  test('nor are an edit and the heights of its rows, and heights that are refused leave the edit a step of its own', async () => {
+    const { a, b } = await pair(60_000)
+    await fill(a, 0, 20)
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 3, input: 'before' }])
+    const wrap = async (rows: [number, number, number][]) => {
+      const res = (await a.client.call('xlsx.format', 0, { r0: 0, c0: 0, r1: 19, c1: 0 }, { wrap: true }))!
+      return said(a.client.call('xlsx.sheetOp', 0, { op: 'rowHeights', rows, joins: res.step }))
+    }
+    const looks = async () => (await same(a, b), a.client.direct('collab.digest'))
+    const plain = await looks()
+    expect(await wrap(Array.from({ length: 9000 }, (_, i): [number, number, number] => [i, i, 40 + (i % 9)]))).toBe(TOO_LARGE)
+    expect(getLocalHistory(a.client)).toEqual({ undo: 3, redo: 0 })
+    await a.client.call('xlsx.undo')
+    expect(await looks()).toBe(plain)
+    const { fits } = a.collab.session
+    for (const which of ['undo', 'redo'] as const)
+      for (const half of [0, 1]) {
+        expect(await wrap([[0, 19, 60 + half]])).toBe('made')
+        if (which === 'redo') await a.client.call('xlsx.undo')
+        const held = await looks()
+        const { undo } = getLocalHistory(a.client)!
+        let n = 0
+        const seen = new Set<unknown>()
+        a.collab.session.fits = (op) => {
+          const o = op as XOp
+          if (o.t !== 'revert' || o.rec === undefined || seen.has(o)) return fits.call(a.collab.session, op)
+          seen.add(o)
+          return n++ !== half
+        }
+        expect(await said(a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
+        a.collab.session.fits = fits
+        expect(await looks()).toBe(held)
+        // (both are passed by, as one step)
+        expect(getLocalHistory(a.client)).toEqual({ undo: which === 'undo' ? undo - 1 : undo, redo: 0 })
+        await a.client.call('xlsx.format', 0, { r0: 0, c0: 0, r1: 19, c1: 0 }, { wrap: false })
+        await a.client.call('xlsx.sheetOp', 0, { op: 'rowHeight', r0: 0, r1: 19, px: 30 })
+      }
+    for (const x of [a, b]) x.collab.close()
+  })
+
+  test('the formats of a block, larger with what they say than as asked, are refused and taken back', async () => {
+    const { a, b } = await pair(6000)
+    for (let r = 0; r < 60; r++) await a.client.call('xlsx.format', 0, { r0: r, c0: 0, r1: r, c1: 0 }, { color: `#0000${(r + 16).toString(16)}` })
+    const block = await a.client.call('xlsx.formats', 0, { r0: 0, c0: 0, r1: 59, c1: 0 })
+    const sizes: boolean[] = []
+    const { fits } = a.collab.session
+    a.collab.session.fits = (op) => {
+      const ok = fits.call(a.collab.session, op)
+      if ((op as XOp).t === 'fmt') sizes.push(ok)
+      return ok
+    }
+    await same(a, b)
+    const held = await a.client.direct('collab.digest')
+    const { undo } = getLocalHistory(a.client)!
+    expect(await said(a.client.call('xlsx.format', 0, { r0: 0, c0: 5, r1: 59, c1: 5 }, { block }))).toBe(TOO_LARGE)
+    expect(sizes).toEqual([true, false])
+    await same(a, b)
+    expect(await a.client.direct('collab.digest')).toBe(held)
+    expect(getLocalHistory(a.client)!.undo).toBe(undo)
+    for (const x of [a, b]) x.collab.close()
+  })
+})
+
+describe('collab xlsx: paint format of a block and rows measured by a file', () => {
+  test('every copy ends alike, also with a paint of another at the same moment, and Undo takes mine back', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', () => 0)
+    const b = await open(hub, 'Bo', () => 0)
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.format', 0, { r0: 0, c0: 0, r1: 0, c1: 0 }, { b: true })
+    await a.client.call('xlsx.format', 0, { r0: 1, c0: 0, r1: 1, c1: 0 }, { i: true, fill: '#ff0000' })
+    await settle([a.collab, b.collab])
+    const block = await a.client.call('xlsx.formats', 0, { r0: 0, c0: 0, r1: 1, c1: 0 })
+    const styles = async (c: DocumentClient) => (await c.call('xlsx.block', 0, 4, 8)).rows.map((r) => r.cells.find((x) => x[0] === 5)?.[2] ?? 0)
+    const was = await styles(b.client)
+    await Promise.all([
+      a.client.call('xlsx.format', 0, { r0: 4, c0: 5, r1: 7, c1: 5 }, { block }),
+      b.client.call('xlsx.format', 0, { r0: 0, c0: 6, r1: 0, c1: 6 }, { u: true }),
+    ])
+    await settle([a.collab, b.collab])
+    expect(await dump(b.client)).toBe(await dump(a.client))
+    const painted = await styles(b.client)
+    expect(painted[0]).toBe(painted[2])
+    expect(painted[1]).toBe(painted[3])
+    expect(painted[0]).not.toBe(painted[1])
+    await a.client.call('xlsx.undo')
+    await settle([a.collab, b.collab])
+    expect(await styles(b.client)).toEqual(was)
+    expect(await dump(b.client)).toBe(await dump(a.client))
+    a.collab.close()
+    b.collab.close()
+  })
+})
+
+describe('collab xlsx: Wrap text on merged cells', () => {
+  const R = 60
+  const C = 30
+  const range = { r0: R, c0: C, r1: R + 1, c1: C + 1 }
+  /** the room, with two merged cells of long texts in rows R and R + 1 */
+  async function merged() {
+    const hub = new CollabHub()
+    const mk = async (name: string) => {
+      const client = await DocumentClient.open(file('sample.xlsx'), { worker: false })
+      await client.call('xlsx.load', 0)
+      await sleep(50)
+      const transport = new MemoryTransport(hub, () => 0)
+      return { client, transport, collab: startCollab(client, { transport, room: 'wrapped', user: { name } }) }
+    }
+    const a = await mk('Ann')
+    const b = await mk('Bo')
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.set', 0, [{ r: R, c: C, input: 'a long text of many words' }, { r: R + 1, c: C, input: 'another long text of words' }])
+    for (const r of [R, R + 1]) await a.client.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: r, c0: C, r1: r, c1: C + 1 } })
+    await settle([a.collab, b.collab])
+    return { a, b }
+  }
+  type Copy = Awaited<ReturnType<typeof merged>>['a']
+  /** what the view sends when Wrap text is pressed on them, the heights as it measured them */
+  const wrap = async (x: Copy) => {
+    const res = (await x.client.call('xlsx.format', 0, range, { wrap: true }))!
+    await x.client.call('xlsx.sheetOp', 0, { op: 'rowHeights', rows: [[R, R + 1, 80]], joins: res.step })
+  }
+  const wraps = async (x: Copy) => {
+    const si = (await x.client.call('xlsx.block', 0, R, R + 1)).rows[0].cells.find((c) => c[0] === C)![2]
+    return x.client.info.xlsx!.styles[si].whiteSpace === 'pre-wrap'
+  }
+  /** what each copy saves of its rows, and the two alike */
+  const alike = async (a: Copy, b: Copy) => {
+    const xml = async (x: Copy) => (await ZipArchive.open(await openSource(await x.client.call('save')))).bytes('xl/worksheets/sheet1.xml').then((u) => new TextDecoder().decode(u))
+    const [one, two] = [await xml(a), await xml(b)]
+    expect(two).toBe(one)
+    return [...one.matchAll(/<row r="(\d+)"([^>]*)>/g)].filter((m) => Number(m[1]) > R && Number(m[1]) <= R + 3).map((m) => `${m[1]}:${/ ht="([^"]*)"/.exec(m[2])?.[1] ?? ''}`)
+  }
+  const close = (a: Copy, b: Copy) => {
+    a.collab.close()
+    b.collab.close()
+    a.client.destroy()
+    b.client.destroy()
+  }
+
+  test('one Undo takes back the wrap and the heights, and one Redo makes both again', async () => {
+    const { a, b } = await merged()
+    const before = await alike(a, b)
+    const was = getLocalHistory(a.client)!.undo
+    await wrap(a)
+    await settle([a.collab, b.collab])
+    expect(await alike(a, b)).toEqual([`${R + 1}:60`, `${R + 2}:60`])
+    expect(getLocalHistory(a.client)!.undo).toBe(was + 1)
+    await a.client.call('xlsx.undo')
+    await settle([a.collab, b.collab])
+    expect(await alike(a, b)).toEqual(before)
+    expect(await wraps(a)).toBe(false)
+    await a.client.call('xlsx.redo')
+    await settle([a.collab, b.collab])
+    expect(await alike(a, b)).toEqual([`${R + 1}:60`, `${R + 2}:60`])
+    close(a, b)
+  })
+
+  for (const first of ['the wrap', 'the height set by hand'] as const)
+    test(`another sets a row’s height by hand meanwhile, ${first} first: both copies end alike`, async () => {
+      const { a, b } = await merged()
+      const late = first === 'the wrap' ? b : a
+      const byHand = () => b.client.call('xlsx.sheetOp', 0, { op: 'rowHeight', r0: R, r1: R, px: 40 })
+      late.transport.drop()
+      if (first === 'the wrap') {
+        await byHand()
+        await wrap(a)
+        await settle([a.collab])
+      } else {
+        await wrap(a)
+        await byHand()
+        await settle([b.collab])
+      }
+      late.transport.connect()
+      await settle([a.collab, b.collab])
+      // (the one sequenced later wins the row both gave a height)
+      expect(await alike(a, b)).toEqual([`${R + 1}:${first === 'the wrap' ? 30 : 60}`, `${R + 2}:60`])
+      await a.client.call('xlsx.undo')
+      await settle([a.collab, b.collab])
+      await alike(a, b)
+      expect(await wraps(a)).toBe(false)
+      close(a, b)
+    })
+
+  test('rows put in above and a text typed in the row, offline, while another wraps: the heights go with their rows', async () => {
+    const { a, b } = await merged()
+    b.transport.drop()
+    await b.client.call('xlsx.set', 0, [{ r: R, c: C, input: 'typed meanwhile' }])
+    // (rows wait for the others: the call ends once the room is reached again)
+    const inserted = b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: R, n: 1 })
+    await wrap(a)
+    await settle([a.collab])
+    b.transport.connect()
+    await inserted
+    await settle([a.collab, b.collab])
+    expect((await a.client.call('xlsx.cell', 0, R + 1, C))!.value).toBe('typed meanwhile')
+    expect((await alike(a, b)).filter((x) => x.endsWith(':60'))).toEqual([`${R + 2}:60`, `${R + 3}:60`])
+    close(a, b)
+  })
 })

@@ -54,7 +54,8 @@ class Nothing extends Error {}
 
 /**
  * an operation of one's own, taken back by its record (`block`: it wrote its cells as one, see `XOp` revert). `with`: the
- * paste of cells cut, one step with the operation before it that cleared them where they were
+ * paste of cells cut, one step with the operation before it that cleared them where they were (so the heights of rows with
+ * the edit they were measured for)
  */
 type Own = { kind: 'op'; id: string; block?: true; with?: string }
 
@@ -204,6 +205,17 @@ export class XlsxCollab implements Adapter<XOp> {
           }
           const ops = runs.map((op): XOp => ({ t: 'sheet', id: this.id(), sheet, op }))
           return Promise.all(ops.map((op) => this.submit!(op).then((r) => (this.idle.delete(op), r)))).then((all) => all[all.length - 1] ?? null)
+        }
+        // (and the heights of rows: one operation, one step of Undo with that edit, see `UndoEntry.with`)
+        if (o.op === 'rowHeights' && o.joins !== undefined) {
+          const { joins, ...op } = o
+          const edit = () => this.undoStack.findIndex((x) => x.kind === 'op' && x.id === joins)
+          if (edit() < 0) return Promise.resolve(null)
+          const sent = this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op }, joins as string)
+          // (next to its edit, whatever was done in between: the two are taken back together)
+          const own = this.undoStack.pop()!
+          this.undoStack.splice(edit() + 1, 0, own)
+          return sent
         }
         // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
         const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
@@ -408,7 +420,7 @@ export class XlsxCollab implements Adapter<XOp> {
     const e = from.pop()
     if (!e) return Promise.resolve(null)
     to.push(e)
-    // cells cut and pasted: the clear and the paste, in the order each way takes them
+    // cells cut and pasted, an edit and the heights of its rows: the two, in the order each way takes them
     const next = from.at(-1)
     if (e.kind === 'op' && next?.kind === 'op' && (which === 'prev' ? e.with === next.id : next.with === e.id)) {
       from.pop()
@@ -423,8 +435,9 @@ export class XlsxCollab implements Adapter<XOp> {
       return Promise.all(which === 'prev' ? both : [...both].reverse()).then(
         ([paste, clear]) => (paste ? withCleared(paste, clear) : clear),
         async (err) => {
-          // (one of them refused, too large: the other alone would leave the cells nowhere, or twice. It goes back as it
-          // came: a record says what was before and after, so it is as large either way)
+          // (one of them refused, too large: the other alone would leave cells cut nowhere, or twice, and rows as high as a
+          // text no longer there. It goes back as it came: a record says what was before and after, so it is as large
+          // either way)
           const done = await Promise.allSettled(both)
           for (const [i, x] of [e, next].entries()) if (done[i].status === 'fulfilled') await this.submit!({ t: 'revert', id: this.id(), target: x.id, which: which === 'prev' ? 'next' : 'prev', follows: true })
           this.pass(e, next)
@@ -517,6 +530,8 @@ export class XlsxCollab implements Adapter<XOp> {
 
   async vet(op: XOp): Promise<void> {
     this.stray(op)
+    // (a sheet that cannot be duplicated: said to the one who asked, before it goes to the room)
+    if (op.t === 'book' && op.op.op === 'duplicate') return void (await this.client.direct('collab.xlsx.vet', op))
     if (op.t !== 'sheet') return
     const e = this.steps.get(op)
     if (!e) return void (await this.client.direct('collab.xlsx.vet', op))
@@ -621,6 +636,7 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && rec === null && !isStructural(op)) this.idle.add(op)
     // a paint format goes to the room as the format itself (a style index is this workbook's table, which a collaborator's differs from)
     if (kind === 'local' && op.t === 'fmt' && carried?.style && !op.patch.style) op.patch = { ...op.patch, style: carried.style }
+    if (kind === 'local' && op.t === 'fmt' && carried?.block && !op.patch.block?.styles) op.patch = { ...op.patch, block: carried.block }
     // a filter with the range it was put on here (cut to the cells this sheet has: the others' may reach further now)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact && carried && 'filter' in carried) op.op = { op: 'filter', range: carried.filter ?? null, exact: true }
     // the cells of a typed edit with what each was read as here: a number or a date as this machine's data reads it, a

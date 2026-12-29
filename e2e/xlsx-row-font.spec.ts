@@ -109,21 +109,21 @@ describe('a row is as high as its largest font (#650)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('in a row with a height of its own they go by that height, and a second double click is no step of Undo', async () => {
+  test('a row with a height set by hand keeps it (#726); a double click fits it, and a second one is no step of Undo', async () => {
     const { v, height, changed, size } = await open([2, 3, 4].map((r) => row(r, 'Large', ' ht="15" customHeight="1"')).join(''))
     for (const r of [2, 3, 4]) await size(`A${r}`, '36')
     await v.page.waitForTimeout(300)
     expect(await height(2)).toBe(20)
     await v.clickCell('A2')
     await v.btn('Wrap text').click()
-    // (the word does not fit the column: more than one line of it)
-    expect(await changed(2, 20)).toBeGreaterThan(65)
     await v.clickCell('B3')
     await v.page.keyboard.type('one')
     await v.page.keyboard.press('Alt+Enter')
     await v.page.keyboard.type('two')
     await v.page.keyboard.press('Enter')
-    expect(await changed(3, 20)).toBe(65)
+    await v.waitShown('B3', 'one\ntwo')
+    await v.page.waitForTimeout(300)
+    expect([await height(2), await height(3)]).toEqual([20, 20])
     const twice = async () => {
       const b = (await v.page.locator('.de-grip-r[data-grip-row="3"]').boundingBox())!
       await v.page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2)
@@ -179,6 +179,40 @@ describe('a row is as high as its largest font (#650)', () => {
     await v.clickCell('B2')
     await v.btn('Wrap text').click()
     expect(await changed(2, 20)).toBeGreaterThan(30)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Wrap text writes no height: the row follows a wider column, another text and Undo (#726)', async () => {
+    const long = 'alpha beta gamma delta epsilon zeta eta theta iota kappa'
+    // (the second row is as LibreOffice writes one: a height nobody set by hand)
+    const { v, height, changed, saved } = await open(row(2, long) + row(3, long, ' ht="15" customHeight="false"') + row(4, 'x'))
+    for (const r of [2, 3]) {
+      await v.clickCell(`A${r}`)
+      await v.btn('Wrap text').click()
+    }
+    const [two, three] = [await changed(2, 20), await changed(3, 20)]
+    expect(two).toBeGreaterThan(100)
+    expect(three).toBe(two)
+    expect((await saved()).xml).not.toContain(' ht=')
+
+    // a wider column: one line again
+    const edge = (await v.page.locator('.de-grip-c[data-grip-col="0"]').boundingBox())!
+    await v.page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2)
+    await v.page.mouse.down()
+    await v.page.mouse.move(edge.x + 500, edge.y + edge.height / 2)
+    await v.page.mouse.up()
+    expect(await changed(2, two)).toBe(20)
+    expect(await height(3)).toBe(20)
+    await v.page.locator('.de-grid').focus()
+    await v.page.keyboard.press('ControlOrMeta+z')
+    expect(await changed(2, 20)).toBe(two)
+
+    // another text
+    await v.typeCell('A2', 'a')
+    expect(await changed(2, two)).toBe(20)
+    await v.typeCell('A2', long + ' ' + long)
+    expect(await changed(2, 20)).toBeGreaterThan(two)
+    expect((await saved()).xml).not.toContain(' ht=')
     expect(v.errors).toEqual([])
   })
 })

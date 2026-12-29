@@ -6,6 +6,7 @@ import type { Shape } from './model'
 import { pageColor } from '../art/word'
 import { artShape } from './shapes'
 import { annotation, bookmark, commentMark, dateTime, emitHeld, infoDate, fieldBegin, fieldResult, footnote, headerFooter, noteMark, pictBegin, shapeBegin, shapeResult, shapeText, textDest, drawingObject } from './dests'
+import { readInfo, readUserProps } from './info'
 import { pnFormat, type Level, type ListDef, type Override } from './lists'
 import { BORDER, tabKind, tabLeader, type Frame, type Pn, type Side } from './props'
 import type { RtfReader } from './reader'
@@ -31,7 +32,7 @@ dest(
   [
     'xe', 'tc', 'tcn', 'txe', 'rxe', 'bxe', 'pntext', 'listtext', 'nonesttables', 'atnicn', 'atntime', 'comment', 'themedata', 'colorschememapping',
     'latentstyles', 'datastore', 'xmlnstbl', 'fldtype', 'datafield', 'listpicture', 'pgdsctbl',
-    'rsidtbl', 'filetbl', 'protusertbl', 'userprops', 'docvar', 'template', 'ftnsep', 'ftnsepc', 'aftnsep', 'aftnsepc', 'ftncn',
+    'rsidtbl', 'filetbl', 'protusertbl', 'docvar', 'template', 'ftnsep', 'ftnsepc', 'aftnsep', 'aftnsepc', 'ftncn',
     'aftncn', 'keycode', 'falt', 'panose', 'fname', 'private', 'mmath', 'mmathPr', 'levelmarker', 'levelnumbers',
     'listname', 'objdata', 'objclass', 'objname', 'objalias', 'objsect', 'objtime', 'blipuid', 'wgrffmtfilter', 'operator',
     'password', 'passwordhash', 'hlfr', 'hlloc', 'hlsrc', 'hl', 'txfieldtext', 'mmathPict', 'oldcprops', 'oldpprops', 'oldsprops',
@@ -53,12 +54,16 @@ dest('generator', (r) => {
   }
 })
 
-// of the document's properties, only when it was last changed, printed or made is read (for \chdate, \chtime)
-dest('info', (r) => {
-  const from = r.lx.pos
-  r.skip()
-  r.date = infoDate(new TextDecoder('latin1').decode(r.lx.b.subarray(from, Math.min(r.lx.pos, from + (1 << 16)))))
-})
+// the document's properties: read by themselves, past the reader (none of it is text of the document)
+for (const [word, read] of [['info', readInfo], ['userprops', readUserProps]] as const)
+  dest(word, (r) => {
+    const from = r.lx.pos
+    r.skip()
+    const group = r.lx.b.subarray(from, Math.min(r.lx.pos, from + (1 << 18)))
+    Object.assign(r.props, read(group, r.ansi))
+    // (when it was last changed, printed or made: for \chdate, \chtime)
+    if (word === 'info') r.date = infoDate(new TextDecoder('latin1').decode(group))
+  })
 
 // the page's colour: the fill of the shape the background is. Its properties are read as a shape's; no shape is made
 dest('background', (r) => {

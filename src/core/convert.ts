@@ -238,6 +238,7 @@ export interface ImportRun {
 
 /** a PNG / JPEG / GIF / BMP / WebP picture, in the line of text */
 export interface ImportPicture {
+  /** its bytes: pictures of one array (the same object: equal bytes are not looked for) share a part of the document */
   data: Uint8Array
   /** its file extension: 'png', 'jpeg', 'gif', 'bmp', 'webp' */
   ext: string
@@ -463,6 +464,10 @@ class BodyWriter {
   readonly links: string[] = []
   /** pictures (diagrams as SVG text, pictures as bytes): their part names and data */
   readonly media: { name: string; data: string | Uint8Array }[] = []
+  /** the pictures that have a part, and its number: one used many times is written once */
+  private readonly parts = new Map<Uint8Array, number>()
+  /** the drawings written: each has an id of its own, also two of one picture */
+  private drawings = 0
   readonly nums: ListNum[] = []
   /** the numbered list that counted last at each level, and when; when each list did */
   private countedAt: { num: number; turn: number }[] = []
@@ -557,7 +562,7 @@ class BodyWriter {
       let runs = ''
       if (p.image && this.rels) {
         this.media.push({ name: `diagram${this.media.length + 1}.svg`, data: p.image.svg })
-        runs += drawingXml(p.image, `rIdM${this.media.length}`, this.media.length, width, this.areaH)
+        runs += drawingXml(p.image, `rIdM${this.media.length}`, ++this.drawings, width, this.areaH)
       }
       for (let i = 0; i < p.runs.length; ) {
         const href = this.rels ? p.runs[i].href : undefined
@@ -587,10 +592,12 @@ class BodyWriter {
     const pic = r.picture
     if (!pic) return runXml(r)
     if (!this.rels || !PICTURE_TYPES[pic.ext] || !(pic.w > 0) || !(pic.h > 0)) return ''
-    const n = this.media.length + 1
-    const name = `image${n}.${pic.ext}`
-    this.media.push({ name, data: pic.data })
-    return drawingXml(pic, `rIdM${n}`, n, width, this.areaH, 'Picture', name)
+    let n = this.parts.get(pic.data)
+    if (n === undefined) {
+      n = this.media.push({ name: `image${this.media.length + 1}.${pic.ext}`, data: pic.data })
+      this.parts.set(pic.data, n)
+    }
+    return drawingXml(pic, `rIdM${n}`, ++this.drawings, width, this.areaH, 'Picture', this.media[n - 1].name)
   }
 
   /** a table filling `width` px: its cells laid out on a grid (spans merge grid cells) */

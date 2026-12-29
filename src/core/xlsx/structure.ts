@@ -517,7 +517,7 @@ export function setColWidth(d: SheetData, c0: number, c1: number, px: number) {
       if (ci.min < c0) out.push({ ...ci, max: c0 - 1 })
       if (ci.max > c1) out.push({ ...ci, min: c1 + 1 })
       // the columns keep their style, outline level…: only their width is new
-      const { prevW: _p, ...rest } = ci
+      const { prevW: _p, fit: _f, ...rest } = ci
       const lo = Math.max(ci.min, c0)
       const hi = Math.min(ci.max, c1)
       covered.push([lo, hi])

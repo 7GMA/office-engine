@@ -8,6 +8,7 @@
  * stayed apart). A delta puts back what the change changed and nothing else.
  */
 import { samePanes } from './panes'
+import { DEFAULT_COL_W } from './limits'
 import type { ColInfo, FrozenPanes, Merge, RowAttrs } from './types'
 import type { FilterCol, SheetData } from './workbook'
 
@@ -61,7 +62,7 @@ const stable = (x?: Record<string, string>) => (x ? Object.entries(x).sort(([a],
 
 /** a key that is the same for two `<col>`s that say the same of their columns */
 export function colKey(p: ColProps | null): string {
-  return p ? JSON.stringify([p.w, p.prevW, stable(p.x)]) : ''
+  return p ? JSON.stringify([p.w, p.prevW, p.fit, stable(p.x)]) : ''
 }
 
 /** a key that is the same for two rows that say the same (also of what hides them, which no file says: `kept`) */
@@ -341,5 +342,10 @@ function resolved(list: ColInfo[]): ColInfo[] {
 
 /** the `<col>`s of a sheet in their one canonical form (see `joinCols`), for a digest */
 export function canonCols(list: ColInfo[]): { min: number; max: number; p: ColProps }[] {
-  return joinCols(list).map((c) => ({ min: c.min, max: c.max, p: props(c) }))
+  // (a text to measure is for the view: copies whose columns were read in other pieces may hold another one)
+  const said = list.filter((c) => !saysNothing(c)).map(({ fit: _, ...c }) => c)
+  return joinCols(said).map((c) => ({ min: c.min, max: c.max, p: props(c) }))
 }
+
+/** an element that is there for the text a view measures only (the default width, nothing else): not the sheet's */
+export const saysNothing = (c: ColInfo) => c.fit !== undefined && c.w === DEFAULT_COL_W && !c.x
