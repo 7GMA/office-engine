@@ -809,3 +809,47 @@ test('a letter typed where bold text was deleted before its format was rejected 
   expect((d.blocks[0] as Paragraph).runs.map((r) => r.t === 'text' && !!r.s.b)).not.toContain(true)
   d.close()
 })
+
+describe('a check box and a list of a form', () => {
+  const begin = (data: string) => `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="F1"/><w:enabled/>${data}</w:ffData></w:fldChar></w:r>`
+  const box = (instr = 'instrText') => begin('<w:checkBox><w:sizeAuto/><w:default w:val="1"/></w:checkBox>') + `<w:r><w:${instr} xml:space="preserve"> FORMCHECKBOX </w:${instr}></w:r>` + fld('end')
+  const pick = begin('<w:ddList><w:listEntry w:val="Red"/></w:ddList>') + '<w:r><w:instrText xml:space="preserve"> FORMDROPDOWN </w:instrText></w:r>' + fld('end')
+  const each = (x: string) => x.split(/(?<=<\/w:r>)/).map((r) => `<w:ins ${by()}>${r}</w:ins>`).join('')
+  const fields = (xml: string) => [...xml.matchAll(/fldCharType="(\w)/g)].map((m) => m[1]).join('')
+  /** each: what is in the paragraph, and the fields left of it, accepted and rejected */
+  const cases: Record<string, [string, string, string]> = {
+    'put in': [`<w:ins ${by()}>${box()}</w:ins>`, 'be', ''],
+    'put in run by run': [each(box()), 'be', ''],
+    deleted: [`<w:del ${by()}>${box('delInstrText')}</w:del>`, '', 'be'],
+    'put in and deleted': [`<w:ins ${by()}><w:del ${by('Ben')}>${box('delInstrText')}</w:del></w:ins>`, '', ''],
+    'a list, its format changed': [pick.replace(/<w:r>/g, `<w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr>`), 'be', 'be'],
+  }
+  for (const [name, [inside, yes, no]] of Object.entries(cases))
+    for (const accept of [true, false])
+      test(`${name}: ${accept ? 'accepted' : 'rejected'}`, async () => {
+        for (const body of [p(run('q ') + inside + run(' r')), para('a') + tbl(cell(p(inside)) + cell(para('x'))) + para('z')]) {
+          const { xml } = await decided(accept, body)
+          expect(fields(xml)).toBe(accept ? yes : no)
+        }
+      })
+})
+
+for (const accept of [true, false])
+  test(`changes in a Word document embedded in the file are ${accept ? 'accepted' : 'rejected'} as its own`, async () => {
+    const inner = await bareDocx(
+      p(run('one ') + ins('in') + del('out')) + p(`<w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r>`) +
+        tbl(cell(para('a')) + cell(para('b')), `<w:trPr><w:ins ${by()}/></w:trPr>${cell(p(ins('c')))}${cell(p(ins('d')))}`) + p(`<w:moveTo ${by()}>${run('moved')}</w:moveTo>`),
+    )
+    const d = await load(await bareDocx(para('before') + '<w:altChunk r:id="r-in"/>' + p(ins('after')), {
+      files: { 'word/in.docx': new Uint8Array(await inner.arrayBuffer()) },
+      rels: `<Relationship Id="r-in" Type="${REL}/aFChunk" Target="in.docx"/>`,
+      types: '<Override PartName="/word/in.docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>',
+    }))
+    expect((await d.ed.reviewAll(accept)).left).toBe(0)
+    const xml = await (await parts(await d.save()))('word/document.xml')
+    expect(xml).not.toMatch(MAY_CHANGE)
+    expect(problems(xml)).toEqual([])
+    d.close()
+    expect(plain(xml).join('|')).toBe(accept ? 'before|one in|bold|a|b|c|d|moved|after' : 'before|one out|bold|a|b||')
+    expect(xml.includes('<w:b/>')).toBe(accept)
+  })

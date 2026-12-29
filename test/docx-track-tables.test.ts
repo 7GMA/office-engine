@@ -884,3 +884,107 @@ test('a row that is a change has its moment in UTC beside the time of its author
   back.close()
   d.close()
 })
+
+describe('a table the editor copied itself, pasted while changes are tracked', () => {
+  const TEXT = para('one') + table(2, row(['Item', 'Price']), row(['North', '10'])) + para('two') + para('here')
+  const WAS = ['one', ['Item|Price', 'North|10'], 'two', 'here']
+  const all = { a: { pa: '0', o: 0 }, f: { pa: '2', o: 3 } }
+  /** what `sel` takes, copied (or cut, or dragged) and put in at `to` */
+  const put = async (d: Doc, sel: typeof all, to: { pa: string; o: number } | typeof all, how: 'copy' | 'cut' | 'drag' = 'copy') => {
+    const data = new Map<string, string>()
+    const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+    const at = 'pa' in to ? { a: to, f: to } : to
+    if (how !== 'drag') d.ed.copy(sel, dt, how === 'cut')
+    else d.ed.carry(sel, dt, false)
+    await d.settle()
+    d.ed.input.lastSel = at
+    expect(d.ed.pasteRich(at, dt)).toBe(true)
+    await d.settle()
+  }
+
+  for (const to of [{ pa: '3', o: 0 }, { pa: '3', o: 2 }, { pa: '3', o: 4 }])
+    test(`its rows, its text and the paragraphs around it are inserted (at ${to.o})`, async () => {
+      const d = await open(TEXT)
+      await put(d, all, to)
+      const [l, r] = ['here'.slice(0, to.o), 'here'.slice(to.o)]
+      expect((await file(d)).slice(0, 3)).toEqual(WAS.slice(0, 3))
+      expect((await file(d)).slice(-2)).toEqual([['+[+Item]|[+Price]', '+[+North]|[+10]'], `[+two]${r}`])
+      expect(await decided(d, true)).toEqual([...WAS.slice(0, 3), `${l}one`, WAS[1], `two${r}`])
+      expect(await decided(d, false)).toEqual(WAS)
+      d.close()
+    })
+
+  test('over selected paragraphs: what was there is deleted, and comes back', async () => {
+    const d = await open(TEXT + para('') + para('end'))
+    await put(d, all, { a: { pa: '3', o: 0 }, f: { pa: '5', o: 0 } })
+    expect(await decided(d, false)).toEqual([...WAS, '', 'end'])
+    const accepted = await decided(d, true)
+    expect(accepted.slice(0, 5)).toEqual([...WAS.slice(0, 3), 'one', WAS[1]])
+    expect(accepted.join('/')).not.toContain('here')
+    d.close()
+  })
+
+  test('the table alone, in the middle of a paragraph: that one is whole again when it is rejected', async () => {
+    const d = await open(TEXT)
+    await put(d, { a: { pa: '1.0.0.0', o: 0 }, f: { pa: '1.1.1.0', o: 2 } }, { pa: '3', o: 2 })
+    expect((await file(d)).slice(3)).toEqual(['he¶+', ['+[+Item]|[+Price]', '+[+North]|[+10]'], 're'])
+    expect(await decided(d, false)).toEqual(WAS)
+    d.close()
+  })
+
+  test('over an empty paragraph selected with its end: it is there again when the paste is rejected', async () => {
+    const d = await open(TEXT + para('') + para('end'))
+    await put(d, { a: { pa: '0', o: 0 }, f: { pa: '3', o: 0 } }, { a: { pa: '4', o: 0 }, f: { pa: '5', o: 0 } })
+    expect(await decided(d, false)).toEqual([...WAS, '', 'end'])
+    d.close()
+  })
+
+  test('rows and columns that are deleted in it are left out, and those that are inserted are no change of their own', async () => {
+    const d = await open(para('one') + table(3, row(['a', 'b', 'c']), row(['d', 'e', 'f']), row(['g', 'h', 'i'])) + para('two') + para('here'))
+    at(d, '1.1.0.0')
+    d.ed.tableOp('delRow')
+    await d.settle()
+    at(d, '1.0.1.0')
+    d.ed.tableOp('delCol')
+    await d.settle()
+    at(d, '1.2.0.0')
+    d.ed.tableOp('rowBelow')
+    await d.settle()
+    for (const tracking of [true, false]) {
+      const to = d.blocks.length - 1
+      d.ed.setTracking(tracking)
+      await put(d, all, { pa: String(to), o: 0 })
+      expect(shown(d.blocks)[to + 1]).toEqual(tracking ? ['+[+a]|[+c]', '+[+g]|[+i]', '+|'] : ['a|c', 'g|i', '|'])
+    }
+    // (cut while changes are tracked, it stays where it was)
+    d.ed.setTracking(true)
+    await put(d, all, { pa: String(d.blocks.length - 1), o: 0 }, 'cut')
+    expect(shown(d.blocks).at(-2)).toEqual(['+[+a]|[+c]', '+[+g]|[+i]', '+|'])
+    expect((await file(d)).length).toBe(d.blocks.length)
+    d.close()
+  })
+
+  for (const how of ['cut', 'drag'] as const)
+    test(`${how}: deleted there and inserted here`, async () => {
+      const d = await open(TEXT)
+      await put(d, all, { pa: '3', o: 0 }, how)
+      if (how === 'drag') {
+        d.ed.remove(all)
+        await d.settle()
+      }
+      expect((await file(d))[1]).toEqual(['-[-Item]|[-Price]', '-[-North]|[-10]'])
+      expect(await decided(d, false)).toEqual(WAS)
+      expect((await decided(d, true)).slice(-3)).toEqual(['one', WAS[1], 'twohere'])
+      d.close()
+    })
+
+  test('a table the author put in, cut and pasted, is still inserted', async () => {
+    const d = await open(para('one') + para('two') + para('here'))
+    at(d, '0', 3)
+    d.ed.insertTable(1, 2)
+    await d.settle()
+    await put(d, { a: { pa: '0', o: 0 }, f: { pa: '2', o: 3 } }, { pa: String(d.blocks.length - 1), o: 0 }, 'cut')
+    expect(await decided(d, false)).toEqual(['one', 'two', 'here'])
+    d.close()
+  })
+})

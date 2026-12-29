@@ -19,7 +19,7 @@ import { cssFont } from '../../core/fonts'
 import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { changedCols, decidedText, like, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
+import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, PictureError } from '../edit/picture'
 import { holdsParas, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -3401,6 +3401,8 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** the paragraphs kept at a copy, put in at `sel` (see own-clipboard.ts) */
   private insertClip(sel: Sel, clip: Clip) {
+    // (rows and cells marked deleted are left out of a copy, as text is: see `cleaner`)
+    if (!clip.cut || this.tracking) clip = { ...clip, blocks: live(clip.blocks) }
     const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
     // cells into cells, each into the one at its place
     const [table] = clip.blocks
@@ -3455,7 +3457,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.replace([pa], [next], at(0, o + plen(tail)), opts)
       return
     }
-    const mid = closed.map((b) => (b.t === 'tbl' ? this.broughtTable(b, clip, clean, adopt) : adopt(b as Paragraph, joined(b as Paragraph))))
+    const ends = tables && this.tracking && !this.client.info?.imported ? { end: this.mark() } : {}
+    const mid = closed.map((b) => (b.t === 'tbl' ? this.broughtTable(b, clip, clean, adopt) : { ...adopt(b as Paragraph, joined(b as Paragraph)), ...ends }))
     const lead = closed[0]
     const c = this.container(pa)!
     /** `p` stays the paragraph the text before the caret is in, as at an Enter */
@@ -3464,15 +3467,16 @@ export class DocxEditor implements RichHost<Paragraph> {
     let end: { i: number; o: number }
     if (stays) {
       const first = lead.t === 'p' ? [...left, ...(mid[0] as Paragraph).runs] : left
-      const [a, b] = this.split(p, first as RRun[], normalize([...tail, ...right]), false)
-      this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), o)
+      const halves = this.split(p, first as RRun[], normalize([...tail, ...right]), false)
+      this.movesText([p], halves.map((x) => [x.pid!, linesOf([x])]), o)
+      const [a, b] = tables ? this.parted(halves[0], halves[1]) : halves
       out = [a, ...mid.slice(lead.t === 'p' ? 1 : 0), b]
       end = { i: out.length - 1, o: plen(tail) }
     } else {
       const head = mid[0]
       if (head.t === 'p' && plen(left)) mid[0] = { ...head, runs: normalize([...left, ...(head.runs as RRun[])]) as Inline[], orig: this.origOf(p), caret: undefined }
       // (pasted over paragraphs selected whole, up to the start of the next one: that one is there already)
-      const over = following !== undefined && !tail.length && !left.length && !right.length && !!this.para(shiftPa(pa, 1))
+      const over = following !== undefined && !(tables && this.tracking) && !tail.length && !left.length && !right.length && !!this.para(shiftPa(pa, 1))
       const rest: Paragraph = { ...this.withRuns(p, normalize([...tail, ...right])), ...(plen(left) ? { orig: [] } : {}) }
       out = over ? mid : [...mid, rest]
       end = over ? { i: out.length, o: 0 } : { i: out.length - 1, o: plen(tail) }
@@ -3567,7 +3571,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       })),
     }))
     // (a new table is written left to right: shown as it will be saved)
-    return { ...t, rows, tid: this.nextPid++, ...(moves ? {} : { item: undefined, look: undefined, bidi: undefined }) }
+    return { ...this.puts({ ...t, rows }), tid: this.nextPid++, ...(moves ? {} : { item: undefined, look: undefined, bidi: undefined }) }
   }
 
   /**
