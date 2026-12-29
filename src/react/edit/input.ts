@@ -4,6 +4,7 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
+import { flushSync } from 'react-dom'
 import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { WayOut } from '../common/focus'
 import { cmd, isApple, keyOf, repeatKey } from '../common/keys'
@@ -144,6 +145,14 @@ export interface RichHost<P extends RichPara = RichPara> {
   composed?(): void
 }
 
+/**
+ * The edits a reader makes by a command: none is part of what an input method composes. What is composed is put in before
+ * one of them (see `settle`). Not here, and left to the input method while it composes: insertCompositionText,
+ * deleteCompositionText, deleteByComposition and insertFromComposition, and insertText, deleteContent,
+ * deleteContentBackward and deleteContentForward, which some keyboards compose with. A format command is for the text
+ * composed, and needs no end of it.
+ */
+const COMMAND_INPUT = new Set(['insertFromPaste', 'insertFromPasteAsQuotation', 'insertFromDrop', 'insertFromYank', 'insertReplacementText', 'insertParagraph', 'insertLineBreak', 'insertTranspose', 'deleteByCut', 'deleteByDrag', 'deleteWordBackward', 'deleteWordForward', 'deleteSoftLineBackward', 'deleteSoftLineForward', 'deleteHardLineBackward', 'deleteHardLineForward', 'deleteEntireSoftLine', 'historyUndo', 'historyRedo'])
 /** the browser's own commands for a format */
 const FORMAT_INPUT: Record<string, 'b' | 'i' | 'u'> = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' }
 const NAV = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
@@ -1241,6 +1250,8 @@ export class RichInput {
    */
   private left = false
   private composing: Sel | null = null
+  /** the text composed, as the input method last told it */
+  private composedSoFar = ''
   /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
   private takenBack = false
   /** the composition was kept away from a DOM selection: takes its text out of the DOM, selects again what was */
@@ -1321,6 +1332,7 @@ export class RichInput {
     attachedInputs.set(root, this)
     root.addEventListener('beforeinput', this.onBeforeInput)
     root.addEventListener('compositionstart', this.onCompStart)
+    root.addEventListener('compositionupdate', this.onCompUpdate)
     root.addEventListener('compositionend', this.onCompEnd)
     root.addEventListener('keydown', this.onKeyDown)
     root.addEventListener('mousedown', this.onMouseDown)
@@ -1353,6 +1365,7 @@ export class RichInput {
     if (attachedInputs.get(r) === this) attachedInputs.delete(r)
     r.removeEventListener('beforeinput', this.onBeforeInput)
     r.removeEventListener('compositionstart', this.onCompStart)
+    r.removeEventListener('compositionupdate', this.onCompUpdate)
     r.removeEventListener('compositionend', this.onCompEnd)
     r.removeEventListener('keydown', this.onKeyDown)
     r.removeEventListener('mousedown', this.onMouseDown)
@@ -1828,6 +1841,40 @@ export class RichInput {
     return true
   }
 
+  /**
+   * A place read while an input method composes, found again once the composed text is in the document: paragraphs may
+   * have been joined by then. A paragraph left as it was is looked for; in the one that was written in, or joined on,
+   * what follows the composed text is as far from the paragraph's end as it was. null: the place was composed over.
+   */
+  private carry(sel: Sel | null): () => Sel | null {
+    const root = this.root
+    const composing = this.composing
+    if (!root || !sel || !composing) return () => null
+    const h = this.host
+    const [a, b] = ordered(h, composing)
+    const ends = [sel.a, sel.f].map((at) => {
+      // (the page holds the composed text already, and the document does not yet)
+      const parts = root.querySelectorAll(`[data-pa="${at.pa}"]`)
+      const last = parts[parts.length - 1]
+      const end = last && posFromDom(root, last, last.childNodes.length)
+      return { at, para: h.para(at.pa), fromEnd: end ? end.o - at.o : -1 }
+    })
+    return () => {
+      const caretNow = this.live()?.f
+      const [from, to] = ends.map(({ at, para, fromEnd }): Pos | null => {
+        if (!para) return null
+        const found = h.find?.(para)
+        if (found !== undefined && h.para(found) === para) return { pa: found, o: at.o }
+        if ((h.cmp(at.pa, a.pa) || at.o - a.o) <= 0) return at
+        if (at.pa !== b.pa || (a.pa !== b.pa && at.o < b.o) || fromEnd < 0) return null
+        const pa = found ?? caretNow?.pa
+        const p = pa === undefined ? undefined : h.para(pa)
+        return p && plen(p.runs) >= fromEnd ? { pa: pa!, o: plen(p.runs) - fromEnd } : null
+      })
+      return from && to ? { a: from, f: to } : null
+    }
+  }
+
   private rangeSel(r: StaticRange | Range | undefined): Sel | null {
     if (!r || !this.root) return null
     const a = posFromDom(this.root, r.startContainer, r.startOffset)
@@ -1851,7 +1898,14 @@ export class RichInput {
       else if (t === 'historyRedo') this.host.redo()
       return
     }
-    if (this.composing || t === 'insertCompositionText') {
+    let target: Sel | null | undefined
+    if (this.composing && COMMAND_INPUT.has(t)) {
+      e.preventDefault()
+      // (the command's place is one on the page as it is now; what is composed goes into the document first)
+      const after = this.carry(this.rangeSel(e.getTargetRanges?.()[0]))
+      this.settle()
+      target = after()
+    } else if (this.composing || t === 'insertCompositionText') {
       // (Ctrl+B while composing: for the text composed. Left to the browser it would be written into the page alone)
       const key = FORMAT_INPUT[t]
       if (key) {
@@ -1870,7 +1924,7 @@ export class RichInput {
       return
     }
     e.preventDefault()
-    const target = this.rangeSel(e.getTargetRanges?.()[0])
+    if (target === undefined) target = this.rangeSel(e.getTargetRanges?.()[0])
     const sel = this.live()
     if (!sel) return
     const h = this.host
@@ -1896,7 +1950,8 @@ export class RichInput {
       case 'insertFromYank': {
         if (e.dataTransfer && h.pasteRich?.(t === 'insertFromDrop' && target ? target : sel, e.dataTransfer)) break
         const text = e.dataTransfer?.getData('text/plain') ?? e.data ?? ''
-        if (text) opInsert(h, sel, text)
+        // (dropped text goes where it was dropped, as formatted text does above)
+        if (text) opInsert(h, t === 'insertFromDrop' && target ? target : sel, text)
         break
       }
       case 'deleteContentBackward':
@@ -1942,6 +1997,7 @@ export class RichInput {
     if (this.gone() && this.root) getSel(this.root)?.removeAllRanges()
     const sel = this.live()
     this.composing = sel
+    this.composedSoFar = ''
     const was = this.last
     this.takenBack = !!sel && !!was && !collapsed(sel) && collapsed(was) && holds(sel, was.a)
     this.putBack = this.setAside(sel)
@@ -2001,15 +2057,38 @@ export class RichInput {
     }
   }
 
-  private onCompEnd = (e: CompositionEvent) => {
+  private onCompUpdate = (e: CompositionEvent) => {
+    this.composedSoFar = e.data ?? ''
+  }
+
+  /**
+   * What is composed is put in now, before an edit that is not the input method's (a paste, a cut, Enter): left to the
+   * end of the composition, the paragraph written then would not hold that edit. A browser ends a composition when its
+   * text loses the focus; one that does not tell of it at once has it put in here, and its later end finds nothing.
+   * The page is drawn before the edit goes on: the input method wrote into its elements, and an Undo that follows at once
+   * would give React the paragraph it still believes is there. Taking the focus away and back is the one way a page has
+   * to end a composition, so the host hears a blur and a focus with such an edit.
+   */
+  private settle() {
+    const root = this.root
+    if (!root || !this.composing) return
+    flushSync(() => {
+      root.blur()
+      if (this.composing) this.endComposition(this.composedSoFar)
+    })
+    root.focus({ preventScroll: true })
+  }
+
+  private onCompEnd = (e: CompositionEvent) => this.endComposition(e.data ?? '')
+
+  private endComposition(text: string) {
     const sel = this.composing
     this.composing = null
     this.putBack?.()
     this.putBack = null
     if (!sel) return
-    this.justComposed = e.data ?? ''
+    this.justComposed = text
     // always rebuild the paragraph: the IME mutated its DOM
-    const text = e.data ?? ''
     const again = this.takenBack ? newIn(this.host, sel, text) : null
     if (again) {
       opInsert(this.host, again.sel, again.text, { remount: true }, again.again)
@@ -2500,6 +2579,7 @@ export class RichInput {
 
   private onCopy = (e: ClipboardEvent) => {
     if (this.gone() && e.type === 'cut') return e.preventDefault()
+    if (e.type === 'cut') this.settle()
     const sel = this.live()
     if (!e.clipboardData || !sel || collapsed(sel)) return
     if (this.host.copy?.(sel, e.clipboardData, e.type === 'cut')) e.preventDefault()
