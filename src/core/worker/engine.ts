@@ -15,8 +15,9 @@ import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
-import { readSheetDrawings } from '../xlsx/drawings'
+import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
+import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
 import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
@@ -451,6 +452,7 @@ export class Engine {
       case 'xlsx.replace':
         return this.withHistory(this.xed().replace(args[0] as number, args[1] as string, args[2] as string, args[3] as FindOptions, args[4] as { r: number; c: number } | undefined))
       case 'xlsx.bookOp':
+        checkSheetName(args[0] as BookOp)
         return this.withHistory(this.xed().bookOp(args[0] as BookOp))
       case 'xlsx.import': {
         const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }
@@ -539,6 +541,12 @@ export class Engine {
       }
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
+      case 'xlsx.tabColors':
+        return this.need(this.xlsx).tabColors(args[0] as string[])
+      case 'xlsx.outline':
+        return this.need(this.xlsx).outline(args[0] as number)
+      case 'xlsx.chartSheet':
+        return readChartSheet(this.need(this.xlsx), args[0] as string)
       case 'xlsx.find':
         return (await this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, { first: true })).matches
       case 'xlsx.findPart':

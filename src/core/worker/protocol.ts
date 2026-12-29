@@ -1,4 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
+import type { SheetOutline } from '../xlsx/outline'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
@@ -220,6 +221,12 @@ export interface Methods {
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
+  /** the tab colors of the sheets and chart sheets at `paths` (`WorkbookMeta.tabColorsLater`): a few at a time */
+  'xlsx.tabColors'(paths: string[]): (string | null)[]
+  /** the grouped rows and columns of a loaded sheet, null where there are none */
+  'xlsx.outline'(sheet: number): SheetOutline | null
+  /** the chart of a chart sheet, by the path of its part */
+  'xlsx.chartSheet'(path: string): SheetDrawing | null
   /** the notes of the sheet that are set to stay visible, with their boxes */
   'xlsx.noteBoxes'(sheet: number): NoteBox[]
   /** cells whose shown value (or formula) contains the text, in row order: the first 20,000 */

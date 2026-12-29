@@ -578,6 +578,7 @@ function Viewer(props: DocViewerProps) {
   // a cell being typed in is not an edit of the document yet, and is lost like one; so is a slide's text not yet written
   const [, setTypingState] = useState(false)
   const typingNow = useRef(false)
+  const [noText, setNoText] = useState(false)
   const setTyping = useCallback((typing: boolean) => setTypingState((typingNow.current = typing)), [])
   /** renders again as the room's operations are acknowledged, or wait */
   const [, setUnsent] = useState(0)
@@ -792,7 +793,7 @@ function Viewer(props: DocViewerProps) {
   const pictures = useRef<DropPictures | null>(null)
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept }),
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, setNoText, pictures, currency: props.currency, rebuilt, kept }),
     [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt],
   )
 
@@ -1043,6 +1044,7 @@ function Viewer(props: DocViewerProps) {
     canSave,
     canDownload: allowDownload && !!client,
     ops: heldOps || fileOps,
+    noText,
     source: rebuilds
       ? { action: saveFormat === 'html' ? 'html' : 'text:md', ext: saveExt, download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
       : undefined,

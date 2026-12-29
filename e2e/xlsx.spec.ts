@@ -789,6 +789,8 @@ describe('xlsx select all', () => {
   test('selects the whole sheet', async () => {
     const v = await open()
     await v.clickCell('B2')
+    // the block of filled cells first, then the sheet
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
     expect(await v.page.locator('.de-head-on').count()).toBeGreaterThan(8)
@@ -803,6 +805,7 @@ describe('xlsx keyboard focus', () => {
     // the keyboard is in the grid: in its hidden input field
     expect(await v.page.evaluate(() => !!document.activeElement?.closest('.de-grid'))).toBe(true)
     await v.barButton('View').focus()
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
     await v.clickCell('B2')
@@ -840,6 +843,7 @@ describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
     await v.page.locator('.de-tab[role=tab]', { hasText: 'Data' }).click()
     await v.page.waitForFunction(() => document.querySelector('.de-tab[role=tab][aria-selected=true]')?.textContent === 'Data')
     await v.clickCell('B2')
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('Delete')
     await v.page.waitForTimeout(400)
@@ -1011,15 +1015,16 @@ describe('xlsx input and keys (QA 19/11/2026)', () => {
     await v.clickCell('K20')
     await v.page.keyboard.press('End')
     await atRef(v, 'M20')
+    // (panes frozen at B3: Ctrl+Home goes to the first cell that scrolls)
     await v.page.keyboard.press('ControlOrMeta+Home')
-    await atRef(v, 'A1')
+    await atRef(v, 'B3')
     // the last cell of the used range: the last row of the data, the last column
     await v.page.keyboard.press('ControlOrMeta+End')
     await atRef(v, 'M62')
     // Shift extends
     await v.page.keyboard.press('ControlOrMeta+Home')
     await v.page.keyboard.press('Shift+ControlOrMeta+End')
-    await atRef(v, 'A1:M62')
+    await atRef(v, 'B3:M62')
     expect(v.errors).toEqual([])
   })
 
@@ -1201,44 +1206,26 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
   }
   const tabs = (v: Viewer) => v.page.locator('.de-tab[role=tab]').allInnerTexts()
   /** the name of tab `i`, once it is `want` (the message about a name comes before the worker has renamed the sheet) */
-  const tabName = async (v: Viewer, i: number, want: string) => {
-    for (let k = 0; k < 60 && (await tabs(v))[i] !== want; k++) await v.page.waitForTimeout(50)
-    return (await tabs(v))[i]
-  }
 
-  test('N1-018: a refused sheet name says why; a name that was cut or changed says so', async () => {
+  test('N1-018: a refused sheet name says why, and the sheet keeps its name', async () => {
     const v = await open()
-    await rename(v, 'Notes', 'sales')
-    expect(await v.toast()).toMatch(/already/i)
-    expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
-    await rename(v, 'Notes', '   ')
-    expect(await v.toast()).toMatch(/empty/i)
-    expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
-    await rename(v, 'Notes', 'x'.repeat(40))
-    expect(await v.toast()).toMatch(/31 characters/)
-    expect(await tabName(v, 1, 'x'.repeat(31))).toBe('x'.repeat(31))
-    await rename(v, 'x'.repeat(31), 'a/b?c')
-    expect(await v.toast()).toMatch(/cannot contain/i)
-    expect(await tabName(v, 1, 'a_b_c')).toBe('a_b_c')
-    // a plain rename says nothing
-    await v.page.waitForTimeout(100)
-    await rename(v, 'a_b_c', 'Budget')
+    for (const [name, said] of [['sales', /already/i], ['   ', /empty/i], ['x'.repeat(40), /31 characters/], ['a/b?c', /cannot contain/i]] as const) {
+      await rename(v, 'Notes', name)
+      await v.page.locator('.de-toast').filter({ hasText: said }).waitFor()
+      expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
+    }
+    await rename(v, 'Notes', 'Budget')
     await v.page.waitForFunction(() => [...document.querySelectorAll('.de-tab[role=tab]')].some((t) => t.textContent === 'Budget'))
     expect(v.errors).toEqual([])
   })
 
   test('sheet rename validation uses the German strings table', async () => {
     const v = await viewer({ src: 'samples/sample.xlsx', editable: true, texts: 'de' })
-    await rename(v, 'Notes', 'sales')
-    expect(await v.toast()).toContain('„sales“ ist bereits vorhanden')
-    await rename(v, 'Notes', '   ')
-    expect(await v.toast()).toContain('darf nicht leer sein')
-    await rename(v, 'Notes', 'x'.repeat(40))
-    expect(await v.toast()).toContain('höchstens 31 Zeichen')
-    expect(await tabName(v, 1, 'x'.repeat(31))).toBe('x'.repeat(31))
-    await rename(v, 'x'.repeat(31), 'a/b?c')
-    expect(await v.toast()).toContain('durch _ ersetzt')
-    expect(await tabName(v, 1, 'a_b_c')).toBe('a_b_c')
+    for (const [name, said] of [['sales', '„sales“ ist bereits vorhanden'], ['   ', 'darf nicht leer sein'], ['x'.repeat(40), 'höchstens 31 Zeichen'], ['a/b?c', 'nicht enthalten']] as const) {
+      await rename(v, 'Notes', name)
+      await v.page.locator('.de-toast').filter({ hasText: said }).waitFor()
+      expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
+    }
     expect(v.errors).toEqual([])
   })
 

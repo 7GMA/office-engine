@@ -251,6 +251,22 @@ function cellValue(wb: XlsxWorkbook, t: number, v: unknown): number | string | n
   }
 }
 
+/** The chart of the chart sheet whose part is `path` (null: no chart sheet of the workbook, or none holding a chart) */
+export async function readChartSheet(wb: XlsxWorkbook, path: string): Promise<SheetDrawing | null> {
+  const pkg = wb.pkg
+  if (!wb.chartSheets.some((c) => c.path === path)) return null
+  for (const rel of (await pkg.rels(path)).values()) {
+    if (rel.external || !rel.type.endsWith('/drawing') || !pkg.has(rel.target)) continue
+    for (const to of (await pkg.rels(rel.target)).values()) {
+      if (to.external || !to.type.endsWith('/chart') || !pkg.has(to.target)) continue
+      // (its series name the sheets they read: the first one only stands for a name that does not)
+      const chart = await chartOf(wb, 0, to.target, pointBudget())
+      return { kind: 'chart', chart: chart.chart, title: chart.title, ...(chart.model ? { model: chart.model } : {}) }
+    }
+  }
+  return null
+}
+
 /** The pictures and charts on the workbook's sheet `sheet`, in the order they are drawn */
 export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promise<SheetDrawing[]> {
   const pkg = wb.pkg

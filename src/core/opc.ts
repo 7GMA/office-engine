@@ -271,6 +271,15 @@ export class OpcPackage {
     })
   }
 
+  /** the beginning of a part, as `ZipArchive.head` reads it (an edited part is here already: all of it) */
+  async head(path: string, enough: (bytes: Uint8Array) => boolean): Promise<Uint8Array> {
+    const ch = this.changes.get(normalize(path))
+    if (!ch) return this.zip.head(path, enough)
+    if (ch.data === null) throw new Error(`Missing part: ${path}`)
+    if (typeof ch.data === 'function') return new Uint8Array(await new Response(ch.data()).arrayBuffer())
+    return typeof ch.data === 'string' ? new TextEncoder().encode(ch.data) : ch.data
+  }
+
   /** `stream` of an XML part that is going to be changed as text: UTF-8, in the form the writers rely on */
   async plainStream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
     return plainStream(await this.stream(path, onRaw))
