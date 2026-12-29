@@ -19,6 +19,18 @@ export interface RunStyle {
   smallCaps?: boolean
   vanish?: boolean
   spacing?: number
+  /** the font of East Asian text, and of complex scripts (see scripts.ts) */
+  fontEa?: string
+  fontCs?: string
+  /** the size, bold and italic of complex scripts */
+  szCs?: number
+  bCs?: boolean
+  iCs?: boolean
+  /** the whole run is right-to-left text, or one of a complex script */
+  rtl?: boolean
+  cs?: boolean
+  /** signs that fonts of both kinds have are East Asian text (w:hint) */
+  hintEa?: boolean
 }
 
 export interface Border {

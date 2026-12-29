@@ -5,6 +5,7 @@ import { isPageRun } from '../../core/docx/page-values'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
+import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
@@ -440,7 +441,8 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     let text = r.t === 'field' ? (r.result ?? '') : r.text
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
-    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
+    const look = wholeLook(r.s)
+    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.href === seg.href) last.text += seg.text
@@ -763,7 +765,8 @@ const hEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').repla
  * one run's text with its formatting as elements; a heading's bold and color and a link's color and underline are
  * the look of the heading / link itself, not formatting of the text
  */
-function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link = false, looks = false, edge = false): string {
+function styled(text: string, look: RunStyle, heading: boolean, file: boolean, link = false, looks = false, edge = false): string {
+  const s = wholeLook(look)
   let h = hEsc(text).replace(/\n/g, '<br>')
   // tabs and runs of spaces, which a browser would show as one space
   // (`edge`: a space at an end of the paragraph, which a browser would leave out too)

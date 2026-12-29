@@ -5,6 +5,7 @@
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { everyScript, wholeLook } from '../../core/docx/scripts'
 import { mirrored } from '../../core/docx/styles'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
@@ -292,7 +293,8 @@ const emptiedBy = (before: Paragraph[], p: Paragraph) => before.every((b) => b.p
 /** `p`, which has nothing in it, with the look kept for its text (`caret`) as that of its mark: saved with it, and what the empty line is measured by */
 function marked(p: Paragraph): Paragraph {
   if (p.caret?.t !== 'text') return p
-  const { s, src, d } = p.caret
+  const { src, d } = p.caret
+  const s = wholeLook(p.caret.s ?? {})
   const { bare } = p.pd?.mark ?? {}
   const mark: ParaDirty['mark'] = bare || src || d ? { ...(bare ? { bare } : {}), ...(src ? { src } : {}), ...(d ? { set: d } : {}) } : undefined
   const same = JSON.stringify(mark) === JSON.stringify(p.pd?.mark)
@@ -2027,6 +2029,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
     const sel = this.input.sel()
     if (!sel) return
+    s = everyScript(s)
     if (collapsed(sel)) {
       this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: sel.a }
       this.input.restore(sel)
@@ -4025,7 +4028,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (!not || o <= from || at >= to) continue
         text = true
         if (!showsText(x as RRun)) continue
-        const m = marksOf((x as { s: RunStyle }).s)
+        const m = marksOf(wholeLook((x as { s: RunStyle }).s))
         for (const k of ['b', 'i', 'u', 'strike'] as const) if (!not.includes(k)) all[k] = (all[k] ?? true) && m[k]
         if (!not.includes('va')) all.va = !('va' in all) || all.va === m.va ? m.va : undefined
         if (all.b === false && all.i === false && all.u === false && all.strike === false && 'va' in all && !all.va) return marks()
@@ -4042,7 +4045,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const run = runAt(p.runs as RRun[], collapsed(sel) ? s.o : s.o + (plen(p.runs as RRun[]) > s.o ? 1 : 0)) as (Inline & { t: 'text' }) | undefined
     // (beside a link: the look of what is typed there, while the link next to the caret is the one the link dialog changes)
     const look = collapsed(sel) ? ((lookTyped(this, s) ?? (p.caret && this.defaultRun(p))) as typeof run) : run
-    const rs: RunStyle = { ...(look?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
+    const rs = wholeLook({ ...(look?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) })
     const [, e] = ordered(this, sel)
     let img: FormatState['img']
     if (s.pa === e.pa && e.o === s.o + 1) {
