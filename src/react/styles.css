@@ -469,6 +469,9 @@
 .de-tabchar[data-on] { tab-size: 0; -moz-tab-size: 0; letter-spacing: 0; }
 .de-tabchar[data-on]::before { content: '\a0'; letter-spacing: var(--docx-gap, 0px); text-decoration-skip-spaces: none; }
 .de-tabchar[data-on]::after { content: '\200b'; }
+/* (the direction mark after it: before it, the caret behind the tab has no place) */
+.de-tabchar[data-on][data-dir="ltr"]::after { content: '\200b\200e'; }
+.de-tabchar[data-on][data-dir="rtl"]::after { content: '\200b\200f'; }
 /* the text at a tab stop past the edge of its paragraph: on its line it takes no more room than there is (the tab's
    margin), and is moved to where it stands */
 .de-p [data-held] { position: relative; left: var(--docx-held); }
@@ -636,7 +639,16 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   padding: 0 10px;
   border-right: 1px solid var(--de-border);
   color: var(--de-muted);
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+.de-fx-ref > input { position: absolute; inset: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0 10px; border: 0; outline: none; background: var(--de-input-bg); color: var(--de-text); font: inherit; opacity: 0; cursor: text; }
+.de-fx-ref > input:focus { opacity: 1; box-shadow: inset 0 -2px 0 var(--de-accent); }
+.de-fx-ref:hover { color: var(--de-text); }
+/* the formula of another cell, which fills this one */
+.de-fx-val.de-fx-ghost { color: var(--de-muted); }
 .de-fx-val {
   flex: 1;
   min-width: 0;
@@ -676,6 +688,22 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: absolute;
   overflow: hidden;
 }
+/*
+ * A sheet whose columns run from the right. The scroll box alone turns round (it begins at the right, its bar at the
+ * left, a wheel moves it as it is seen); what is in it is laid out and read as ever, and placed from the right by the
+ * grid. Below: what has a side of its own in this file.
+ */
+.de-grid[data-rtl] { direction: rtl; }
+.de-grid[data-rtl] > * { direction: ltr; }
+.de-grid[data-rtl] .de-grid-view { margin-left: auto; right: 0; left: auto; }
+.de-grid[data-rtl] :is(.de-head-c, .de-head-r) { border-right: 0; border-left: 1px solid var(--de-head-border); }
+.de-grid[data-rtl] .de-corner { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--de-corner-border); }
+.de-grid[data-rtl] .de-grip-r { left: auto; }
+.de-grid[data-rtl] .de-ol-margin:not(.de-ol-above) { border-right: 0; border-left: 1px solid var(--de-corner-border); }
+/* (drawn with their x as the grid counts it: the drawing is turned round) */
+.de-grid[data-rtl] .de-note-line { left: auto; right: 0; transform: scaleX(-1); }
+.de-grid[data-rtl] .de-cm-mark { transform: scaleX(-1); }
+.de-grid[data-rtl] .de-peer-tag { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
 /* XLSX: pictures and charts over the cells; clicks go through to the cell below */
 .de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
 .de-xl-spark ~ span { position: relative; }
@@ -882,6 +910,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+/* the collaborators who are on a slide, or a sheet: a mark in the color of each */
+.de-peers-at { display: flex; gap: 2px; pointer-events: auto; }
+.de-peers-at > span { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1px var(--de-chrome); }
+.de-thumb > .de-peers-at { position: absolute; left: 6px; top: 18px; width: 18px; flex-wrap: wrap; justify-content: flex-end; }
+.de-tab > .de-peers-at { display: inline-flex; margin-left: 6px; vertical-align: middle; }
 .de-thumb .de-slide { outline: 1px solid var(--de-border); }
 .de-thumb[aria-current='true'] .de-slide { outline: 2px solid var(--de-accent); }
 .de-thumbs:focus-visible { outline: 2px solid var(--de-accent); outline-offset: -2px; }
@@ -1504,6 +1537,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-fill-handle { position: absolute; z-index: 4; box-sizing: border-box; width: 8px; height: 8px; border: 1px solid var(--de-page); background: var(--de-accent); cursor: crosshair; }
 /* the cells copied or cut, until they are pasted or let go: dashes on the colour of the sheet, so that they are seen over
    the line round the cell selected too */
+.de-filled { position: absolute; z-index: 3; box-sizing: border-box; border: 1px solid var(--de-accent); pointer-events: none; }
 .de-taken { position: absolute; z-index: 4; box-sizing: border-box; border: 2px solid var(--de-page); pointer-events: none; }
 .de-taken::before { content: ''; position: absolute; inset: -2px; border: 2px dashed var(--de-accent); }
 .de-fill-preview { position: absolute; z-index: 3; box-sizing: border-box; border: 1px dashed var(--de-sheet-ink); pointer-events: none; }
@@ -1593,6 +1627,16 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-linkcard-goto:hover { text-decoration: underline; }
 .de-linkcard-goto { padding: 0; border: 0; background: none; font: inherit; font-weight: 500; cursor: pointer; text-align: left; }
 .de-linkcard-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--de-muted); font-size: 12px; }
+/* XLSX: what the file says to enter in the selected cell; the cells under it can be clicked */
+.de-prompt-card {
+  position: absolute; z-index: 29; box-sizing: border-box; width: max-content; padding: 6px 10px; overflow: hidden; pointer-events: none;
+  background: var(--de-pop); border: 1px solid var(--de-border); border-radius: 8px; box-shadow: var(--de-pop-shadow);
+  color: var(--de-text); font: 13px/1.4 var(--de-font); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.de-prompt-card > b { display: block; }
+/* (a cell with a note and an input message: one under the other) */
+.de-card-stack { position: absolute; z-index: 29; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: none; }
+.de-card-stack > * { position: relative; flex: 0 1 auto; min-height: 36px; max-width: 100%; }
 /* XLSX: the list of values a cell takes (its data validation): a button at the cell, the values under it; its dialog */
 .de-list-btn {
   position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0;

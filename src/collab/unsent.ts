@@ -7,7 +7,7 @@
  * A record belongs to a dead page when nobody holds its lock. Its operations are one row each, so that a key typed
  * with thousands of others waiting writes one row, not all of them.
  */
-import type { Entry } from './protocol'
+import { pieceId, pieceOf, type Entry } from './protocol'
 
 /** why a record could not be put back into the document (it is set aside, and tried again only when the user asks) */
 export type UnsentReason =
@@ -41,9 +41,10 @@ export interface UnsentHead {
   time: number
   /**
    * The batches the operations go out in, in order: the next `n` of them each, under `id`. The first may have been sent,
-   * and so may all of them by the time the record is read, if it was not written again: the ids say which.
+   * and so may all of them by the time the record is read, if it was not written again: the ids say which, also where
+   * one was cut since (see `pieceOf`). `at`: which operations of the batch they are, where they are not the first `n`.
    */
-  batches: { id: string; n: number }[]
+  batches: { id: string; n: number; at?: number[] }[]
   /** how often it was taken up and the page did not come through (a page that dies of it must not die of it for ever) */
   tries: number
   /** how often its changes stopped a session, the server not having refused them for what they are */
@@ -283,7 +284,8 @@ export class Keeper {
   /** the next session on the same document goes on with the record; false: another page took it meanwhile */
   async resume(pending: boolean): Promise<boolean> {
     await this.chain
-    if (!this.stored) return true
+    // (a store that is given up says nothing of it: the session goes on without)
+    if (this.off || !this.stored) return true
     try {
       this.locked = patient(this.store.lock(this.id))
       if (!(await this.locked)) return false
@@ -316,7 +318,7 @@ export function refusal(head: UnsentHead, at: Against): UnsentReason | undefined
   if (head.kind !== at.kind) return 'kind'
   if (head.rev > at.rev) return 'reset'
   // (no batch at 0: the file says whether the room is the one the changes were made in, or their batch among its own)
-  if (head.rev === 0 && head.file !== at.file && !at.log.some((e) => e.id === head.batches[0]?.id)) return 'reset'
+  if (head.rev === 0 && head.file !== at.file && !at.log.some((e) => strike([...head.batches], e.id).n)) return 'reset'
   const from = at.log[0]?.seq ?? Infinity
   if (head.rev < at.rev && from > head.rev + 1) return 'old'
   const id = at.log[head.rev - from]?.id ?? (head.rev === at.rev ? at.last : undefined)
@@ -324,51 +326,76 @@ export function refusal(head: UnsentHead, at: Against): UnsentReason | undefined
   return head.tries >= UNSENT_TRIES ? 'failed' : undefined
 }
 
-/** of the record's first batches, those among `log`: how many operations they hold, and the batches left */
+/** which operations of the batch it was cut from, if it was, those of a batch of a record are */
+export function placesOf({ id, n, at }: UnsentHead['batches'][number]): number[] {
+  return at ?? Array.from({ length: n }, (_, i) => pieceOf(id).from + i)
+}
+
+/** takes out of `batches` the operations that went under `id`, `n` of them from number `at`; what is left of a batch has the id its page gave it */
+function strike(batches: UnsentHead['batches'], id: string | undefined): { at: number; n: number } {
+  const out = { at: 0, n: 0 }
+  if (id === undefined) return out
+  const sent = pieceOf(id)
+  let before = 0
+  for (const b of batches.splice(0)) {
+    const own = pieceOf(b.id)
+    const places = own.root === sent.root ? placesOf(b) : []
+    const left = places.filter((p) => p < sent.from || p >= sent.to)
+    if (left.length === places.length) batches.push(b)
+    else {
+      if (!out.n) out.at = before + places.findIndex((p) => !left.includes(p))
+      out.n += places.length - left.length
+      if (left.length) batches.push({ id: left[0] < sent.from ? b.id : pieceId({ ...own, from: sent.to }), n: left.length, at: left })
+    }
+    before += b.n
+  }
+  return out
+}
+
+/** of the record's first operations, those among `log`: how many, and the batches left */
 export function arrived(head: UnsentHead, log: Entry[]): { n: number; rest: UnsentHead['batches'] } {
   const rest = [...head.batches]
-  if (!rest.length) return { n: 0, rest }
-  const ids = new Set(log.map((e) => e.id))
   let n = 0
-  while (rest.length && ids.has(rest[0].id)) n += rest.shift()!.n
+  for (const e of log) n += strike(rest, e.id).n
   return { n, rest }
 }
 
 export interface Moved<Op> {
   /** the operations whose batches are not among those sequenced, and the batches they go out in */
   items: { op: Op | null; wait?: true }[]
-  batches: { id: string; n: number }[]
+  batches: UnsentHead['batches']
 }
 
 /**
- * The record's operations after the batches `after` (all that were sequenced since `head.rev`): what
- * `CollabSession` does as batches arrive, without the document. A batch of the record is among them when it arrived:
- * its operations are the room's then, and those made after one of them that waited for the hub are moved past it.
+ * The record's operations after the batches of `log` (all that were sequenced since `head.rev`, and some before): what
+ * `CollabSession` does as batches arrive, without the document. A batch of the record, or a part of one, is among them
+ * when it arrived: its operations are the room's then, and those made after one of them that waited for the hub are
+ * moved past it. (Also where a batch before it is not there: sent once more, the hub would not take it, nor say so.)
  * Undefined: a batch does not say which it is, and whether that one arrived cannot be told.
  */
 export function moveUp<Op>(
   record: UnsentRecord,
-  after: Entry<Op>[],
+  log: Entry<Op>[],
   over: (ops: (Op | null)[], prior: Op[]) => (Op | null)[],
   transform: (op: Op, prior: Op) => Op | null,
   nothing: (op: Op) => Op | null,
 ): Moved<Op> | undefined {
-  let items = record.items.map((it) => ({ ...(it as { op: Op | null; wait?: true }) }))
+  const items = record.items.map((it) => ({ ...(it as { op: Op | null; wait?: true }) }))
   const batches = [...record.head.batches]
-  for (const e of after) {
-    if (batches.length && e.id === undefined) return undefined
-    if (batches.length && e.id === batches[0].id) {
-      const n = batches.shift()!.n
-      const waited = items.slice(0, n).filter((it) => it.wait && it.op)
-      items = items.slice(n)
-      for (const w of waited) for (const it of items) if (it.op && w.op) it.op = transform(it.op, w.op)
-    } else {
-      const next = over(
-        items.map((it) => it.op),
-        e.ops,
-      )
-      items.forEach((it, i) => (it.op = next[i] ?? (it.op && nothing(it.op))))
-    }
+  for (const e of log) {
+    const since = e.seq > record.head.rev
+    if (since && batches.length && e.id === undefined) return undefined
+    const { at, n } = strike(batches, e.id)
+    const waited = items.splice(at, n).filter((it) => it.wait && it.op)
+    for (const w of waited) for (const it of items.slice(at)) if (it.op && w.op) it.op = transform(it.op, w.op)
+    if (!since) continue
+    const others = n ? items.slice(0, at) : items
+    if (!others.length) continue
+    const next = over(
+      others.map((it) => it.op),
+      e.ops,
+    )
+    others.forEach((it, i) => (it.op = next[i] ?? (it.op && nothing(it.op))))
   }
   return { items, batches }
 }

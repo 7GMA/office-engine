@@ -9,7 +9,7 @@ import { anchoredAt, joined, lost, outside, shiftSqref, type Rewrite, type Shift
 import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
-import { colName, MAX_COL, MAX_ROWS, parseRef } from './workbook'
+import { colName, decodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
 /** a `<dataValidation>` of a sheet */
 export interface DataValidation {
@@ -102,12 +102,20 @@ export function formulaFor(v: DataValidation, f: string, r: number, c: number): 
   return g && (r !== g.r0 || c !== g.c0) ? translateFormula(f, r - g.r0, c - g.c0) : f
 }
 
+/** the input message of a validation (Excel writes its line breaks as `_x000a_`) */
+function promptOf(v: DataValidation): CellValidation['prompt'] {
+  if (!on(v.a.showInputMessage)) return undefined
+  const [title, text] = [v.a.promptTitle, v.a.prompt].map((s) => s && decodeColumn(s).replace(/\r\n?/g, '\n').trim())
+  return title || text ? { ...(title ? { title } : {}), ...(text ? { text } : {}) } : undefined
+}
+
 /** what the view is told of the validation of a cell */
 export function cellValidation(v: DataValidation, r: number, c: number): CellValidation {
   const type = v.a.type ?? 'none'
-  if (type !== 'list') return { type }
+  const prompt = promptOf(v)
+  if (type !== 'list') return { type, ...(prompt ? { prompt } : {}) }
   const values = literalList(v.f1)
-  return { type, dropdown: !on(v.a.showDropDown), ...(values ? { values } : v.f1 ? { source: stripFunctionPrefixes(formulaFor(v, v.f1, r, c)) } : {}), strict: stops(v) }
+  return { type, ...(prompt ? { prompt } : {}), dropdown: !on(v.a.showDropDown), ...(values ? { values } : v.f1 ? { source: stripFunctionPrefixes(formulaFor(v, v.f1, r, c)) } : {}), strict: stops(v) }
 }
 
 /** the validations with their formulas rewritten by `fn`; one it leaves as it was is the same object */

@@ -121,6 +121,17 @@ export type SrcRef = [pid: number, run: number, obj?: number]
 export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference', 'sym', 'ptab', 'fldChar', 'instrText', 'delInstrText'])
 /** run children that become text in the model (local names) */
 export const RUN_TEXT: ReadonlySet<string> = new Set(['t', 'delText', 'tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen'])
+const RUN_CHARS: Readonly<Record<string, string>> = { tab: '\t', ptab: '\t', br: '\n', cr: '\n', noBreakHyphen: '\u2011', softHyphen: '\u00AD' }
+/**
+ * The text a run's child is (`text`: what stands in it; `type`: a break's), undefined for one that is none. All that
+ * reads the text of a run asks here: the pages and the dialog of a header show the same of it
+ */
+export const runText = (name: string, text: () => string, type?: string): string | undefined =>
+  name === 't' || name === 'delText' ? text() : name === 'br' && type === 'page' ? undefined : Object.hasOwn(RUN_CHARS, name) ? RUN_CHARS[name] : undefined
+/** what holds paragraphs (or tables) as one of them would stand there itself */
+export const BLOCK_WRAPS: ReadonlySet<string> = new Set(['sdt', 'sdtContent', 'customXml', 'ins', 'smartTag'])
+/** what holds runs of a paragraph */
+export const RUN_WRAPS: ReadonlySet<string> = new Set(['hyperlink', 'ins', 'moveTo', 'del', 'moveFrom', 'smartTag', 'customXml', 'bdo', 'dir', 'sdt', 'sdtContent', 'fldSimple'])
 
 /**
  * Direct formatting changed by the user (written back as explicit run properties).
@@ -145,6 +156,12 @@ export interface RunSet {
    * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
    */
   link?: null
+  /**
+   * What is set on the text itself goes, all of it (a character style, capitals and spacing too), before the rest of
+   * this is set. 'link': of text in a link its look stays, the color and the underline. 'note': the mark of a note stays
+   * raised, by its style or its own. 'math': an equation keeps its font. (The prompt of a content control keeps all)
+   */
+  clear?: true | 'link' | 'note' | 'math'
 }
 
 /** the direct formatting "Insert link" (and a Markdown file's import) gives a link: both together are the link's look */
@@ -500,6 +517,8 @@ export interface Paragraph {
   bmAt?: number[]
   /** it carries what has no run of its own: a bookmark, an end of a comment range, a section break. Not empty without text. */
   holds?: boolean
+  /** of a header or footer: its text as the dialog shows it (see `partLines`) */
+  line?: string
   /** read-only (inside fields spanning paragraphs, text boxes, nested tables…) */
   ro?: boolean
   /** paragraph style id */
@@ -533,6 +552,11 @@ export interface ParaDirty {
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
+  /**
+   * It is an item of the list that starts at 1 again, not of the one it was in: `id` names that new list (one for each
+   * "Restart at 1"; all items moved there have the same), `lvl` is the level that starts at 1
+   */
+  restart?: { id: number; lvl: number }
   indL?: number
   /** the indent at the end of the lines, in pt */
   indR?: number
@@ -706,12 +730,16 @@ export type HeaderFooters = Pick<DocxMeta, 'header' | 'footer' | 'firstHeader' |
 
 export type HFKind = 'header' | 'footer' | 'firstHeader' | 'firstFooter'
 
-/** one paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count) */
+/**
+ * One paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count). In a part the
+ * document has, the lines are compared with those it has: what is the same is left as it is, and what is not said here
+ * (`align`, `b`, `sz`) too.
+ */
 export interface HFLine {
   text: string
   align?: 'left' | 'center' | 'right'
   b?: boolean
-  /** font size, pt */
+  /** font size, pt; 0: none of its own, that of the style */
   sz?: number
 }
 

@@ -1734,6 +1734,16 @@ describe('alignment tabs', () => {
     // the leader of the last one
     expect(texts(page.items).some((x) => /^\.+$/.test(x.text))).toBe(true)
   })
+
+  test("the three columns of a header of Word stand at their places (#184)", async () => {
+    const columns = `<w:p><w:r>${t('Left')}</w:r><w:r>${ptab('center')}</w:r><w:r>${t('mid')}</w:r><w:r>${ptab('right')}</w:r><w:r>${t('Page ')}</w:r>${fld('PAGE')}</w:p>`
+    const [page] = await layout(para('body'), { files: { 'word/header1.xml': HDR('header', columns) }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` })
+    const at = Object.fromEntries(texts(page.items).map((x) => [x.text, x.x]))
+    expect(at.Left).toBe(96)
+    expect(at.mid).toBeCloseTo((96 + 720) / 2 - 24, 1)
+    expect(at['Page ']).toBeCloseTo(720 - 16 - (4 * 16 + 8), 1)
+    expect(Math.round(lines(page).find((l) => l.text.includes('mid'))!.end)).toBe(720)
+  })
 })
 
 describe('lines under and through spaces', () => {
