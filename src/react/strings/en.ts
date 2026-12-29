@@ -402,6 +402,9 @@ export const en = {
   },
 
   xlsx: {
+    copyLate: 'Not copied: the cells changed while a paste was still waiting. Copy again.',
+    pasteAsText: 'Too much has changed since the copy: pasted as text.',
+    pasteLate: 'Not pasted: the sheet was edited while the copied cells were still being read. Paste again.',
     clipboardCopyBlocked: 'The browser blocked clipboard access: select fewer rows to copy them',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} of the ${total.toLocaleString(locale)} cells were pasted`,
     /** an edit made a circular reference; `cells` as `B2, B3` */

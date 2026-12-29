@@ -55,6 +55,8 @@ const WRITES = new Set<string>([
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
+  // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
+  'xlsx.copy',
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 

@@ -2736,7 +2736,7 @@ export class XlsxEditor {
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
     const recalc = all ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
-      ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta } : undefined)
+      ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
     return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
@@ -3369,7 +3369,7 @@ export class XlsxEditor {
           ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
         }
         this.newStep(ch)
-        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc, relocated: { kind: 'shift', sheet: this.wb.sheets[sheet].path, axis, at: op.at, n: delta } }
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc, relocated: { kind: 'shift', sheet: this.wb.sheets[sheet].path, axis, at: op.at, n: delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}) } }
       }
       case 'merge':
       case 'unmerge': {
@@ -3914,7 +3914,7 @@ export class XlsxEditor {
   private async paste(sheet: number, d: SheetData, op: Extract<SheetOp, { op: 'paste' }>): Promise<XlsxEditResult> {
     const { r0, c0 } = op.range
     const h = op.cells.length
-    const w = Math.max(0, ...op.cells.map((row) => row.length))
+    const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
     // (the rows of the block go to the rows from `r0` on, past those left out)
     const to = rowsFrom(r0, h, op.skip ?? [])
     const last = h ? to[h - 1] : r0 - 1

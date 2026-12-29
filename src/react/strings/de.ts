@@ -390,6 +390,9 @@ export const de: Strings = {
   },
 
   xlsx: {
+    copyLate: 'Nicht kopiert: Die Zellen wurden geändert, während noch ein Einfügen wartete. Erneut kopieren.',
+    pasteAsText: 'Seit dem Kopieren hat sich zu viel geändert: als Text eingefügt.',
+    pasteLate: 'Nicht eingefügt: Das Blatt wurde bearbeitet, während die kopierten Zellen noch gelesen wurden. Erneut einfügen.',
     clipboardCopyBlocked: 'Der Browser hat den Zugriff auf die Zwischenablage blockiert. Zum Kopieren weniger Zeilen auswählen.',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Nur die ersten ${max.toLocaleString(locale)} von ${total.toLocaleString(locale)} Zellen wurden eingefügt`,
     circular: (cells: string) => `Zirkelbezug (${cells}): Eine Formel liest ihr eigenes Ergebnis. Die Zellen des Kreises zeigen 0, bis er aufgelöst ist.`,
