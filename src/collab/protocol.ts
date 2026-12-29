@@ -225,8 +225,10 @@
  * - 107: the separator of a CSV file is told from its first rows, `sep=` names it and is no row, and it may be `|`: some
  *   files open as another table (each copy reads the upload itself). The history of a room of one of those made before
  *   cannot be applied to it: see `CSV_REV`
+ * - 108: tables pasted in a document while someone deletes across another table or pastes in the same paragraph are both
+ *   kept, and a paragraph with a page break in it that is typed in, split or joined meanwhile (`docx-both`)
  */
-export const OPS_REV = 107
+export const OPS_REV = 108
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

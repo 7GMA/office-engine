@@ -60,8 +60,9 @@ function movedOf(op: BlocksOp): Span[] {
   const spans = list(op.moved)
   if (!spans.length) return []
   const was = new Set(op.before.flatMap((k) => ('p' in k ? [k.p] : [])))
+  // (a paragraph a page break cuts is several blocks: one text, with a character for the break)
   const now = new Map<number, number>()
-  for (const b of op.next) if (isPara(b) && b.pid !== undefined) now.set(b.pid, now.has(b.pid) ? -1 : textOf(b).length)
+  for (const b of op.next) if (isPara(b) && b.pid !== undefined) now.set(b.pid, (now.get(b.pid) ?? -1) + 1 + textOf(b).length)
   // where the last span ended, in the paragraph it is from and in the one it is in
   const [ends, puts] = [new Map<number, number>(), new Map<number, number>()]
   const ok = (s: unknown): s is Span => {
@@ -81,7 +82,7 @@ export const goesInto = (op: TextOp | ParasOp): number | undefined => (isId(op.i
 
 /** Where a change of `before` to `next` that moved text between paragraphs left it; undefined: that is not known. `set`: see `DocxOp` */
 export function movedIn(before: Block[], next: Block[], m: Moved, set: number[]): Span[] | undefined {
-  // (a paragraph a page break cuts is several: it is not typed in by `text` ops, and can only go, or come, as a whole)
+  // (a paragraph a page break cuts is several: one text, with a character for the break)
   const find = (blocks: Block[], pids: number[]) => pids.map((pid) => blocks.filter((b): b is Paragraph => isPara(b) && b.pid === pid))
   const [was, now] = [find(before, m.from), find(next, m.to)]
   // (one the change only kept in place is not written by it)
@@ -94,13 +95,11 @@ export function movedIn(before: Block[], next: Block[], m: Moved, set: number[])
   const head = at >= 0 && a.slice(0, at) + a.slice(at + d.del) === b.slice(0, at) + b.slice(at + d.ins) ? at : d.at
   const tail = head + d.del
   const out: Span[] = []
-  let whole = true
   const put = (i: number, s: number, x: number, y: number, shift: number) => {
     if (x > y) return
     let g = x + shift
     let j = 0
     while (j < texts.length - 1 && g > texts[j].length) g -= texts[j++].length + 1
-    if (now[j].length > 1 || (x < y && was[i].length > 1)) whole = false
     out.push([m.from[i], x - s, y - s, m.to[j], g])
   }
   let s = 0
@@ -112,7 +111,27 @@ export function movedIn(before: Block[], next: Block[], m: Moved, set: number[])
     if (out.length === n) put(i, s, s, s, head - s)
     s = e + 1
   })
-  return whole ? out : undefined
+  return out
+}
+
+/**
+ * The same for a change that keeps all its paragraphs as they are but empty ones, which go with a table (*Insert table*
+ * taken back): what is typed in one meanwhile goes to the end of the paragraph before; undefined: it is another change
+ */
+export function withoutEmpty(before: Block[], next: Block[]): Span[] | undefined {
+  const kept = new Set(next.filter(isPara))
+  const had = new Set(before)
+  if (!before.some((b) => isPara(b) && !kept.has(b)) || ![...kept].every((p) => had.has(p))) return undefined
+  const out: Span[] = []
+  let last: Paragraph | undefined
+  for (const b of before) {
+    if (!isPara(b)) continue
+    if (b.pid === undefined || (last && last.pid === b.pid)) return undefined
+    if (kept.has(b)) out.push([b.pid, 0, textOf(b).length, (last = b).pid!, 0])
+    else if (last && !textOf(b).length) out.push([b.pid, 0, 0, last.pid!, textOf(last).length])
+    else return undefined
+  }
+  return out
 }
 
 /** what a change of text in a paragraph is once the text is where `spans` say */
@@ -303,6 +322,9 @@ function joined(op: BlocksOp, e: ParaEdit | undefined): Joined | undefined {
   const one = { ...op, before, next, moved: placed.map((x) => x.span) }
   return toldBy(one).moved.length ? { op: one, typed, first, rows, all } : undefined
 }
+
+/** whether `joined` knows the place of what `e` did */
+export const isWithin = (op: BlocksOp, e: ParaEdit) => joined(op, e) !== undefined
 
 /** `op` after `prior`, sequenced first, which split, joined or added paragraphs of it: see `joined` */
 function blocksOverStarts(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
