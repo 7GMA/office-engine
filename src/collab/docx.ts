@@ -20,9 +20,10 @@ import type { CallsOf, Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
 import { blocksOverParas, blocksOverText, goesInto, movedIn, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
+import { caretPast, type Place } from './docx-caret'
 import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
-import { cutOf, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
+import { cutOf, mapByDiff, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
 import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
@@ -501,18 +502,6 @@ function joinOf(op: DocxOp): { gone: number[]; pid: number; text: string } | und
   return text === undefined ? undefined : { gone: uniq(op.before).filter((pid) => pid !== kept[0]), pid: kept[0], text }
 }
 
-/** maps an offset through an edit of the text, using the common prefix / suffix */
-function mapByDiff(o: number, before: string, after: string): number {
-  if (before === after) return o
-  let pre = 0
-  while (pre < before.length && pre < after.length && before[pre] === after[pre]) pre++
-  let suf = 0
-  while (suf < before.length - pre && suf < after.length - pre && before[before.length - 1 - suf] === after[after.length - 1 - suf]) suf++
-  if (o <= pre) return o
-  if (o >= before.length - suf) return after.length - (before.length - o)
-  return after.length - suf
-}
-
 const sameProps = (a: Paragraph, b: Paragraph) =>
   a.pid === b.pid &&
   a.from === b.from &&
@@ -537,7 +526,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** this client's rid / link key → resource key */
   private resKey = new Map<string, string>()
   private results = new WeakMap<DocxOp, unknown>()
-  private snap: { a: DPos; f: DPos; text: Map<string, string>; focused: boolean; all: boolean } | null = null
+  private snap: { a: Place; f: Place; focused: boolean; all: boolean } | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
   private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
@@ -1233,16 +1222,31 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (this.snap || !this.host) return
     const focused = this.ed.input.focused && !!this.ed.input.readSel()
     const sel = focused ? this.ed.input.sel() : this.ed.input.lastSel
-    const a = sel && this.toD(sel.a)
-    const f = sel && this.toD(sel.f)
-    if (!a || !f) return
-    const text = new Map<string, string>()
-    for (const d of [a, f]) {
-      const l = this.locate(d.pid)[d.k]
-      if (l) text.set(`${d.pid}:${d.k}`, runsText(l.p.runs as RRun[]))
+    const place = (pos: Pos | undefined): Place | null => {
+      const d = pos && this.toD(pos)
+      return d ? { ...d, text: runsText(this.ed.para(pos.pa)!.runs as RRun[]) } : null
     }
+    const [a, f] = [place(sel?.a), place(sel?.f)]
+    if (!a || !f) return
     // a select-all held while a host's control has the focus: lastSel is only the pages shown, the selection is everything
-    this.snap = { a, f, text, focused, all: !focused && this.ed.input.selectingAll }
+    this.snap = { a, f, focused, all: !focused && this.ed.input.selectingAll }
+  }
+
+  /** the remembered selection goes on with its text: a paragraph joined to another, or split before it, takes it along */
+  follow(ops: DocxOp[]) {
+    // (`prepare` stops at an operation it refuses)
+    this.capture()
+    const s = this.snap
+    if (!s) return
+    const sel = this.sel()
+    const order = this.ed.cmp(sel.a.pa, sel.f.pa) || sel.a.o - sel.f.o
+    for (const op of ops) {
+      try {
+        ;[s.a, s.f] = [caretPast(s.a, op, order < 0), caretPast(s.f, op, order > 0)]
+      } catch {
+        // (not an operation a client makes: `apply` says so)
+      }
+    }
   }
 
   /** the remembered selection in the current model */
@@ -1250,14 +1254,23 @@ export class DocxCollab implements Adapter<DocxOp> {
     const s = this.snap
     const fallback = { pa: '0', o: 0 }
     if (!s) return this.ed.input.lastSel ?? { a: fallback, f: fallback }
-    const map = (d: DPos): Pos => {
+    const map = (d: Place): Pos => {
       const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
-      if (!l) return this.ed.input.lastSel?.f ?? fallback
-      const was = s.text.get(`${d.pid}:${d.k}`)
+      if (!l) return this.near(this.ed.input.lastSel?.f) ?? fallback
       const now = runsText(l.p.runs as RRun[])
-      return { pa: l.pa, o: was === undefined ? Math.min(d.o, now.length) : mapByDiff(d.o, was, now) }
+      return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
     }
     return { a: map(s.a), f: map(s.f) }
+  }
+
+  /** `pos`; is no paragraph there any more (the last row of a table went), the end of the one before it, or the start of the first */
+  private near(pos: Pos | undefined): Pos | undefined {
+    if (!pos || this.ed.para(pos.pa)) return pos
+    const can = (b: Block) => b.t === 'p' && b.pid !== undefined && !b.ro
+    const { blocks } = this.st
+    for (let i = Math.min(Number(pos.pa.split('.')[0]), blocks.length - 1); i >= 0; i--) if (can(blocks[i])) return { pa: String(i), o: plen((blocks[i] as Paragraph).runs as RRun[]) }
+    const first = blocks.findIndex(can)
+    return first < 0 ? undefined : { pa: String(first), o: 0 }
   }
 
   settled() {
