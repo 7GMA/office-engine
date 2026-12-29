@@ -88,7 +88,8 @@ async function session(box: number, readBack: boolean) {
     const pending = (editor as unknown as { pend: { s: { sz?: number } } | null }).pend?.s.sz
     // (in a box that shrinks its text the size is told as the file counts it, without the shrinking)
     const file = (drawn: number) => Math.round((drawn / (el.text!.fontScale ?? 1)) * 100) / 100
-    if (whole && pending !== undefined) return file(pending)
+    // (what the editor holds is in the file's sizes; what it draws, `text()`, is shrunk)
+    if (whole && pending !== undefined) return Math.round(pending * 100) / 100
     // (text was deleted there: what is typed goes on in its look, #745. The size that is drawn at once typed)
     const kept = whole ? lookTyped(editor, a) : undefined
     if (kept?.text === '') {
@@ -120,7 +121,14 @@ async function session(box: number, readBack: boolean) {
     else if (k === 'enter') opEnter(editor, sel)
     else if (k === 'backspace') opBackspace(editor, sel)
     else if (k === 'tab' || k === 'shiftTab') {
-      if (!editor.tab(sel, k === 'shiftTab') && k === 'tab') opInsert(editor, sel, '\t')
+      // (Tab is a level at the start of an item, and with lines selected: within one it types a tab, #380)
+      const where = sel.a.pa === sel.f.pa ? at(sel.a.pa, 0) : sel
+      editor.input.lastSel = where
+      const level = editor.tab(where, k === 'shiftTab')
+      editor.input.lastSel = sel
+      // (the caret stays where it was)
+      if (level) editor.pendingSel = editor.pendingSel && sel
+      else if (k === 'tab') opInsert(editor, sel, '\t')
     } else if (k === 'left') editor.input.lastSel = o > 0 ? at(pa, o - 1) : editor.prev(pa) ? at(editor.prev(pa)!, plen(editor.para(editor.prev(pa)!)!.runs)) : sel
     else if (k === 'right') editor.input.lastSel = o < plen(editor.para(pa)!.runs) ? at(pa, o + 1) : editor.next(pa) ? at(editor.next(pa)!, 0) : sel
     else if (k === 'extend') editor.input.lastSel = o > 0 ? { a: sel.a, f: { pa, o: o - 1 } } : sel
@@ -234,7 +242,8 @@ describe('what is read back after a write is only drawn', () => {
     await keys(e, ['shiftTab'])
     expect(drawnAt(e)).toEqual([[32], [32]])
     // nor when a paragraph read at level 2 is joined to one of level 1
-    await keys(e, ['tab', 'pause', 'left', 'backspace'])
+    // (the first Backspace takes the bullet, the second joins)
+    await keys(e, ['tab', 'pause', 'left', 'backspace', 'backspace'])
     expect(drawnAt(e)).toEqual([[32, 32]].map((x) => expect.arrayContaining(x)))
     expect(drawnAt(e)[0]).not.toContain(18)
   })

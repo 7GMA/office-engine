@@ -3,6 +3,9 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { startCollab } from '../src/collab'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
+import { slidePage } from '../src/core/pptx/draw'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import type { TextSize } from '../src/core/pptx/fit'
@@ -212,4 +215,79 @@ test('in a room every copy gives the box the size measured where it was typed; U
     x.collab.close()
     x.client.destroy()
   }
+})
+
+describe('text that shrinks to fit its shape: the scale is written with the text (#228)', () => {
+  const norm = (fit = '<a:normAutofit/>') => box({ fit })
+  const bodyOf = async (e: Engine) => {
+    const blob = (await e.call('save', [])) as Blob
+    const xml = strFromU8(unzipSync(new Uint8Array(await blob.arrayBuffer()))['ppt/slides/slide1.xml'])
+    return /<a:bodyPr[^>]*?(\/>|>.*?<\/a:bodyPr>)/.exec(xml.slice(xml.indexOf('name="B"')))![0]
+  }
+  const textOfBox = async (e: Engine) => ((await read(e)).els.find((x) => x.t === 'shape' && x.sid === 900) as Extract<SlideModel['els'][number], { t: 'shape' }>).text!
+
+  test('into the shape’s own body properties, and Undo takes it back with the text', async () => {
+    const e = await open(norm())
+    await type(e, { shrink: [0.85, 0.2] })
+    expect(await bodyOf(e)).toBe('<a:bodyPr><a:normAutofit fontScale="85000" lnSpcReduction="20000"/></a:bodyPr>')
+    const text = await textOfBox(e)
+    expect([text.fontScale, text.lnReduce, text.paras[0].runs[0].sz]).toEqual([0.85, 0.2, 18 * 0.85])
+    await e.call('pptx.undo', [])
+    expect(await bodyOf(e)).toBe('<a:bodyPr><a:normAutofit/></a:bodyPr>')
+  })
+
+  test('nothing is written for the scale the text is drawn by, for numbers that are none, or for another kind of box', async () => {
+    const file = '<a:normAutofit fontScale="62500"/>'
+    for (const [fit, shrink] of [[file, [0.625, 0]], [file, [0, 0]], [file, [2, 0]], [file, [0.5, 1]], [file, 'x'], ['<a:spAutoFit/>', [0.5, 0]], ['', [0.5, 0]]] as const) {
+      const e = await open(norm(fit))
+      const was = await bodyOf(e)
+      await type(e, { shrink: shrink as unknown as [number, number] })
+      expect(await bodyOf(e)).toBe(was)
+    }
+    // back to full size: the attributes go
+    const e = await open(norm(file))
+    await type(e, { shrink: [1, 0] })
+    expect(await bodyOf(e)).toBe('<a:bodyPr><a:normAutofit/></a:bodyPr>')
+  })
+
+  test('in a room every copy writes the scale said where the text was typed; Undo takes both back', async () => {
+    const hub = new CollabHub()
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(deck(norm()), { worker: false })
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 2), room: 'r', user: { name } }) }
+    }
+    const [a, b] = [await join('Ann'), await join('Bo')]
+    const same = async () => {
+      for (let i = 0; i < 300; i++) {
+        await new Promise((r) => setTimeout(r, 10))
+        if ([a, b].every((x) => x.collab.pending === 0 && x.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) break
+      }
+      expect(await b.client.call('collab.digest')).toBe((await a.client.call('collab.digest'))!)
+      const m = (await b.client.call('pptx.slide', 0)) as SlideModel
+      return (m.els.find((x) => x.t === 'shape' && x.sid === 900) as Extract<SlideModel['els'][number], { t: 'shape' }>).text!.fontScale
+    }
+    await same()
+    await a.client.call('pptx.setText', 0, 900, TEXT, undefined, true, { shrink: [0.7, 0.2] })
+    expect(await same()).toBe(0.7)
+    await a.client.call('pptx.undo')
+    expect(await same()).toBeUndefined()
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  })
+
+  test('a PDF of a file nobody touched draws by the file’s own factor, a step of ours or not', async () => {
+    const e = await open(box({ fit: '<a:normAutofit fontScale="90000" lnSpcReduction="10000"/>' }))
+    const model = await read(e)
+    const z = unzipSync(new Uint8Array(await ((await e.call('save', [])) as Blob).arrayBuffer()))
+    const page = await slidePage({ ...model, els: model.els.filter((x) => x.t === 'shape' && x.sid === 900) }, { fonts: new FontBook([]), part: async (n) => z[n] ?? null, onWarning: () => undefined })
+    const sizes: number[] = []
+    const walk = (items: DrawItem[]) => items.forEach((it) => (it.t === 'group' ? walk(it.items) : it.t === 'text' ? sizes.push(it.size) : undefined))
+    walk(page.items)
+    // (18 pt is 24 px)
+    expect(sizes.length).toBe(1)
+    expect(sizes[0]).toBeCloseTo(21.6, 6)
+  })
+
 })
