@@ -81,6 +81,7 @@ In CI they run as ten jobs side by side (`.github/workflows/ci.yml`): `bun test 
 | `docx-split.spec.ts`       | paragraphs and tables split across pages: layout, caret, editing, header rows                                                            |
 | `docx-longscroll.spec.ts`  | a document past the scroll cap: wheel, Page Down, the caret, the last page by steps, the box at rest, zoom                               |
 | `docx-hf.spec.ts`          | headers and footers: page numbers, text, different first page, saved and undone                                                          |
+| `docx-wordart.spec.ts`     | text watermarks and WordArt: place, turn, color, behind the text, by section, in the line, saved                                         |
 | `docx-table.spec.ts`       | table editing: cell selection, merges, colors, borders, alignment, column widths                                                         |
 | `docx-tabs.spec.ts`        | tab stops: left / center / right / decimal, leaders, stops of a style, absolute position tabs, typing, HTML export                       |
 | `docx-track.spec.ts`       | tracked changes: shown, accepted, rejected, typed while tracking                                                                         |

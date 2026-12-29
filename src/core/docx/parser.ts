@@ -1494,17 +1494,19 @@ export class Converter {
       return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
     }
     const picture = tb ? undefined : desc(el, 'imagedata')
+    // WordArt: a shape with a text of its own on its path (that of a `v:shapetype` before it has none)
+    const art = this.target(picture?.a['r:id']) ? undefined : descAll(el, 'shape').find((s) => !vmlHidden(s) && desc(s, 'textpath')?.a.string?.trim())
     // shapes and groups are read as their DrawingML would be; a `w:pict` that holds a picture is that picture's run
-    if (!this.target(picture?.a['r:id']) && !desc(el, 'textpath')) {
+    if (!this.target(picture?.a['r:id']) && !art) {
       const drawn = vmlShape(el)
       const unseen = new Set(elements.filter(vmlHidden).flatMap((e) => descAll(e, 'txbxContent')))
       if (drawn) return this.vmlDrawn(drawn, desc(el, 'wrap') ?? desc(drawn.from, 'wrap'), tb ? descAll(el, 'txbxContent').filter((t) => !unseen.has(t)) : [], sink, src)
     }
-    const shape = desc(el, 'shape') ?? desc(el, 'rect')
+    const shape = art ?? desc(el, 'shape') ?? desc(el, 'rect')
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
-    const fl = vmlFloat(style, desc(el, 'wrap'))
+    const fl = vmlFloat(style, (art && desc(art, 'wrap')) ?? desc(el, 'wrap'))
     if (tb) {
       return this.textBox([tb], undefined, w, h, sink, src, fl)
     }
@@ -1522,27 +1524,31 @@ export class Converter {
       return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
     }
     const crop = cropOf(['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as Crop)
-    const tp = desc(el, 'textpath')
     if (target && w && h) {
-      const around = tp ? undefined : this.vmlAround(el, data!, target)
+      const around = desc(el, 'textpath') ? undefined : this.vmlAround(el, data!, target)
       // (turned and mirrored as its shape's style says; a picture of a group is drawn with the group)
       const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim())
       const flip = /(?:^|;)\s*flip\s*:\s*([^;]+)/i.exec(style ?? '')?.[1] ?? ''
       const look: PicLook = { ...(flip.includes('x') ? { flipH: true } : {}), ...(flip.includes('y') ? { flipV: true } : {}), ...(rot ? { rot } : {}) }
       const turned = !around?.group && Object.keys(look).length ? { look } : {}
       sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...turned, ...around })
-    } else if (tp?.a.string && shape) {
-      // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
+    } else if (art) {
+      const tp = desc(art, 'textpath')!
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
-      const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
-      const fill = desc(el, 'fill')
-      const op = fill?.a.opacity
+      const says = (what: string, value: RegExp) => value.test(new RegExp(`(?:^|;)\\s*font-${what}\\s*:\\s*([^;]+)`, 'i').exec(tp.a.style ?? '')?.[1] ?? '')
+      const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim())
+      // (one with no fill is an outline: drawn in the color of its line)
+      const color = /^f/i.test(art.a.filled ?? '') ? (vmlColor(art.a.strokecolor) ?? '#000000') : vmlColor(art.a.fillcolor)
+      const op = desc(art, 'fill')?.a.opacity
+      const part = op ? (op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : op.endsWith('%') ? Number(op.slice(0, -1)) / 100 : Number(op)) : NaN
       const wm: WordArt = {
-        text: tp.a.string,
+        text: tp.a.string!.replace(/\r\n?/g, '\n').trim(),
         ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
-        ...(vmlColor(shape.a.fillcolor) ? { color: vmlColor(shape.a.fillcolor) } : {}),
-        ...(op ? { opacity: Math.max(0, Math.min(1, op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : Number(op))) || 1 } : {}),
-        ...(rot ? { rot: Number(rot[1]) } : {}),
+        ...(says('weight', /^\s*(bold|[6-9]00)/i) ? { b: true } : {}),
+        ...(says('style', /^\s*(italic|oblique)/i) ? { i: true } : {}),
+        ...(color ? { color } : {}),
+        ...(Number.isFinite(part) ? { opacity: Math.max(0, Math.min(1, part)) } : {}),
+        ...(rot ? { rot } : {}),
       }
       sink.push({ t: 'shape', w, h, src, wm, ...(fl ? { fl } : {}) })
     } else sink.push({ t: 'shape', w: 0, h: 0, src })
