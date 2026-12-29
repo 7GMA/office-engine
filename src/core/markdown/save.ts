@@ -157,16 +157,20 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
         }
         const href = r.href
         const c = r.link
+        const noted = !!runs[i - 1]?.note && out.endsWith(']')
         end = j
         linked = true
         wrap = (s) => {
           // (a reference stays one, a title stays: the link as it was, when its text and its address are)
           // (its line breaks, where it stands in a block of HTML, are `SOFT` here)
           const as = (lit: string) => (s.includes(SOFT) ? lit.replace(/\n/g, SOFT) : lit)
-          if (c && (as(c.lit).startsWith(`[${s}]`) || c.lit === `<${s}>`))
+          // (right behind a footnote's mark `[label]` would be the address of the mark: its first letter is written as a number, and the link says its own)
+          const alone = noted && c?.kind === 'reference' && (c.lit === `[${s}]` || c.lit === `[${s}][]`)
+          if (alone) s = s.replace(/^[\p{L}\p{N}]/u, (x) => `&#${x.codePointAt(0)};`)
+          if (c && !alone && (as(c.lit).startsWith(`[${s}]`) || c.lit === `<${s}>`))
             // (`[label]` alone would take a link, a footnote's mark or a bracket behind it for its address)
-            return as(c.lit) + (c.kind === 'reference' && c.lit === `[${s}]` && (runs[j]?.href || runs[j]?.note || runs[j]?.raw?.[0] === '[' || runs[j]?.t[0] === '(') ? '[]' : '')
-          if (c?.kind === 'reference') {
+            return as(c.lit) + (c.kind === 'reference' && c.lit === `[${s}]` && (runs[j]?.href || runs[j]?.note || (runs[j]?.raw?.[0] === '[' && !(runs[j].m & ~runs[j - 1].m)) || runs[j]?.t[0] === '(') ? '[]' : '')
+          if (c?.kind === 'reference' && !alone) {
             const label = /\]\[([^[\]]+)\]$/.exec(c.lit)?.[1] ?? c.shown
             return `[${s}][${as(cell ? label.replace(/\|/g, '\\|') : label)}]`
           }
@@ -1223,6 +1227,7 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
   const extra: Construct[] = []
   for (const c of made) if (!left.get(id(c))?.pop()) extra.push(c)
   const now = holds(u, ids)
+  const noted = runsOfUnit(u).some((r) => r.note)
   const had = o ? holds(o, ids) : undefined
   const gone: Construct[] = [...marks.altered]
   for (const list of left.values()) {
@@ -1240,12 +1245,13 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
     }
   }
   for (const c of extra) {
-    // (formatting, and the escapes a block of HTML needs)
-    if (TAG.test(c.lit) || told(c) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
+    // (formatting, the escapes a block of HTML needs, and a letter written as a number behind a footnote's mark)
+    if (TAG.test(c.lit) || told(c) || (noted && c.kind === 'charref' && /^&#\d+;$/.test(c.lit) && /[\p{L}\p{N}]/u.test(c.shown)) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
     // (what the document itself asks for)
     if ((c.kind === 'link' || c.kind === 'reference' || c.kind === 'math' || c.kind === 'picture') && now(c)) {
       // (the same link with other text: its address, its title stand)
-      const same_ = out.missing.findIndex((g) => g.kind === c.kind && g.target === c.target && (g.title ?? '') === (c.title ?? ''))
+      // (one by reference says its address itself where it stands right behind a footnote's mark)
+      const same_ = out.missing.findIndex((g) => (g.kind === c.kind || (g.kind === 'reference' && c.kind === 'link' && noted)) && g.target === c.target && (g.title ?? '') === (c.title ?? ''))
       if (same_ >= 0) out.missing.splice(same_, 1)
       continue
     }

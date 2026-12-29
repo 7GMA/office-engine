@@ -316,7 +316,30 @@ test('a space beside a mark or a formula in the text of a link: the link stays o
     }
 })
 
+describe('a link by its label right behind a mark', () => {
+  const file = (line: string) => `${line}\n\n[r]: https://e.org/r "T"\n\n[^d]: Note.\n`
+  // (`[^D][r]` is a link with the text `^D`, on GitHub too: the note would be gone)
+  const rows: [string, number, number, string][] = [
+    ['w [^D] [r]', 3, 4, 'w [^D][&#114;](https://e.org/r "T")'],
+    ['w [^D] and [r][] x', 3, 8, 'w [^D][&#114;](https://e.org/r "T") x'],
+    ['**w [^D] [r]**', 3, 4, '**w [^D][&#114;](https://e.org/r "T")**'],
+    ['w [^D] [text][r]', 3, 4, 'w [^D][text][r]'],
+    ['w **[^D]** [r]', 3, 4, 'w **[^D]**[r]'],
+  ]
+  for (const [line, from, to, saved] of rows)
+    test(line, async () => {
+      const cut = (d: Doc) => opDelete(d.ed, { a: { pa: '0', o: from }, f: { pa: '0', o: to } })
+      expect(await edited(file(line), cut)).toEqual({ text: file(saved), lost: [] })
+      expect((await read(file(saved))).notes).toEqual([['1', 'Note.']])
+    })
+})
+
 describe('a `[^label]` that no definition belongs to is text, and stays as it is written', () => {
+  test('behind a link by its label, in emphasis: the link stays as it is', async () => {
+    const out = await edited('<div>\nw0 **w1** [r]*[^x]*\n</div>\n\n[r]: https://e.org/r\n', (d) => opInsert(d.ed, caret(spot(d, 'w0', false)), 'Q'))
+    expect(out.text).toContain(' [r]<em>[^x]</em>')
+    expect(out.text).not.toContain('[]')
+  })
   const NOTE = '\n\n[^1]: Note.\n'
   /** Backspace at the start of paragraph `pa` */
   const join = (pa: string) => (d: Doc) => void opBackspace(d.ed, caret({ pa, o: 0 }))
