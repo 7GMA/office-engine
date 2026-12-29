@@ -436,6 +436,40 @@ describe('lines on the page', () => {
     expect(spread[spread.length - 1].end).toBeCloseTo(96 + 144, 1)
   })
 
+  test('a justified line that ends with a line break is stretched, unless the document says not to (#863)', async () => {
+    // 468 pt of text: 624 px from 96
+    const both = (text: string, more = '') => para(text, `${more}<w:jc w:val="both"/>`)
+    const ends = async (body: string, settings?: string) => lines((await layout(body, settings === undefined ? {} : { settings }))[0]).map((l) => [l.text, Math.round(l.x), Math.round(l.end)])
+    const off = '<w:compat><w:doNotExpandShiftReturn/></w:compat>'
+    expect(await ends(both('aa bb\ncc dd ee'))).toEqual([['aa bb', 96, 720], ['cc dd ee', 96, 96 + 112]])
+    expect(await ends(both('aa bb\ncc dd ee'), off)).toEqual([['aa bb', 96, 96 + 72], ['cc dd ee', 96, 96 + 112]])
+    for (const val of ['0', 'false', 'off']) expect((await ends(both('aa bb\ncc'), `<w:compat><w:doNotExpandShiftReturn w:val="${val}"/></w:compat>`))[0][2]).toBe(720)
+    // a line the width ends is stretched all the same, also in a table cell; a distributed one before a break too, as its last line is
+    const long = Array.from({ length: 30 }, () => 'aa').join(' ')
+    const wrapped = await ends(both(`${long}\nbb cc`), off)
+    // (the space the line ends with stands past the margin)
+    expect(wrapped.map((l) => l[2])).toEqual([728, 96 + 15 * 32 + 14 * 8, 96 + 72])
+    expect((await ends(para('aa bb\ncc', '<w:jc w:val="distribute"/>'), off))[0][2]).toBe(720)
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc>${both('aa bb\ncc')}</w:tc></w:tr></w:tbl>`
+    expect((await ends(cell, off))[0].slice(1)).toEqual([(await ends(cell))[0][1], (await ends(cell))[0][1] as number + 72])
+  })
+
+  test('the lines of a justified right-to-left paragraph that are not stretched begin at the right (#863)', async () => {
+    const rtl = para('אב גד\nהו זח', '<w:bidi/><w:jc w:val="both"/>')
+    const edges = async (settings?: string) => {
+      const ts = texts((await layout(rtl, { settings }))[0].items)
+      return [...new Set(ts.map((t) => t.y))].map((y) => {
+        const on = ts.filter((t) => t.y === y)
+        return [Math.min(...on.map((t) => t.x)), Math.max(...on.map((t) => t.x + t.advances.reduce((a, b) => a + b, 0)))].map(Math.round)
+      })
+    }
+    const [first, last] = await edges('<w:compat><w:doNotExpandShiftReturn/></w:compat>')
+    expect([first[1], last[1]]).toEqual([720, 720])
+    expect(first[0]).toBeGreaterThan(600)
+    // (stretched without the setting)
+    expect((await edges(''))[0]).toEqual([96, 720])
+  })
+
   test('tab stops: a right stop with a dot leader, a centered one, a decimal one, the default stops', async () => {
     const tabs = '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="4320"/></w:tabs>'
     const [page] = await layout(para('Intro\t7', tabs) + para('a\tb', '<w:tabs><w:tab w:val="center" w:pos="2880"/></w:tabs>') + para('x\t12.5', '<w:tabs><w:tab w:val="decimal" w:pos="2880"/></w:tabs>') + para('ab\tc'))
