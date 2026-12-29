@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { strFromU8, unzipSync } from 'fflate'
 import { fieldValue, parseCsv, sheetsToXlsx } from '../src/core/convert'
 import { htmlToSheets } from '../src/core/html'
 import type { ByteSource } from '../src/core/source'
@@ -216,13 +217,13 @@ describe('delimited text streamed into a sheet', () => {
     for (let i = 0; i < 6000; i++) lines.push(`a,${i === 5500 ? 'x'.repeat(80) : 'bb'},${i}`)
     const d = await load(enc(lines.join('\n')), 1 << 14)
     // 'long column here' = 16 chars → 18 chars wide; the 80-char text at row 5500 came after the header
-    expect(d.colInfo).toEqual([{ min: 1, max: 1, w: 18 * 7 }])
+    expect(d.colInfo).toEqual([{ min: 1, max: 1, w: 18 * 7, fit: 'long column here' }])
     expect(d.maxRow).toBe(6000)
     // a text wider than 60 characters is capped
     const w = await load(enc(`${'y'.repeat(90)},"two\nlines of text here"\n`), 100)
     expect(w.colInfo).toEqual([
       { min: 0, max: 0, w: 60 * 7 },
-      { min: 1, max: 1, w: 20 * 7 },
+      { min: 1, max: 1, w: 20 * 7, fit: 'lines of text here' },
     ])
   })
 
@@ -286,7 +287,11 @@ describe('CSV through the engine', () => {
     ])
     const progress = events.filter((e) => e.event === 'xlsx:progress').map((e) => e.data)
     // 'population' (10 characters) is the one header wider than 9; the rows' texts are shorter
-    expect(progress[0].colInfo).toEqual([{ min: 2, max: 2, w: 12 * 7 }])
+    // ('City 1000' is 9 characters: the default width, and listed for the view to measure)
+    expect(progress[0].colInfo).toEqual([
+      { min: 1, max: 1, w: 64, fit: 'City 1000' },
+      { min: 2, max: 2, w: 12 * 7, fit: 'population' },
+    ])
     expect(progress[0].defaultRowH).toBeDefined()
     expect(progress.at(-1)).toMatchObject({ rows: 7001, cols: 3, done: true })
     const detail: any = await engine.call('xlsx.cell', [0, 7000, 2])
@@ -1302,6 +1307,34 @@ describe('a load that failed (#598)', () => {
     }
   })
 
+  test('the rows that arrived are a sheet like any other: nothing waits for the rest (#652, #739, #740)', async () => {
+    const bytes = enc(numbered(20000))
+    class Breaks extends Chunked {
+      override stream() {
+        let sent = false
+        return new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (sent) return c.error(new Error('gone'))
+            sent = true
+            c.enqueue(bytes.subarray(0, bytes.length >> 1))
+          },
+        })
+      }
+    }
+    const eng = new Engine(() => {})
+    await eng.open(new Blob(['a\n'], { type: 'text/csv' }), { name: 'o.csv' })
+    const wb = (eng as any).xlsx
+    wb.loaders.set(wb.sheets[0].path, (d: SheetData, r: LoadReport) => loadDelimited(d, { source: new Breaks(bytes, 4096) }, r))
+    await wb.loadSheet(0, () => {})
+    const d = wb.sheetsData.get(0) as SheetData
+    expect([d.done, !!d.error]).toEqual([true, true])
+    const found = (await eng.call('xlsx.findPart', [0, 'Item', {}, {}])) as { done: boolean; total: number }
+    expect([found.done, found.total > 0]).toEqual([true, true])
+    await expect(eng.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])).rejects.toThrow(/did not load completely/)
+    await eng.call('xlsx.sheetOp', [0, { op: 'clear', range: { r0: 0, c0: 1, r1: 1_048_575, c1: 1 } }])
+    expect(((await eng.call('xlsx.stats', [0, { r0: 0, c0: 1, r1: 1_048_575, c1: 1 }])) as { count: number }).count).toBe(0)
+  })
+
   test('nor is it printed or written as a web page', async () => {
     const layout = { done: true, error: 'Range request not honoured', rows: 1500 }
     await expect(sheetPrintable(null as never, () => 0, layout as never, null as never, en)).rejects.toThrow(/did not load completely \(1,500 rows arrived\)/)
@@ -1351,5 +1384,33 @@ describe('a byte that is not UTF-8 among the rows that stay in the file (#659)',
     expect(resets).toBe(1)
     const d = await load(after(...enc('3001,Café – naïve,x\n')), 7, { budget: 1000, pageRows: 50 }, report)
     expect([resets, (await d.pages!.peek(60))[1]?.[6]]).toEqual([1, 'Café – naïve'])
+  })
+})
+
+describe('a text a view measures for a column (#854)', () => {
+  test('it is no width of the column: CELL says what it says of any other, and a shared import sends none', async () => {
+    const TEXT = 'ab,123456789,long header here\n'
+    const s = await sheetOf(TEXT, false)
+    await s.set(1, 0, '=CELL("width",A1)')
+    await s.set(1, 1, '=CELL("width",B1)')
+    expect(await s.value(1, 1)).toBe(await s.value(1, 0))
+    const fields = (await s.eng.call('collab.xlsx.fields', [new Blob([TEXT]), { name: 'a' }])) as { cols: unknown[] }
+    expect(fields.cols).toEqual([{ min: 2, max: 2, w: 18 * 7 }])
+  })
+
+  test('a width set by hand takes its place; the default width is not written; copies read in other pieces agree', async () => {
+    const s = await sheetOf('id,long header here,n\n123456789,a,1\n', false)
+    const of = () => (s.eng as any).xlsx.sheetsData.get(0).colInfo as { min: number; max: number; w: number; fit?: string }[]
+    expect(of()).toEqual([
+      { min: 0, max: 0, w: 64, fit: '123456789' },
+      { min: 1, max: 1, w: 18 * 7, fit: 'long header here' },
+    ])
+    // (column A has the default width: nothing of it is written)
+    const xml = async () => strFromU8(unzipSync(new Uint8Array(await ((await s.eng.call('save', [])) as Blob).arrayBuffer()))['xl/worksheets/sheet1.xml'])
+    expect([...(await xml()).matchAll(/<col [^>]*>/g)].map((m) => /min="\d+"/.exec(m[0])![0])).toEqual(['min="2"'])
+    await s.op({ op: 'colWidth', c0: 0, c1: 1, px: 40 })
+    expect(of().map((c) => c.fit)).toEqual([undefined])
+    await s.eng.call('xlsx.undo', [])
+    expect(of().map((c) => c.fit)).toEqual(['123456789', 'long header here'])
   })
 })

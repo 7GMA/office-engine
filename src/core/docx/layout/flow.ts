@@ -88,6 +88,9 @@ interface PageState extends PageNumbering {
   hfKeys: [string, string]
 }
 
+/** nothing, "keep with next", "keep lines together", widow and orphan control: the first gives way first */
+type Tie = 0 | 1 | 2 | 3
+
 interface Unit {
   col: number
   y: number
@@ -96,6 +99,8 @@ interface Unit {
   items: [number, number]
   anchors: [number, number]
   outline: [number, number]
+  /** what keeps it in one column with the unit before it, if anything */
+  tie: Tie
 }
 
 /** what a pass found: what the next pass shows in NUMPAGES, SECTIONPAGES, PAGEREF */
@@ -374,48 +379,62 @@ class Flow {
     page.secs.add(this.curSec())
   }
 
+  /** the paragraph placed last keeps with what comes after it */
+  private keptNext = false
+
   /** draws something `fn` places in the column (its height), kept as a unit when the page has text columns */
-  private placed(fn: () => number): number {
+  private placed(fn: () => number, lines: Tie = 0): number {
     const page = this.page
+    const tie = lines || (this.keptNext ? 1 : 0)
+    this.keptNext = false
     const at = [page.body.length, page.anchors.length, page.outline.length]
     const y = page.y
     const h = fn()
-    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length] })
+    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length], tie })
     return h
   }
 
   /**
    * The columns of a section that a continuous break ends are balanced, as Word balances them: what the section put
-   * on the page is spread over its columns, as short as they can be.
+   * on the page is spread over its columns, as short as they can be. Lines that stay together at the end of a page do
+   * so here (widow control, keep lines together, keep with next), as long as the columns then end above the page's foot.
    */
   private balance(page: PageState) {
     const n = page.frames.length
     const units = page.units.slice(page.region).filter((u) => u.h > 0 || u.items[1] > u.items[0])
+    this.keptNext = false
     if (n < 2 || units.length < 2) return
     const top = page.frames[0].top
-    const fits = (t: number) => {
-      let col = 0
-      let y = 0
-      for (const u of units) {
-        if (y > 0 && y + u.h > t + 0.01) (col++, (y = 0))
-        if (col >= n) return false
-        y += u.h
+    /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
+    let runs: number[] = []
+    let hi = 0
+    for (const least of [1, 2, 3, 4]) {
+      runs = units.map((u) => u.h)
+      for (let i = units.length - 1; i > 0; i--) if (units[i].tie >= least) (runs[i - 1] += runs[i]), (runs[i] = 0)
+      const fits = (t: number) => {
+        let col = 0
+        let y = 0
+        for (const h of runs) {
+          if (y > 0 && y + h > t + 0.01) (col++, (y = 0))
+          if (col >= n) return false
+          y += h
+        }
+        return true
       }
-      return true
-    }
-    let lo = Math.max(...units.map((u) => u.h))
-    let hi = units.reduce((a, u) => a + u.h, 0)
-    if (!fits(hi)) return
-    for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
-      const mid = (lo + hi) / 2
-      if (fits(mid)) hi = mid
-      else lo = mid
+      let lo = runs.reduce((a, h) => Math.max(a, h), 0)
+      hi = units.reduce((a, u) => a + u.h, 0)
+      for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
+        const mid = (lo + hi) / 2
+        if (fits(mid)) hi = mid
+        else lo = mid
+      }
+      if (top + hi <= page.bottom - page.notesH + 0.5) break
     }
     let col = 0
     let y = 0
     let bottom = top
-    for (const u of units) {
-      if (y > 0 && y + u.h > hi + 0.01) (col++, (y = 0))
+    for (const [i, u] of units.entries()) {
+      if (y > 0 && runs[i] && y + runs[i] > hi + 0.01) (col++, (y = 0))
       const dx = page.frames[col].x - page.frames[u.col].x
       const dy = top + y - u.y
       if (dx || dy) {
@@ -772,11 +791,14 @@ class Flow {
       // (where the text ends, the space below the paragraph left out: its notes may stand in it)
       const end = page.y + partH(box, k, j, false)
       // (in text columns line by line: columns are balanced by their lines)
-      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false))
+      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0)
       else page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
       for (const r of box.lines.slice(k, j).flatMap((l) => l.notes)) await this.addNote(r, end)
       this.mark(page)
-      if (j === n) break
+      if (j === n) {
+        this.keptNext = !!p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)
+        break
+      }
       k = j
       await this.advance()
     }
