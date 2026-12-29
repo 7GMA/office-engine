@@ -44,7 +44,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
-import { acrossEnd, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
+import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { lineWidth } from './measure'
@@ -1365,7 +1365,7 @@ const BOXES = new WeakMap<object, CSSProperties>()
 function boxOf(css: Record<string, string | number>): CSSProperties {
   let box = BOXES.get(css)
   if (!box) {
-    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
+    const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
     for (const [side, pad] of PADS) {
@@ -2089,7 +2089,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (one shrunk to its cell is shown whole; what a rule writes has its own number format)
       const fitted = kind === 1 && raw && (rot || !shrinkToFit) ? fittedNumber(raw, cw - taken, ch, css, look?.text === undefined ? meta.formats[si] : '0') : undefined
       const text = shownText(fitted?.text ?? raw, css)
-      const justify = (textAlign && JUSTIFY[textAlign as string]) || (kind === 1 ? 'flex-end' : kind === 2 ? 'center' : 'flex-start')
+      // (the side of the cell its text is at, and whether it reads right to left: `textrun.ts`)
+      const rtl = readsRtl(css, kind, raw)
+      const justify = JUSTIFY[cellAlign(css, kind, raw)] || 'flex-start'
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
       const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
@@ -2143,9 +2145,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         top: rowAxis.pos(r) - oy,
         width: cw,
         height: ch,
-        justifyContent: justify,
+        // (`direction: rtl` turns the box's main axis around too)
+        justifyContent: rtl ? (justify === 'flex-start' ? 'flex-end' : justify === 'flex-end' ? 'flex-start' : justify) : justify,
         alignItems: (alignItems as string) ?? 'flex-end',
-        textAlign: (textAlign as CSSProperties['textAlign']) ?? undefined,
+        textAlign: (textAlign as CSSProperties['textAlign']) ?? (rtl ? (cellAlign(css, kind, raw) as CSSProperties['textAlign']) : undefined),
+        direction: rtl ? 'rtl' : css.direction ? 'ltr' : undefined,
       }
       if (color) style.color = cssColor(color)
       if (taken) style.paddingLeft = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
@@ -2184,7 +2188,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         css.distributed || spreadLines ? { flex: 'none', width: '100%', ...spreadLines, ...(css.distributed ? { textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' } : {}) } : undefined
       // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
       // the flex box, it would show its start
-      const anchored: CSSProperties | undefined = !whiteSpace && justify !== 'flex-start' ? { flex: 'none' } : undefined
+      // (and a right-to-left one that is at the left: shrunk, it would show its end)
+      const anchored: CSSProperties | undefined = !whiteSpace && (rtl || justify !== 'flex-start') ? { flex: 'none' } : undefined
       // the web and mail addresses of a text: links, as the card under the cell says when it is selected
       // (found in the text as it is, where a line break ends an address, and placed in the text as shown)
       const links = kind === 0 && !runs && text ? findLinks(raw).map((l) => (whiteSpace ? l : { ...l, start: oneLineAt(raw, l.start), end: oneLineAt(raw, l.end) })) : undefined
