@@ -94,4 +94,24 @@ describe('changing the format of cells that have very many formats (#847)', () =
     }
     expect(await saved([{ b: true, numFmt: '0.0"a"' }, { border: 'all', fill: '#ff0000' }, { i: true }])).toEqual(await saved([]))
   })
+
+  test('of two number formats with one code, or one number, the first is taken', async () => {
+    const codes = [[170, '0.0'], [171, '0.0'], [173, '0.00'], [172, '0.000'], [172, '0.00']]
+    const styles =
+      `<styleSheet xmlns="${X}"><numFmts count="5">${codes.map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${code}"/>`).join('')}</numFmts>` +
+      '<fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="2"><xf/><xf numFmtId="172"/></cellXfs></styleSheet>'
+    const { engine } = await openBook(await book({ sheets: [{ name: 'S', rows: '<row r="1"><c r="A1" s="1"><v>1</v></c></row>' }], styles }))
+    const apply = (op: any) => engine.call('collab.xlsx.apply', [{ sheet: SHEET, ...op }])
+    /** the number of the format A1 has in the file saved */
+    const number = async () => {
+      const zip = await unzip((await engine.call('save', [])) as Blob)
+      const s = Number(/<c r="A1" s="(\d+)"/.exec(await zip.text(SHEET))![1])
+      return [...(await zip.text('xl/styles.xml')).split('<cellXfs')[1].matchAll(/<xf[^>]*?numFmtId="(\d+)"|<xf/g)][s][1]
+    }
+    await apply({ t: 'fmt', id: 'a:1', range: { r0: 0, c0: 0, r1: 0, c1: 0 }, patch: { numFmt: '0.0' } })
+    expect(await number()).toBe('170')
+    // (what goes back is the code: that of the first 172, not the other one, which 173 has too)
+    await apply({ t: 'revert', id: 'a:2', target: 'a:1', which: 'prev' })
+    expect(await number()).toBe('172')
+  })
 })
