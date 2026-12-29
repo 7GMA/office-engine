@@ -724,7 +724,8 @@ function widthOf(el: HElement): PastedWidth {
   for (const v of [el.style.width, el.getAttribute('width')]) {
     const part = /^\s*(\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.exec(v ?? '')
     if (part && Number(part[1]) > 0) return { part: Math.min(1, Number(part[1]) / 100) }
-    const pt = lengthPt(v)
+    // (more than any paper is wide says no more than that)
+    const pt = Math.min(lengthPt(v), 10_000)
     if (pt) return { pt }
   }
   return {}
@@ -732,6 +733,8 @@ function widthOf(el: HElement): PastedWidth {
 
 /** the widths of the columns of `table`, read as `rows`: those of its `<col>`, else of the first cell in each that is of this column alone and has one */
 function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
+  // (what no cell of so many rows says, none of a long table does)
+  rows = rows.slice(0, 1000)
   const cols: PastedWidth[] = []
   const add = (times: number, w: PastedWidth) => {
     for (let i = 0; i < times && cols.length < 1000; i++) cols.push(w)
@@ -772,6 +775,13 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
   /** the look text takes from a part of the table; its background is the cell's */
   const within = (el: HElement, base: Ctx): Ctx => (own ? { ...styleIn(el, base, true), box: base.box } : styleIn(el, base, layout))
   const back = (el: HElement | undefined) => el && (hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')))
+  // (asked once: a browser reads a style anew each time)
+  const whole = own ? back(table) : undefined
+  const fills = new Map<HElement, string | undefined>()
+  const partBack = (el: HElement | undefined) => {
+    if (el && !fills.has(el)) fills.set(el, back(el))
+    return el && fills.get(el)
+  }
   const tc = within(table, c)
   // (a file's rows and cells that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => !file || !read.hidden!(el)
@@ -779,10 +789,14 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
   return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
     const part = parts.get(tr)
     const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
+    const around = back(tr) ?? (own ? partBack(part) ?? whole : undefined)
     return cellsOf(tr).filter(shown).map((el) => {
-      const fill = back(el) ?? back(tr) ?? (own ? back(part) ?? back(table) : undefined)
+      const fill = back(el) ?? around
+      const cc = within(el, rc)
+      // (what is around the table is not behind the text of a cell with a color of its own)
+      if (own && fill) cc.hl = cc.box = undefined
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, within(el, rc), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture })
+      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
       return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })

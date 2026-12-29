@@ -13,6 +13,7 @@ import type {
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
+import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
@@ -793,6 +794,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.st.dirty.add(next)
   }
 
+  /** the tables made anew by the answer being applied: nothing else has them yet, so more of it is put into them as they are (a long table is copied once, not for each of its cells) */
+  private fresh?: Set<Table>
+
   private splice(pa: string, count: number, next: Block[]): Block[] {
     const c = this.container(pa)!
     if (!c.cell) {
@@ -803,7 +807,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     const t = this.st.blocks[bi] as Table
     const blocks = [...c.list]
     blocks.splice(c.at, count, ...next)
-    const nt: Table = { ...t, rows: t.rows.map((r, i) => (i !== ri ? r : { ...r, cells: r.cells.map((cell, j) => (j !== ci ? cell : { ...cell, blocks })) })) }
+    const row = { ...t.rows[ri], cells: t.rows[ri].cells.map((cell, j) => (j !== ci ? cell : { ...cell, blocks })) }
+    if (this.fresh?.has(t)) {
+      t.rows[ri] = row
+      return blocks
+    }
+    const rows = t.rows.slice()
+    rows[ri] = row
+    const nt: Table = { ...t, rows }
+    this.fresh?.add(nt)
     this.estimate(t, nt)
     this.st.blocks[bi] = nt
     return blocks
@@ -1288,6 +1300,15 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** applies the answer to write `seq`; true when something changed */
   private applyResult(res: EditResult, seq: number, noRefocus: boolean, tid?: number): boolean {
+    this.fresh = new Set()
+    try {
+      return this.takeResult(res, seq, noRefocus, tid)
+    } finally {
+      this.fresh = undefined
+    }
+  }
+
+  private takeResult(res: EditResult, seq: number, noRefocus: boolean, tid?: number): boolean {
     // never rebuild paragraphs under an IME composition: the answer waits for its end (composed)
     if (this.input.isComposing) {
       this.held.push({ res, seq, noRefocus, tid })
@@ -3013,7 +3034,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     if (!html) return false
     // tables are made at top level only: in a cell a pasted table is lines of text
-    const items = htmlToParas(html, true, { tables: !inCell, paste: true, cells: !inCell })
+    const items = htmlToParas(html, true, { tables: !inCell, paste: true, cells: !inCell && this.keepsCells() })
     if (!items.length) return false
     // (a word out of a heading or an item is a word)
     if (items.length === 1 && isPartOfPara(html)) items[0] = { runs: items[0].runs, table: items[0].table }
@@ -3215,6 +3236,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     opInsertRuns(this, sel, lines, { label: 'paste', want: true }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
   }
 
+  /**
+   * Whether the save writes what a table pasted has beside its text: the fill of its cells, their alignment, lists and
+   * headings, the widths of its columns. That of a Markdown or HTML file does not: the table is not shown with them.
+   */
+  private keepsCells(): boolean {
+    const as = this.client.info?.imported
+    return !as || !SAVES_SOURCE.has(as)
+  }
+
   /** a table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted */
   private pasteTable(sel: Sel, rows: PastedCell[][], cols?: PastedPara['cols']): Sel | null {
     const [s] = ordered(this, sel)
@@ -3222,16 +3252,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     const p = this.para(s.pa)
     if (!rows.length || s.pa.includes('.') || !p || p.pid === undefined) return null
     const mk = () => this.emptyPara(p)
+    const kept = this.keepsCells()
     const cellBlocks = (paras: PastedPara[]): Block[] =>
       paras
         .filter((q) => !q.table)
         .map((q) => {
           const e = mk()
+          if (!kept) return { ...e, runs: q.runs, edited: true }
           const h = this.headingId(q)
           const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined } : q.list ? { ...e.pd, list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) } : e.pd!
           return { ...e, runs: q.runs, pd, ...(h ? { sid: h } : {}), edited: true }
         })
-    const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols), tid: this.nextPid++ }
+    const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)

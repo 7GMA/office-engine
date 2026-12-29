@@ -5,7 +5,10 @@ import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { htmlToParas } from '../src/core/html'
+import { saveHtml } from '../src/core/htmlcheck'
+import { saveMarkdown } from '../src/core/markdown/save'
 import type { Paragraph, StyleInfo, Table } from '../src/core/docx/types'
+import { docxBodyHtml } from '../src/react/file/text'
 import { columnsIn, shareWidth, tableFromRows } from '../src/react/docx/tables'
 import { bareDocx, para, table } from './docx-builder'
 import { caret, load, tableAt, textOf } from './docx-table-harness'
@@ -151,3 +154,90 @@ test('a row beside a cell from above reaches as far as its cells: a column for e
   expect(d.st.blocks.flatMap((b: any) => (b.t === 'tbl' ? b.rows.map((r: any) => r.cells.map((x: any) => x.blocks.map(textOf).join())) : []))).toEqual([['a', 'b', ''], ['c', 'd']])
   d.close()
 })
+
+describe('a document of another kind shows what its save writes', () => {
+  const HEAD = '<tr><td style="background-color:#000080;color:#ffffff">white on navy</td><td style="background-color:#ffff00">yellow</td></tr>'
+  const TABLES: Record<string, string> = {
+    colors: `<table>${HEAD}<tr bgcolor="#cccccc"><td>gray</td><td>row</td></tr></table>`,
+    'colors of parts': '<table style="background-color:#000080;color:#ffffff"><thead style="background-color:#ff0000"><tr><td>a</td><td>b</td></tr></thead><tr><td>c</td><td>d</td></tr></table>',
+    lists: '<table><tr><td><ol><li>one</li><li>two</li></ol></td><td><ul><li>dot<ul><li>deep</li></ul></li></ul></td></tr></table>',
+    headings: '<table><tr><td><h2>Head</h2></td><td><h1>Big</h1><p>text</p></td></tr></table>',
+    widths: '<table border="1"><colgroup><col style="width:300px"><col style="width:80px"></colgroup><tr><td>a</td><td>b</td></tr></table>',
+    aligned: '<table><tr><td align="right">a</td><td style="text-align:center">b</td></tr></table>',
+    borders: '<table style="border:2px solid red"><tr><td style="border:3px dashed blue">a</td><td>b</td></tr></table>',
+    merged: '<table><tr><td colspan="2" style="background-color:#ffff00">a</td></tr><tr><td rowspan="2">b</td><td>c</td></tr><tr><td>d</td></tr></table>',
+  }
+  const all = (t: Table) => ({ cols: t.cols.map((w) => Math.round((w / t.cols.reduce((a, b) => a + b, 0)) * 100)), rows: t.rows.map((r) => r.cells.map((c) => [c.colSpan, c.rowSpan, c.shd ?? '', c.blocks.map((b) => (b as Paragraph).runs.map((x) => (x.t === 'text' ? x.text.split('\n').map((line) => `${line}{${x.s.color ?? ''} ${x.s.hl ?? x.s.shd ?? ''} ${(b as Paragraph).marker?.text ?? ''} ${(b as Paragraph).ps.outline ?? ''} ${(b as Paragraph).ps.align ?? ''}}`).join('\n') : x.t)).join('')).join('\n')])) })
+  async function into(name: string, src: string, html: string) {
+    const d = await load(new File([src], name))
+    d.ed.input.sel = () => d.ed.input.lastSel
+    d.ed.input.readSel = () => null
+    d.ed.styles = (d as unknown as { meta?: { styles: StyleInfo[] } }).meta?.styles ?? []
+    const pa = String(d.blocks.findIndex((b) => textOf(b) === 'here'))
+    d.ed.pasteRich(caret(pa, 0), { files: [], getData: (t: string) => (t === 'text/html' ? html : '') } as unknown as DataTransfer)
+    await Bun.sleep(5)
+    await d.settle()
+    return d
+  }
+  for (const [what, html] of Object.entries(TABLES)) {
+    test(`HTML: ${what}`, async () => {
+      const src = '<h1>T</h1>\n<p>here</p>\n'
+      const d = await into('a.html', src, html)
+      const reopen = (text: string) => d.client.call('text.reread', text, 'a.html') as Promise<Table[]>
+      const { text, lost } = await saveHtml(src, d.st.blocks, (t) => docxBodyHtml([t], new Map(), 'file'), new Map(), reopen)
+      expect([what, lost]).toEqual([what, []])
+      expect(all(tableAt(await reopen(text)))).toEqual(all(tableAt(d.blocks)))
+      if (what === 'colors') expect(text).toContain('background:#000080')
+      d.close()
+    })
+    test(`Markdown: ${what}`, async () => {
+      const src = '# T\n\nhere\n'
+      const d = await into('a.md', src, html)
+      const { text, lost } = saveMarkdown(src, d.st.blocks)
+      const [now, then] = [all(tableAt(d.blocks)), all(tableAt((await d.client.call('text.reread', text, 'a.md')) as Table[]))]
+      // (what it does not write it names: merged cells, two lines in one cell, colors of text)
+      if (!lost.length) expect(then).toEqual(now)
+      else expect(['merged', 'lists', 'headings', 'colors', 'colors of parts']).toContain(what)
+      expect(tableAt(d.blocks).rows.flatMap((r) => r.cells).some((c) => c.shd || c.blocks.some((b) => (b as Paragraph).marker || (b as Paragraph).ps.outline !== undefined))).toBe(false)
+      d.close()
+    })
+    test(`text: ${what}`, async () => {
+      // (a text file is saved as a Word document)
+      const d = await into('a.txt', 'T\nhere\n', html)
+      const again = await d.reopen()
+      expect(all(tableAt(again.blocks))).toEqual(all(tableAt(d.blocks)))
+      if (what === 'colors' || what === 'merged') expect(tableAt(d.blocks).rows[0].cells[0].shd).toBe(what === 'merged' ? '#ffff00' : '#000080')
+      if (what === 'lists') expect((tableAt(d.blocks).rows[0].cells[0].blocks[0] as Paragraph).marker?.text).toBe('1.')
+      again.close()
+      d.close()
+    })
+  }
+})
+
+test('what is around the table is not behind the text of a cell with a color of its own', async () => {
+  const d = await pasted('<div style="background-color:#000080;color:#ffffff"><table><tr><td style="background-color:#ffff00;color:#000000">black on yellow</td><td>white on navy</td></tr></table></div>')
+  const [a, b] = tableAt(d.blocks).rows[0].cells.map((c) => ({ shd: c.shd, s: ((c.blocks[0] as Paragraph).runs[0] as { s: { hl?: string; color?: string } }).s }))
+  expect([a.shd, a.s.hl, a.s.color]).toEqual(['#ffff00', undefined, '#000000'])
+  expect([b.shd, b.s.hl, b.s.color]).toEqual([undefined, '#000080', '#ffffff'])
+  d.close()
+})
+
+test('a width without end is a wide column, not none', async () => {
+  const nine = '9'.repeat(400)
+  for (const [w, x] of [[`width="${nine}"`, ''], [`style="width:${nine}pt"`, 'width="1"'], [`width="${nine}%"`, `width="${nine}"`]]) {
+    const d = await pasted(`<table><tr><td ${w}>a</td><td ${x}>b</td></tr></table>`)
+    const { cols } = tableAt(d.blocks)
+    expect(cols.every((c) => Number.isFinite(c) && c >= 18)).toBe(true)
+    expect(cols[0] + cols[1]).toBeCloseTo(468, 0)
+    d.close()
+  }
+})
+
+test('a long table: every answer is in it, and it is there in no time', async () => {
+  const at = performance.now()
+  const d = await pasted(`<table>${Array.from({ length: 4000 }, (_, i) => `<tr><td><ul><li>a${i}</li></ul></td><td>b</td></tr>`).join('')}</table>`)
+  while (tableAt(d.blocks).rows[3999].cells[0].blocks.some((b) => !(b as Paragraph).marker)) await Bun.sleep(2)
+  expect(performance.now() - at).toBeLessThan(15_000)
+  expect(tableAt(d.blocks).rows.every((r, i) => textOf(r.cells[0].blocks[0]) === `a${i}` && (r.cells[0].blocks[0] as Paragraph).marker?.text === '•')).toBe(true)
+  d.close()
+}, 60_000)

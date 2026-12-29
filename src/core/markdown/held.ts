@@ -536,7 +536,9 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
       align[x] ||= a === 'left' || a === 'center' || a === 'right' ? a : ''
       // (the lines of a cell are one in a file)
       const runs = paras.flatMap((p, k) => {
-        const read = docRuns(p.runs, false, shown, pictures).runs
+        const { runs: read, extra: look } = docRuns(p.runs, false, shown, pictures)
+        // (a color, a font: as of a paragraph outside a table)
+        if (look) extra.add('format')
         if ((k && read.length) || read.some((run) => run.t.includes('\n'))) extra.add('break')
         return [...(k ? [{ t: ' ', m: 0 } as Run] : []), ...read.map((run) => (run.math || run.pic !== undefined ? run : { ...run, t: run.t.replace(/\n/g, ' ') }))]
       })
