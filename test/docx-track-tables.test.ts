@@ -10,6 +10,7 @@ import { insertedTable } from '../src/react/docx/strike'
 import { docxToText } from '../src/react/file/text'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { bareDocx, para } from './docx-builder'
+import { docxRoom } from './docx-room'
 import { caret, load } from './docx-table-harness'
 import { problems } from './docx-valid'
 
@@ -56,6 +57,8 @@ const decided = async (d: Doc, accept: boolean) => {
   return out
 }
 const at = (d: Doc, pa: string, o = 0) => (d.ed.input.lastSel = caret(pa, o))
+const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
+const image = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="p"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill/><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
 const ORIGINAL = ['Fees, VAT included.', ['Item|Price', 'North|10'], 'Deposit is 30 percent.']
 
 describe('the commands of the table menu', () => {
@@ -737,8 +740,6 @@ describe('a selection over a table', () => {
 
   test('pictures, fields, notes and equations in it are deleted as its text is, and come back', async () => {
     const field = '<w:fldSimple w:instr=" DATE "><w:r><w:t>1 May</w:t></w:r></w:fldSimple>'
-    const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
-    const image = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="p"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="p"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill/><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
     const things = `<w:p><w:r><w:t>see </w:t></w:r>${field}<w:r><w:t> and </w:t></w:r>${math}${image}<w:hyperlink w:anchor="b"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r><w:r><w:tab/><w:t>t</w:t></w:r></w:p>`
     const d = await open(para('top') + things + table(1, row([cell(things)])) + para('low'))
     const plain = await d.xml()
@@ -755,6 +756,47 @@ describe('a selection over a table', () => {
     expect(await decided(d, true)).toEqual(['tow'])
     d.close()
   })
+
+  const clipboard = () => ({ files: [], setData() {}, getData: () => '' }) as unknown as DataTransfer
+  for (const [name, run] of [['a picture', image], ['a formula', math], ['hidden text', '<w:r><w:rPr><w:vanish/></w:rPr><w:t>unseen</w:t></w:r>']] as const) {
+    const body = para('top') + table(3, row(['a', cell(`<w:p>${run}</w:p>`), 'b'])) + para('end')
+    const was = ['top', ['a|*|b'], 'end']
+    const sel = { a: { pa: '1.0.0.0', o: 0 }, f: { pa: '1.0.2.0', o: 1 } }
+    const ways: [string, (ed: Doc['ed']) => void, string][] = [
+      ['Delete', (ed) => opDelete(ed, sel), ''],
+      ['typing', (ed) => opInsert(ed, sel, 'X'), 'X'],
+      ['a cut', (ed) => ed.copy(sel, clipboard(), true), ''],
+    ]
+    for (const [way, go, typed] of ways)
+      test(`${way} over cells marks one that holds only ${name}, in a room too`, async () => {
+        const marked = ['top', [`${typed && `[+${typed}]`}[-a]|[-*]|[-b]`], 'end']
+        const d = await open(body)
+        d.ed.input.lastSel = sel
+        go(d.ed)
+        await d.settle()
+        expect(shown(d.blocks)).toEqual(marked)
+        expect(await file(d)).toEqual(marked)
+        expect(await decided(d, true)).toEqual(['top', [`${typed}||`], 'end'])
+        expect(await decided(d, false)).toEqual(was)
+        // (what is typed over a selection is a step of its own)
+        const steps = typed ? 2 : 1
+        for (let i = 0; i < steps; i++) d.ed.undo()
+        expect(await file(d)).toEqual(was)
+        expect(d.ed.canUndo).toBe(false)
+        for (let i = 0; i < steps; i++) d.ed.redo()
+        expect(await file(d)).toEqual(marked)
+        d.close()
+
+        const { a, shows } = await docxRoom(body, shown)
+        a.ed.author = () => 'Bob'
+        a.ed.setTracking(true)
+        a.ed.input.lastSel = sel
+        go(a.ed)
+        expect(await shows()).toEqual(marked)
+        for (let i = 0; i < steps; i++) a.ed.undo()
+        expect(await shows()).toEqual(was)
+      })
+  }
 })
 
 describe('one change of a table accepted or rejected', () => {

@@ -413,7 +413,7 @@ const overAll = (e: Entry): [number, number] | undefined => (overAlike(e.before,
 
 /** whether two paragraphs hold the same: text, the user's own formatting, links, comments, tracked changes */
 const sameContent = (a: Paragraph, b: Paragraph) => {
-  const said = (p: Paragraph) => JSON.stringify([p.pd, p.br?.tc, p.end, p.runs.map((r) => (r.t === 'text' ? [r.text, r.d, r.lk, r.cm, r.tc] : r.t))])
+  const said = (p: Paragraph) => JSON.stringify([p.pd, p.br?.tc, p.end, p.runs.map((r) => (r.t === 'text' ? [r.text, r.d, r.lk, r.cm, r.tc] : [r.t, r.tc]))])
   return said(a) === said(b)
 }
 
