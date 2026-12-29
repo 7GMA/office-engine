@@ -153,7 +153,7 @@ function Viewer({ file }: { file: File }) {
 | `zoom`               | `{ value: 'fit' \| number, effective }`, `null` for spreadsheets                                                                                                                                                  |
 | `page`               | `{ current, count }` from 1: the page (documents; `count` 0 while laid out) or slide in view, at the end of a document its last page; `null` for spreadsheets                                                     |
 | `outline`            | `{ kind, items: [{ id, title, level, current }] }`: a document's headings, a workbook's visible sheets, a presentation's slides (titled by their title placeholder, else "Slide n"), a PDF file's bookmarks       |
-| `status`             | the status line ("Page 2 of 7 · 1,204 words", "Slide 3 of 12", "200 rows × 8 cols")                                                                                                                               |
+| `status`             | the status line ("Page 2 of 7 · 1,204 words", with a selection "… · 3 of 1,204 words", "Slide 3 of 12", "200 rows × 8 cols")                                                                                                                               |
 | `format`             | while editing, the formatting at the selection (`TextFormat`, below), retained while using focused host controls; `null` without a valid target, while viewing, and in a presentation unless text is being edited |
 
 Commands: `setEditing(on)`, `save()`, `undo()`, `redo()`, `zoomIn()`, `zoomOut()`, `setZoom('fit' | number)`,
@@ -400,8 +400,9 @@ const germanTexts = {
   file: { ...de.file, menu: 'Ablage' },
   docx: {
     ...de.docx,
-    status: (page: number, pages: number, words: number, locale?: string) =>
-      `${page.toLocaleString(locale)}/${pages.toLocaleString(locale)} · ${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
+    // (`selected`: the words of the selection, when there is one)
+    status: (page: number, pages: number, words: number, locale?: string, selected?: number) =>
+      `${page.toLocaleString(locale)}/${pages.toLocaleString(locale)} · ${selected === undefined ? '' : `${selected.toLocaleString(locale)}/`}${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
   },
 }
 

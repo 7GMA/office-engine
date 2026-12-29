@@ -2,6 +2,7 @@
  * Main-thread DOCX editing host: owns undo history and paragraph mutations,
  * mirrors every change to the worker (which regenerates the XML).
  */
+import { tally, type Count } from './count'
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
@@ -2367,6 +2368,26 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** the pictures copied or cut from this document, by the key their `<img>` carries (see own-pictures.ts) */
   private copies = new Map<string, Inline>()
+
+  /** the words of what is selected, and the notes it calls (see `count.ts`); undefined: nothing is */
+  count(sel: Sel, known: WeakMap<Block, Count>): Count | undefined {
+    if (collapsed(sel)) return undefined
+    const [s, e] = ordered(this, sel)
+    const whole = this.wholeRange(s, e)
+    if (whole) return tally(this.st.blocks.slice(whole[0], whole[1] + 1), known)
+    const r = this.cellRange(sel)
+    if (r && r.cells > 1) return tally(cellsIn(r.t, r.rect).flatMap((c) => c.cell.blocks), known)
+    const [a, b] = [path(s.pa)[0], path(e.pa)[0]]
+    // (the blocks between the two ends are whole: only those of the ends are read by paragraph)
+    const ends = a === b ? this.parasIn(a, a) : [...this.parasIn(a, a), ...this.parasIn(b, b)]
+    const [from, to] = [ends.indexOf(s.pa), ends.lastIndexOf(e.pa)]
+    if (from < 0 || to < from) return undefined
+    const cut = ends.slice(from, to + 1).map((pa): Block => {
+      const p = this.para(pa)!
+      return (pa !== s.pa || !s.o) && (pa !== e.pa || e.o >= plen(p.runs as RRun[])) ? p : { ...p, runs: sliceRunsOf(p, pa === s.pa ? s.o : 0, pa === e.pa ? e.o : plen(p.runs as RRun[])) }
+    })
+    return tally(a === b ? cut : [...cut, ...this.st.blocks.slice(a + 1, b)], known)
+  }
 
   private remember(sel: Sel) {
     const [s, e] = ordered(this, sel)
