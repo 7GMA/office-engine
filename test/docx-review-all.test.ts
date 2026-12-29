@@ -333,6 +333,21 @@ describe('rows and cells', () => {
     expect(xml.match(/<w:vMerge[^>]*>/g)).toEqual(['<w:vMerge w:val="restart"/>', '<w:vMerge/>'])
   })
 
+  test('cells merged down as a change in a table that is not edited, the first one deleted; and in one written again before', async () => {
+    const vm = (v: string, inside: string, tr = '') => `<w:tr>${tr}${cell(para(inside), `<w:cellMerge ${by()} w:vMerge="${v}"/>`)}${cell(para('x'))}</w:tr>`
+    const rows = (first: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid>${vm('rest', 'a', first)}${vm('cont', '')}${vm('cont', '')}</w:tbl>`
+    const { xml } = await decided(true, tbl(cell(rows(`<w:trPr><w:del ${by()}/></w:trPr>`) + para('end')) + cell(para('y'))) + para('z'))
+    expect(xml.match(/<w:vMerge[^>]*>/g)).toEqual(['<w:vMerge w:val="restart"/>', '<w:vMerge/>'])
+    const d = await load(await bareDocx(rows('') + para('z')))
+    d.ed.input.lastSel = caret('0.0.1.0')
+    d.ed.tableOp('rowAbove')
+    expect((d.blocks[0] as Table).rows.map((r) => r.cells.map((c) => c.rowSpan))).toEqual([[1, 1], [3, 1], [1], [1]])
+    const back = await d.reopen()
+    expect((back.blocks[0] as Table).rows.map((r) => r.cells.map((c) => c.rowSpan))).toEqual([[1, 1], [3, 1], [1], [1]])
+    back.close()
+    d.close()
+  })
+
   test('cells merged down as a change, or taken apart', async () => {
     const merged = tbl(cell(para('a')) + cell(para('b'), `<w:cellMerge ${by()} w:vMerge="rest"/>`), cell(para('c')) + cell(para('d'), `<w:cellMerge ${by()} w:vMerge="cont"/>`)) + para('z')
     const split = tbl(cell(para('a')) + cell(para('b'), `<w:cellMerge ${by()} w:vMergeOrig="rest"/>`), cell(para('c')) + cell(para('d'), `<w:cellMerge ${by()} w:vMergeOrig="cont"/>`)) + para('z')
@@ -342,6 +357,22 @@ describe('rows and cells', () => {
       expect((blocks[0] as Table).rows.map((r) => r.cells.map((c) => [textOf(c.blocks[0]), c.rowSpan]))).toEqual(one ? [[['a', 1], ['b', 2]], [['c', 1]]] : [[['a', 1], ['b', 1]], [['c', 1], ['d', 1]]])
     }
   })
+})
+
+test('taken back by one and decided by another, it is not decided the first way again over that', async () => {
+  const body = tbl(cell(tbl(cell(p(ins('new') + del('old'))) + cell(para('b'))) + para('c')) + cell(para('d'))) + para('z')
+  const d = await load(await bareDocx(body, beside({ header1: ['hdr', p(ins('new') + del('old'))], comments: ['comments', `<w:comment w:id="1" w:author="Ann">${p(ins('new') + del('old'))}</w:comment>`] })))
+  const settle = (key: string, accept: boolean | null, same = false) => d.client.call('docx.settle', key, accept, same)
+  await settle('one', true)
+  await settle('one', null)
+  await settle('two', false)
+  await settle('one', true, true)
+  const get = await parts(await d.save())
+  for (const path of ['document', 'header1', 'comments']) {
+    expect(await get(`word/${path}.xml`)).toContain('old')
+    expect(await get(`word/${path}.xml`)).not.toContain('new')
+  }
+  d.close()
 })
 
 describe('changes of format', () => {
@@ -401,6 +432,11 @@ describe('changes of format', () => {
     expect(yes.xml).toMatch(/<w:gridCol w:w="900"\/>[^]*<w:jc w:val="center"\/>[^]*<w:pPr><w:rPr><w:b\/><\/w:rPr><\/w:pPr>[^]*>in</)
     const no = await decided(false, body)
     expect(no.xml).toMatch(/<w:gridCol w:w="700"\/>[^]*<w:jc w:val="right"\/>[^]*<w:i\/>[^]*>in<[^]*>end<\/w:t><\/w:r><\/w:p><\/w:tc>/)
+    // (the change of the mark of a paragraph one edits is the editor's: rejecting the format leaves it)
+    const d = await load(await bareDocx(p(run('one'), `<w:rPr><w:ins ${by()}/><w:b/>${change('rPr', '<w:i/>')}</w:rPr>`) + para('two')))
+    await d.client.call('docx.settle', 'k', false)
+    expect(await d.xml()).toMatch(/<w:rPr><w:ins [^>]*\/><w:i\/><\/w:rPr>/)
+    d.close()
   })
 
   test('a drawing written a second time for older readers is counted once', async () => {
@@ -559,6 +595,13 @@ describe('typed before the decision is made, or taken back', () => {
     d.ed.settle((await d.client.call('docx.settle', 'k', true))!)
     expect(told).toBeGreaterThan(0)
     d.close()
+    // (nor in a header or the page: a comment)
+    const e = await load(await bareDocx(para('x'), beside({ comments: ['comments', `<w:comment w:id="1" w:author="Ann">${p(ins('this'))}</w:comment>`] })))
+    told = 0
+    e.ed.onDirty = () => void told++
+    e.ed.settle((await e.client.call('docx.settle', 'k', true))!)
+    expect(told).toBeGreaterThan(0)
+    e.close()
   })
 
   test('taken back, what was written in the meantime stays', async () => {

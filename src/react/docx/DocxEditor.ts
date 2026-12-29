@@ -2774,7 +2774,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (next) {
           // (the row after it; where rows stay, marked, the next one that does not go, else the one before)
           const left = next.rows.flatMap((x, i) => (mark && x.tc?.k === 'del' ? [] : [i]))
-          const r = left.find((i) => i >= ri) ?? left[left.length - 1] ?? ri
+          const r = left.find((i) => i >= ri) ?? left[left.length - 1] ?? Math.min(ri, next.rows.length - 1)
           // (a row merged cells cover whole has no cell of its own: the one over it)
           const over = next.rows[r].cells.length ? undefined : gridOf(next).at(r, 0)
           caret = `${bi}.${over?.ri ?? r}.${over?.ci ?? 0}.0`

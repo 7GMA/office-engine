@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, Table } from '../src/core/docx/types'
 import { shownIn } from '../src/core/docx/spec'
 import { live } from '../src/react/docx/rows'
+import { insertedTable } from '../src/react/docx/strike'
 import { docxToText } from '../src/react/file/text'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { bareDocx, para } from './docx-builder'
@@ -135,6 +136,15 @@ describe('the commands of the table menu', () => {
     d.close()
   })
 
+  test('my row at the end of a table whose other rows are all deleted goes', async () => {
+    const d = await open(para('a') + table(1, row(['one'], `<w:del w:id="1" ${BY}/>`), row([''], '<w:ins w:id="2" w:author="Bob"/>')) + para('z'))
+    at(d, '1.1.0.0')
+    d.ed.tableOp('delRow')
+    expect(await file(d)).toEqual(['a', ['-one'], 'z'])
+    expect(d.ed.pendingSel).toEqual(caret('1.0.0.0'))
+    d.close()
+  })
+
   test('a row somebody else put in, or deleted already', async () => {
     const d = await open(para('a') + table(1, row(['put in'], `<w:ins w:id="1" ${BY}/>`), row([`<w:p><w:del w:id="2" ${BY}><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>`], `<w:del w:id="3" ${BY}/>`), row(['stays'])) + para('z'))
     at(d, '1.0.0.0')
@@ -238,6 +248,13 @@ describe('the commands of the table menu', () => {
     expect(part(twice)).toBe(part(xml))
     again.close()
     d.close()
+  })
+
+  test('the marks of paragraphs in a table put in are changes only where they can be decided', () => {
+    const p: Paragraph = { t: 'p', ps: {}, runs: [{ t: 'text', text: 'x', s: {} }] }
+    const t = { t: 'tbl', cols: [100], rows: [{ cells: [{ colSpan: 1, rowSpan: 1, blocks: [p, p] }] }] } as unknown as Table
+    const ends = (on: boolean) => insertedTable(t, { k: 'ins' }, on).rows[0].cells[0].blocks.map((b) => !!(b as Paragraph).end)
+    expect([ends(true), ends(false)]).toEqual([[true, false], [false, false]])
   })
 
   test('a table inserted, and one pasted in the middle of a paragraph', async () => {
@@ -357,6 +374,11 @@ describe('the commands of the table menu', () => {
     d.ed.tableOp('delCol')
     expect(await file(d)).toEqual(['a', ['L|R', '', 'b|c'], 'z'])
     d.close()
+    // a cell of another row that goes leaves it as it is
+    const one = await open(body.replace(cell('c'), cell('c', `<w:cellDel w:id="9" ${BY}/>`)))
+    expect((await one.ed.reviewAll(true)).left).toBe(0)
+    expect(shown(one.blocks)).toEqual(['a', ['L|R', '', 'b'], 'z'])
+    one.close()
   })
 
   test('a deleted column of merged cells: each part of one is marked in the file', async () => {

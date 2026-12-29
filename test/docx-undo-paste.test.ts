@@ -215,7 +215,7 @@ test('the same steps give the same document whether the worker answered in betwe
 
 for (const [tracking, wide] of [[false, false], [true, false], [true, true]])
   test(`cells pasted over a ${wide ? 'merged ' : ''}cell with two paragraphs, tracking ${tracking ? 'on' : 'off'}: Undo gives both back`, async () => {
-    const x = await load(await bareDocx(para('One') + (wide ? table([['a', 'x']], { tcPr: (_, c) => (c ? '' : '<w:gridSpan w:val="2"/>') }) : table([['a', 'x']])).replace(para('a'), para('a') + para('b')) + para('End')))
+    const x = await load(await bareDocx(para('One') + (wide ? table([['a', 'x']], { tcPr: (_, c) => (c ? '' : '<w:gridSpan w:val="2"/>') }) : table([['a', 'x']])).replace(para('a'), para('a') + para(wide ? '' : 'b')) + para('End')))
     x.ed.setTracking(tracking)
     const html = '<table><tr><td>N1</td><td>N2</td></tr></table>'
     x.ed.pasteRich(inCell(1), { files: [], getData: (k: string) => (k === 'text/html' ? html : '') } as unknown as DataTransfer)
@@ -225,8 +225,9 @@ for (const [tracking, wide] of [[false, false], [true, false], [true, true]])
     expect(pasted[1]).toContain('N1')
     for (let round = 0; round < 2; round++) {
       x.ed.undo()
-      expect(await saved(x)).toEqual(['One', '[a/b|x]', 'End'])
-      expect(order(x)).toEqual(['One', '[a/b|x]', 'End'])
+      const was = ['One', wide ? '[a/|x]' : '[a/b|x]', 'End']
+      expect(await saved(x)).toEqual(was)
+      expect(order(x)).toEqual(was)
       x.ed.redo()
       expect(await saved(x)).toEqual(pasted)
       expect(order(x)).toEqual(pasted)

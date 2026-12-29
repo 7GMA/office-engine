@@ -1418,6 +1418,13 @@ interface Written {
 const changeEl = (W: string, tag: string, tc: TrackMark, ids: TrackIds, utc = tc.utc) =>
   el(W + tag, { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: utc })
 
+/** puts tracked changes of a row or cell in its properties: the last there, but for a change of their format */
+function addChanges(pr: RNode, marks: RNode[]) {
+  const at = pr.c.findIndex((c) => isNode(c) && /^t[rc]PrChange$/.test(local(c.q)))
+  pr.c.splice(at < 0 ? pr.c.length : at, 0, ...marks)
+  pr.self = !pr.c.length
+}
+
 /** `n`, a table of the file in a cell, deleted as `tc` says of what is around it: its rows, paragraphs and their text. What is deleted in it already stays so. */
 function struckTable(n: RNode, tc: TrackMark, ids: TrackIds, W: string): RNode {
   const l = local(n.q)
@@ -1441,11 +1448,7 @@ function struckTable(n: RNode, tc: TrackMark, ids: TrackIds, W: string): RNode {
   else out.c[out.c.indexOf(pr)] = pr = clone(pr)
   out.self = false
   if (l === 'p' && !kidsOf(kidOf(pr, 'rPr')).some((c) => CHANGES.has(local(c.q)))) writeMarkChange(pr, tc, ids, W)
-  if (l === 'tr' && !kidOf(pr, 'del')) {
-    const at = pr.c.findIndex((c) => isNode(c) && local(c.q) === 'trPrChange')
-    pr.c.splice(at < 0 ? pr.c.length : at, 0, changeEl(W, 'del', tc, ids))
-    pr.self = false
-  }
+  if (l === 'tr' && !kidOf(pr, 'del')) addChanges(pr, [changeEl(W, 'del', tc, ids)])
   return out
 }
 
@@ -3378,18 +3381,15 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   }
   const ids: TrackIds = { keep: true, used: new Set() }
   /** the tracked change of a row or cell put in its properties, in place of what they had (undefined: that stays) */
-  const setChange = (pr: RNode, tc: TrackMark | null | undefined, [ins, del]: [string, string], before: string) => {
+  const setChange = (pr: RNode, tc: TrackMark | null | undefined, [ins, del]: [string, string]) => {
     if (tc === undefined) return
     const want = tc ? [...(tc.ins ? [tc.ins] : []), tc] : []
     const had = kidsOf(pr).filter((c) => local(c.q) === ins || local(c.q) === del)
     if (had.length === want.length && had.every((c, i) => local(c.q) === (want[i].k === 'ins' ? ins : del) && changeAttr(c, 'id') === want[i].id && changeAttr(c, 'author') === want[i].author && changeAttr(c, 'date') === want[i].date)) return
     removeKids(pr, (l) => l === ins || l === del)
-    const marks = want.map((x) => changeEl(W, x.k === 'ins' ? ins : del, x, ids))
-    const at = pr.c.findIndex((c) => isNode(c) && local(c.q) === before)
-    pr.c.splice(at < 0 ? pr.c.length : at, 0, ...marks)
-    pr.self = !pr.c.length
+    addChanges(pr, want.map((x) => changeEl(W, x.k === 'ins' ? ins : del, x, ids)))
   }
-  const setCellChange = (pr: RNode, cell: CellSpec) => setChange(pr, cell.tc, ['cellIns', 'cellDel'], 'tcPrChange')
+  const setCellChange = (pr: RNode, cell: CellSpec) => setChange(pr, cell.tc, ['cellIns', 'cellDel'])
   /** a cell of the file with the properties `pr` */
   const withPr = (tc: RNode, pr: RNode | undefined, rest?: RChild[]): RNode => {
     const at = tc.c.findIndex((c) => isNode(c) && local(c.q) === 'tcPr')
@@ -3500,7 +3500,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     let trPr = kidOf(tr, 'trPr')
     if (row.tc && !trPr) tr.c.splice(kidOf(tr, 'tblPrEx') ? tr.c.indexOf(kidOf(tr, 'tblPrEx')!) + 1 : 0, 0, (trPr = el(W + 'trPr')))
-    if (trPr) setChange(trPr, row.tc, ['ins', 'del'], 'trPrChange')
+    if (trPr) setChange(trPr, row.tc, ['ins', 'del'])
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     const tcs: Unit[] = []
     let k = 0
