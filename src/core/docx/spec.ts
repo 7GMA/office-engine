@@ -131,7 +131,8 @@ export function tableSpec(t: Table): TableSpec {
         colSpan: c.colSpan,
         rowSpan: c.rowSpan,
         shd: c.set?.shd ? (c.shd ?? 'none') : undefined,
-        borders: c.set?.borders ? c.borders : undefined,
+        // (the lines the cell says itself: those the table gives it go by where it stands)
+        borders: c.set?.borders ? (t.look ? c.own?.borders : c.borders) : undefined,
         vAlign: c.set?.vAlign ? (c.vAlign ?? 'top') : undefined,
         ...(c.made ? { made: true } : {}),
         ...cellContent(c.blocks),

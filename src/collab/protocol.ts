@@ -134,10 +134,13 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
- * - 57: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
+ * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
+ *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
+ * - 60: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
  *   itself). The history of a room of one made before cannot be applied to it: see `MHTML_REV`
  */
-export const OPS_REV = 57
+export const OPS_REV = 60
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -149,7 +152,7 @@ export const MARKDOWN_REV = 10
 export const HTML_REV = 49
 
 /** the same for the document a web page saved as one file (MHTML) opens as */
-export const MHTML_REV = 57
+export const MHTML_REV = 60
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string; mhtml?: boolean } | undefined): number =>

@@ -48,6 +48,10 @@ export interface RichHost<P extends RichPara = RichPara> {
   linkPast?(pa: string, dir: 1 | -1): string | undefined
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
   join(a: P, b: P, runs: RRun[]): P
+  /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
+  deleteAtEnd?(pa: string, p: P): boolean
+  /** Enter at offset 0 (above a table that begins the document); true when handled */
+  enterAtStart?(pa: string, p: P): boolean
   /** Backspace at offset 0 (e.g. leave a list); true when handled */
   backspaceAtStart?(pa: string, p: P): boolean
   /** Tab inside a paragraph (e.g. indent list); true when handled */
@@ -363,6 +367,7 @@ export function opEnter(host: RichHost, sel: Sel) {
   const boxed = plen(box)
   // Enter in an empty paragraph of a list ends the list (Word, Docs)
   if (collapsed(sel) && plen(p.runs) <= boxed && host.enterAtEmpty?.(sel.a.pa, p)) return
+  if (collapsed(sel) && !plan.at.o && host.enterAtStart?.(sel.a.pa, p)) return
   if (host.keepsLines?.(p)) {
     // a code block: a new line, indented as the one before; on an empty last line, out of the block
     const text = runsText(p.runs)
@@ -436,7 +441,7 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
   }
   const next = host.next(pa)
   const np = next ? host.para(next) : undefined
-  if (!next || !np) return
+  if (!next || !np) return void host.deleteAtEnd?.(pa, p)
   const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
   host.replace([pa, next], [merged], caret({ pa, o }), { label: 'merge', keep: [len, plen(np.runs)] })
 }
