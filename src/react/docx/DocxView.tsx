@@ -854,10 +854,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (sel) editor.input.withFormatSelection(sel, apply)
   }
 
-  // (the document's default tab stop, its decimal symbol, and its lines under the spaces a line ends with: read by `.de-p`)
+  // (the document's font and its size, which the runs of a paragraph of exact lines go by, its default tab stop, its decimal symbol, and its lines under the spaces a line ends with: read by `.de-p`)
   const docStyle = {
     fontFamily: meta?.font,
     fontSize: meta ? `${meta.sz}pt` : undefined,
+    '--docx-font': meta?.font,
+    '--docx-size': meta ? `${meta.sz}pt` : undefined,
     '--docx-tab': meta?.tab ? `${meta.tab}pt` : undefined,
     '--docx-decimal': meta?.decimal ? `"${meta.decimal}"` : undefined,
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
