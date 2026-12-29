@@ -56,14 +56,14 @@ import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, o
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
-import { COMMENT_KEYS } from '../comments/CommentsPanel'
+import { commentKeys } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 import { sheetCommand } from './sheet-keys'
 
@@ -1116,7 +1116,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       <div className="de-tab-bar" hidden={headless}>
         <div className="de-tabs" role="tablist">
           {viewer.editable && (
-          <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={addSheet}>
+          <button type="button" className="de-tab de-tab-add" lang={langOf(str)} title={str.xlsx.addSheet} onClick={addSheet}>
             <Icon name="sheetAdd" size={16} />
           </button>
         )}
@@ -1166,7 +1166,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           )
         })}
         </div>
-        <div className="de-tab-stats" aria-live="polite">
+        <div className="de-tab-stats" lang={langOf(str)} aria-live="polite">
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
           {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
           {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
@@ -1309,6 +1309,7 @@ function LinkCard(props: {
   return (
     <div
       className="de-linkcard"
+      lang={langOf(str)}
       style={props.style}
       role="group"
       aria-label={str.edit.openLink}
@@ -1330,7 +1331,7 @@ function LinkCard(props: {
             <span className="de-linkcard-icon">
               <Icon name={l.href ? 'link' : 'table'} size={16} />
             </span>
-            <div className="de-linkcard-text">
+            <div className="de-linkcard-text" lang="">
               {href ? (
                 <a href={href} target={/^(?:https?|ftps?):/i.test(href) ? '_blank' : undefined} rel="noopener noreferrer" title={l.href}>
                   {text}
@@ -2409,6 +2410,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           type="button"
           data-fill-tag
           className="de-fill-tag"
+          lang={langOf(str)}
           title={str.xlsx.fillOptions}
           aria-label={str.xlsx.fillOptions}
           style={{
@@ -2476,6 +2478,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             type="button"
             tabIndex={-1}
             data-filter-col={c}
+            lang={langOf(str)}
             className={'de-filter-btn' + (on ? ' on' : '') + (filterAt?.col === c ? ' open' : '')}
             title={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
             aria-label={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
@@ -4377,7 +4380,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // (a merge that is refused has dropped nothing: its reason stays said)
     if (!(await sheetOp({ op: 'merge', range, mode }))) return
-    if (dropped) setToast(str.xlsx.mergeDropped(dropped, shortcut('mod+z')))
+    if (dropped) setToast(str.xlsx.mergeDropped(dropped, shortcut('mod+z', str)))
   }
   const freeze = (kind: 'none' | 'row' | 'col' | 'sel') =>
     void sheetOp({ op: 'freeze', rows: kind === 'row' ? 1 : kind === 'sel' ? sel.ar : 0, cols: kind === 'col' ? 1 : kind === 'sel' ? sel.ac : 0 })
@@ -4712,24 +4715,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const comment: MenuItem[] = thread
       ? [{ label: str.edit.showComment, icon: 'comment', run: () => cm?.select(thread) }]
       : cm?.canComment
-        ? [{ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start() }]
+        ? [{ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start() }]
         : []
     // rows picked by their headers span every column, columns every row: their menu does not offer to insert or delete those
     const forRows = sel.whole !== 'col'
     const forCols = sel.whole !== 'row'
     const items: (MenuItem | false)[] = [
       ...comment,
-      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x'), sep: comment.length > 0, run: () => document.execCommand('cut') },
-      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c'), run: () => document.execCommand('copy') },
+      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), sep: comment.length > 0, run: () => document.execCommand('cut') },
+      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), run: () => document.execCommand('copy') },
       {
         label: str.edit.paste,
         icon: 'paste',
-        hint: shortcut('mod+v'),
+        hint: shortcut('mod+v', str),
         run: () => {
           if (!navigator.clipboard) return
           void readClipboard()
             .then(({ text, html }) => pasteText(text || (html ? htmlToTsv(html) : ''), html))
-            .catch(() => setToast(str.edit.clipboardBlocked(shortcut('mod+v'))))
+            .catch(() => setToast(str.edit.clipboardBlocked(shortcut('mod+v', str))))
         },
       },
       forRows && { label: str.xlsx.rowsAbove(nr), icon: 'rowAbove', sep: true, run: () => rowsOp('rowAbove') },
@@ -4746,10 +4749,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       { label: (single ? str.xlsx.sortSheetAsc : str.xlsx.sortRangeAsc)(colName(sel.ac)), icon: 'sortAZ', run: () => sortBy(false) },
       { label: (single ? str.xlsx.sortSheetDesc : str.xlsx.sortRangeDesc)(colName(sel.ac)), icon: 'sortZA', run: () => sortBy(true) },
       { label: s.filter ? str.xlsx.filterOff : str.xlsx.filterOn, icon: 'filter', run: () => void toggleFilter() },
-      { label: str.xlsx.fillDown, icon: 'down', hint: shortcut('mod+d'), run: () => fillFrom('down'), disabled: !fillOp('down') },
-      { label: str.xlsx.fillRight, hint: shortcut('mod+r'), run: () => fillFrom('right'), disabled: !fillOp('right') },
+      { label: str.xlsx.fillDown, icon: 'down', hint: shortcut('mod+d', str), run: () => fillFrom('down'), disabled: !fillOp('down') },
+      { label: str.xlsx.fillRight, hint: shortcut('mod+r', str), run: () => fillFrom('right'), disabled: !fillOp('right') },
       { label: str.xlsx.clearContents, icon: 'trash', hint: str.edit.delKey, sep: true, run: clearRange },
-      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\'), run: () => fmt({ clear: true }) },
+      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => fmt({ clear: true }) },
       { label: str.xlsx.freezeAt(`${colName(sel.ac)}${sel.ar + 1}`), icon: 'freeze', sep: true, run: () => freeze('sel') },
       { label: str.xlsx.unfreeze, run: () => freeze('none'), disabled: !s.frozen.rows && !s.frozen.cols },
       { label: str.xlsx.validation, icon: 'validation', sep: true, run: () => void openRules() },
@@ -4928,7 +4931,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       <div className="de-foffer" role="listbox" aria-label={str.xlsx.functions}>
         {sugg.map((f) => (
           // (the field keeps the keyboard)
-          <div key={f.name} role="option" aria-selected={false} className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
+          <div key={f.name} role="option" aria-selected={false} lang="en" className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
             <span className="de-fsug-name">{f.name}</span>
           </div>
         ))}
@@ -4950,15 +4953,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const on = i === sugIdx
           return (
             <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} onMouseEnter={() => setSugIdx(i)} onClick={() => accept(f)}>
-              <span className="de-fsug-name">{f.name}</span>
-              {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
-              {on && <div className="de-fsug-desc">{f.desc}</div>}
+              <span className="de-fsug-name" lang={f.of === undefined ? 'en' : undefined}>{f.name}</span>
+              {f.of === undefined && <span className="de-fsug-args" lang="en">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
+              {on && <div className="de-fsug-desc" lang="en">{f.desc}</div>}
             </div>
           )
         })}
       </div>
     ) : (
-      <div className="de-fassist de-fhint" onMouseDown={(e) => e.preventDefault()}>
+      <div className="de-fassist de-fhint" lang="en" onMouseDown={(e) => e.preventDefault()}>
         <div>
           {hint!.name}(
           {[...hint!.args, ...(hint!.variadic ? ['...'] : [])].map((a, i, all) => (
@@ -5094,8 +5097,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             <button
               type="button"
               tabIndex={-1}
+              lang={langOf(str)}
               className={'de-list-btn' + (list ? ' open' : '')}
-              title={`${str.xlsx.listOpen} (${shortcut('alt+↓')})`}
+              title={`${str.xlsx.listOpen} (${shortcut('alt+↓', str)})`}
               aria-label={str.xlsx.listOpen}
               aria-haspopup="listbox"
               aria-expanded={!!list}

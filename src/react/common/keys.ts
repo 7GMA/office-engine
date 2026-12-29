@@ -66,13 +66,18 @@ const US_SIGNS: Record<string, string> = { BracketLeft: '[', BracketRight: ']' }
 export const usSign = (e: Pick<KeyPress, 'key' | 'code'>): string => (NON_LATIN.test(e.key) && US_SIGNS[e.code]) || keyOf(e)
 
 const APPLE_NAMES: Record<string, string> = { mod: '⌘', ctrl: '⌃', shift: '⇧', alt: '⌥' }
-const NAMES: Record<string, string> = { mod: 'Ctrl', ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt' }
 
-/** a shortcut as labels write it: `mod+shift+x` is `⌘⇧X` on Apple platforms, `Ctrl+Shift+X` elsewhere */
-export function shortcut(keys: string): string {
+/**
+ * a shortcut as labels write it: `mod+shift+x` is `⌘⇧X` on Apple platforms, `Ctrl+Shift+X` elsewhere, with the names
+ * the keys have in the language of `t` (`Strg+Umschalt+X`); English without it
+ */
+export function shortcut(keys: string, t?: { keys: Record<string, string> }): string {
   const apple = isApple()
   return keys
     .split('+')
-    .map((k) => (apple ? APPLE_NAMES : NAMES)[k] ?? k[0].toUpperCase() + k.slice(1))
+    .map((k) => {
+      const name = k === 'mod' ? 'ctrl' : k
+      return (apple ? APPLE_NAMES[k] : undefined) ?? t?.keys[name] ?? name[0].toUpperCase() + name.slice(1)
+    })
     .join(apple ? '' : '+')
 }

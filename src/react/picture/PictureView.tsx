@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { pictureUrl, svgImage } from '../../core/svgfile'
 import type { DocumentClient } from '../../core/worker/client'
 import { useFileOps } from '../common/Slots'
-import { formatNumber, useStrings } from '../strings'
+import { formatNumber, langOf, useStrings } from '../strings'
 
 /** what a browser says of a text that is not valid XML, and where; null when it is */
 function xmlError(xml: string): { why: string; at?: [line: number, column: number] } | null {
@@ -70,7 +70,7 @@ export function PictureView({ client }: { client: DocumentClient }) {
   if ('error' in pic)
     return (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.picture.notDrawn}</strong>
           <div>{pic.error}</div>
         </div>

@@ -113,13 +113,13 @@ export function useFileActions(o: FileActionsOptions): FileActions {
           { value: 'new:docx', label: t.file.newDocx, icon: 'doc', head: t.file.new },
           { value: 'new:xlsx', label: t.file.newXlsx, icon: 'table' },
           { value: 'new:pptx', label: t.file.newPptx, icon: 'slides' },
-          { value: 'open', label: t.file.open, icon: 'open', hint: shortcut('mod+o'), sep: true },
+          { value: 'open', label: t.file.open, icon: 'open', hint: shortcut('mod+o', t), sep: true },
         ]
       : [],
   )
   if (o.canImport && kind === 'xlsx') options.push({ value: 'import', label: t.file.importCsv, icon: 'table', sep: !o.canOpen && options.length > 0 })
   const fileItems: DropOption<string>[] = []
-  if (kind && o.canSave) fileItems.push({ value: 'save', label: t.file.save, icon: 'save', hint: shortcut('mod+s') })
+  if (kind && o.canSave) fileItems.push({ value: 'save', label: t.file.save, icon: 'save', hint: shortcut('mod+s', t) })
   if (kind && o.rename) fileItems.push({ value: 'rename', label: t.file.rename, icon: 'edit' })
   section(fileItems)
   if (o.canDownload && kind) {
@@ -149,7 +149,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
   }
   const tail: DropOption<string>[] = []
   if (kind && o.details) tail.push({ value: 'details', label: t.file.details, icon: 'info' })
-  if (kind && o.canDownload) tail.push({ value: 'print', label: t.file.print, icon: 'print', hint: shortcut('mod+p') })
+  if (kind && o.canDownload) tail.push({ value: 'print', label: t.file.print, icon: 'print', hint: shortcut('mod+p', t) })
   section(tail)
   section(o.extra.map((x, i) => ({ value: `extra:${i}`, label: x.label, icon: x.icon, hint: x.hint, disabled: x.disabled })))
   if (o.close) section([{ value: 'close', label: t.file.close, icon: 'close' }])

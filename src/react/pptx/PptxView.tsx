@@ -24,8 +24,8 @@ import { takes } from '../../core/pptx/targets'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
-import { COMMENT_KEYS } from '../comments/CommentsPanel'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { commentKeys } from '../comments/CommentsPanel'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
 
@@ -915,13 +915,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   const shapeMenu = (): MenuItem[] => [
-    ...(cm?.canComment ? [{ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start() } as MenuItem] : []),
-    { label: str.pptx.duplicate, icon: 'copy', hint: shortcut('mod+d'), run: shapeCmd.duplicate, sep: !!cm?.canComment },
+    ...(cm?.canComment ? [{ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start() } as MenuItem] : []),
+    { label: str.pptx.duplicate, icon: 'copy', hint: shortcut('mod+d', str), run: shapeCmd.duplicate, sep: !!cm?.canComment },
     { label: str.common.delete, icon: 'trash', hint: str.edit.delKey, run: shapeCmd.remove },
-    { label: str.pptx.front, icon: 'front', hint: shortcut('mod+shift+↑'), sep: true, run: () => shapeCmd.arrange('front') },
-    { label: str.pptx.forward, hint: shortcut('mod+↑'), run: () => shapeCmd.arrange('forward') },
-    { label: str.pptx.backward, hint: shortcut('mod+↓'), run: () => shapeCmd.arrange('backward') },
-    { label: str.pptx.back, icon: 'back', hint: shortcut('mod+shift+↓'), run: () => shapeCmd.arrange('back') },
+    { label: str.pptx.front, icon: 'front', hint: shortcut('mod+shift+↑', str), sep: true, run: () => shapeCmd.arrange('front') },
+    { label: str.pptx.forward, hint: shortcut('mod+↑', str), run: () => shapeCmd.arrange('forward') },
+    { label: str.pptx.backward, hint: shortcut('mod+↓', str), run: () => shapeCmd.arrange('backward') },
+    { label: str.pptx.back, icon: 'back', hint: shortcut('mod+shift+↓', str), run: () => shapeCmd.arrange('back') },
     ...(selRef.current && can(selRef.current).turn
       ? ([
           { label: str.pptx.cw, icon: 'rotate', sep: true, run: () => shapeCmd.rotate('cw') },
@@ -933,8 +933,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     { label: str.pptx.centerOnSlide, icon: 'alignObj', sep: true, run: () => shapeCmd.align('both') },
   ]
   const slideMenu = (i: number, at?: { x: number; y: number }): MenuItem[] => [
-    ...(cm?.canComment ? [{ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start((at && commentAt(i, at.x, at.y)) || undefined) } as MenuItem] : []),
-    { label: str.pptx.newSlide, icon: 'slideAdd', hint: shortcut('ctrl+m'), run: () => slideCmd('add', i), sep: !!cm?.canComment },
+    ...(cm?.canComment ? [{ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start((at && commentAt(i, at.x, at.y)) || undefined) } as MenuItem] : []),
+    { label: str.pptx.newSlide, icon: 'slideAdd', hint: shortcut('ctrl+m', str), run: () => slideCmd('add', i), sep: !!cm?.canComment },
     { label: str.pptx.duplicateSlide, icon: 'copy', run: () => slideCmd('duplicate', i) },
     { label: str.pptx.deleteSlide, icon: 'trash', run: () => slideCmd('delete', i), disabled: meta.count <= 1 },
     { label: modelOf(i)?.hidden ? str.pptx.showSlide : str.pptx.hideSlide, icon: 'hide', run: () => slideCmd('hide', i) },
@@ -1235,6 +1235,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           <button
             key={p.id}
             type="button"
+            lang={langOf(str)}
             className={'de-cm-pin' + (cmState.active === p.id ? ' on' : '')}
             style={{ left: p.x * scale, top: p.y * scale }}
             title={str.edit.comment}
@@ -1313,7 +1314,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         </div>
         {!headless && <ZoomControl zoom={zoom} effective={scale} onChange={setZoom} />}
         {!viewer.editable && !headless && (
-          <button type="button" className="de-mode de-present-btn" title={str.pptx.presentTitle} onClick={() => setPresenting(current)}>
+          <button type="button" lang={langOf(str)} className="de-mode de-present-btn" title={str.pptx.presentTitle.replace('⇧F5', shortcut('shift+f5', str))} onClick={() => setPresenting(current)}>
             <Icon name="present" size={14} />
             {str.pptx.present}
           </button>

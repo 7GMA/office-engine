@@ -20,7 +20,7 @@ import { focusWithSelection } from './input'
 import { useDismiss, useOnlyPopup, usePopup } from './popup'
 import { PALETTES } from './palettes'
 import { cssColor } from '../../core/color'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 import { useHostUI, type ButtonProps, type SelectProps } from '../ui'
 import { inputLocale, numberText, parseNumber } from '../../core/number-input'
 import { useLocale } from '../common/locale'
@@ -310,6 +310,8 @@ export interface DropOption<T> {
   label: string
   /** the label is the name of a file: where it is too long the middle is left out, so that its extension shows */
   file?: boolean
+  /** the label is a name of the document's own (a style) or a font's, not a text of the viewer */
+  own?: boolean
   /** secondary text on the right (example, shortcut) */
   hint?: string
   icon?: IconName
@@ -352,6 +354,7 @@ export function Dropdown<T extends string | number>(props: SelectProps<T>) {
  */
 function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
   const { options } = props
+  const lang = langOf(useStrings())
   const [open, setOpen] = useState(false)
   const [hi, setHi] = useState(-1)
   const [shift, setShift] = useState(0)
@@ -440,7 +443,7 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
 
   const label = props.label !== undefined ? props.label : (current?.label ?? props.placeholder ?? '')
   return (
-    <span ref={ref} className="de-dd-wrap" onMouseDownCapture={onMouseDownCapture}>
+    <span ref={ref} className="de-dd-wrap" lang={lang} onMouseDownCapture={onMouseDownCapture}>
       <button
         type="button"
         className={(open ? 'de-dd de-dd-open' : 'de-dd') + (props.className ? ' ' + props.className : '')}
@@ -460,7 +463,7 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
         }}
       >
         {props.icon && <Icon name={props.icon} />}
-        {label !== null && <span className={current || props.label !== undefined ? 'de-dd-label' : 'de-dd-label de-dd-ph'}>{label}</span>}
+        {label !== null && <span className={current || props.label !== undefined ? 'de-dd-label' : 'de-dd-label de-dd-ph'} lang={props.label === undefined && current?.own ? '' : undefined}>{label}</span>}
         <Icon name="chevron" size={14} />
       </button>
       {open && (
@@ -492,7 +495,7 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
               >
                 {check && <span className="de-dd-check">{i === sel && <Icon name="check" size={16} />}</span>}
                 {o.icon && <Icon name={o.icon} />}
-                <span className="de-dd-text" style={o.style}>
+                <span className="de-dd-text" lang={o.own || o.file ? '' : undefined} style={o.style}>
                   {o.file ? <FileName name={o.label} /> : o.label}
                 </span>
                 {o.hint && <span className="de-dd-hint">{o.hint}</span>}
@@ -716,7 +719,7 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   while (end > 0 && isSep(items[end - 1]) && end < items.length) end--
   const rest = items.slice(cut).filter((el, i, all) => !(isSep(el) && (i === 0 || i === all.length - 1)))
   return (
-    <div ref={rowRef} className="de-ebar" role="toolbar">
+    <div ref={rowRef} className="de-ebar" role="toolbar" lang={langOf(t)}>
       {items.slice(0, end).map((el, i) => (
         <span key={i} data-i={i} className="de-ebar-it">
           {el}
@@ -854,7 +857,7 @@ export const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40
 /** Font picker options (each shown in its own face); keeps an unknown current font at the top. */
 export function fontOptions(current?: string): DropOption<string>[] {
   const list = current && !FONTS.includes(current) ? [current, ...FONTS] : FONTS
-  return list.map((f, i) => ({ value: f, label: f, style: { fontFamily: `"${f}", system-ui, sans-serif` }, sep: i === 1 && list !== FONTS }))
+  return list.map((f, i) => ({ value: f, label: f, own: true, style: { fontFamily: `"${f}", system-ui, sans-serif` }, sep: i === 1 && list !== FONTS }))
 }
 
 /** Picks the first name of a CSS font stack. */

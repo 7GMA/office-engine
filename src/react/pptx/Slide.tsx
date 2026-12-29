@@ -13,7 +13,7 @@ import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { fitDiagram, gradStops, LUMA, pathFill, patternMix, pictureSteps, rectGradientSvg } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
@@ -353,7 +353,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
     ? { ...(!text.wrap && !cols ? { display: 'flex', flexDirection: 'column' } : {}), ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%', flexShrink: 0 } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
   // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
-  if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
+  if (text.empty && !edit) return <div className="de-txt" lang={prompt && langOf(str)} style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
@@ -697,7 +697,7 @@ function ChartView({ el }: { el: Extract<SlideEl, { t: 'chart' }> }) {
   const url = chartUrl(el.model, el.box.w, el.box.h)
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), ...(url ? {} : { display: 'flex' }) }} data-top={el.top}>
-      {url ? <img src={url} alt={el.alt ?? str.xlsx.drawings.chart} style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} draggable={false} /> : <div className="de-ph" style={{ width: '100%', height: '100%' }}>{str.xlsx.drawings.chart}</div>}
+      {url ? <img src={url} lang={el.alt ? undefined : langOf(str)} alt={el.alt ?? str.xlsx.drawings.chart} style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} draggable={false} /> : <div className="de-ph" lang={langOf(str)} style={{ width: '100%', height: '100%' }}>{str.xlsx.drawings.chart}</div>}
     </div>
   )
 }
@@ -785,11 +785,11 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
         </>,
       )}
       {url === 'unsupported' && (
-        <div className="de-ph" style={{ width: '100%', height: '100%' }}>
+        <div className="de-ph" lang={langOf(str)} style={{ width: '100%', height: '100%' }}>
           {str.pptx.imageOf(el.target?.split('.').pop()?.toUpperCase() ?? '')}
         </div>
       )}
-      {el.video && <div className="de-ph" style={{ position: 'absolute', right: 8, bottom: 8, padding: '2px 6px', border: 0, background: 'var(--de-tip-bg, rgba(0,0,0,.6))', color: 'var(--de-tip-ink, #fff)' }}>▶ {str.pptx.media}</div>}
+      {el.video && <div className="de-ph" lang={langOf(str)} style={{ position: 'absolute', right: 8, bottom: 8, padding: '2px 6px', border: 0, background: 'var(--de-tip-bg, rgba(0,0,0,.6))', color: 'var(--de-tip-ink, #fff)' }}>▶ {str.pptx.media}</div>}
     </div>
   )
 }

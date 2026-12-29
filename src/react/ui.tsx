@@ -2,7 +2,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useRef, type Compo
 import type { DropOption, IconName, Icons } from './edit/Toolbar'
 import { IconsProvider } from './edit/Toolbar'
 import { isTextEntry } from './common/hooks'
-import { StringsProvider, type Locale, type StringsOverride } from './strings'
+import { langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 
 /**
  * A toolbar button. `onMouseDown` must reach the rendered element: it prevents the default so the document keeps
@@ -264,6 +264,7 @@ export interface BuiltinDialogProps extends DialogProps {
 }
 
 export function DefaultDialog(props: BuiltinDialogProps) {
+  const lang = langOf(useStrings())
   const body = (
     <>
       <div className="de-dialog-title">{props.title}</div>
@@ -289,6 +290,7 @@ export function DefaultDialog(props: BuiltinDialogProps) {
     props.onSubmit?.()
   }
   const box = {
+    lang,
     className: props.className ? `de-dialog ${props.className}` : 'de-dialog',
     role: props.kind === 'alert' ? 'alertdialog' : 'dialog',
     'aria-modal': true,
@@ -310,8 +312,9 @@ export function DefaultDialog(props: BuiltinDialogProps) {
 }
 
 export function DefaultToast({ text }: ToastProps) {
+  const lang = langOf(useStrings())
   return (
-    <div className="de-toast" role="status">
+    <div className="de-toast" role="status" lang={lang}>
       {text}
     </div>
   )

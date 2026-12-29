@@ -1320,7 +1320,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: fixed;
   z-index: 50;
   min-width: 240px;
-  max-width: 340px;
+  max-width: min(380px, calc(100vw - 8px));
   padding: 6px 0;
   background: var(--de-pop);
   border-radius: var(--de-radius-lg);
