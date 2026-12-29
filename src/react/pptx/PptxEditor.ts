@@ -1055,11 +1055,12 @@ export class PptxEditor implements RichHost<EPara> {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
-      const p = this.para(sel.a.pa)
-      const at = lookTyped(this, sel.a) ?? this.mark(p)
+      const here = this.input.placed(sel).a
+      const p = this.para(here.pa)
+      const at = lookTyped(this, here) ?? this.mark(p)
       // (with what was already chosen for what is typed here)
       const { s, d } = patch(p, this.pend ? { ...formatted(at, this.pend.s, this.pend.d), view: undefined } as ERun : at)
-      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: sel.a }
+      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: here }
       this.input.restore(sel)
       this.emitState(this.state(sel))
       return
@@ -1261,6 +1262,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   state(sel = this.input.sel()): PptxFormat | null {
     if (!sel || this.sid < 0) return null
+    sel = this.input.placed(sel)
     const [a] = ordered(this, sel)
     const p = this.para(a.pa)
     if (!p) return null
@@ -1289,7 +1291,7 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   onSelection(sel: Sel | null) {
-    if (sel && this.pend && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
+    if (sel && this.pend && !this.input.composingAt(this.pend.at) && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
     this.emitState(sel ? this.state(sel) : null)
   }
 
