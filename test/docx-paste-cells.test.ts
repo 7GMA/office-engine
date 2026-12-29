@@ -169,9 +169,9 @@ describe('a paste into a table of a document', () => {
       }
   })
 
-  test('where only tracked changes are taken: cells fill cells, and rows, columns or merged cells more are none (#296)', async () => {
-    const at = async (pa: string, html: string) => {
-      const d = await load(await bareDocx(docxPara('top') + table([['A', 'B'], ['C', 'D']]) + docxPara('end')))
+  test('where only tracked changes are taken: cells fill cells, with rows and columns more (#296)', async () => {
+    const at = async (pa: string, html: string, tbl = table([['A', 'B'], ['C', 'D']]), was = 'A|B;C|D') => {
+      const d = await load(await bareDocx(docxPara('top') + tbl + docxPara('end')))
       d.ed.tracking = d.ed.tracksOnly = true
       await paste(d, pa, `<table>${html}</table>`)
       const now = said(await saved(d))
@@ -179,13 +179,17 @@ describe('a paste into a table of a document', () => {
       d.ed.tracksOnly = false
       d.ed.review(false, true)
       await idle(d)
-      expect(said(await saved(d))).toBe('A|B;C|D')
+      expect(said(await saved(d))).toBe(was)
       d.client.destroy()
       return now
     }
     expect(await at('1.0.0.0', '<tr><td>1</td><td>2</td></tr>')).toBe('A1|B2;C|D')
-    expect(await at('1.1.0.0', '<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr>')).toBe('A|B;1\t2/3\t4C|D')
+    expect(await at('1.1.0.0', '<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr>')).toBe('A|B;C1|D2;3|4')
     expect(await at('1.0.0.0', '<tr><td colspan="2">1</td></tr><tr><td>3</td><td>4</td></tr>')).toBe('A1|B;C3|D4')
+    // (B goes on in a hidden row below: a row put in between would make it higher, which is no tracked change)
+    const c = (x: string, pr = '') => `<w:tc><w:tcPr>${pr}</w:tcPr>${docxPara(x)}</w:tc>`
+    const high = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${c('A')}${c('B', '<w:vMerge w:val="restart"/>')}</w:tr><w:tr><w:trPr><w:hidden/></w:trPr>${c('H')}${c('', '<w:vMerge/>')}</w:tr></w:tbl>`
+    expect(await at('1.0.0.0', '<tr><td>1</td></tr><tr><td>3</td></tr>', high, 'A|B;H')).toBe('A1|B;H;3|')
   })
 
   /** what `copy` (or a cut) of the cells from `a` to `b` puts on the clipboard */

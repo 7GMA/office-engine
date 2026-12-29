@@ -4327,8 +4327,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         holds ||= cell.blocks.some((b) => b.t !== 'p')
         return holds ? cell.blocks : put(cell, now).blocks
       })
-      // (tracked changes only: a cell that gets wider or higher is none)
-      return holds || (this.tracksOnly && filled && !onlyGrown(r.t, filled.t, this.mark())) ? null : filled
+      return holds ? null : filled
     }
     const before = this.cellRange(caret())
     // (asked first: the paste as text takes the links and pictures itself)
@@ -5871,12 +5870,6 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const [ri, ci] of cells) for (const p of root.querySelectorAll(`[data-pa^="${bi}.${ri}.${ci}."]`)) p.closest('td')?.classList.add('de-cell-sel')
     }
   }
-}
-
-/** whether `next` is `t` with other text in its cells, and rows and columns more, and nothing else */
-function onlyGrown(t: Table, next: Table, mark: TrackMark): boolean {
-  const spans = (rows: Table['rows']) => JSON.stringify(rows.map((r) => r.cells.flatMap((c) => (c.tc === mark ? [] : [[c.colSpan, c.rowSpan]]))))
-  return spans(grownBy(t, next, mark).rows.filter((r) => r.tc !== mark)) === spans(t.rows)
 }
 
 /** a block to be copied: of a ruby the text without the guide over it, as the browser copies it from the page */
