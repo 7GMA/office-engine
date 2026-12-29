@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { initialsOf, type CommentUser, type DocComment } from '../../core/comments'
+import { initialsOf, timeText, type CommentUser, type DocComment } from '../../core/comments'
 import { PEER_COLORS } from '../../collab/protocol'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog } from '../common/Dialog'
@@ -245,7 +245,7 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
         <Avatar u={c.author} />
         <div className="de-cm-who">
           <span className="de-cm-name">{c.author.name}</span>
-          <time className="de-cm-time" dateTime={c.time} title={c.time ? new Date(c.time).toLocaleString(str.locale) : undefined}>
+          <time className="de-cm-time" dateTime={c.time} title={timeText(c.time, str.locale)}>
             {ago(c.time, now, str)}
           </time>
         </div>
@@ -335,6 +335,8 @@ const Thread = memo(
     a.state.length === b.state.length &&
     a.state.every((x, i) => x === b.state[i]) &&
     a.t.quote === b.t.quote &&
+    a.t.where === b.t.where &&
+    a.t.fixed === b.t.fixed &&
     a.t.root === b.t.root &&
     a.t.replies.length === b.t.replies.length &&
     a.t.replies.every((r, i) => r === b.t.replies[i]),
@@ -360,6 +362,7 @@ function ThreadCard({ ctl, t, active, now, onMenu }: ThreadProps) {
       }}
     >
       {t.quote && <div className="de-cm-quote">{t.quote}</div>}
+      {t.where && <div className="de-cm-where">{str.comments.where[t.where]}</div>}
       {root.done && <div className="de-cm-resolved">{str.comments.resolved}</div>}
       <Item ctl={ctl} c={root} root now={now} onMenu={onMenu} />
       {/* a long thread not being read shows its last reply */}
@@ -368,7 +371,8 @@ function ThreadCard({ ctl, t, active, now, onMenu }: ThreadProps) {
         <Item key={r.id} ctl={ctl} c={r} now={now} onMenu={onMenu} />
       ))}
       {!active && ctl.canComment && ctl.hasUnsent(t) && <div className="de-cm-unsent">{str.comments.unsent}</div>}
-      {active && ctl.canComment && <Composer ctl={ctl} keep={ctl.replyBox(root.id)} autoFocus={ctl.replyBox(root.id).focus} placeholder={root.done ? str.comments.replyReopen : str.comments.replyPlaceholder} submit={str.comments.reply} onSubmit={(text, m) => ctl.reply(root.id, text, m)} />}
+      {active && ctl.canComment && t.fixed && <div className="de-cm-unplaced">{str.comments.fixedPlace}</div>}
+      {active && ctl.canComment && !t.fixed && <Composer ctl={ctl} keep={ctl.replyBox(root.id)} autoFocus={ctl.replyBox(root.id).focus} placeholder={root.done ? str.comments.replyReopen : str.comments.replyPlaceholder} submit={str.comments.reply} onSubmit={(text, m) => ctl.reply(root.id, text, m)} />}
     </div>
   )
 }
@@ -407,10 +411,11 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     const r = el.getBoundingClientRect()
     setMenu({ c, x: r.left, y: r.bottom + 4 })
   }, [])
+  const fixed = (c: DocComment) => !!all.find((t) => t.root.id === (c.parent ?? c.id))?.fixed
   const menuItems = (c: DocComment): MenuItem[] => [
     // (the comment as it is by now: it may have been changed, or deleted, since the menu opened)
     { label: str.common.edit, icon: 'edit', run: () => { const is = ctl.list.get(c.id); if (is) ctl.startEdit(is) } },
-    { label: c.parent ? str.common.delete : str.comments.deleteThread, icon: 'trash', run: () => setConfirm(c) },
+    ...(fixed(c) ? [] : [{ label: c.parent ? str.common.delete : str.comments.deleteThread, icon: 'trash' as const, run: () => setConfirm(c) }]),
   ]
   return (
     <aside className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && !st.draft.text.trim() && ctl.cancelDraft()}>

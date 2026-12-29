@@ -2,7 +2,6 @@ import type { ShownSigns } from '../xlsx/numfmt'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
-import type { PasswordErrorCode } from '../filetype'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
@@ -122,6 +121,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
+  undrawn?: string
   /** a source file (`imported` 'code'): its language ("typescript", "python"…; a hint's own word when the language is not known) */
   language?: string
   /**
@@ -141,6 +142,9 @@ export interface OpenResult {
   xlsx?: WorkbookMeta
   pptx?: PresentationMeta
 }
+
+/** the calls of one format: what a collaboration session has to know each of (see `DOCX_CALLS`) */
+export type CallsOf<F extends string> = Extract<keyof Methods, `${F}.${string}`>
 
 export interface Methods {
   open(src: Blob | ArrayBuffer | string, params: OpenParams): OpenResult
@@ -171,6 +175,8 @@ export interface Methods {
   'docx.hf'(set: HFSet): HFSetResult
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
+  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
+  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
@@ -343,5 +349,5 @@ export interface Events {
 }
 
 export type Req = { id: number; method: keyof Methods; args: unknown[] }
-export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: PasswordErrorCode }
+export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: string /* a PasswordError's or a SourceError's */ }
 export type Evt = { event: keyof Events; data: unknown }
