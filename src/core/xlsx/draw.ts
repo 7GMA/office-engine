@@ -1111,7 +1111,7 @@ export class SheetDrawer {
       if (!written || !/HYPERLINK\s*\(/i.test(written)) return
       const formula = formulaAt(this.d, k)
       if (!formula) return
-      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined)
+      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined, true)
       if (link?.from === 'formula') linkOver(link, x1.r0, x1.c0, x1.r1, x1.c1)
     }
     if (this.links.size) {

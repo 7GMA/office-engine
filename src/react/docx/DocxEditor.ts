@@ -2,6 +2,7 @@
  * Main-thread DOCX editing host: owns undo history and paragraph mutations,
  * mirrors every change to the worker (which regenerates the XML).
  */
+import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { mirrored } from '../../core/docx/styles'
@@ -15,8 +16,8 @@ import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
-import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
-import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
+import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
@@ -24,6 +25,7 @@ import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gr
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
+import { eachParagraph, type Story } from './walk'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { collapsed, deadFields, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
@@ -70,6 +72,10 @@ export interface CommentPlace {
   o: number
   /** the text it covers (paragraphs joined by spaces), shortened */
   quote: string
+  /** where it is, when not in the body's own text */
+  where?: 'textbox' | Story['kind']
+  /** the header, footer or note that holds it (`pa` is then "") */
+  story?: Story
 }
 
 const QUOTE_MAX = 200
@@ -155,7 +161,7 @@ export interface FormatState {
   /** table cells the selection covers (more than one: they can be merged); the caret's cell is merged */
   cells?: { n: number; merged: boolean; shd?: string; vAlign?: string }
   /** a single image is selected */
-  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number }
+  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number; held?: 'group' | 'canvas' | 'vmlGroup' }
   canUndo: boolean
   canRedo: boolean
 }
@@ -646,6 +652,10 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   selectAll() {
     this.input.selectAll()
+  }
+
+  allSelected() {
+    return this.input.selectingAll
   }
 
   /**
@@ -1198,8 +1208,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
-  /** the first place of each comment thread the document marks, in document order */
-  commentPlaces(): Map<string, CommentPlace> {
+  /**
+   * The first place of each comment thread the document marks: in the body in document order, then in `others`
+   * (headers, footers and notes, which the view has)
+   */
+  commentPlaces(others: Story[] = []): Map<string, CommentPlace> {
     const out = new Map<string, CommentPlace>()
     const quotes = new Map<string, string>()
     const add = (id: string, text: string) => {
@@ -1207,15 +1220,14 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (q !== undefined && q.length >= QUOTE_MAX) return
       quotes.set(id, q === undefined ? text : q + text)
     }
-    const para = (p: Paragraph, pa: string) => {
+    const para = (p: Paragraph, at: Omit<CommentPlace, 'quote'>) => {
       let o = 0
       const seen = new Set<string>()
-      for (const id of p.br?.cm ?? []) if (!out.has(id)) out.set(id, { pa, o, quote: '' })
+      for (const id of p.br?.cm ?? []) if (!out.has(id)) out.set(id, { ...at, o: at.where === 'textbox' ? at.o : o, quote: '' })
       for (const r of p.runs) {
-        if (r.t === 'box') for (const b of r.blocks) if (b.t === 'p') para(b, pa)
         if (r.cm) {
           for (const id of r.cm) {
-            if (!out.has(id)) out.set(id, { pa, o, quote: '' })
+            if (!out.has(id)) out.set(id, { ...at, o: at.where === 'textbox' ? at.o : o, quote: '' })
             // paragraphs are joined by a space
             if (!seen.has(id) && quotes.has(id)) add(id, ' ')
             seen.add(id)
@@ -1225,10 +1237,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         o += r.t === 'text' ? r.text.length : 1
       }
     }
-    this.st.blocks.forEach((b, bi) => {
-      if (b.t === 'p') para(b, String(bi))
-      else if (b.t === 'tbl') b.rows.forEach((r, ri) => r.cells.forEach((c, ci) => c.blocks.forEach((x, pi) => x.t === 'p' && para(x, `${bi}.${ri}.${ci}.${pi}`))))
-    })
+    eachParagraph(this.st.blocks, (p, s) => para(p, { pa: s.pa ?? s.at, o: s.box ?? 0, ...(s.box === undefined ? {} : { where: 'textbox' as const }) }))
+    for (const story of others) eachParagraph(story.blocks, (p) => para(p, { pa: '', o: 0, where: story.kind, story }))
     for (const [id, place] of out) {
       const q = (quotes.get(id) ?? '').replace(/\s+/g, ' ').trim()
       place.quote = q.length > QUOTE_MAX ? q.slice(0, QUOTE_MAX - 1) + '…' : q
@@ -2107,11 +2117,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!pas) return
     const next = pas.map((pa) => {
       const p = this.para(pa)!
-      const pd: ParaDirty = { ...(p.pd ?? {}) }
-      if (listOf(p)) pd.ilvl = Math.max(0, Math.min(8, levelOf(p) + dir))
-      else pd.indL = Math.max(0, (p.ps.indL ?? 0) + dir * 36)
-      return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: pd.indL }, edited: true }
+      const was = listOf(p) ? levelOf(p) : (p.ps.indL ?? 0)
+      const now = listOf(p) ? Math.max(0, Math.min(8, was + dir)) : dir < 0 ? Math.min(was, Math.max(0, was - 36)) : Math.max(0, was + 36)
+      if (now === was) return p
+      const pd: ParaDirty = { ...(p.pd ?? {}), [listOf(p) ? 'ilvl' : 'indL']: now }
+      return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: now }, edited: true }
     })
+    // (none can go further: that is no step to undo)
+    if (next.every((p, i) => p === this.para(pas[i]))) return
     this.replace(pas, next, sel, { label: 'para', want: true })
   }
 
@@ -2157,7 +2170,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return true
     }
     const p = this.para(sel.a.pa)
-    if (!listOf(p)) return false
+    if (!listOf(p) && !holdsParas(this, sel)) return false
     this.indent(shift ? -1 : 1, sel)
     return true
   }
@@ -2337,7 +2350,10 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...r, own, data: pictureAddress(shown.get(own), own, room) }
       }),
     }))
-    data.setData('text/html', docxBodyHtml(keyed, undefined, 'clipboard'))
+    const html = docxBodyHtml(keyed, undefined, 'clipboard')
+    // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
+    const part = pas.length === 1 && (s.o > 0 || e.o < plen(this.para(s.pa)!.runs as RRun[]))
+    data.setData('text/html', part ? html.replace(/<(h[1-6]|li)\b/, '<$1 data-oe-part') : html)
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true
@@ -2948,22 +2964,26 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     if (!sel) return
     const [s] = ordered(this, sel)
-    this.patchObjects(sel, (x) => {
+    const changed = this.patchObjects(sel, (x) => {
       // (a picture that is not in the document is as large as its words)
-      if (x.t !== 'img' || x.away !== undefined) return x
+      if (x.t !== 'img' || x.away !== undefined || this.refused(x, 'size')) return x
       const k = f === 'fit' ? this.roomAt(s.pa) / x.w : f
       return { ...x, w: +(x.w * k).toFixed(1), h: +(x.h * k).toFixed(1), resized: true }
     })
-    this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
+    if (changed) this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
   }
 
-  private patchObjects(sel: Sel, fn: (x: Inline) => Inline) {
+  /** whether it changed anything: a command that changes nothing is no step to undo, and nothing to send */
+  private patchObjects(sel: Sel, fn: (x: Inline) => Inline): boolean {
     const [s, e] = ordered(this, sel)
     const p = this.para(s.pa)
-    if (!p || s.pa !== e.pa) return
+    if (!p || s.pa !== e.pa) return false
     const [left, rest] = splitRuns(p.runs as RRun[], s.o)
     const [mid, right] = splitRuns(rest, e.o - s.o)
-    this.replace([s.pa], [this.withRuns(p, [...left, ...(mid as Inline[]).map(fn), ...right] as RRun[])], sel, { label: 'image' })
+    const next = (mid as Inline[]).map(fn)
+    if (next.every((x, i) => x === mid[i])) return false
+    this.replace([s.pa], [this.withRuns(p, [...left, ...next, ...right] as RRun[])], sel, { label: 'image' })
+    return true
   }
 
   pasteRich(sel: Sel, data: DataTransfer): boolean {
@@ -2990,6 +3010,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // tables are made at top level only: in a cell a pasted table is lines of text
     const items = htmlToParas(html, true, { tables: !inCell, paste: true })
     if (!items.length) return false
+    // (a word out of a heading or an item is a word)
+    if (items.length === 1 && isPartOfPara(html)) items[0] = { runs: items[0].runs, table: items[0].table }
     void this.pasteItems(sel, items).catch(failed)
     return true
   }
@@ -3104,7 +3126,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // a table needs the paragraph split where it goes: the selection is deleted first
     if (items.some((p) => p.table) && !collapsed(sel)) {
       const [s] = ordered(this, sel)
-      opDelete(this, sel)
+      // (text after the table goes into what is left there: not into a paragraph of which nothing was selected)
+      opDelete(this, items[items.length - 1].table ? sel : typedOver(this, sel).sel)
       sel = { a: s, f: s }
     }
     let at = sel
@@ -3123,18 +3146,40 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
+  /**
+   * One paragraph pasted alone into the empty one at `sel`: whether that one becomes the list item or the heading it is.
+   * Not an item (it stays one of its own list), nor a heading made an item; not a part a page break cuts a paragraph
+   * into, as the rest of it would change along; nor where the text that was there stays, struck out.
+   */
+  private takesKind(sel: Sel, { list }: PastedPara): boolean {
+    const [{ pa }] = ordered(this, sel)
+    const p = this.para(pa)
+    const c = this.container(pa)
+    if (!p || !c || listOf(p) || (list && (p.ps.outline ?? 9) < 9) || (this.tracking && !collapsed(sel))) return false
+    // (a table cell of a Markdown file holds text only)
+    if (c.cell && this.client.info?.imported === 'markdown') return false
+    return !samePara(c.list[c.at - 1], p) && !samePara(c.list[c.at + 1], p)
+  }
+
   private pasteParas(sel: Sel, paras: PastedPara[]) {
     const lines = paras.map((p) => p.runs as RRun[])
     const headingOf = (p: PastedPara | undefined) => (p?.heading ? this.styles.find((s) => s.name.toLowerCase() === `heading ${p.heading}`)?.id : undefined)
-    const into = this.para(ordered(this, sel)[0].pa)?.sid
+    const at = this.para(ordered(this, sel)[0].pa)
+    const into = at?.sid
+    const alone = paras.length === 1 && this.takesKind(sel, paras[0])
     const props = paras.map((p, i) => {
+      if (paras.length === 1 && !alone) return undefined
       // a paragraph after a list item is split from it and would stay an item
       const leaves = !p.list && i > 0 && !!paras[i - 1].list
       const h = headingOf(p)
       // one after a heading is split from it too, and would be one: it has the style of the paragraph pasted into, unless
       // the heading's style says which one follows
       const over = h || i === 0 ? undefined : headingOf(paras[i - 1])
-      if (!h && !p.list && !leaves && !over) return undefined
+      // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
+      const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
+      // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
+      const back = under === undefined && !!paras[i - 1]?.under
+      if (!h && !p.list && !leaves && !over && !back && under === undefined) return undefined
       return (q: Paragraph) => {
         const plain = over !== undefined && q.sid === over
         const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
@@ -3144,7 +3189,12 @@ export class DocxEditor implements RichHost<Paragraph> {
           pd.list = p.list
           if (p.level) pd.ilvl = p.level
           else delete pd.ilvl
-        } else if (leaves) pd.list = 'none'
+        } else if (leaves || under !== undefined) pd.list = 'none'
+        if (under !== undefined || back) {
+          pd.indL = under ?? at?.pd?.indL
+          if (pd.indL === undefined) delete pd.indL
+          q = { ...q, ps: { ...q.ps, indL: under ?? at?.ps.indL } }
+        }
         return { ...q, pd, sid: plain ? into : (h ?? q.sid), edited: true }
       }
     })
@@ -3305,9 +3355,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the name tracked changes made here are signed with */
   author: () => string = () => 'Me'
 
-  /** the mark of a change made now */
+  /** the mark of a change made now: with the time of this clock too, which the copies of a room have to write alike */
   private mark(): TrackMark {
-    return { k: 'ins', author: this.author(), date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') }
+    const now = new Date()
+    return { k: 'ins', author: this.author(), date: wallTime(now.getTime(), -now.getTimezoneOffset()), utc: isoOf(now.getTime()) }
   }
   onTracking?: (on: boolean) => void
 
@@ -3801,31 +3852,52 @@ export class DocxEditor implements RichHost<Paragraph> {
   private patchImage(fn: (x: Inline & { t: 'img' }) => Inline) {
     const sel = this.imageSel()
     if (!sel) return
-    this.patchObjects(sel, (x) => (x.t === 'img' ? fn(x) : x))
+    if (!this.patchObjects(sel, (x) => (x.t === 'img' ? fn(x) : x))) return
     this.pendingSel = sel
     this.pendingNoRefocus = this.input.formatting
   }
 
+  /** told why a command of the selected picture does nothing (see `Inline` `img` `held`) */
+  onRefused?: (why: 'group' | 'canvas' | 'vmlGroup') => void
+
+  /** whether a picture's `what` cannot be written into the file; said where so */
+  refused(x: { held?: 'group' | 'canvas' | 'vmlGroup' }, what: 'size' | 'original' | 'alt' | 'replace'): boolean {
+    // (the size of one of its pictures is not that of a group)
+    const no = x.held === 'vmlGroup' || (x.held === 'canvas' && what !== 'alt') || (x.held === 'group' && (what === 'replace' || what === 'original'))
+    if (no) this.onRefused?.(x.held!)
+    return no
+  }
+
+  /** the selected picture, where its `what` can be written */
+  private writable(what: 'size' | 'original' | 'alt' | 'replace'): boolean {
+    const at = this.imageSel()?.a
+    const p = at && this.para(at.pa)
+    const x = p && (splitRuns(p.runs as RRun[], at.o)[1][0] as Inline | undefined)
+    return x?.t !== 'img' || !this.refused(x, what)
+  }
+
   /** exact size in pt */
   setImageSize(w: number, h: number) {
+    if (!this.writable('size')) return
     this.patchImage((x) => ({ ...x, w: +Math.max(4, w).toFixed(1), h: +Math.max(4, h).toFixed(1), resized: true }))
   }
 
   /** natural pixel size of the picture → pt, limited to the text width */
   imageOriginal(nw: number, nh: number) {
     const sel = this.imageSel()
-    if (!sel) return
+    if (!sel || !this.writable('original')) return
     const k = Math.min(1, this.roomAt(ordered(this, sel)[0].pa) / Math.max(1, nw * 0.75))
     this.setImageSize(nw * 0.75 * k, nh * 0.75 * k)
   }
 
   setAltText(alt: string) {
+    if (!this.writable('alt')) return
     this.patchImage((x) => ({ ...x, alt: alt || undefined, altSet: true }))
   }
 
   async replaceImage(file: Blob) {
     const sel = this.imageSel()
-    if (!sel) return
+    if (!sel || !this.writable('replace')) return
     const { rid, path } = await this.addPicture(file)
     const dims = await imageSize(file)
     this.input.restore(sel)
@@ -3969,7 +4041,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [, right] = splitRuns(p.runs as RRun[], s.o)
       const x = right[0] as Inline | undefined
       // (the picture tools are for a picture the document holds)
-      if (x?.t === 'img' && x.away === undefined) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o }
+      if (x?.t === 'img' && x.away === undefined && !x.hidden) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o, ...(x.held ? { held: x.held } : {}) }
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),

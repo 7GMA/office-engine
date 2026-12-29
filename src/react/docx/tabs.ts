@@ -87,8 +87,12 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
     if (n === to) break
     if (!started || from.contains(n)) continue
     if (n.nodeType === 1) {
-      // a picture, an equation: its box
-      if ((n as Element).matches('img, math, svg')) add([(n as Element).getBoundingClientRect()])
+      // a picture, an equation, a drawing: its box, not what is in it (a cut picture holds a larger one)
+      const e = n as Element
+      const whole = e.matches('img, math, svg, .de-pic, .de-ddgm, .de-rule, .de-tbox')
+      // (what floats over the page takes no width)
+      if (whole && !e.matches('.de-float')) add([e.getBoundingClientRect()])
+      if (whole) walker.currentNode = lastIn(e)
       continue
     }
     const len = n.textContent?.length ?? 0
@@ -99,6 +103,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   }
   return b > a ? b - a : 0
 }
+
+/** the last node of `n`'s content, `n` itself where it has none: where a walk goes on to pass it over */
+const lastIn = (n: Node): Node => (n.lastChild ? lastIn(n.lastChild) : n)
 
 /** the decimal symbol of the document, where that says it: `","` */
 const symbolOf = (cs: CSSStyleDeclaration) => cs.getPropertyValue('--docx-decimal').trim().slice(1, -1) || undefined
@@ -212,20 +219,62 @@ export function markAttr(ps: ParaStyle, hang: number): string {
   return `${+(indL + (ps.indFirst ?? 0)).toFixed(2)},${hang};${stops.sort((a, b) => a.pos - b.pos).map((x) => +x.pos.toFixed(2) + x.a).join(',')}`
 }
 
+/** the paragraph of a number's box */
+const paraOf = (box: HTMLElement) => box.parentElement!.parentElement!
+
 const tabsOf = (pel: HTMLElement) => Array.from(pel.querySelectorAll<HTMLElement>('.de-tabchar')).filter((t) => t.closest('.de-p, [data-tabs]') === pel)
+
+/** where a line may end inside a text without spaces, or at one (not a no-break space): a hyphen, an ideograph */
+const LINE_END = /[^\S\u00a0\u202f\u2007]|[\u00ad\u200b\u2010\u2013\u2014\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef-]|[\ud840-\ud8ff]/
+
+/** whether the first word after the number of a list item is longer than a line (it is cut then, wherever it begins) */
+function longWord(marker: HTMLElement, pel: HTMLElement, range: Range, scale: number): boolean {
+  const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+  walker.currentNode = marker
+  let w = 0
+  /** the bottom of the line it begins on */
+  let line: number | undefined
+  let cut = false
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (marker.contains(n)) continue
+    if (n.nodeType === 1) {
+      if ((n as Element).matches('[data-obj], img, math, svg')) break
+      continue
+    }
+    const text = n.nodeValue!
+    const end = text.search(LINE_END)
+    range.setStart(n, 0)
+    range.setEnd(n, end < 0 ? text.length : end)
+    const rects = range.getClientRects()
+    for (const r of rects) {
+      w += r.width
+      // (it goes on on another line, inside this run or with this one)
+      if (line === undefined) line = r.bottom
+      else if ((r.top + r.bottom) / 2 > line) cut = true
+    }
+    if (end >= 0) break
+  }
+  // (one that stands on one line is not: most are)
+  if (!cut) return false
+  const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
+  return w / scale > pel.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0) + 0.5
+}
 
 /**
  * The room the numbers of list items take (`data-mark`): up to the tab stop after them. That is the hanging indent, which
  * the page has them at already, unless the number is wider or a stop is set before it. The text ends at a right stop, is
  * centred on a centre one, has its decimal point at a decimal one, as after any tab. The numbers are all read before
- * any is written: the page is laid out once for a list, however long (twice where such a stop is one's).
+ * any is written: the page is laid out once for a list, however long (twice where such a stop is one's). An item that
+ * begins with a word longer than a line begins it beside its number (`data-keep`).
  */
 function layoutMarkers(root: ParentNode) {
-  const all = Array.from(root.querySelectorAll<HTMLElement>('.de-marker[data-mark]'))
-  const pel = all[0]?.parentElement
+  const markers = Array.from(root.querySelectorAll<HTMLElement>('.de-marker'))
+  const all = Array.from(root.querySelectorAll<HTMLElement>('.de-marker-box[data-mark]'))
+  const pel = markers[0]?.parentElement
   if (!pel) return
   const range = pel.ownerDocument.createRange()
   const scale = (pel.offsetWidth && pel.getBoundingClientRect().width / pel.offsetWidth) || 1
+  const keep = markers.map((m) => longWord(m, m.parentElement!, range, scale))
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
@@ -251,12 +300,13 @@ function layoutMarkers(root: ParentNode) {
     const x = at + w + 0.01
     const stop = stops.find((s) => s.pos > x)
     if (stop?.a) {
-      later.push({ el, w, way: stop.pos - at - w, a: stop.a, tabs: tabsOf(el.parentElement!) })
+      later.push({ el, w, way: stop.pos - at - w, a: stop.a, tabs: tabsOf(paraOf(el)) })
       return ['0px', half]
     }
     const to = stop?.pos ?? (Math.floor(x / every) + 1) * every
     return [Math.abs(to - at - hang * PX) < 0.05 ? `${hang}pt` : `${(to - at).toFixed(2)}px`, half]
   })
+  markers.forEach((m, i) => m.hasAttribute('data-keep') !== keep[i] && m.toggleAttribute('data-keep', keep[i]))
   all.forEach((el, i) => {
     const [room, half] = takes[i]
     if (el.style.minWidth !== room) el.style.minWidth = room
@@ -270,7 +320,7 @@ function layoutMarkers(root: ParentNode) {
     }
   }
   const rooms = later.map(({ el, w, way, a, tabs }) => {
-    const pel = el.parentElement!
+    const pel = paraOf(el)
     const seg = widthBetween(pel, el, tabs[0], a === 'd' ? decimalAt(textBetween(pel, el, tabs[0]), symbol) : -1) / scale
     return `${(w + Math.max(0, way - (a === 'c' ? seg / 2 : seg))).toFixed(2)}px`
   })
