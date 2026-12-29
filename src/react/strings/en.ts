@@ -6,6 +6,9 @@ export const en = {
   /** BCP 47 tag; undefined preserves legacy formatting (browser dates/counts, ASCII measurements). */
   locale: undefined as string | undefined,
 
+  /** names of keys, as the labels of shortcuts write them (Apple platforms have symbols for all but Enter and Tab) */
+  keys: { ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt', enter: 'Enter', tab: 'Tab' },
+
   common: {
     ok: 'OK',
     cancel: 'Cancel',
@@ -171,6 +174,7 @@ export const en = {
     attachments: 'Attachments',
     pdf: 'PDF document',
     html: 'Web page',
+    htmlSheet: 'Web page (current sheet)',
     txt: 'Plain text',
     md: 'Markdown',
     csv: 'CSV (current sheet)',
@@ -204,6 +208,61 @@ export const en = {
     customColor: 'Custom color',
     customColorTitle: 'Custom color…',
     tableSize: 'Table size',
+    /** a cell of the table-size grid, and the size under it */
+    tableCells: (cols: number, rows: number) => `${cols} ${cols === 1 ? 'column' : 'columns'} × ${rows} ${rows === 1 ? 'row' : 'rows'}`,
+    /** the colours of the palettes, by their code */
+    colors: {
+      '#000000': 'Black',
+      '#434343': 'Very dark gray',
+      '#666666': 'Dark gray',
+      '#999999': 'Medium gray',
+      '#b7b7b7': 'Gray',
+      '#cccccc': 'Light gray',
+      '#d9d9d9': 'Very light gray',
+      '#ffffff': 'White',
+      '#980000': 'Berry red',
+      '#ff0000': 'Red',
+      '#ff9900': 'Orange',
+      '#ffff00': 'Yellow',
+      '#00ff00': 'Bright green',
+      '#00ffff': 'Turquoise',
+      '#4a86e8': 'Cornflower blue',
+      '#0000ff': 'Blue',
+      '#9900ff': 'Purple',
+      '#ff00ff': 'Pink',
+      '#e6b8af': 'Pale berry red',
+      '#f4cccc': 'Pale red',
+      '#fce5cd': 'Pale orange',
+      '#fff2cc': 'Pale yellow',
+      '#d9ead3': 'Pale green',
+      '#d0e0e3': 'Pale turquoise',
+      '#c9daf8': 'Pale cornflower blue',
+      '#cfe2f3': 'Pale blue',
+      '#d9d2e9': 'Pale purple',
+      '#ead1dc': 'Pale pink',
+      '#cc4125': 'Light berry red',
+      '#e06666': 'Light red',
+      '#f6b26b': 'Light orange',
+      '#ffd966': 'Light yellow',
+      '#93c47d': 'Light green',
+      '#76a5af': 'Light turquoise',
+      '#6d9eeb': 'Light cornflower blue',
+      '#6fa8dc': 'Light blue',
+      '#8e7cc3': 'Light purple',
+      '#c27ba0': 'Light pink',
+      '#1155cc': 'Strong blue',
+      '#38761d': 'Forest green',
+      '#000080': 'Dark blue',
+      '#008080': 'Teal',
+      '#008000': 'Green',
+      '#800080': 'Violet',
+      '#800000': 'Dark red',
+      '#808000': 'Dark yellow',
+      '#808080': 'Gray 50%',
+      '#c0c0c0': 'Gray 25%',
+      '#ffc000': 'Gold',
+      '#92d050': 'Apple green',
+    },
   },
 
   /** text editing shared by the document, cell and slide editors */
@@ -241,6 +300,7 @@ export const en = {
     removeLink: 'Remove link',
     image: 'Insert image',
     imageMenu: 'Insert image…',
+    pictureRefused: (formats: string) => `This picture cannot be inserted (${formats}). PNG, JPEG, GIF, BMP, SVG and WebP pictures can.`,
     altText: 'Alt text',
     altTextMenu: 'Alt text…',
     altLabel: 'Describe the picture for screen readers',
@@ -276,6 +336,7 @@ export const en = {
     notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, text boxes, fields or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
+    picturesLeft: (n: number) => (n === 1 ? 'A picture was left out: the clipboard has only its address' : `${n} pictures were left out: the clipboard has only their addresses`),
     markdownLoss: { link: 'how a link was written', picture: 'a picture', html: 'HTML', footnote: 'a footnote', math: 'a formula', charref: 'a character reference', container: 'a quote or list around it', format: 'formatting', indent: 'an indent', break: 'a line break', cells: 'merged cells', content: 'part of the content' },
     markdownLossAt: (what: string, at: string) => (at ? `${what} in “${at}”` : what),
     status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages} · ${words.toLocaleString(locale)} ${words === 1 ? 'word' : 'words'}`,
@@ -442,7 +503,7 @@ export const en = {
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
-    replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date, part of a number format, a number that reads the same, or in a row the filter hides.`,
+    replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date or time that would be none, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */
     cell: 'Cell',
     /** The selection read by a screen reader as the keyboard moves around the sheet. */
@@ -624,6 +685,9 @@ export const en = {
     showGridlines: 'Show gridlines',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `The sheet did not load completely (${n.toLocaleString(locale)} rows arrived): open the file again to print or export all of it`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
+    printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
+      `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,
+    cellLocked: 'This cell is locked and the sheet is protected. Unprotect the sheet (in Excel) to change it.',
     sheetLoading: 'The sheet is still loading — try again in a moment',
     sortPaged: 'This sheet is too large to be sorted whole: select the rows to sort (A10:D200, for example)',
     filterPaged: 'This sheet is too large to be filtered whole: select the rows to filter (A10:D200, for example)',
@@ -689,6 +753,9 @@ export const en = {
     notShown: 'The picture is not shown',
     size: 'Picture size',
     notDrawn: 'SVG picture not drawn.',
+    /** the text of an SVG file has a mistake, at this line and column where the browser says so */
+    notXml: (line?: number, column?: number) => `The file is not valid XML${line ? ` (line ${line}, column ${column})` : ''}.`,
+    notRead: 'The browser cannot show this picture.',
   },
 
   /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */
@@ -820,6 +887,11 @@ export const en = {
     ccw: 'Rotate 90° counter-clockwise',
     flipH: 'Flip horizontally',
     flipV: 'Flip vertically',
+    group: 'Group',
+    ungroup: 'Ungroup',
+    alignShapes: 'Align',
+    distributeH: 'Distribute horizontally',
+    distributeV: 'Distribute vertically',
     alignOnSlide: 'Align on slide',
     aligns: { left: 'Left', center: 'Center', right: 'Right', top: 'Top', middle: 'Middle', bottom: 'Bottom' },
     textAlign: 'Vertical text align',
@@ -828,6 +900,18 @@ export const en = {
     deleteTitle: 'Delete (Del)',
     background: 'Slide background',
     layoutDefault: 'Layout default',
+    slideList: 'Slides',
+    slideItem: (n: number) => `Slide ${n}`,
+    newSlideLayout: 'New slide with layout',
+    layoutTitle: 'Layout of the slide',
+    layout: 'Layout',
+    cutNotReady: 'Not cut: the shapes were still being read. Press Cut again.',
+    cutTooBig: 'Not cut: the selection is too large for the clipboard.',
+    cutStayed: (n: number) => (n === 1 ? 'One shape could not be cut whole and stayed on the slide.' : `${n} shapes could not be cut whole and stayed on the slide.`),
+    pasteLeft: 'Some of what was copied could not be pasted here.',
+    pasteNothing: 'Nothing to paste: the shapes did not get onto the clipboard. Copy them again.',
+    pasteTooLargeToShare: 'Not pasted: too large to share with the others in this document.',
+    typeInShape: 'Type into the shape',
     clickToEdit: 'Click a shape or text to edit it',
   },
 
@@ -895,4 +979,7 @@ export const en = {
   },
 }
 
-export type Strings = typeof en
+export type Strings = typeof en & {
+  /** BCP 47 tag of the language the texts are in, where a table's `locale` does not say it (the `lang` of the parts that show them) */
+  lang?: string
+}

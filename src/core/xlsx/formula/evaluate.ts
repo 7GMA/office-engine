@@ -1,5 +1,5 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
+import { getDate1904, getDayFirst, hasOrder, setDate1904, setDayFirst, writtenOrder, type DayFirst } from './dates'
 import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
@@ -75,7 +75,10 @@ export class Evaluator implements Ev {
 
   private readonly ctx: EvalContext
 
-  constructor(ctx: EvalContext, root?: Ast) {
+  /** the order that the dates in the text being evaluated say, the formula or the definition of a name in it; undefined when it has none */
+  private own: () => boolean | undefined
+
+  constructor(ctx: EvalContext, root: Ast, own: () => boolean | undefined) {
     this.root = root
     this.ctx = ctx
     this.provider = ctx.provider
@@ -84,6 +87,7 @@ export class Evaluator implements Ev {
     this.c = ctx.c
     this.strict = !!ctx.strict
     this.legacy = !!ctx.legacy
+    this.own = own
   }
 
   intersects(): boolean {
@@ -201,6 +205,25 @@ export class Evaluator implements Ev {
     }
   }
 
+  /** evaluates what stands in a text of the order `own`, its dates read in `order` */
+  private reading<T>(own: () => boolean | undefined, order: DayFirst, f: () => T): T {
+    const outer = this.own
+    const before = setDayFirst(order)
+    try {
+      this.own = own
+      return f()
+    } finally {
+      this.own = outer
+      setDayFirst(before)
+    }
+  }
+
+  /** what a name is defined as: a formula of its own, of one value whatever the dates in the formula that uses it */
+  private defined(def: Ast, top: boolean): Val {
+    const own = orderOf(def, this.ctx)
+    return this.reading(own, () => !!own(), () => this.evaluate(def, top))
+  }
+
   /** a name: of LET / LAMBDA, a structured reference, a defined name, a table, or a function named as a value */
   private named(name: string, sheet: string | undefined, top: boolean): Val {
     if (sheet === undefined) {
@@ -211,7 +234,7 @@ export class Evaluator implements Ev {
     // (a name of another workbook: the file keeps no definition to compute it by here)
     if (sheet?.startsWith('[')) return this.unknown(false)
     const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
-    if (def) return guard(() => this.apart(() => this.evaluate(def, top)))
+    if (def) return guard(() => this.apart(() => this.defined(def, top)))
     if (sheet === undefined) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
       if (tb) return new RangeV(tb.sheet, tb.r0 + tb.headers, tb.c0, Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), tb.c1)
@@ -359,6 +382,7 @@ export class Evaluator implements Ev {
     }
     const body = a[a.length - 1]
     const closure = this.scope
+    const own = this.own
     const need = params.filter((p) => !p.optional).length
     return new LambdaV((args) => {
       if (args.length > params.length || args.length < need) return ERR.VALUE
@@ -370,7 +394,8 @@ export class Evaluator implements Ev {
       // (LAMBDA is of the newer language alone: its body works on arrays)
       this.legacy = false
       try {
-        return this.evaluate(body, false)
+        // (written in a text without dates, it reads those it is given as the formula that calls it does)
+        return this.reading(own, own() ?? getDayFirst(), () => this.evaluate(body, false))
       } finally {
         this.scope = saved
         this.legacy = legacy
@@ -428,7 +453,7 @@ export class Evaluator implements Ev {
       // a defined name that is a LAMBDA
       const def = this.provider.name?.(name, this.sheet, false, this.r, this.c)
       if (def) {
-        const f = guard(() => this.apart(() => this.evaluate(def, false)))
+        const f = guard(() => this.apart(() => this.defined(def, false)))
         if (f instanceof LambdaV) return this.invoke(f, this.args(args))
       }
       // only what a file writes as a function of no program (`_xludf.`, Google's `__xludf.`) is known to have no answer
@@ -648,59 +673,194 @@ function settle(x: Value): Value {
   return x
 }
 
-/** the texts written in a formula, those of its array constants too */
-function eachText(a: Ast, on: (text: string) => void): void {
-  switch (a.type) {
-    case 'str':
-      return on(a.value)
-    case 'array':
-      for (const row of a.rows) for (const v of row) if (typeof v === 'string') on(v)
-      return
-    case 'unary':
-    case 'percent':
-      return eachText(a.arg, on)
-    case 'binary':
-    case 'range':
-      eachText(a.left, on)
-      return eachText(a.right, on)
-    case 'union':
-      for (const x of a.items) eachText(x, on)
-      return
-    case 'invoke':
-    case 'call':
-      if (a.type === 'invoke') eachText(a.fn, on)
-      for (const x of a.args) eachText(x, on)
-  }
+/** functions that give a text of the texts they are given, or one of their arguments: what comes of it says whether it is read as a date */
+const HANDS_ON = new Set(
+  ('IF IFS IFERROR IFNA SWITCH CHOOSE LAMBDA INDEX FILTER HSTACK VSTACK SINGLE UPLUS HYPERLINK T CONCATENATE CONCAT TEXTJOIN JOIN LEFT LEFTB RIGHT RIGHTB MID MIDB UPPER LOWER PROPER TRIM CLEAN SUBSTITUTE ' +
+    'REPLACE REPLACEB REPT ASC DBCS JIS PHONETIC TEXTBEFORE TEXTAFTER TEXTSPLIT REGEXREPLACE REGEXEXTRACT VALUETOTEXT TO_TEXT').split(' '),
+)
+/** functions that look at a text, or for it, as the text it is */
+const LOOKS_AT = new Set(
+  ('LEN LENB FIND FINDB SEARCH SEARCHB EXACT CODE UNICODE NUMBERVALUE ENCODEURL REGEXTEST REGEXMATCH MATCH XMATCH LOOKUP VLOOKUP HLOOKUP XLOOKUP GETPIVOTDATA INDIRECT COUNTA COUNTUNIQUE N TYPE ISBLANK ISTEXT ISNONTEXT ISNUMBER ISLOGICAL ' +
+    'EQ NE GT GTE LT LTE').split(' '),
+)
+/** the arguments a lookup gives back, or takes what it gives back of */
+const FOUND: Record<string, number[]> = { LOOKUP: [1, 2], VLOOKUP: [1], HLOOKUP: [1], XLOOKUP: [2, 3] }
+
+/** what the texts written in a formula say of the order of day and month */
+interface Written {
+  /** one is a date with the day first only */
+  day: boolean
+  /** one with the month first only */
+  month: boolean
+  /** the order matters to one */
+  date: boolean
+  /** the order matters to one that is read as a date */
+  open: boolean
+  /** or to one that is what the formula gives: read, or not, where the formula is used (that of a defined name) */
+  given: boolean
+  /** the names in it that LET and LAMBDA do not bind there: they may be defined ones. `read`: as that of a text (see `ownTexts`) */
+  names: { name: string; sheet?: string; read: boolean | undefined }[]
 }
 
-const orders = new WeakMap<Ast, boolean>()
+/** of each formula, by whether days are counted from 1904: what is a date is not the same then */
+const written = [new WeakMap<Ast, Written>(), new WeakMap<Ast, Written>()]
+
+/** a text counts as open only where it is read as a date: an operand of arithmetic, an argument of a function but those above, not a part number compared, joined or looked up */
+function ownTexts(ast: Ast): Written {
+  const known = written[getDate1904() ? 1 : 0]
+  const had = known.get(ast)
+  if (had) return had
+  const w: Written = { day: false, month: false, date: false, open: false, given: false, names: [] }
+  // (`read`: what becomes of it there. Undefined: what becomes of what the formula gives)
+  const text = (t: string, read: boolean | undefined) => {
+    const order = writtenOrder(t)
+    if (order) w[order] = true
+    if (!hasOrder(t)) return
+    w.date = true
+    if (read !== false) w[read ? 'open' : 'given'] = true
+  }
+  const walk = (a: Ast, read: boolean | undefined, bound: string[]): void => {
+    switch (a.type) {
+      case 'str':
+        return text(a.value, read)
+      case 'array':
+        for (const row of a.rows) for (const v of row) if (typeof v === 'string') text(v, read)
+        return
+      case 'name':
+        if (a.sheet !== undefined || !bound.includes(local(a.name))) w.names.push({ name: a.name, sheet: a.sheet, read })
+        return
+      case 'unary':
+        return walk(a.arg, a.op === '+' ? read : true, bound)
+      case 'percent':
+        return walk(a.arg, true, bound)
+      case 'binary': {
+        const of = a.op === '&' ? read : '+-*/^'.includes(a.op)
+        walk(a.left, of, bound)
+        return walk(a.right, of, bound)
+      }
+      case 'range':
+        walk(a.left, read, bound)
+        return walk(a.right, read, bound)
+      case 'union':
+        for (const x of a.items) walk(x, read, bound)
+        return
+      case 'invoke':
+        walk(a.fn, read, bound)
+        for (const x of a.args) walk(x, true, bound)
+        return
+      case 'call': {
+        if (!Object.hasOwn(FUNCTIONS, a.name) && !bound.includes(local(a.name))) w.names.push({ name: a.name, read })
+        const binds = a.name === 'LET' ? 2 : a.name === 'LAMBDA' ? 1 : 0
+        let name = ''
+        a.args.forEach((x, i) => {
+          const last = i === a.args.length - 1
+          if (binds && !last && i % binds === 0) name = x.type === 'name' ? local(x.name.replace(/^\[|\]$/g, '').trim()) : ''
+          // (what LET names is taken for read: where the name goes is not followed)
+          else walk(x, HANDS_ON.has(a.name) || FOUND[a.name]?.includes(i) || (binds && last) ? read : !LOOKS_AT.has(a.name), bound)
+          // (the value of a name of LET sees those before it, not itself)
+          if (binds && !last && i % binds === binds - 1) bound = [...bound, name]
+        })
+      }
+    }
+  }
+  walk(ast, undefined, [])
+  known.set(ast, w)
+  return w
+}
+
+/**
+ * `ast`'s own texts, and what the names in it add: one that is only a text is one of its own (`">="&From`), and one that
+ * computes may give a text that nothing in it says the order of. `seen`: what the definitions met on the way say.
+ */
+function writtenIn(ast: Ast, ctx: EvalContext, seen = new Map<Ast, Written>()): Written {
+  const own = ownTexts(ast)
+  if (!own.names.length || !ctx.provider.name) return own
+  const all = { ...own }
+  seen.set(ast, all)
+  for (const n of own.names) {
+    // (as it is defined, not moved to the cell: the same object each time)
+    const def = n.sheet?.startsWith('[') ? undefined : ctx.provider.name(n.name, n.sheet ?? ctx.sheet, n.sheet !== undefined)
+    if (!def) continue
+    const its = seen.get(def) ?? writtenIn(def, ctx, seen)
+    if (def.type === 'str' || def.type === 'array' || def.type === 'name') {
+      all.day ||= its.day
+      all.month ||= its.month
+      all.date ||= its.date
+    }
+    if (its.given && !its.day && !its.month && n.read !== false) all[n.read ? 'open' : 'given'] = true
+  }
+  return all
+}
 
 /**
  * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
  * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
- * second says what the first means. It goes by the formula alone, never by who looks at it: every copy of a shared
- * workbook computes for itself, and all have to come to the same value.
+ * second says what the first means. Where nothing written says (`>=01/12/2026` alone), the workbook does
+ * (`CellProvider.dayFirst`). It never goes by who looks at it: every copy of a shared workbook computes for itself, and all
+ * have to come to the same value. Undefined when no text in it is such a date.
  */
-function dayFirst(ast: Ast): boolean {
-  let day = orders.get(ast)
-  if (day === undefined) {
-    const found = new Set<'day' | 'month' | undefined>()
-    eachText(ast, (text) => found.add(writtenOrder(text)))
-    orders.set(ast, (day = found.has('day') && !found.has('month')))
-  }
-  return day
+function dayFirst(ast: Ast, ctx: EvalContext): boolean | undefined {
+  const w = writtenIn(ast, ctx)
+  if (w.day || w.month) return !w.month
+  return w.open ? !!ctx.provider.dayFirst : w.date ? false : undefined
 }
 
-/** the date system and the order of day and month `ast` is evaluated with; what is given back puts back those before */
-function readDates(ast: Ast, ctx: EvalContext): () => void {
+/** a text that may be a date with two numbers before its year, in the text of a formula: most have none and are not parsed */
+const MAY_BE_OPEN = /["\s<>=]\d{1,2}[-/]\d{1,2}[-/](?:\d{4}|\d{2})["\s]/
+
+/**
+ * Whether the workbook says in which order dates in the texts of `formula` are read: they are not the same day in both, and
+ * nothing in it says. `from1904`: how the workbook counts days. `named`: it is that of a defined name, whose result may be
+ * read as a date.
+ */
+export function dateOrderOpen(formula: string, from1904: boolean, named = false): boolean {
+  if (!MAY_BE_OPEN.test(formula)) return false
   const system = getDate1904()
-  const order = getDayFirst()
-  setDate1904(!!ctx.provider.date1904)
-  setDayFirst(dayFirst(ast))
+  setDate1904(from1904)
+  try {
+    // (without a sheet's or a column's name in it, what is between the quotes are its texts: often enough to say no)
+    if (!/['[]/.test(formula)) {
+      const texts = (formula.match(/"(?:[^"]|"")*"/g) ?? []).map((t) => t.slice(1, -1))
+      if (!texts.some(hasOrder) || texts.some(writtenOrder)) return false
+    }
+    const w = ownTexts(parseFormula(formula))
+    return !w.day && !w.month && (w.open || (named && w.given))
+  } catch {
+    return false
+  } finally {
+    setDate1904(system)
+  }
+}
+
+/** `dayFirst` of a text, worked out when first asked for */
+function orderOf(ast: Ast, ctx: EvalContext): () => boolean | undefined {
+  let known = false
+  let order: boolean | undefined
+  return () => {
+    if (!known) {
+      order = dayFirst(ast, ctx)
+      known = true
+    }
+    return order
+  }
+}
+
+/** what the dates are read by outside the formula, to be put back when it is done */
+function datesBefore(): () => void {
+  const system = getDate1904()
+  const order = setDayFirst(false)
   return () => {
     setDate1904(system)
     setDayFirst(order)
   }
+}
+
+/** an evaluator of `ast`; from here on dates are read in the date system of the workbook and the order of the formula */
+function reader(ast: Ast, ctx: EvalContext): Evaluator {
+  const own = orderOf(ast, ctx)
+  setDate1904(!!ctx.provider.date1904)
+  setDayFirst(() => !!own())
+  return new Evaluator(ctx, ast, own)
 }
 
 /**
@@ -708,16 +868,17 @@ function readDates(ast: Ast, ctx: EvalContext): () => void {
  * an `EvalSignal` (one the provider throws, or `UnsupportedFormula` when `ctx.strict`).
  */
 export function evaluate(ast: Ast, ctx: EvalContext): Value {
-  const leave = readDates(ast, ctx)
+  let leave: (() => void) | undefined
   try {
-    const ev = new Evaluator(ctx, ast)
+    leave = datesBefore()
+    const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, true)
     return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
   } finally {
-    leave()
+    leave?.()
   }
 }
 
@@ -726,10 +887,11 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
  * each cell. A result of one row / column / value repeats over the cells; cells past a larger one are #N/A.
  */
 export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number): Value[][] {
-  const leave = readDates(ast, ctx)
+  let leave: (() => void) | undefined
   const fill = (f: (i: number, j: number) => Value) => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => f(i, j)))
   try {
-    const ev = new Evaluator(ctx, ast)
+    leave = datesBefore()
+    const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, false)
     const data = v instanceof UnionV || v instanceof RefsV ? [[ERR.VALUE as Value]] : ev.toArray(v)
     return fill((i, j) => settle(pick(data, i, j)))
@@ -738,7 +900,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
     const err = e instanceof FormulaError ? e : ERR.VALUE
     return fill(() => err)
   } finally {
-    leave()
+    leave?.()
   }
 }
 
@@ -747,9 +909,10 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
  * value when it gives a single one). Those spill over the cells next to the formula's.
  */
 export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
-  const leave = readDates(ast, ctx)
+  let leave: (() => void) | undefined
   try {
-    const ev = new Evaluator(ctx, ast)
+    leave = datesBefore()
+    const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, false)
     if (v instanceof UnionV || v instanceof RefsV) return [[ERR.VALUE]]
     const data = ev.toArray(v)
@@ -759,7 +922,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
     if (e instanceof EvalSignal) throw e
     return [[e instanceof FormulaError ? e : ERR.VALUE]]
   } finally {
-    leave()
+    leave?.()
   }
 }
 
@@ -768,15 +931,16 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
  * of a list names. `sheet` as the formula says it (undefined: its own). Undefined when it gives values, or an error.
  */
 export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number } | undefined {
-  const leave = readDates(ast, ctx)
+  let leave: (() => void) | undefined
   try {
-    const v = new Evaluator(ctx, ast).evaluate(ast, false)
+    leave = datesBefore()
+    const v = reader(ast, ctx).evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return undefined
   } finally {
-    leave()
+    leave?.()
   }
 }
 

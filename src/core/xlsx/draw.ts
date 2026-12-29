@@ -16,12 +16,14 @@ import type { DrawItem, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/typ
 import { safeHref } from '../url'
 import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
+import type { ShownSigns } from './numfmt'
 import { condItems, ICON as ICON_DRAWN } from './cond-draw'
 import { EMPTY_COLS } from './condfmt'
-import { readSheetDrawings, type SheetDrawing } from './drawings'
+import { readSheetDrawings, sheetPicture, type SheetDrawing } from './drawings'
+import { elementItems } from '../pptx/draw'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
-import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted } from './fit'
+import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted, widenedColumn } from './fit'
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
@@ -44,12 +46,16 @@ export interface SheetDrawOptions {
   date?: Date
   /** the BCP 47 tag `&D` and `&T` are written in (default en-US) */
   locale?: string
+  /** the signs cells are written with, as `XlsxWorkbook.block` takes them */
+  signs?: ShownSigns
   /** the IANA time zone `&D` and `&T` are written in (default the process's own); `checkTimeZone` has passed it */
   timeZone?: string
   /** the drawing items the pages written may hold together (default `MAX_ITEMS`) */
   maxItems?: number
   /** the drawing items one page's cells may hold (default `MAX_PAGE_ITEMS`) */
   maxPageItems?: number
+  /** waited for before each page is drawn: what else the thread has to do is done there, and a throw gives up */
+  between?: () => Promise<void>
 }
 
 /** pages a workbook is printed on, at most: a sheet of a million rows would make tens of thousands */
@@ -257,7 +263,7 @@ interface PageNumbers {
  * sets its first page's number starts again there). `only`: the pages drawn, by their place in all of them (counted
  * from 0); the numbers stay those of all.
  */
-export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: SheetDrawOptions, only?: (index: number) => boolean): Promise<{ pages: Page[]; count: number }> {
+export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: SheetDrawOptions, only?: (index: number, held: number) => boolean): Promise<{ pages: Page[]; count: number }> {
   // (a zone that is not one is the request's mistake, told before any page is drawn)
   // (the zone's name as the runtime writes it: `Intl` takes no name with spaces around it)
   if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
@@ -270,6 +276,7 @@ export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: Sh
       opts.onWarning?.(`Only the first ${MAX_PAGES} pages are written`)
       break
     }
+    await opts.between?.()
     // (laid out no further than the pages left: a small file cannot ask for millions)
     const d = await SheetDrawer.open(wb, s, opts, left)
     if (d.plan.cut) opts.onWarning?.(`Only the first ${MAX_PAGES} pages are written`)
@@ -302,7 +309,8 @@ export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: Sh
   for (const d of drawers) {
     if (d.plan.setup.firstPage !== undefined) number = d.plan.setup.firstPage
     for (let i = 0; i < d.plan.pages.length; i++, index++, number++) {
-      if (only && !only(index)) continue
+      if (only && !only(index, held)) continue
+      await opts.between?.()
       // (the pages held are what takes the memory: a page not asked for is not drawn. The page that crosses the budget
       // is kept; the ones after it are not drawn, nor are the sheets after them, as at the page cap)
       if (held >= budget) {
@@ -425,6 +433,7 @@ export class SheetDrawer {
     const names = printNames(await wb.pkg.xml(wb.mainPath, false), info.name)
     const setup = (dr.setup = pageSetup(d.page, d.shifts))
     for (const { range, link } of await fileLinks(wb, sheet, d)) dr.links.set(range, link)
+    await dr.widenImported()
     const used = await dr.usedRange()
     let areas: Merge[] = []
     if (names.areas) {
@@ -437,6 +446,15 @@ export class SheetDrawer {
     } else if (used) areas = [used]
     dr.plan = dr.layout(info.name, setup, areas, max, names.titleRows, names.titleCols)
     return dr
+  }
+
+  /** the columns of an imported text file as wide as the grid makes them: by their longest text, whatever rows it is in */
+  private async widenImported(): Promise<void> {
+    for (const ci of this.d.colInfo) {
+      if (ci.fit === undefined || ci.w <= 0) continue
+      const w = widenedColumn(Math.ceil(await this.width(ci.fit, this.runStyle({}, undefined))), ci.w)
+      for (let c = ci.min; w !== ci.w && c <= ci.max; c++) if (this.colAxis.size(c) === ci.w) this.colAxis.set(c, w)
+    }
   }
 
   private warn(text: string) {
@@ -465,7 +483,7 @@ export class SheetDrawer {
       if (from < 0) return
       for (let a = from; a <= to; a += 2000) {
         const b = Math.min(to, a + 1999)
-        const block = await this.wb.block(this.sheet, a, b + 1, 'whole')
+        const block = await this.wb.block(this.sheet, a, b + 1, 'whole', this.opts.signs)
         for (let r = a; r <= b; r++) this.rowCache.set(r, { cells: new Map(), filled: [] })
         for (const row of block.rows) {
           const cells = new Map<number, CellOut>()
@@ -556,7 +574,8 @@ export class SheetDrawer {
     const byRow = [...this.merges].sort((a, b) => a.r0 - b.r0)
     const turned = new MergeSweep(byRow)
     for (let a = 0; a <= last; a += 2000) {
-      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1)
+      await this.opts.between?.()
+      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs)
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
@@ -1376,7 +1395,7 @@ export class SheetDrawer {
     const font = `${style.font}|${style.size}|${style.bold ? 'b' : ''}${style.italic ? 'i' : ''}`
     let table = this.charWidths.get(font)
     if (!table) this.charWidths.set(font, (table = new Map()))
-    for (const ch of new Set(`${text}0123456789.-+E#`)) if (!table.has(ch)) table.set(ch, await this.width(ch, style))
+    for (const ch of new Set(`${text}0123456789.-+E#${this.opts.signs?.decimal ?? ''}`)) if (!table.has(ch)) table.set(ch, await this.width(ch, style))
     return (s) => [...s].reduce((w, ch) => w + table.get(ch)!, 0)
   }
 
@@ -1388,11 +1407,12 @@ export class SheetDrawer {
     const line = style.size * LINE
     const room = numberRoom(w - indentOf(css), h, rot, line, tiltsOut(css))
     const general = isGeneral(this.formats[si])
-    if (rot === 255) return fitNumber(raw, room, room, (s) => s.length * line, general)
+    const decimal = this.opts.signs?.decimal
+    if (rot === 255) return fitNumber(raw, room, room, (s) => s.length * line, general, undefined, decimal)
     const size = await this.numberWidth(raw, style)
-    if (rot) return fitNumber(raw, room, room, size, general)
+    if (rot) return fitNumber(raw, room, room, size, general, undefined, decimal)
     const base = this.runStyle({}, undefined)
-    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'))
+    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'), decimal)
   }
 
   /**
@@ -1701,6 +1721,7 @@ export class SheetDrawer {
       this.warn('A picture in a format that is not drawn is left out')
       return []
     }
+    if (dr.look) return elementItems(sheetPicture(dr, w, h), { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
     const image = await this.image(dr.target)
     if (!image) return []
     if (image.type === 'image/svg+xml') {

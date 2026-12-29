@@ -10,7 +10,7 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
@@ -23,8 +23,10 @@ import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { partFieldList } from './hf-fields'
+import { FORM_FIELD } from './form'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
+import { saidSpace } from './spacing'
 import type {
   SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
@@ -39,7 +41,7 @@ export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordproc
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
 const NUMBERING_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'
 
-const PPR_ORDER = [
+export const PPR_ORDER = [
   'pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd',
   'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi',
   'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection',
@@ -92,11 +94,11 @@ export function collectRunsRaw(p: RNode): RNode[] {
 // ---------------------------------------------------------------- namespaces
 
 /** the namespaces declared at a place of the body, by the attribute that does (`xmlns`, `xmlns:w`): the declaration as written */
-type Scope = ReadonlyMap<string, string>
-const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
+export type Scope = ReadonlyMap<string, string>
+export const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
 
 /** the scope inside an element with the attributes `a` that stands in `s` */
-function inside(s: Scope, a: string): Scope {
+export function inside(s: Scope, a: string): Scope {
   if (!a.includes('xmlns')) return s
   const own = [...a.matchAll(/([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].filter(([decl, name]) => /^xmlns(?::|$)/.test(name) && uriOf(s.get(name)) !== uriOf(decl))
   return own.length ? new Map([...s, ...own.map(([decl, name]) => [name, decl] as const)]) : s
@@ -159,7 +161,7 @@ function takenOut(n: RNode, from: { a: string }): RNode {
 }
 
 /** what stood in the scope `from`, to be written where `to` holds: with the namespaces it uses that are not declared, or otherwise, there */
-function moved(n: RNode, from: Scope, to: Scope): RNode {
+export function moved(n: RNode, from: Scope, to: Scope): RNode {
   const a = from === to ? '' : [...from].flatMap(([name, decl]) => (uriOf(to.get(name)) === uriOf(decl) ? [] : [decl])).join(' ')
   return a ? takenOut({ ...n }, { a }) : n
 }
@@ -531,10 +533,11 @@ type LookKey = (typeof LOOK_KEYS)[number]
 
 /** a resolved style as a look: every property has a value (the font as the CSS stack it renders with) */
 function resolvedLook({ rs, ps }: { rs: RunStyle; ps: ParaStyle }): StyleLook {
+  const said = saidSpace(ps)
   return {
     b: !!rs.b, i: !!rs.i, u: rs.u ?? 'none', strike: !!rs.strike, color: rs.color ?? 'auto', sz: rs.sz ?? 10, font: rs.font ?? null,
     align: ps.align ?? 'left', line: ps.line ?? 1, lineRule: ps.lineRule === 'exact' || ps.lineRule === 'atLeast' ? ps.lineRule : undefined,
-    before: ps.before ?? 0, after: ps.after ?? 0,
+    before: said.before ?? 0, after: said.after ?? 0,
   }
 }
 
@@ -555,8 +558,9 @@ function ownLook(s: XEl, theme: Theme): StyleLook {
   const pPr = kid(s, 'pPr')
   const ps = readPPr(pPr).ps
   if (kid(pPr, 'jc')) out.align = ps.align
-  if (ps.before !== undefined) out.before = ps.before
-  if (ps.after !== undefined) out.after = ps.after
+  const { before, after } = saidSpace(ps)
+  if (before !== undefined) out.before = before
+  if (after !== undefined) out.after = after
   if (ps.line !== undefined) {
     out.line = ps.line
     if (ps.lineRule === 'exact' || ps.lineRule === 'atLeast') out.lineRule = ps.lineRule
@@ -1663,14 +1667,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     return out
   }
 
-  /** a page number field as the file has it, with the format the user gave it; false: not one that can be */
-  const fileField = (run: Extract<SpecRun, { obj: 'field' }>): boolean => {
+  /** a page number field, or a form's, as the file has it, with the format the user gave it; false: not one that can be */
+  const fileField = (run: Extract<SpecRun, { obj: 'field' | 'form' }>): boolean => {
     const node = origRun(doc, run.src)
     const p = run.src && origPara(doc, run.src[0])
     if (!node || !p || run.src![2] !== undefined) return false
     nameControls(run.src![0], p)
+    const form = run.obj === 'form'
     if (local(node.q) === 'fldSimple') {
-      if (!sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
+      if (form || !sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
       // (changes around part of its result are kept while the model still says there are some: accepted or rejected, the
       // field is written anew)
       const all = changesInside(node)
@@ -1690,7 +1695,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }
     const at = run.src![1]
     const f = fieldsOf(p).get(at)
-    if (!f?.plain || !sameField(f.instr, run)) return false
+    if (!f?.plain || !(form ? FORM_FIELD.test(f.instr) : sameField(f.instr, run))) return false
     const runs = runsOfPara(p)
     const around = aroundRuns(p)
     const anchor = around.get(runs[at]) ?? []
@@ -1699,10 +1704,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const relinked = run.lk !== (hl && linkKey(hl))
     // A field whose runs are in different changes stays so while the model says of it what the file does, and that there
     // are others (`other`): under another link too. Accepted or rejected, it is written anew with the mark the model has
-    // left it.
+    // left it. (Those of a form's are changes of one kind by one person: each stays, or all of them are as the model says.)
     let mixed = false
-    for (let k = f.from; k <= f.to && !mixed; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
-    if (mixed && (marked || !run.other)) return false
+    for (let k = f.from; k <= f.to && !mixed && !form; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
+    if (mixed && (marked || run.obj === 'form' || !run.other)) return false
     for (let k = f.from; k <= f.to; k++) {
       const source = runs[k]
       const nodes = around.get(source) ?? []
@@ -1804,6 +1809,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           out.field = true
           out.made = true
         }
+      } else if (run.obj === 'form') {
+        fileField(run)
       } else if (run.obj === 'sym') {
         // (from the clipboard or a peer: checked)
         const y = run.sym
@@ -1869,9 +1876,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 else if (l === 'pic' || l === 'wsp' || l === 'graphicFrame') members++
               }, DOCX_UNDERSTOOD)
               const several = !!canvas && members > 1
+              // (a Choice that is not read, ink, is what Word shows: it takes the new size and words with its Fallback,
+              // and gives way to it where the picture is another one)
+              const unread = unreadChoices(own, DOCX_UNDERSTOOD)
+              if (run.rid) for (const u of unread) u.parent.c.splice(u.parent.c.indexOf(u.alt), 1, ...u.fallback.c)
               // (the one picture of the group a new one takes the place of: the first, which is the run's)
               let replaced = false
-              walkOoxml(own, (n, parent) => {
+              const patch = (n: RNode, parent: RNode) => {
                 const l = local(n.q)
                 if (l === 'imagedata' && vml) {
                   vml = false
@@ -1888,7 +1899,9 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
                   replaced = !!group || several
                 }
-              }, DOCX_UNDERSTOOD)
+              }
+              walkOoxml(own, patch, DOCX_UNDERSTOOD)
+              if (!run.rid) for (const u of unread) walkOoxml(u.choice, patch)
               const frame = group && kidOf(kidOf(group, 'grpSpPr'), 'xfrm')
               const ext = frame && kidOf(frame, 'ext')
               if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
@@ -2621,6 +2634,18 @@ async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promi
     from = m.index + m[0].length
   }
   return out + xml.slice(from)
+}
+
+/** the `mc:AlternateContent` below `n` of which a reader that understands `understood` takes the Fallback */
+function unreadChoices(n: RNode, understood: ReadonlySet<string>, out: { parent: RNode; alt: RNode; choice: RNode; fallback: RNode }[] = []) {
+  for (const c of n.c) {
+    if (!isNode(c)) continue
+    const taken = local(c.q) === 'AlternateContent' ? takenBranch(c, understood) : undefined
+    const choice = taken && local(taken.q) === 'Fallback' ? kidOf(c, 'Choice') : undefined
+    if (choice) out.push({ parent: n, alt: c, choice, fallback: taken! })
+    else unreadChoices(c, understood, out)
+  }
+  return out
 }
 
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */
@@ -4230,6 +4255,42 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
 }
 
 /**
+ * A note has one reference: a further one (of a copy, or of a move that is tracked: there and here) is written with a
+ * copy of the note under a free id, as Word writes it. References the file has itself to one note stay so. Taken in the
+ * order they stand, so that every copy of a room writes the same. (A Markdown file names a note as often as it likes.)
+ */
+async function ownNotes(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  if (doc.markdown) return xml
+  for (const kind of ['footnote', 'endnote']) {
+    const ref = () => inTags(`(<(?:[\\w.-]+:)?${kind}Reference(?:\\s+[\\w.:-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*?\\s+(?:[\\w.-]+:)?id\\s*=\\s*["'])(-?\\d+)`)
+    const had = new Map<string, number>()
+    for (const item of [doc.prefix, ...doc.items, doc.suffix]) for (const m of item.matchAll(ref())) if (m[2]) had.set(m[2], (had.get(m[2]) ?? 0) + 1)
+    const met = new Map<string, number>()
+    const further = (id: string) => {
+      met.set(id, (met.get(id) ?? 0) + 1)
+      return met.get(id)! > Math.max(1, had.get(id) ?? 0)
+    }
+    if (![...xml.matchAll(ref())].some((m) => m[2] && further(m[2]))) continue
+    const part = [...(await pkg.rels(doc.mainPath)).values()].find((r) => !r.external && r.type.endsWith(`/${kind}s`) && pkg.has(r.target))?.target
+    if (!part) continue
+    const notes = await pkg.text(part)
+    let next = Math.max(0, ...[...notes.matchAll(new RegExp(`<(?:[\\w.-]+:)?${kind}\\s[^>]*?\\bw:id\\s*=\\s*["'](\\d+)`, 'g'))].map((m) => Number(m[1]))) + 1
+    const copies: string[] = []
+    met.clear()
+    xml = xml.replace(ref(), (all: string, head?: string, id?: string) => {
+      if (!head || !further(id!)) return all
+      const note = new RegExp(`<((?:[\\w.-]+:)?${kind})(?=\\s)[^>]*?\\bw:id\\s*=\\s*["']${id}["'][^>]*?(?<!/)>[^]*?</\\1>`).exec(notes)?.[0]
+      if (!note) return all
+      // (what has a name of its own stays with the first: comment ranges, bookmarks, the ids of paragraphs)
+      copies.push(note.replace(/(\bw:id\s*=\s*["'])-?\d+/, `$1${next}`).replace(/<w:(?:commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd)\b[^>]*\/>|\sw14:(?:paraId|textId)="[^"]*"/g, ''))
+      return `${head}${next++}`
+    })
+    pkg.setPart(part, notes.replace(new RegExp(`</(?:[\\w.-]+:)?${kind}s>\\s*$`), (end) => copies.join('') + end))
+  }
+  return xml
+}
+
+/**
  * What a save writes of the document itself, worked out from the document and written nowhere: the main part's XML
  * (undefined: the file's, which no edit reached) and the comment parts (undefined: as they are). The save puts them
  * in the package (`saveDocx`); the document's fingerprint is made of them (`docxDigest`).
@@ -4272,7 +4333,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
-  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownCopies(pkg, doc, body))
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

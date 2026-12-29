@@ -31,7 +31,9 @@ export function decodeCharset(b: Uint8Array, charset: string | undefined): strin
   if (label) {
     // (TextDecoder's "latin1" / "us-ascii" are Windows-1252, as mail clients read them)
     try {
-      return new TextDecoder(label).decode(b)
+      const d = new TextDecoder(label)
+      // ("utf-16" is either byte order, its mark says which: RFC 2781, 4.3; TextDecoder takes the label as little-endian)
+      return (d.encoding === 'utf-16le' && b[0] === 0xfe && b[1] === 0xff ? new TextDecoder('utf-16be') : d).decode(b)
     } catch {
       const cp = /^(?:cp|windows-?|ms)(\d{3,5})$/i.exec(label)
       if (cp) return decode(b, Number(cp[1]))
@@ -41,6 +43,21 @@ export function decodeCharset(b: Uint8Array, charset: string | undefined): strin
     return new TextDecoder('utf-8', { fatal: true }).decode(b)
   } catch {
     return new TextDecoder('windows-1252').decode(b)
+  }
+}
+
+/** the charset an HTML document names in its own <meta> (a byte order mark goes before it), for one that comes with no other word on it */
+export function metaCharset(b: Uint8Array): string | undefined {
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return 'utf-8'
+  // (a <meta> in a comment names nothing)
+  const head = binary(b.subarray(0, 2048)).replace(/<!--(?:-?>|[^]*?(?:-->|$))/g, '')
+  const label = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1]
+  if (!label) return undefined
+  try {
+    // (one that could be read as ASCII is not in UTF-16, whatever it says: "unicode" and "ucs-2" are names of it too)
+    return new TextDecoder(label).encoding.startsWith('utf-16') ? 'utf-8' : label
+  } catch {
+    return label
   }
 }
 
@@ -56,7 +73,8 @@ export function base64(s: string): Uint8Array {
 }
 
 export function quotedPrintable(s: string): string {
-  return s.replace(/=(?:\r?\n|([0-9A-Fa-f]{2}))/g, (_, h: string | undefined) => (h ? String.fromCharCode(parseInt(h, 16)) : ''))
+  // (a soft line break is still one with blanks added after it on the way: RFC 2045, 6.7, rule 3)
+  return s.replace(/=(?:[ \t]*\r?\n|([0-9A-Fa-f]{2}))/g, (_, h: string | undefined) => (h ? String.fromCharCode(parseInt(h, 16)) : ''))
 }
 
 // ---------------------------------------------------------------- headers
@@ -102,7 +120,8 @@ export function parseEntity(raw: string): Entity {
   return { headers, body: raw.slice(after) }
 }
 
-const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
+/** a header's raw value */
+export const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
 
 /** 8-bit header text: UTF-8 (RFC 6532), else Windows-1252 */
 function eightBit(raw: string): string {
@@ -251,12 +270,30 @@ export function parseParams(raw: string | undefined): { value: string; params: R
   return { value: first.trim().toLowerCase(), params }
 }
 
+/** the day of the month a date is written with, and the first of that month: "31 Feb 2026", "Feb 31 10:00:00 2026", "2026-02-31T10:00:00" */
+function dayOf(t: string): { month: string; day: number } | undefined {
+  const mail = /^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d+)/.exec(t)
+  if (mail) return { month: `1 ${mail[2]} ${mail[3]} 00:00:00 GMT`, day: Number(mail[1]) }
+  // (the year comes last, after a zone that can look like one: "+0100 2026")
+  const c = /^([A-Za-z]{3})[a-z]*\s+(\d{1,2})\b.*?(?<![+-])\b(\d{4})\b/.exec(t)
+  if (c) return { month: `1 ${c[1]} ${c[3]} 00:00:00 GMT`, day: Number(c[2]) }
+  const iso = /^(\d{4}-\d{2})-(\d{2})/.exec(t)
+  return iso ? { month: `${iso[1]}-01T00:00:00Z`, day: Number(iso[2]) } : undefined
+}
+
 /** a Date header as a date (RFC 5322 and the obsolete forms browsers read), or undefined */
 export function parseDate(raw: string): Date | undefined {
   if (!raw) return undefined
   // "Tue, 3 Nov 2026 09:15:00 +0100 (CET)": the comment and the day name are not needed
   const t = removeEnclosed(raw, '(', ')').replace(/^\s*[A-Za-z]{3},?\s*/, '').trim()
   const d = new Date(t)
+  // ("31 Feb" would be read as 3 March: a day its month does not have is no date)
+  const said = dayOf(t)
+  if (said) {
+    const day = new Date(said.month)
+    day.setUTCDate(said.day)
+    if (day.getUTCDate() !== said.day) return undefined
+  }
   return Number.isNaN(d.getTime()) ? undefined : d
 }
 
@@ -264,9 +301,11 @@ export function parseDate(raw: string): Date | undefined {
 
 /** what follows the boundary on a delimiter line: "--" on the last one, blanks, the end of the line */
 const DELIM_END = /(--)?[ \t]*(?:\r?\n|$)/y
+/** the same, or more than belongs on the line (`--b1;`) before the headers of a part; not looked for down a line that has thousands of them */
+const LOOSE_END = /(--)?(?:[ \t]*(?:\r?\n|$)|[ \t;][^\r\n]{0,200}\r?\n(?=\s*Content-))/iy
 
-/** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out */
-function splitMultipart(body: string, boundary: string): string[] {
+/** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out. `loose`: a delimiter may also end a line that other text begins, or have more after it */
+export function splitMultipart(body: string, boundary: string, loose = false): string[] {
   const parts: string[] = []
   const delim = '--' + boundary
   let at = -1
@@ -276,9 +315,10 @@ function splitMultipart(body: string, boundary: string): string[] {
     let k = body.indexOf(delim, from)
     let end: RegExpExecArray | null = null
     for (; k >= 0; k = body.indexOf(delim, k + 1)) {
-      if (k > 0 && body[k - 1] !== '\n') continue
-      DELIM_END.lastIndex = k + delim.length
-      if ((end = DELIM_END.exec(body))) break
+      if (!loose && k > 0 && body[k - 1] !== '\n') continue
+      const ends = loose ? LOOSE_END : DELIM_END
+      ends.lastIndex = k + delim.length
+      if ((end = ends.exec(body))) break
     }
     if (k < 0 || !end) {
       // a message cut short: what came after the last delimiter is its last part
@@ -301,7 +341,7 @@ export function fileName(name: string): string {
 }
 
 /** a part's body bytes, its transfer encoding undone */
-function partBytes(e: Entity): Uint8Array {
+export function partBytes(e: Entity): Uint8Array {
   const how = (header(e, 'content-transfer-encoding') ?? '').trim().toLowerCase()
   if (how === 'base64') return base64(e.body)
   if (how === 'quoted-printable') return bytesOf(quotedPrintable(e.body))
@@ -401,7 +441,8 @@ export function unflow(text: string, delsp: boolean): string {
     if (line.startsWith(' ')) line = line.slice(1)
     const flowed = line.endsWith(' ') && line !== '-- '
     if (flowed && delsp) line = line.slice(0, -1)
-    if (soft && q === quote) out[out.length - 1] += line
+    // ("-- " starts the signature: a line of its own also after a flowed one, RFC 3676, 4.3)
+    if (soft && q === quote && line !== '-- ') out[out.length - 1] += line
     else out.push('>'.repeat(q) + (q && line ? ' ' : '') + line)
     soft = flowed
     quote = q
@@ -435,7 +476,8 @@ export function unenrich(text: string): string {
 }
 
 function textOf(e: Entity, ct: { value: string; params: Record<string, string> }): string {
-  let text = decodeCharset(partBytes(e), ct.params.charset)
+  const bytes = partBytes(e)
+  let text = decodeCharset(bytes, ct.params.charset || (ct.value === 'text/html' ? metaCharset(bytes) : undefined))
   if (ct.value === 'text/plain' && ct.params.format?.toLowerCase() === 'flowed') text = unflow(text, ct.params.delsp?.toLowerCase() === 'yes')
   if (ct.value === 'text/enriched') text = unenrich(text)
   return text

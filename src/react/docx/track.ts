@@ -10,8 +10,9 @@
  * have it, in the first of the paragraphs, and the ones after stay as they were.
  *
  * Not tracked: formatting, pictures and other objects (removed for real; one already deleted in the file stays
- * deleted). The reference of a note with a mark of its own is, with that mark. A document that takes tracked changes only
- * has its pictures and other objects marked as text is (`objects`).
+ * deleted). The reference of a note with a mark of its own is, with that mark. What is cut or dragged away is, every
+ * kind of it: pictures, text boxes, shapes (charts, lines, the marks of a field), page number fields and references. So is
+ * every object that any edit puts in or takes out where a document takes tracked changes only (`objects`).
  */
 import type { Block, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
@@ -141,6 +142,8 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // what stays of the removed text: deleted marks. The author's own insertion taken out again is gone for good;
   // someone else's becomes a deletion, so the reviewer still sees it. Objects go for real, unless already deleted.
   // (an object the edit puts back as it was, a deleted one a selection goes over, is not taken out: it would be twice)
+  // (`objects`: every kind of run that is no text stays too, struck out: a picture, a page number field, a text box, a
+  // shape, a reference. What is cut is put in elsewhere, and rejecting that has to give it back here)
   const back = new Set(inserted.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
   const theirs = new Set(removed.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
   const mine = (t: Tok) => t.tc?.k === 'ins' && t.tc.author === mark.author

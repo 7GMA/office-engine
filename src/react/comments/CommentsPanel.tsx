@@ -5,11 +5,11 @@ import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog } from '../common/Dialog'
 import { Icon } from '../edit/Toolbar'
 import { useCommentsState, type CommentsCtl, type PlacedThread, type Unsent } from './Comments'
-import { useStrings, type Strings } from '../strings'
+import { langOf, useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
 /** shortcut that starts a comment on the selection */
-export const COMMENT_KEYS = shortcut('mod+alt+m')
+export const commentKeys = (t: Strings) => shortcut('mod+alt+m', t)
 
 function colorOf(u: CommentUser): string {
   const key = u.id ?? u.name
@@ -217,7 +217,7 @@ export function Composer(props: {
           ))}
         </div>
       )}
-      <div className="de-cm-actions">
+      <div className="de-cm-actions" lang={langOf(str)}>
         {canMention && <span className="de-cm-tip">{str.comments.mentionTip}</span>}
         {props.onCancel && (
           <button type="button" className="de-btn" onClick={props.onCancel}>
@@ -245,13 +245,14 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
         <Avatar u={c.author} />
         <div className="de-cm-who">
           <span className="de-cm-name">{c.author.name}</span>
-          <time className="de-cm-time" dateTime={c.time} title={timeText(c.time, str.locale)}>
+          <time className="de-cm-time" lang={langOf(str)} dateTime={c.time} title={timeText(c.time, str.locale)}>
             {ago(c.time, now, str)}
           </time>
         </div>
         {root && can && (
           <button
             type="button"
+            lang={langOf(str)}
             className="de-tb de-cm-icon"
             title={c.done ? str.comments.reopen : str.comments.resolve}
             aria-label={c.done ? str.comments.reopenThread : str.comments.resolveThread}
@@ -266,6 +267,7 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
         {can && mine && (
           <button
             type="button"
+            lang={langOf(str)}
             className="de-tb de-cm-icon"
             title={str.comments.more}
             aria-label={str.comments.moreActions}
@@ -342,6 +344,9 @@ const Thread = memo(
     a.t.replies.every((r, i) => r === b.t.replies[i]),
 )
 
+/** the language of a comment's quote: of a slide it is the viewer's "Slide 2", else text (or a sheet's name) of the document */
+const quoteLang = (ctl: CommentsCtl, t: Strings) => (ctl.host?.kind === 'pptx' ? langOf(t) : undefined)
+
 function ThreadCard({ ctl, t, active, now, onMenu }: ThreadProps) {
   const { root, replies } = t
   const hidden = replies.length > 2 ? replies.length - 1 : 0
@@ -361,17 +366,17 @@ function ThreadCard({ ctl, t, active, now, onMenu }: ThreadProps) {
         }
       }}
     >
-      {t.quote && <div className="de-cm-quote">{t.quote}</div>}
-      {t.where && <div className="de-cm-where">{str.comments.where[t.where]}</div>}
-      {root.done && <div className="de-cm-resolved">{str.comments.resolved}</div>}
+      {t.quote && <div className="de-cm-quote" lang={quoteLang(ctl, str)}>{t.quote}</div>}
+      {t.where && <div className="de-cm-where" lang={langOf(str)}>{str.comments.where[t.where]}</div>}
+      {root.done && <div className="de-cm-resolved" lang={langOf(str)}>{str.comments.resolved}</div>}
       <Item ctl={ctl} c={root} root now={now} onMenu={onMenu} />
       {/* a long thread not being read shows its last reply */}
-      {!active && hidden > 0 && <div className="de-cm-count">{str.comments.moreReplies(hidden)}</div>}
+      {!active && hidden > 0 && <div className="de-cm-count" lang={langOf(str)}>{str.comments.moreReplies(hidden)}</div>}
       {replies.slice(active ? 0 : hidden).map((r) => (
         <Item key={r.id} ctl={ctl} c={r} now={now} onMenu={onMenu} />
       ))}
-      {!active && ctl.canComment && ctl.hasUnsent(t) && <div className="de-cm-unsent">{str.comments.unsent}</div>}
-      {active && ctl.canComment && t.fixed && <div className="de-cm-unplaced">{str.comments.fixedPlace}</div>}
+      {!active && ctl.canComment && ctl.hasUnsent(t) && <div className="de-cm-unsent" lang={langOf(str)}>{str.comments.unsent}</div>}
+      {active && ctl.canComment && t.fixed && <div className="de-cm-unplaced" lang={langOf(str)}>{str.comments.fixedPlace}</div>}
       {active && ctl.canComment && !t.fixed && <Composer ctl={ctl} keep={ctl.replyBox(root.id)} autoFocus={ctl.replyBox(root.id).focus} placeholder={root.done ? str.comments.replyReopen : str.comments.replyPlaceholder} submit={str.comments.reply} onSubmit={(text, m) => ctl.reply(root.id, text, m)} />}
     </div>
   )
@@ -419,7 +424,7 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
   ]
   return (
     <aside className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && !st.draft.text.trim() && ctl.cancelDraft()}>
-      <div className="de-cm-bar">
+      <div className="de-cm-bar" lang={langOf(str)}>
         <span className="de-cm-title">
           {str.comments.panel}
           {open > 0 && <span className="de-cm-badge">{open}</span>}
@@ -435,14 +440,14 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
       </div>
       <div className="de-cm-list" ref={listRef}>
         {ctl.canComment && (!st.draft || st.draft.unplaced) && (
-          <button type="button" className="de-cm-new" onClick={() => ctl.start()} title={str.comments.newTitle(COMMENT_KEYS)}>
+          <button type="button" className="de-cm-new" lang={langOf(str)} onClick={() => ctl.start()} title={str.comments.newTitle(commentKeys(str))}>
             <Icon name="commentAdd" size={16} />
             {str.comments.new}
-            <span className="de-cm-keys">{COMMENT_KEYS}</span>
+            <span className="de-cm-keys">{commentKeys(str)}</span>
           </button>
         )}
         {st.notice && (
-          <div className="de-cm-notice" role="status">
+          <div className="de-cm-notice" role="status" lang={langOf(str)}>
             <span>{st.notice}</span>
             <button type="button" className="de-tb" aria-label={str.comments.dismiss} onClick={() => ctl.dismiss()}>
               <Icon name="close" size={14} />
@@ -451,14 +456,14 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
         )}
         {draft && (
           <div className="de-cm-card on de-cm-draft">
-            {draft.quote && <div className="de-cm-quote">{draft.quote}</div>}
+            {draft.quote && <div className="de-cm-quote" lang={quoteLang(ctl, str)}>{draft.quote}</div>}
             <div className="de-cm-head">
               <Avatar u={ctl.me} />
               <div className="de-cm-who">
                 <span className="de-cm-name">{ctl.me.name}</span>
               </div>
             </div>
-            {draft.unplaced && <div className="de-cm-unplaced">{str.comments.unplaced}</div>}
+            {draft.unplaced && <div className="de-cm-unplaced" lang={langOf(str)}>{str.comments.unplaced}</div>}
             <Composer
               key={draft.key}
               noSubmit={draft.unplaced}
@@ -474,9 +479,9 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
         )}
         {parked.map((d) => (
           <button key={d.key} type="button" className="de-cm-card de-cm-kept" aria-label={[str.comments.openDraft, d.quote, d.text].filter(Boolean).join(': ')} onClick={() => ctl.resume(d.key)}>
-            {d.quote && <span className="de-cm-quote">{d.quote}</span>}
+            {d.quote && <span className="de-cm-quote" lang={quoteLang(ctl, str)}>{d.quote}</span>}
             <span className="de-cm-text">{d.text}</span>
-            <span className={d.unplaced ? 'de-cm-unplaced' : 'de-cm-unsent'}>{d.unplaced ? str.comments.unplaced : str.comments.unsent}</span>
+            <span lang={langOf(str)} className={d.unplaced ? 'de-cm-unplaced' : 'de-cm-unsent'}>{d.unplaced ? str.comments.unplaced : str.comments.unsent}</span>
           </button>
         ))}
         {shown.map((t) => {
@@ -484,7 +489,7 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
           return <Thread key={t.root.id} ctl={ctl} t={t} active={active} now={now} onMenu={onMenu} state={cardState(ctl, t, active)} />
         })}
         {!shown.length && !draft && !parked.length && (
-          <div className="de-cm-empty">
+          <div className="de-cm-empty" lang={langOf(str)}>
             {all.length ? str.comments.allResolved : ctl.canComment ? str.comments.noneYet(ctl.host?.hint() ?? '') : str.comments.none}
           </div>
         )}

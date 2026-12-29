@@ -1,4 +1,4 @@
-import { HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section } from '../../core/docx/sections'
+import { countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
@@ -96,6 +96,8 @@ export interface ViewPage extends PageNumbering {
   sectionPages: number
   /** how many pages the document has (NUMPAGES): a page left out before an even or odd section counts, as in the PDF */
   docPages: number
+  /** an empty page stands before it, to begin its section on an even or odd one: Word prints it and does not show it */
+  afterBlank?: boolean
 }
 
 /** each page's section, number and header / footer kind */
@@ -103,6 +105,7 @@ export function numberPages(pages: PageSlice[], secs: ViewSection[], meta: DocxM
   const count: number[] = []
   let prev: PageNumbering | undefined
   let blank = 0
+  const after = new Set<PageNumbering>()
   const out = pages.map((p) => {
     const sec = Math.min(p.sec ?? 0, secs.length - 1)
     const { sx, kind } = secs[sec]
@@ -114,12 +117,13 @@ export function numberPages(pages: PageSlice[], secs: ViewSection[], meta: DocxM
       blank++
       count[sec] = (count[sec] ?? 0) + 1
       prev = numberPage({ ...prev, blank: true }, sec, sx, meta?.evenOdd)
+      after.add(prev)
     }
     // (the sections whose text is on it: its own, and those continuous breaks bring onto it)
     for (let s = sec; s === sec || (s < secs.length && secs[s - 1].end < p.end - 1); s++) count[s] = (count[s] ?? 0) + 1
     return prev
   })
-  return out.map((p) => ({ ...p, sectionPages: count[p.sec], docPages: pages.length + blank }))
+  return out.map((p) => ({ ...p, sectionPages: count[p.sec], docPages: pages.length + blank, ...(after.has(p) ? { afterBlank: true } : {}) }))
 }
 
 /**
@@ -430,4 +434,50 @@ export function pageAt(pages: PageSlice[], bi: number, o: number, l: Lines | und
     if (at !== undefined && o >= at) return pi
   }
   return first
+}
+
+/** the number of a line in the margin: beside which column, where the line is (px from the top of the text) and how high */
+export interface LineNo {
+  col: number
+  y: number
+  h: number
+  n: number
+  /** the size of the text of its paragraph (px; the largest): the number stands on the same line as that */
+  size?: number
+}
+
+/**
+ * The numbers of the lines of each page, where a section numbers its lines (w:lnNumType): those of the paragraphs, not
+ * of tables. Undefined when no section does.
+ */
+export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMap<Block, number>, lines: WeakMap<Block, Lines>, secs: ViewSection[]): LineNo[][] | undefined {
+  if (!secs.some((s) => s.sx?.lineNumbers)) return undefined
+  const count: LineCount = { n: 0 }
+  let sec = 0
+  return pages.map((p, pi) => {
+    const out: LineNo[] = []
+    columnsOf(p).forEach((c, col) => {
+      let y = 0
+      for (let i = c.start; i < c.end; i++) {
+        const b = blocks[i]
+        while (sec < secs.length - 1 && secs[sec].end < i) sec++
+        const l = lines.get(b)
+        const h = heights.get(b) ?? 0
+        const { from, to } = pieceOf(c, i)
+        const { ys, n } = unitsOf(h, l)
+        const z = to ?? n
+        const ln = secs[sec].sx?.lineNumbers
+        if (ln && b.t === 'p' && h > 0 && countsLines(b)) {
+          const pt = Math.max(0, ...b.runs.map((r) => (r.t === 'text' && r.s.sz) || 0)) || b.markSz
+          for (let k = from; k < z; k++) {
+            const no = countLine(count, ln, pi, sec)
+            if (no !== undefined) out.push({ col, y: y + ys[k] - (from ? ys[from] : 0), h: ys[k + 1] - ys[k], n: no, ...(pt ? { size: (pt * 4) / 3 } : {}) })
+          }
+        }
+        const head = b.t === 'tbl' && from ? headOf(l, secs[sec].avail) : 0
+        y += (from ? (head ? ys[head] - ys[0] : 0) - ys[from] : 0) + (z === n ? h : ys[z])
+      }
+    })
+    return out
+  })
 }

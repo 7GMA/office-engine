@@ -8,7 +8,7 @@
 export type Inline =
   /**
    * `\n` in it is a soft line break. `tag` (the viewer's reading only, see parseSource): the text is a raw `<strong>`,
-   * `<em>` or `<del>`, or the end of one, which stands alone
+   * `<em>`, `<del>`, `<sup>` or `<sub>`, or the end of one, which stands alone
    */
   | { t: 'text'; text: string; tag?: boolean; made?: Construct }
   | { t: 'br' }

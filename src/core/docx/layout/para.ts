@@ -20,8 +20,9 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
+import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
-import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
+import type { Block, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -141,6 +142,8 @@ export interface FloatObj {
   inl: Extract<Inline, { t: 'img' | 'box' | 'shape' }>
   w: number
   h: number
+  /** how far a turned picture's frame reaches past the unturned one, left and above */
+  lean?: [number, number]
   draw(x: number, y: number, out: DrawItem[]): void
 }
 
@@ -308,6 +311,13 @@ async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra
 
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
 async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
+  // the characters of other scripts, in their fonts and sizes
+  const parts = scriptParts(text, s)
+  if (parts) {
+    const out: TextSeg[] = []
+    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, extra, lvl, around(text, p.from, p.to, outer)))
+    return out
+  }
   // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
   if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
     const out: TextSeg[] = []
@@ -611,6 +621,26 @@ async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: Sym
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
+/**
+ * A check box of a form: its character where a font has it (then the look it is set in), else a box drawn as large: the
+ * built-in fonts have none, and a form that prints `?` says nothing of what was ticked.
+ */
+async function formBox(env: Env, text: string, s: RunStyle): Promise<RunStyle | ObjSeg> {
+  const look = runLook(env, s)
+  const got = await foundOnce(env, [text, '', look.font, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0'), () => servingFont(env.fonts, text, look.font, [], look))
+  if (got) return { ...s, font: got }
+  const w = look.size * 0.7
+  const gap = look.size * 0.08
+  return {
+    k: 'obj', w: w + 2 * gap, asc: w,
+    draw(x, base, out) {
+      const [l, t] = [x + gap, base - w]
+      const cross: Seg[] = text === '\u2612' ? [{ k: 'M', x: l + w * 0.2, y: t + w * 0.2 }, { k: 'L', x: l + w * 0.8, y: t + w * 0.8 }, { k: 'M', x: l + w * 0.8, y: t + w * 0.2 }, { k: 'L', x: l + w * 0.2, y: t + w * 0.8 }] : []
+      out.push({ t: 'path', d: [...rectPath(l, t, w, w), ...cross], stroke: { paint: { t: 'color', color: look.color }, width: Math.max(0.5, look.size * (s.b ? 0.09 : 0.06)) } })
+    },
+  }
+}
+
 /** what `obj` draws, its first `width` px of it, and what reaches `past` px beyond its frame */
 function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number, past = 0): typeof obj {
   return {
@@ -798,7 +828,13 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || !!x.eq
-        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
+        const look = x.form && /^[\u2610\u2612]$/.test(text) ? await formBox(env, text, x.s) : x.s
+        if ('k' in look) {
+          const d = dirs.get(ri)?.[0]
+          segs.push({ ...look, ...(d !== undefined ? { lvl: d } : {}) })
+          break
+        }
+        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)
@@ -827,7 +863,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         const framed = x.t === 'img' ? !x.fl : x.t === 'shape' && !x.label && (!x.fl || (x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)))
         const most = env.cell === undefined || !framed ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
         if (most !== undefined && obj.w > most) obj = cut(obj, most, x.t === 'shape' ? 6 : 0)
-        if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
+        if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw, ...(obj.lean ? { lean: obj.lean } : {}) })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
           const d = dirs.get(ri)?.[0]
@@ -967,10 +1003,14 @@ export function lineFrom(m: MPara, lines: Line[], si: number): number {
   return k < 0 ? Math.max(0, lines.length - 1) : k
 }
 
+/** how far (px) the lines of a paragraph go out past the right margin: an indent below zero */
+export const pastRight = (ps: ParaStyle): number => (ps.bidi ? 0 : Math.max(0, -(ps.indR ?? 0)) * PX)
+
 /**
  * Breaks a measured paragraph into lines `width` px wide (the text margins of its column or cell). `room(top, h)` says
- * where the line at `top` may go when floats take some of the width (default: all of it, from 0). `past`: how far past
- * the width a tab stop may be that text still stands at (the page's margin; none in a cell, a box, or a text column).
+ * where the line at `top` may go when floats take some of the width (default: all of it, from 0). A right indent below
+ * zero takes its lines out past `width`: the room is that much wider (`pastRight`). `past`: how far past the width a tab
+ * stop may be that text still stands at (the page's margin; none in a cell, a box, or a text column).
  */
 export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos, past = 0): Line[] {
   const lines: Line[] = []
@@ -978,11 +1018,12 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   const end: Pos = { s: segs.length, i: 0 }
   const lineH0 = lineHeight(m, { s: 0, i: 0 }, { s: Math.min(1, segs.length), i: 0 }, true).h
   let top = 0
+  const full = width + pastRight(m.p.ps)
   // (from a place in the text: the lines after a page break, laid out again)
   let start: Pos = from ?? { s: 0, i: 0 }
   // (a paragraph of nothing but objects that float is one empty line)
   if (!segs.length) {
-    const r = room?.(0, lineH0, true) ?? { x: 0, w: width, top: 0 }
+    const r = room?.(0, lineH0, true) ?? { x: 0, w: full, top: 0 }
     const { h, base } = lineHeight(m, start, end, true)
     return [{ from: start, to: end, top: r.top, h, base, x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
   }
@@ -992,7 +1033,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
-    const r0 = room ? room(top, lineH0, first) : { x: 0, w: width, top }
+    const r0 = room ? room(top, lineH0, first) : { x: 0, w: full, top }
     top = r0.top
     // the line's room inside the text margins and the indents (in a right-to-left paragraph the first line's indent is at the right)
     const rtl = !!m.p.ps.bidi
@@ -1006,7 +1047,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     // (a line without the first one's indent: what a word that goes to the next one has)
     const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
     // (not past a float; the stops of a right-to-left paragraph are not measured from its side)
-    const ln = fill(m, start, pen, avail, first, own, rtl ? 0 : (r0.x + r0.w < width ? r0.x + r0.w : width + past) - left)
+    const ln = fill(m, start, pen, avail, first, own, rtl ? 0 : (r0.x + r0.w < full ? r0.x + r0.w : Math.max(full, width + past)) - left)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {

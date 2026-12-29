@@ -10,12 +10,14 @@ export interface Env {
   size: number
   /** the decimal symbol of the document (`DocxMeta.decimal`) */
   decimal?: string
+  /** the spaces of two paragraphs are added up (see `DocxMeta`) */
+  addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (`DocxMeta.breakShort`) */
   breakShort?: boolean
   /** told of text no font file serves (set in Helvetica) */
   missing(font: string): void
   warn(text: string): void
-  /** the fill behind the text laid out (a cell's, a text box's, a paragraph's): the automatic color goes by it */
+  /** the fill behind the text laid out (a cell's, a text box's, a paragraph's, else the page's): the automatic color goes by it */
   behind?: string
   /** the color of text that says none, where a text box's shape gives one */
   ink?: string
@@ -27,7 +29,7 @@ export interface Env {
    * A picture, a chart, a text box or WordArt measured: its size (px) and how it draws with its top left at (x, y);
    * null when it draws nothing. A text box's fields show the values `f` of where it is, its text is over `behind` (one that floats is not over its paragraph).
    */
-  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number): Promise<{ w: number; h: number; draw(x: number, y: number, out: DrawItem[]): void } | null>
+  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number): Promise<{ w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void } | null>
 }
 
 const envs = new WeakMap<Env, Map<string, Env>>()

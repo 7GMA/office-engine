@@ -1,8 +1,8 @@
 /**
  * PPTX comments: modern comments (`ppt/comments/modernComment_*.xml` per slide, authors in `ppt/authors.xml`) with
- * replies and resolved state; legacy comments (`ppt/comments/comment*.xml`, `ppt/commentAuthors.xml`) are read as
- * one-comment threads. A slide's comments are written back as modern comments only (PowerPoint repairs a file that has
- * both for the same slide).
+ * replies and resolved state; legacy comments (`ppt/comments/comment*.xml`, `ppt/commentAuthors.xml`), of which one may
+ * name another it answers (PowerPoint 2013 to 2019). A slide's comments are written back as modern comments only
+ * (PowerPoint repairs a file that has both for the same slide).
  *
  * A thread points at a point of its slide, in slide pixels (96 per inch, as the slide model).
  */
@@ -160,6 +160,12 @@ async function savedTime(pkg: OpcPackage): Promise<string> {
   return isDateTime(v) ? readTime(writeTime(readTime(v))) : ''
 }
 
+/** the comment a legacy one answers, as `author:index` (`p15:parentCm` in its extension list; undefined: none) */
+function legacyParent(cm: XEl): string | undefined {
+  const up = kids(kid(cm, 'extLst'), 'ext').map((x) => kid(kid(x, 'threadingInfo'), 'parentCm')).find((x) => x)
+  return up && `${up.a.authorId}:${up.a.idx}`
+}
+
 /** a GUID for a legacy comment: the same every time the file is read */
 function legacyId(slide: string, key: string): string {
   let h1 = 0x811c9dc5
@@ -234,8 +240,9 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         }
       }
     }
+    const parents = new Map<string, string>()
     for (const r of rels.filter((x) => isLegacy(x.type))) {
-      // (with its extension lists: `legacyTime`)
+      // (with its extension lists: `legacyTime`, `legacyParent`)
       for (const cm of kids(parseXml(await pkg.text(r.target)), 'cm')) {
         const id = legacyId(s.path, `${cm.a.authorId}:${cm.a.idx}`)
         if (store.map.has(id)) continue
@@ -247,7 +254,24 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         const { x, y } = store.point((num(pos?.a.x, 0)! * 96) / 576, (num(pos?.a.y, 0)! * 96) / 576)
         store.map.set(id, { id, author: u, time: timeOf(legacyTime(cm), store.undated), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
         store.orig.set(id, { slide: s.path })
+        const up = legacyParent(cm)
+        if (up) parents.set(id, legacyId(s.path, up))
       }
+    }
+    // A reply may stand before what it answers; one that answers a reply is in the thread of that (threads are one level
+    // deep). One that answers no comment of the slide, or itself in the end, stays a thread of its own.
+    for (const [id, up] of parents) if (!store.map.has(up)) parents.delete(id)
+    for (const id of parents.keys()) {
+      const seen = new Set<string>()
+      let root = id
+      for (let up = parents.get(root); up && !seen.has(root); up = parents.get(root)) {
+        seen.add(root)
+        root = store.map.get(up)!.parent ?? up
+      }
+      if (parents.has(root)) continue
+      const c = store.map.get(id)!
+      c.parent = root
+      delete c.at
     }
   }
   // the people mentioned are listed with the authors

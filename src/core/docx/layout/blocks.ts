@@ -5,7 +5,9 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
-import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
+import type { Block, Border, NoteRef, Paragraph, Table, TableCell } from '../types'
+import { spaceOf } from '../spacing'
+import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { columnWidths } from '../table-fit'
 import { shownCell, tableSide } from '../table-look'
 import { over, type Env, type FieldValues, inCell } from './env'
@@ -29,7 +31,7 @@ export interface Sink {
 export interface PBox {
   m: MPara
   lines: Line[]
-  /** px: space above and below (after contextual spacing) */
+  /** px: space above and below (see `spaceOf`) */
   before: number
   after: number
   /** the border's room above and below the lines (borders and their padding) */
@@ -49,20 +51,6 @@ const bw = (b: Border | undefined) => (b ? b.w * PX : 0)
 /** the room between a paragraph's text and a border (its w:space) */
 const bs = (b: Border | undefined) => (b?.space ?? 0) * PX
 
-const sameBorder = (a?: Border, b?: Border) => (!a && !b) || (!!a && !!b && a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
-
-/** two paragraphs one below the other are one bordered box: the same borders and indents */
-export function joined(a: ParaStyle, b: ParaStyle): boolean {
-  if (!(a.bTop || a.bBottom || a.bLeft || a.bRight)) return false
-  return sameBorder(a.bTop, b.bTop) && sameBorder(a.bBottom, b.bBottom) && sameBorder(a.bLeft, b.bLeft) && sameBorder(a.bRight, b.bRight) && (a.indL ?? 0) === (b.indL ?? 0) && (a.indR ?? 0) === (b.indR ?? 0)
-}
-
-/** px past the indents on the left (0 or less) and on the right (0 or more) */
-export interface Hang {
-  l: number
-  r: number
-}
-
 const hangs = new WeakMap<Env, WeakMap<Paragraph, Hang>>()
 
 /**
@@ -77,41 +65,31 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
   if (!known) hangs.set(env, (known = new WeakMap()))
   const had = known.get(p)
   if (had) return had
-  const bordered = (s: ParaStyle) => !!(s.bTop || s.bBottom || s.bLeft || s.bRight)
   const same = (a?: Block, b?: Block) =>
     a?.t === 'p' && b?.t === 'p' && (joined(a.ps, b.ps) || (!!a.ps.shd && a.ps.shd === b.ps.shd && !bordered(a.ps) && !bordered(b.ps) && (a.ps.indL ?? 0) === (b.ps.indL ?? 0) && (a.ps.indR ?? 0) === (b.ps.indR ?? 0)))
   let from = i
   let to = i
   while (same(blocks[from - 1], blocks[from])) from--
   while (same(blocks[to], blocks[to + 1])) to++
-  const hang: Hang = { l: 0, r: 0 }
-  for (let k = from; k <= to; k++) {
-    const q = blocks[k] as Paragraph
-    const out = Math.min(0, q.ps.indFirst ?? 0) * PX
-    if (q.ps.bidi) hang.r = Math.max(hang.r, -out)
-    else hang.l = Math.min(hang.l, out)
-    // (found once for all of them: a box may be thousands of paragraphs)
-    known.set(q, hang)
-  }
+  let past: Hang = { l: 0, r: 0 }
+  for (let k = from; k <= to; k++) past = hangOf((blocks[k] as Paragraph).ps, past)
+  const hang: Hang = { l: past.l * PX, r: past.r * PX }
+  // (found once for all of them: a box may be thousands of paragraphs)
+  for (let k = from; k <= to; k++) known.set(blocks[k] as Paragraph, hang)
   return hang
 }
 
-/** a paragraph's own spacing, as its neighbors leave it (contextual spacing between paragraphs of one style) */
-function spacing(p: Paragraph, prev: Block | undefined, next: Block | undefined): { before: number; after: number } {
-  const ctx = p.ps.contextual
-  const before = ctx && prev?.t === 'p' && prev.sid === p.sid ? 0 : (p.ps.before ?? 0) * PX
-  const after = ctx && next?.t === 'p' && next.sid === p.sid ? 0 : (p.ps.after ?? 0) * PX
-  return { before, after }
-}
-
-/** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`; `past`: see `breakPara`. */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0): Promise<PBox> {
+/**
+ * Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave
+ * given by `room`; `past`: see `breakPara`.
+ */
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
-  const { before, after } = spacing(p, prev, next)
+  const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
-  const padT = p.ps.bTop && !joinTop ? bw(p.ps.bTop) + bs(p.ps.bTop) : 0
-  const padB = p.ps.bBottom && !joinBottom ? bw(p.ps.bBottom) + bs(p.ps.bBottom) : 0
+  const frame = borderRoom(p.ps, joinTop, joinBottom)
+  const [padT, padB] = [frame.top * PX, frame.bottom * PX]
   const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)), undefined, past)
   return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
 }
@@ -172,6 +150,7 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
     if (b) sink.items.push(...borderLine(b, x1, y1, x2, y2))
   }
   if (first && !pb.joinTop) line(ps.bTop, boxL - bw(ps.bLeft) / 2, top + bw(ps.bTop) / 2, boxR + bw(ps.bRight) / 2, top + bw(ps.bTop) / 2)
+  if (first && pb.joinTop) line(ps.bBetween, boxL - bw(ps.bLeft) / 2, y + bw(ps.bBetween) / 2, boxR + bw(ps.bRight) / 2, y + bw(ps.bBetween) / 2)
   if (last && !pb.joinBottom) line(ps.bBottom, boxL - bw(ps.bLeft) / 2, y + h - bw(ps.bBottom) / 2, boxR + bw(ps.bRight) / 2, y + h - bw(ps.bBottom) / 2)
   line(ps.bLeft, boxL, boxT, boxL, boxB)
   line(ps.bRight, boxR, boxT, boxR, boxB)
@@ -292,7 +271,9 @@ export async function stack(env: Env, blocks: Block[], width: number, f: FieldVa
   for (let i = 0; i < shown.length; i++) {
     const b = shown[i]
     if (b.t === 'p') {
-      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), shown[i - 1], shown[i + 1], undefined, past)
+      const [prev, next] = [shown[i - 1], shown[i + 1]]
+      // (only a cell's text is nested in something)
+      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), spaceOf(b, prev, next, env.addSpace, depth > 0), prev, next, undefined, past)
       for (const l of pb.lines) for (const ref of l.notes) notes.push({ ref, y: y + pb.before + pb.padT + l.top })
       parts.push({
         y,

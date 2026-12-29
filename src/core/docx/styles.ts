@@ -1,9 +1,9 @@
-import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
+import { applyTint, BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
-import { dict } from '../dict'
+import { dict, own } from '../dict'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -14,6 +14,17 @@ export const HIGHLIGHT: Record<string, string> = dict({
 /** a WordprocessingML color (six hex digits; `auto` and anything else: none) as `#rrggbb` */
 export const hexColor = (v: string | undefined): string | undefined =>
   v && v !== 'auto' && /^[0-9a-fA-F]{6}$/.test(v) ? '#' + v.toLowerCase() : undefined
+
+const THEME_NAMES: Record<string, string> = dict({
+  dark1: 'dk1', text1: 'dk1', light1: 'lt1', background1: 'lt1', dark2: 'dk2', text2: 'dk2', light2: 'lt2', background2: 'lt2', hyperlink: 'hlink', followedHyperlink: 'folHlink',
+})
+/** the color `w:themeColor` names, made lighter or darker by `w:themeTint` or `w:themeShade` (two hex digits: what stays of it) */
+export function themeHex(theme: Theme, a: Record<string, string>): string | undefined {
+  const color = own(theme.colors, THEME_NAMES[a.themeColor] ?? a.themeColor)
+  if (!color) return undefined
+  const part = (v: string | undefined) => (/^[0-9a-f]{2}$/i.test(v ?? '') ? parseInt(v!, 16) / 255 : 1)
+  return applyTint(applyTint(color, part(a.themeShade) - 1), 1 - part(a.themeTint))
+}
 
 /** the share of `w:color` in a shading pattern (0 to 1; `pct12`, `pct37`… have a half more); stripes and crosses: a quarter, as from a DOC file */
 function patternShare(val: string | undefined): number {
@@ -51,14 +62,17 @@ export function border(el: XEl | undefined): Border | undefined | null {
 export const borderCss = (b: Border | null | undefined): string | undefined =>
   b === null ? 'none' : b ? `${b.w}pt ${b.style} ${b.color}` : undefined
 
-/** the font an rFonts element names (theme fonts resolved) */
+/** the font an rFonts element names for Latin text (theme fonts resolved) */
 export function fontName(rf: XEl, theme: Theme): string | undefined {
-  const th = rf.a.asciiTheme ?? rf.a.hAnsiTheme
-  if (th) return th.startsWith('major') ? theme.major : theme.minor
-  return rf.a.ascii ?? rf.a.hAnsi ?? rf.a.cs ?? rf.a.eastAsia
+  return themeFont(rf.a.asciiTheme ?? rf.a.hAnsiTheme, theme) ?? rf.a.ascii ?? rf.a.hAnsi
+}
+/** the font of the theme such an attribute stands for: `minorHAnsi`, `majorEastAsia`, `minorBidi`, … */
+function themeFont(name: string | undefined, theme: Theme): string | undefined {
+  if (!name) return undefined
+  const kind = name.startsWith('major') ? 'major' : 'minor'
+  return (/EastAsia$/.test(name) ? theme.ea?.[kind] : /Bidi$/.test(name) ? theme.cs?.[kind] : undefined) || theme[kind]
 }
 
-const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
 /*
  * "None" is a value: a color `auto`, a highlight `none`, a shading that shows nothing, a border `nil`, a letter spacing
@@ -80,7 +94,22 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'u': s.u = c.a.val ?? 'single'; break
       case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
-      case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }
+      case 'rFonts': {
+        // (each script on its own: what the element leaves out the style says)
+        const f = cssFont(fontName(c, theme))
+        if (f) s.font = f
+        const ea = cssFont((c.a.eastAsiaTheme && theme.ea?.[c.a.eastAsiaTheme.startsWith('major') ? 'major' : 'minor']) || c.a.eastAsia)
+        if (ea) s.fontEa = ea
+        const cs = cssFont((c.a.cstheme && theme.cs?.[c.a.cstheme.startsWith('major') ? 'major' : 'minor']) || c.a.cs)
+        if (cs) s.fontCs = cs
+        if (c.a.hint) s.hintEa = c.a.hint === 'eastAsia'
+        break
+      }
+      case 'szCs': { const v = num(c.a.val); if (v) s.szCs = v / 2; break }
+      case 'bCs': s.bCs = onOff(c); break
+      case 'iCs': s.iCs = onOff(c); break
+      case 'rtl': s.rtl = onOff(c); break
+      case 'cs': s.cs = onOff(c); break
       case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
       case 'shd': s.shd = shading(c); break
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
@@ -148,10 +177,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'spacing': {
         const b = num(c.a.before)
         const a = num(c.a.after)
-        if (c.a.beforeAutospacing === '1' || c.a.beforeAutospacing === 'true') ps.before = 14
-        else if (b !== undefined) ps.before = b / 20
-        if (c.a.afterAutospacing === '1' || c.a.afterAutospacing === 'true') ps.after = 14
-        else if (a !== undefined) ps.after = a / 20
+        // (a space and whether it is automatic are two things, each its own or the style's: `w:before` is what counts once
+        // `w:beforeAutospacing` is off. Off is said, `undefined`, to take it from the style.)
+        const auto = (v: string) => (v === '1' || v === 'true' || v === 'on' ? true : undefined)
+        if (b !== undefined) ps.before = b / 20
+        if (a !== undefined) ps.after = a / 20
+        if (c.a.beforeAutospacing !== undefined) ps.beforeAuto = auto(c.a.beforeAutospacing)
+        if (c.a.afterAutospacing !== undefined) ps.afterAuto = auto(c.a.afterAutospacing)
         const line = num(c.a.line)
         if (line !== undefined) {
           const rule = (c.a.lineRule as ParaStyle['lineRule']) ?? 'auto'
@@ -166,16 +198,19 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         const b = border(kid(c, 'bottom'))
         const l = border(kid(c, 'left') ?? kid(c, 'start'))
         const r = border(kid(c, 'right') ?? kid(c, 'end'))
+        const m = border(kid(c, 'between'))
         // (null: the side is said to have none)
         if (t !== undefined) ps.bTop = t ?? undefined
         if (b !== undefined) ps.bBottom = b ?? undefined
         if (l !== undefined) ps.bLeft = l ?? undefined
         if (r !== undefined) ps.bRight = r ?? undefined
+        if (m !== undefined) ps.bBetween = m ?? undefined
         break
       }
       case 'keepNext': ps.keepNext = onOff(c); break
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break
+      case 'suppressLineNumbers': ps.noLineNumbers = onOff(c); break
       case 'contextualSpacing': ps.contextual = onOff(c); break
       case 'bidi': ps.bidi = onOff(c); break
       case 'pageBreakBefore': ps.pageBreakBefore = onOff(c); break

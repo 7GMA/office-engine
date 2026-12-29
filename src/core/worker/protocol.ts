@@ -12,12 +12,13 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, Protection, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
+import type { NoteBox } from '../xlsx/comments'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
 import type { TextSize } from '../pptx/fit'
-import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
+import type { ShapeClip, LayoutInfo, PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
 
@@ -58,11 +59,25 @@ export interface PdfExport {
    * is a RangeError
    */
   timeZone?: string
+  /** a workbook: the signs numbers are written with, and the date a format leaves to the reader (default: as the file writes them) */
+  shown?: ShownSigns
   /**
    * notes pages (each slide smaller at the top, its notes under it): `true` after all the slides (as LibreOffice
    * writes them), `'only'` instead of the slides
    */
   notes?: boolean | 'only'
+}
+
+/** the pages of `pages.svg`, as pictures a browser paints or prints */
+export interface SvgPages {
+  /** each page (sizes in px) as an SVG picture, to be set inline in a page: the names inside differ from page to page */
+  pages: { w: number; h: number; svg: string }[]
+  /** the font files the pages' text is set in, each under the family name the SVG uses for it */
+  fonts: { family: string; bytes: Uint8Array; weight: number; italic: boolean }[]
+  /** the families of the text no file serves */
+  platform: string[]
+  /** how many pages there are in all: `pages` holds the first of them, 1,000 at most */
+  total: number
 }
 
 export interface OpenParams {
@@ -195,6 +210,10 @@ export interface Methods {
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
   'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
+  /** the cells of a protected sheet that can be typed in, in runs of rows; undefined: it is not protected, or not read yet */
+  'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
+  /** the addresses the cells of rows [r0, r1) link to, as [row, column, address] (see `hrefsIn`) */
+  'xlsx.hrefs'(sheet: number, r0: number, r1: number): [number, number, string][]
   /** count and sum of the cells in a range, for the sheet's status bar */
   'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
   /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
@@ -207,12 +226,14 @@ export interface Methods {
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
+  /** the notes of the sheet that are set to stay visible, with their boxes */
+  'xlsx.noteBoxes'(sheet: number): NoteBox[]
   /** cells whose shown value (or formula) contains the text, in row order: the first 20,000 */
   'xlsx.find'(sheet: number, query: string, opts?: FindOptions): FindMatch[]
   /** as `xlsx.find`, with how many there are: those from `part.from` on among the matches of the rows from `part.r0` on */
   'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
-  /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front), after a byte order mark: `sep` a comma, a semicolon or a tab */
-  'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
+  /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front). `as`: 'csv' or 'tsv': in the form of the text file of that kind the sheet was read from (separator, decimal mark, quotes, line breaks, encoding), else after a byte order mark with commas or tabs, or for CSV with semicolons and decimal commas where the numbers of `shown` have one. Another text is the separator (a comma, a semicolon, a tab), with a decimal point and the byte order mark. Past `limit` characters it fails */
+  'xlsx.text'(sheet: number, as: string, limit?: number, shown?: ShownSigns): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
@@ -243,11 +264,18 @@ export interface Methods {
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns): XlsxClip
+  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them) */
+  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
+  /**
+   * operations made one after the other as one step of undo, 100 at most (`earlier` of the result: what those before the
+   * last did); one that is refused refuses them all. In a room each is an operation of its own, checked against the
+   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made
+   */
+  'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
   /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
    * `capped` past it) in the rows the other columns let through, and those whose rows are shown
@@ -268,6 +296,10 @@ export interface Methods {
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
   'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
+  /** the layouts a slide can have (those of its master), and the one it has */
+  'pptx.layouts'(index: number): { layouts: LayoutInfo[]; current?: string }
+  /** the shapes `tops` of a slide as they go on the clipboard (null: too much for one) */
+  'pptx.copy'(index: number, tops: number[]): ShapeClip | null
   'pptx.slides'(op: SlideOp): PresentationMeta
   'pptx.image'(index: number, bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): string
   /** undo (or redo) the last edit; `meta` when it changed the slide list */
@@ -299,6 +331,16 @@ export interface Methods {
    * presentations for now (#44). What could not be drawn as it is comes as `warning` events.
    */
   pdf(opts?: PdfExport): Blob
+  /**
+   * The pages `pdf` would write, for a browser to paint or print: each an SVG picture. Text in a declared font file is
+   * written in a family named in `fonts` (register each with FontFace before painting); text no file serves is measured
+   * and drawn in the platform's own fonts (`platform` lists their families), or in Helvetica where the engine has no
+   * canvas. With `pdf: true`, the PDF file instead when the font files serve all the text and none of it needs a
+   * shaping engine. Edits asked for meanwhile wait, so that all the pages show the same cells.
+   */
+  'pages.svg'(opts?: PdfExport & { pdf?: boolean }): SvgPages | { pdf: Blob }
+  /** gives up the `pages.svg` calls in progress: they fail */
+  'pages.cancel'(): void
   /** a slide as an SVG picture, drawn as the PDF draws it */
   'pptx.svg'(index: number): string
   /** a page of a sheet (from 0; the sheet printed alone) as an SVG picture, drawn as the PDF draws it */

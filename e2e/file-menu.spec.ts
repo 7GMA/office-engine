@@ -26,6 +26,8 @@ async function stubPrint(v: Viewer) {
               title: d.title,
               top: document.title,
               text: d.body.innerText.slice(0, 2000),
+              // a sheet is printed as the engine's pages, pictures of its words
+              words: [...d.querySelectorAll('svg text, svg tspan')].filter((t) => !t.firstElementChild).map((t) => t.textContent),
             })
           }
           w.document.execCommand = () => false
@@ -48,6 +50,7 @@ interface Printed {
   title: string
   top: string
   text: string
+  words: string[]
 }
 
 const file = (name: string, text: string, mimeType = 'text/plain') => ({ name, mimeType, buffer: Buffer.from(text) })
@@ -67,7 +70,7 @@ describe('File menu entries', () => {
     const v = await viewer({ src: 'samples/sample.xlsx', editable: true })
     const labels = await v.menuLabels()
     expect(labels).toContain('Import CSV into new sheet…')
-    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'CSV (current sheet)', 'TSV (current sheet)']))
+    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'Web page (current sheet)', 'CSV (current sheet)', 'TSV (current sheet)']))
   })
 
   test('presentations', async () => {
@@ -144,7 +147,7 @@ describe('Download as', () => {
       ['samples/sample.xlsx', 0, 'Sales by region'],
     ] as const) {
       const v = await viewer({ src })
-      const html = await v.downloadAs('Web page')
+      const html = await v.downloadAs(src.endsWith('xlsx') ? 'Web page (current sheet)' : 'Web page')
       expect(html.name).toMatch(/^sample\.html$/)
       expect(html.text.startsWith('<!doctype html>')).toBe(true)
       expect(html.text).toContain(needle)
@@ -235,7 +238,7 @@ describe('Download as', () => {
     expect(await v.page.title()).toBe(before)
   })
 
-  test('print: documents paginated, sheets as a table, Ctrl+P', async () => {
+  test('print: documents paginated, sheets as the engine lays them out, Ctrl+P', async () => {
     const d = await viewer({ src: 'samples/sample.docx' })
     await stubPrint(d)
     await d.page.locator('.de-page').first().click()
@@ -248,30 +251,31 @@ describe('Download as', () => {
     await stubPrint(x)
     await x.menu('Print')
     const q = await printed(x)
-    expect(q.rows).toBeGreaterThan(50)
-    expect(q.text).toContain('Sales by region')
+    expect(q.tables).toBe(0)
+    expect(q.pages).toBeGreaterThan(0)
+    expect(q.words.join(' ')).toContain('Sales by region')
   })
 
-  test('print: a long sheet goes out as short tables, cells cut to fit instead of clipped', async () => {
+  test('a long sheet: printed page by page; its web page as short tables, with every text whole', async () => {
     const v = await viewer({ src: 'samples/sample.xlsx' })
     await v.page.locator('.de-tab[role=tab]', { hasText: 'Data' }).click()
     await v.page.waitForFunction(() => document.querySelector('.de-tab[aria-selected=true]')?.textContent === 'Data')
     await v.page.waitForTimeout(400)
     const ratio = await v.shown('D2')
     await stubPrint(v)
-    // the sheet must have loaded completely: try again while it is still loading
-    for (let i = 0; i < 20 && !(await v.page.evaluate(() => (window as any).__printed.length)); i++) {
-      await v.menu('Print')
-      await v.page.waitForTimeout(1000)
-    }
+    await v.menu('Print')
     const p = await printed(v)
-    expect(p.rows).toBe(5001)
-    expect(p.tables).toBeGreaterThanOrEqual(50)
-    expect(p.tableRows).toBeLessThanOrEqual(100)
-    expect(p.clipped).toBe(0)
-    // decimals shortened like the grid shows them
+    expect(p.pages).toBeGreaterThan(50)
+    // decimals shortened as the grid shows them, and the last row
     expect(ratio).toMatch(/^0\.\d+$/)
-    expect(p.text).toContain(`1\tItem 1\t651\t${ratio}`)
+    expect(p.words.join(' ')).toContain(`1 Item 1 651 ${ratio}`)
+    expect(p.words.join(' ')).toContain('5000 Item 5000')
+    // the web page: sheetPrintable's tables (it waits for the whole sheet)
+    const html = (await v.downloadAs('Web page (current sheet)')).text
+    expect((html.match(/<tr/g) ?? []).length).toBe(5001)
+    expect((html.match(/<table/g) ?? []).length).toBeGreaterThanOrEqual(50)
+    // (a text that may meet the next cell in another font is clipped there, not cut: #654)
+    expect(html).toContain('overflow: hidden;">Item 5000</td>')
   })
 })
 

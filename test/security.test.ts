@@ -762,14 +762,21 @@ describe('diagrams: what a text asks for is refused, or read once', () => {
 
   test('Mermaid: keys of an ER attribute two spaces apart, directives that do not end, a line of a megabyte', () => {
     // (every split of the spaces between the keys was tried: twice the time with each key)
-    const er = soon(() => parseMermaid(`erDiagram\n A {\n  int id${' PK '.repeat(60)} x\n  int n PK, FK "note"\n }`))
-    expect(er.t).toBe('graph')
+    expect(soon(() => renderDiagrams('mermaid', `erDiagram\n A {\n  int id${' PK '.repeat(60)} x\n }`))[0].note).toStartWith('Not drawn: line 3')
+    expect(parseMermaid('erDiagram\n A {\n  int n PK, FK "note"\n }').t).toBe('graph')
     expect(soon(() => renderDiagrams('mermaid', `graph TD\n${'%%{\n'.repeat(100_000)}a-->b`)).length).toBe(1)
     expect(soon(() => refused('mermaid', `sequenceDiagram\nA->>B${' '.repeat(400_000)}!`))).toContain('too long to read')
     expect(soon(() => refused('mermaid', `graph TD\na["x\n${'y\n'.repeat(100_000)}`))).toContain('too long to read')
     expect(refused('mermaid', `graph TD\n${'a-->b\n'.repeat(100_000)}`)).toContain('too large to draw')
     // a line as long as lines are is read as before
     expect(renderDiagrams('mermaid', `sequenceDiagram\nA->>B: ${'word '.repeat(700)}`).length).toBe(1)
+  })
+
+  test('Mermaid: a state diagram of tens of thousands of lines', () => {
+    // (each line was looked up among all the statements: 30 000 lines took seconds)
+    const t = performance.now()
+    parseMermaid(`stateDiagram-v2\n${'state A\n'.repeat(45_000)}`)
+    expect(performance.now() - t).toBeLessThan(1500)
   })
 
   test('PlantUML: blocks that do not end, definitions that multiply, a line of a megabyte', () => {

@@ -200,12 +200,14 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
-  // (in a right-to-left paragraph everything is measured from the right)
-  const edge = px(rtl ? cs.borderRightWidth : cs.borderLeftWidth)
-  // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
-  const width = pel.clientWidth
-  const indL = px(rtl ? cs.paddingRight : cs.paddingLeft)
-  const indR = px(rtl ? cs.paddingLeft : cs.paddingRight)
+  // the text margins, and the paragraph's indents inside them (px of the page, before its zoom); one below zero is a
+  // margin of the element, which then starts before the text margin or ends after it. (In a right-to-left paragraph
+  // everything is measured from the right)
+  const [outL, outR] = (rtl ? [cs.marginRight, cs.marginLeft] : [cs.marginLeft, cs.marginRight]).map((v) => Math.min(0, px(v)))
+  const edge = px(rtl ? cs.borderRightWidth : cs.borderLeftWidth) - outL
+  const width = pel.clientWidth + outL + outR
+  const indL = px(rtl ? cs.paddingRight : cs.paddingLeft) + outL
+  const indR = px(rtl ? cs.paddingLeft : cs.paddingRight) + outR
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
   /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
