@@ -175,8 +175,10 @@
  *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
  * - 78: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
  *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
+ * - 79: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
+ *   workbook: that of the locale it was typed in
  */
-export const OPS_REV = 78
+export const OPS_REV = 79
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -1532,6 +1532,7 @@ export class Calc {
       },
       hasSheet: (name) => this.sheetIndex(name, -1) >= 0,
       date1904: this.wb.date1904,
+      dayFirst: this.wb.dayFirst,
       sheetNames: () => this.wb.sheets.map((s) => s.name),
       formula: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))

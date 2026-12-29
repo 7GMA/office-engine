@@ -658,6 +658,8 @@ describe('the order of day and month in the texts of a formula', () => {
       // what LET and LAMBDA name is theirs, whatever the workbook calls so
       ['LET(Until,"05/12/2026",DATEVALUE(Until))', 46154], ['LET(x,1,Until,"05/12/2026",y,DATEVALUE(Until),y)', 46154], ['LAMBDA(Until,DATEVALUE(Until))("05/12/2026")', 46154], ['LAMBDA(x,[Until],DATEVALUE(Until)+x)(0,"05/12/2026")', 46154],
       ['Hidden("05/12/2026")', 46154], ['Hidden("05/12/2026")+0*DAY("25/12/2026")', 46361], ['LET(Until,DATEVALUE("05/12/2026")&Until,LEFT(Until,5))', '46361'], ['LET(Until,1,Until)+COUNTIF(A2:A5,From)+0*LEN(Until)', 3],
+      // (but written with its sheet it is the one of the workbook)
+      ['LET(Until,"05/12/2026",DATEVALUE(Until)+0*LEN(Sheet1!Until))', 46361], ['LET(Until,"05/12/2026",DATEVALUE(Until)+0*LEN(Until))', 46154],
       // a name that is only a text is one of the formula's own
       ['SUM(COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Two))', 1], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Long)', 2], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Other!From)', 2], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Here)', 2],
       ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4], ['CountFrom(A2:A5)+0*DAY("25/12/2026")', 4],

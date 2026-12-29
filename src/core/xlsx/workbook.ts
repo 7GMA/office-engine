@@ -1,6 +1,7 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
+import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
 import { measureOf, type Measure } from './anchors'
@@ -1163,6 +1164,8 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
+  /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
+  dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
   macros = false
   /** made from a file of another format, whose macros and some names are not here (`packXlsx`) */
@@ -1222,6 +1225,7 @@ export class XlsxWorkbook {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()
     })
+    wb.dayFirst = await readDateOrder(pkg).catch(() => false)
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
