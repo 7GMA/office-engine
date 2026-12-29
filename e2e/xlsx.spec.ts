@@ -1406,6 +1406,28 @@ describe('xlsx fill handle and F4 (QA 19/11/2026, N1-019)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('drag below the grid scrolls it and extends the selection', async () => {
+    // (200 rows: more than one screen, so there is something to scroll to)
+    const blob = await book({ sheets: [{ name: 'S', rows: rows(Array.from({ length: 200 }, (_, i) => [i + 1])) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'long.xlsx', editable: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.clickCell('A5')
+    const g = (await v.page.locator('.de-grid').boundingBox())!
+    const from = await v.cellPoint('A5')
+    await v.page.mouse.move(from.x, from.y)
+    await v.page.mouse.down()
+    // below the lower edge of the grid, held there
+    await v.page.mouse.move(from.x, g.y + g.height + 10, { steps: 6 })
+    await v.page.waitForTimeout(1500)
+    await v.page.mouse.up()
+    expect(await v.page.locator('.de-grid').evaluate((e) => e.scrollTop)).toBeGreaterThan(0)
+    // the selection ends below the last row that was on screen before (A5:A31)
+    const end = Number((await fxRef(v)).split(':')[1].replace(/\D/g, ''))
+    expect(end).toBeGreaterThan(31)
+    expect(v.errors).toEqual([])
+  })
+
   test('the fill options tag goes with Undo, and its menu opens under it also from the keyboard', async () => {
     const v = await open()
     const tag = v.page.locator('.de-fill-tag')
