@@ -1,4 +1,4 @@
-import { HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section } from '../../core/docx/sections'
+import { HF_OF, LEAST_TEXT, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type HFPageKind, type PageNumbering, type Section } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
@@ -98,6 +98,15 @@ export interface ViewPage extends PageNumbering {
   docPages: number
 }
 
+/** the numbering of the page after `from` that begins in section `sec`; `blank`: a page is left out before it (a section on an even or odd page has its place in the numbering) */
+function pageAfter(from: PageNumbering | undefined, sec: number, secs: ViewSection[], evenOdd: boolean | undefined): PageNumbering & { blank: boolean } {
+  const { sx, kind } = secs[sec]
+  const page = numberPage(from, sec, sx, evenOdd)
+  const want = parityOf(kind)
+  const blank = !!from && from.sec !== sec && want !== undefined && page.number % 2 !== want
+  return { ...(blank ? numberPage({ ...page, blank }, sec, sx, evenOdd) : page), blank }
+}
+
 /** each page's section, number and header / footer kind */
 export function numberPages(pages: PageSlice[], secs: ViewSection[], meta: DocxMeta | null): ViewPage[] {
   const count: number[] = []
@@ -105,15 +114,11 @@ export function numberPages(pages: PageSlice[], secs: ViewSection[], meta: DocxM
   let blank = 0
   const out = pages.map((p) => {
     const sec = Math.min(p.sec ?? 0, secs.length - 1)
-    const { sx, kind } = secs[sec]
-    const from = prev
-    prev = numberPage(from, sec, sx, meta?.evenOdd)
-    const want = parityOf(kind)
-    // a section on an even or odd page: the page left out has its place in the numbering
-    if (from && from.sec !== sec && want !== undefined && prev.number % 2 !== want) {
+    const { blank: left, ...at } = pageAfter(prev, sec, secs, meta?.evenOdd)
+    prev = at
+    if (left) {
       blank++
       count[sec] = (count[sec] ?? 0) + 1
-      prev = numberPage({ ...prev, blank: true }, sec, sx, meta?.evenOdd)
     }
     // (the sections whose text is on it: its own, and those continuous breaks bring onto it)
     for (let s = sec; s === sec || (s < secs.length && secs[s - 1].end < p.end - 1); s++) count[s] = (count[s] ?? 0) + 1
@@ -169,6 +174,14 @@ export interface PageSlice {
   sec?: number
   /** the paper, margins and columns the page was cut with */
   setup?: ViewSection
+  /** its margins above and below the text (pt) and the text's height (px), where a header or footer is taller than its margin */
+  area?: { mt: number; mb: number; avail: number }
+}
+
+/** the text's margins on a page of a section and of a kind, by the header and footer it shows */
+export interface PageAreas {
+  evenOdd?: boolean
+  of(sec: number, kind: HFPageKind, box: PageSetup): { mt: number; mb: number }
 }
 
 const EPS = 0.01
@@ -193,7 +206,7 @@ function unitsOf(h: number, l: Lines | undefined): { ys: number[]; n: number } {
  * Keep rules choose the cut: widow / orphan control, keep lines together, keep with next (see `kept`, `chain`).
  * With text columns (`cols` > 1) a page holds `cols` columns of `avail`, filled the same way one after the other;
  * `used` is the tallest. With `secs`, a page has the height and columns of the section it begins in, and they say where
- * a new page begins (`avail`, `cols` and `lastKind` are not used).
+ * a new page begins (`avail`, `cols` and `lastKind` are not used), and `areas` where tall headers and footers leave less.
  */
 export function paginate(
   blocks: Block[],
@@ -205,6 +218,7 @@ export function paginate(
   lines?: WeakMap<Block, Lines>,
   secs?: ViewSection[],
   measuredIn?: WeakMap<Block, ViewSection>,
+  areas?: PageAreas,
 ): PageSlice[] {
   /** the section of the block being placed */
   let sec = 0
@@ -217,8 +231,22 @@ export function paginate(
     const was = blocks[start] && measuredIn?.get(blocks[start])
     return was && was.width !== s.width ? was : s
   }
-  let setup = secs && setupFor(0)
-  if (setup) ({ avail, cols } = setup)
+  let setup: ViewSection | undefined
+  let number: PageNumbering | undefined
+  /** what a page that starts with block `start` is cut with */
+  const begin = (start: number): Partial<PageSlice> => {
+    if (!secs) return {}
+    ;({ avail, cols } = setup = setupFor(start))
+    const out: Partial<PageSlice> = { sec, setup }
+    if (!areas) return out
+    const s = Math.min(sec, secs.length - 1)
+    number = pageAfter(number, s, secs, areas.evenOdd)
+    const { box } = setup
+    const { mt, mb } = areas.of(s, number.hfKind, box)
+    if (mt === box.mt && mb === box.mb) return out
+    avail = Math.max(LEAST_TEXT, (box.h - mt - mb) * (4 / 3))
+    return { ...out, area: { mt, mb, avail } }
+  }
   // a section's type says how it starts: the break after a section is the next section's ('continuous': no new page);
   // the last section's is the body's (known once loaded)
   const breakAfter = new Map<number, string>()
@@ -230,7 +258,7 @@ export function paginate(
     nextKind = b.kind
   }
   const pages: PageSlice[] = []
-  let cur: PageSlice = { start: 0, end: 0, used: 0, from: 0, ...(secs ? { sec, setup } : {}) }
+  let cur: PageSlice = { start: 0, end: 0, used: 0, from: 0, ...begin(0) }
   let col = 0
   /** height used in the column, and the same without the space after its last paragraph */
   let y = 0
@@ -243,8 +271,7 @@ export function paginate(
   const newPage = (start: number, from: number) => {
     colEnd()
     pages.push(cur)
-    if (secs) ({ avail, cols } = setup = setupFor(start))
-    cur = { start, end: start, used: 0, from, ...(secs ? { sec, setup } : {}) }
+    cur = { start, end: start, used: 0, from, ...begin(start) }
     col = 0
   }
   /** the rest of the page or column is left empty; what comes next starts at line / row `k` of block `bi` */

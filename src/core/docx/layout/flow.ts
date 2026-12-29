@@ -9,7 +9,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { HF_OF, LEAST_TEXT, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, textArea, type PageNumbering, type Section as DocSection } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
@@ -394,9 +394,10 @@ class Flow {
     this.holdHf(fb.key, foot)
     page.hfKeys = [hb.key, fb.key]
     page.hfH = [head?.h ?? 0, foot?.h ?? 0]
-    page.top = Math.max(setup.mt * PX, head ? setup.header * PX + head.h : 0)
-    page.bottom = Math.min((setup.h - setup.mb) * PX, foot ? (setup.h - setup.footer) * PX - foot.h : Infinity)
-    if (page.bottom - page.top < 24) page.bottom = page.top + 24
+    const { mt, mb } = textArea(setup, (head?.h ?? 0) / PX, (foot?.h ?? 0) / PX)
+    page.top = mt * PX
+    page.bottom = (setup.h - mb) * PX
+    if (page.bottom - page.top < LEAST_TEXT) page.bottom = page.top + LEAST_TEXT
     this.frames(page, page.top)
     this.pages.push(page)
     this.page = page
