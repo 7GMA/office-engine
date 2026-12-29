@@ -127,6 +127,12 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     it.run?.()
   }
 
+  // (a menu taller than the window scrolls)
+  const goTo = (i: number) => {
+    setHi(i)
+    rows.current[i]?.scrollIntoView({ block: 'nearest' })
+  }
+
   useEffect(() => {
     const down = (e: MouseEvent) => {
       if (ref.current && !e.composedPath().includes(ref.current)) close.current()
@@ -141,8 +147,8 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
         else if (e.key === 'ArrowLeft') setSub(null)
         else if (e.key === 'Enter') pick(subItems, sub.hi, sub.at)
         else return
-      } else if (e.key === 'ArrowDown') setHi((h) => step(items, h, 1))
-      else if (e.key === 'ArrowUp') setHi((h) => step(items, h < 0 ? 0 : h, -1))
+      } else if (e.key === 'ArrowDown') goTo(step(items, hi, 1))
+      else if (e.key === 'ArrowUp') goTo(step(items, hi < 0 ? 0 : hi, -1))
       else if ((e.key === 'ArrowRight' || e.key === 'Enter') && items[hi]?.items && !items[hi].disabled) openSub(hi, step(items[hi].items!, -1, 1))
       else if (e.key === 'Enter') pick(items, hi)
       else return

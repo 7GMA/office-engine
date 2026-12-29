@@ -8,7 +8,7 @@ import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
 import { officePicture, PictureError } from '../edit/picture'
-import { Toast } from '../common/Dialog'
+import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel } from '../edit/input'
@@ -260,6 +260,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const [presenting, setPresenting] = useState<number | null>(null)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  /** the address of a link of the text is asked for */
+  const [linkAsk, setLinkAsk] = useState<PromptSpec | null>(null)
   /** shape edits that can be undone */
   // what Undo / Redo can take back and bring back outside a text: shape, text and slide list edits (the worker's count)
   const [hist, setHist] = useState({ undo: 0, redo: 0 })
@@ -375,6 +377,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         void viewer.save()
         return true
       }
+      if (cmd(e) && keyOf(e) === 'k' && !e.shiftKey && !e.altKey) {
+        askLink()
+        return true
+      }
       if (newSlideKey(e)) {
         // after the slide of the text, which is written first: Undo takes the slide back, then the text
         const path = meta.slides[editor.slide]?.path
@@ -409,6 +415,32 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     else if (root) getSel(root)?.selectAllChildren(root)
   })
 
+  const askLink = () => {
+    // (the selection now: the dialog takes the focus)
+    const at = editor.input.sel()
+    if (!at) return
+    const had = editor.state(at)?.link
+    const set = (url: string | null) => {
+      try {
+        editor.setLink(url, at)
+      } catch {
+        setToast(str.edit.badLink)
+        back()
+      }
+    }
+    // (nothing changed: the caret goes back to where it was, once the dialog is gone)
+    const back = () => void setTimeout(() => editor.active && editor.input.restore(at))
+    setLinkAsk({
+      title: had === undefined ? str.edit.link : str.edit.editLink,
+      placeholder: str.edit.linkPlaceholder,
+      initial: had,
+      ok: str.common.apply,
+      // (a link to a slide has no address: left empty, it stays)
+      onOk: (v) => (v.trim() ? set(v) : had ? set(null) : back()),
+      onCancel: back,
+      extra: had === undefined ? undefined : { label: str.common.remove, run: () => set(null) },
+    })
+  }
   const stopEditing = () => {
     if (!editor.active) return
     editor.end()
@@ -1338,10 +1370,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onDelete={shapeCmd.remove}
             onBackground={(color) => void runShapes(current, [{ op: 'bg', color }])}
             onSlide={(k) => slideCmd(k)}
+            onLink={askLink}
             onPresent={(fromStart) => setPresenting(fromStart ? 0 : current)}
           />
         )}
         {viewer.editable && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
+        {linkAsk && editor.active && <PromptDialog spec={linkAsk} onClose={() => setLinkAsk(null)} />}
         {toast && <Toast text={toast} onDone={() => setToast(null)} />}
         {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={endShow} />}
       </div>

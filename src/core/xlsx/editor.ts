@@ -40,7 +40,8 @@ import type { ColumnRename, TableInfo, Value } from './formula'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
-import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, typedAddress } from './cellholds'
+import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
+import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
@@ -53,7 +54,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, MAX_JOINED, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, MAX_JOINED, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -258,6 +259,21 @@ export const MAX_RESTYLED = MAX_CELLS_AT_ONCE * 2
 
 const HYPERLINK_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
 const RELATIONSHIPS = [HYPERLINK_REL.slice(0, -'/hyperlink'.length), 'http://purl.oclc.org/ooxml/officeDocument/relationships']
+const BAD_LINK = 'This link cannot be used: a sheet takes web, mail and phone links, files by a relative path, and places in the workbook (#Sheet2!A1)'
+/** the look a cell gets with its link */
+const LINK_LOOK = { color: '#0563c1', u: true } as const
+
+/** a link over more cells than a link is split into is changed whole, or not at all: `keys` that would part one are refused */
+function partsNone(links: SheetLinks, keys: Set<number>) {
+  for (const g of links.large()) {
+    let n = 0
+    for (const key of keys) {
+      const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+      if (r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) n++
+    }
+    if (n && n < (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)) throw new Error(LINK_PART)
+  }
+}
 const sameLink = (a: LinkHeld | null, b: LinkHeld | null) => a?.to === b?.to && a?.at === b?.at && a?.tip === b?.tip && a?.show === b?.show
 
 /** the cell a copied one is pasted as: its value checked (the cells of a paste may come from anywhere), with format `st` */
@@ -1205,6 +1221,9 @@ export class XlsxEditor {
       // (a protected sheet has no flag that allows it: Excel takes Data Validation away on one)
       case 'validate':
         return this.denySheet(d, 'dataValidation', 'changing the data validation')
+      case 'link':
+        this.denySheet(d, 'insertHyperlinks', 'changing links')
+        return this.denyLocked(d, wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range)
       case 'filterBy':
         return this.denySheet(d, 'autoFilter', 'filtering')
       case 'table':
@@ -2212,6 +2231,7 @@ export class XlsxEditor {
     await this.prepare(sheet, d, inputs)
     // (first: a link that may not be parted refuses the whole edit)
     const links = await this.typedLinks(sheet, inputs, unlink?.areas)
+    const fresh = new Set(links.flatMap((l) => (l.next && !l.prev ? [l.key] : [])))
     const changes: CellChange[] = []
     const range = { r0: Infinity, c0: Infinity, r1: -1, c1: -1 }
     // text with line breaks: the cell wraps and its row grows to show every line (as Excel does)
@@ -2271,6 +2291,8 @@ export class XlsxEditor {
           setRowHeight(d, r, r, Math.max(need, font))
         }
       }
+      // (a cell that gets its first link looks like one)
+      if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f })
       range.r0 = Math.min(range.r0, r)
       range.c0 = Math.min(range.c0, c)
@@ -2285,18 +2307,29 @@ export class XlsxEditor {
     return res
   }
 
+  /** which of `inputs` makes a link of its own: an address typed by hand, not after an apostrophe, where links may be put in */
+  private linksTyped(sheet: number, inputs: CellInput[]): (x: CellInput) => boolean {
+    const { protection } = this.sheet(sheet)
+    if (inputs.length > MAX_LINKED || (protection && protection.insertHyperlinks !== '0' && protection.insertHyperlinks !== 'false')) return () => false
+    const isHeader = this.headerCells(sheet)
+    return ({ r, c, input, link }) => link === true && input[0] !== "'" && !!typedAddress(input) && !isHeader(r, c)
+  }
+
   /**
    * What typing `inputs` (and clearing `areas`) does to links: a cell emptied loses its link, an address typed over a
-   * linked cell becomes its link, anything else keeps it.
+   * linked cell becomes its link, anything else keeps it. An address entered by hand (`CellInput.link`) becomes the link
+   * of a cell without one too.
    */
   private async typedLinks(sheet: number, inputs: CellInput[], areas?: Range[]): Promise<LinkChange[]> {
-    const links = await this.sheetLinks(sheet)
+    const own = this.linksTyped(sheet, inputs)
+    const links = await this.sheetLinks(sheet, inputs.some(own))
     if (!links) return []
     const sets = new Map<number, LinkHeld | null>()
     if (areas) for (const key of links.within(areas, MAX_CELLS_AT_ONCE)) sets.set(key, null)
     else {
       const merges = new Map(this.sheet(sheet).merges.map((m) => [m.r0 * MAX_COL + m.c0, m]))
-      for (const { r, c, input } of inputs) {
+      for (const x of inputs) {
+        const { r, c, input } = x
         const key = r * MAX_COL + c
         if (input === '') {
           // (a merged cell emptied: the link may be on all it covers)
@@ -2304,20 +2337,13 @@ export class XlsxEditor {
           if (m) for (const k of links.within([m], MAX_CELLS_AT_ONCE)) sets.set(k, null)
           else if (links.at(key)) sets.set(key, null)
         } else {
-          const to = links.at(key) && typedAddress(input)
+          const to = (links.at(key) || own(x)) && typedAddress(input)
           if (to) sets.set(key, { to })
         }
       }
     }
     if (!sets.size) return []
-    for (const g of links.large()) {
-      let n = 0
-      for (const key of sets.keys()) {
-        const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
-        if (r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) n++
-      }
-      if (n && n < (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)) throw new Error(LINK_PART)
-    }
+    partsNone(links, new Set(sets.keys()))
     const read = await this.linkReader(sheet)
     return [...sets].flatMap(([key, next]) => {
       const prev = read(links.at(key))
@@ -3929,10 +3955,78 @@ export class XlsxEditor {
         setValidations(d, next)
         return { sheet, range }
       }
+      case 'link':
+        return this.link(sheet, d, op)
       case 'filter':
       case 'filterBy':
         return this.filter(sheet, d, op)
     }
+  }
+
+  /** the `link` operation: the links of its cells, their look and the text of an empty first one, as one step */
+  private async link(sheet: number, d: SheetData, op: Extract<SheetOp, { op: 'link' }>): Promise<XlsxEditResult> {
+    const R: Range = { r0: Math.max(0, op.range.r0), c0: Math.max(0, op.range.c0), r1: Math.min(op.range.r1, MAX_ROWS - 1), c1: Math.min(op.range.c1, MAX_COL - 1) }
+    if (R.r1 < R.r0 || R.c1 < R.c0) throw new Error('No cells to link')
+    const next = readLink(op.link)
+    // (the file is read by other programs: a link that runs code is not written into it)
+    if (op.link && (!next || !(next.to || next.at) || (next.to && !safeHref(next.to)))) throw new Error(BAD_LINK)
+    const links = await this.sheetLinks(sheet, !!next)
+    const linked = links?.within([R], MAX_CELLS_AT_ONCE) ?? []
+    const first = R.r0 * MAX_COL + R.c0
+    const keys = new Set<number>(linked)
+    if (next) {
+      if ((R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1) > MAX_LINKED) throw new Error(`Too many cells to link at once (over ${MAX_LINKED.toLocaleString()}): select fewer`)
+      for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) keys.add(r * MAX_COL + c)
+    }
+    if (!keys.size) return { sheet, range: R }
+    if (links) partsNone(links, keys)
+    // (merged cells show their first: the link is on that one)
+    const covered = new Set<number>()
+    for (const m of next ? d.merges : []) {
+      if (m.r1 < R.r0 || m.r0 > R.r1 || m.c1 < R.c0 || m.c0 > R.c1) continue
+      for (let r = Math.max(m.r0, R.r0); r <= Math.min(m.r1, R.r1); r++) for (let c = Math.max(m.c0, R.c0); c <= Math.min(m.c1, R.c1); c++) if (r !== m.r0 || c !== m.c0) covered.add(r * MAX_COL + c)
+    }
+    const rows = [...new Set([...keys].map((key) => Math.floor(key / MAX_COL)))]
+    await this.hold([], d, rows.map((r): [number, number] => [r, r]))
+    const read = await this.linkReader(sheet)
+    const ed = await this.styles()
+    const xfs = this.wb.styles.xfs
+    const before = xfs.length
+    const said = text(op.text) ?? next?.to ?? next?.at ?? ''
+    const cells: CellChange[] = []
+    const changes: LinkChange[] = []
+    const restyle: { key: number; before: number; after: number }[] = []
+    for (const key of keys) {
+      const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+      const prev = read(links?.at(key))
+      const own = covered.has(key) ? null : next
+      // (the tip of a link that is edited is the file's own, and stays)
+      const to = own && prev?.tip !== undefined && own.tip === undefined ? { ...own, tip: prev.tip } : own
+      if (!sameLink(prev, to)) changes.push({ key, prev, next: to })
+      const e = getEntry(d, r, c)
+      const st = e?.[2] ?? this.lockStyleAt(d, r, c)
+      // (a link that has a look already keeps it: only its address is another one)
+      const look = to && !prev ? ed.derive(st, LINK_LOOK) : !to && prev && this.looksLinked(st) ? ed.derive(st, { color: null, u: false }) : st
+      if (to && key === first && said && (!e || e[0] === T_EMPTY) && !d.formulas.has(key)) cells.push({ key, prev: e, prevF: undefined, next: [T_STR, said, look], nextF: undefined })
+      else if (look !== st) restyle.push({ key, before: e ? st : -1, after: look })
+    }
+    if (!changes.length && !cells.length && !restyle.length) return { sheet, range: R }
+    const looks = restyle.length ? { keys: Float64Array.from(restyle, (x) => x.key), before: Int32Array.from(restyle, (x) => x.before), after: Int32Array.from(restyle, (x) => x.after) } : undefined
+    if (looks) this.restyle(d, looks, 'next')
+    if (cells.length) this.apply(d, cells, 'next')
+    else this.lastRecalc = []
+    const styles = this.restyled(ed, before)
+    const res = this.record(sheet, cells, this.spanOf([...keys]), undefined, looks)
+    res.styles = styles
+    await this.relink(sheet, this.undoStack[this.undoStack.length - 1], changes)
+    return res
+  }
+
+  /** whether format `st` looks as a link does: underlined, in the color `link` gives or the theme's color of links */
+  private looksLinked(st: number): boolean {
+    const xf = this.wb.styles.xfs[st]
+    const ink = xf?.ink?.toLowerCase()
+    return !!ink && /underline/.test(String(xf!.css.textDecoration ?? '')) && (ink === LINK_LOOK.color || ink === this.wb.theme.colors.hlink?.toLowerCase())
   }
 
   /** formulas that leave hidden rows out (SUBTOTAL, AGGREGATE) are computed again when rows are hidden or shown */

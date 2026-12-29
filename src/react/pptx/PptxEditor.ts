@@ -4,11 +4,12 @@ import type { TextSize } from '../../core/pptx/fit'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, type Framed } from '../../core/pptx/textframe'
 import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
+import { safeHref, typedHref } from '../../core/url'
 import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
 import { stepSize } from '../edit/format-values'
 import { symbolShown, symbolTyped } from '../../core/symbol'
 import { clipHtml, clipRead, type ClipPara, type ClipRun } from './clipboard'
-import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, rlen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of what was copied, for pasting into the same text (see `copy`) */
 const CLIP = 'application/x-office-engine-slide-text'
@@ -70,6 +71,8 @@ export interface PptxFormat {
   bullet?: 'none' | 'bullet' | 'number'
   lvl: number
   lnPct?: number
+  /** the address of the link the selection starts in; '' for one to a slide */
+  link?: string
 }
 
 const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
@@ -111,6 +114,26 @@ function linksOf(runs: TRun[]): { lk?: string }[] {
     from = i
   })
   return out
+}
+
+/** the address of a run's link; '' for a link to a slide, undefined for none */
+const linkHref = (r: RRun | undefined) => (r?.lk === undefined ? undefined : r.lk.startsWith('url:') ? r.lk.slice(4) : '')
+
+/** the runs of the link at place `o` of a paragraph (at either end of it too) */
+function spanAt(runs: RRun[], o: number): number[] | undefined {
+  let pos = 0
+  let at = -1
+  for (let i = 0; i < runs.length && at < 0; i++) {
+    const end = pos + rlen(runs[i])
+    if (runs[i].lk !== undefined && pos <= o && o <= end) at = i
+    pos = end
+  }
+  if (at < 0) return undefined
+  const same = (i: number) => runs[i]?.lk === runs[at].lk
+  let [i, j] = [at, at]
+  while (same(i - 1)) i--
+  while (same(j + 1)) j++
+  return Array.from({ length: j - i + 1 }, (_, k) => i + k)
 }
 
 function toEdit(p: TPara): EPara {
@@ -703,7 +726,7 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   /** a run that was copied elsewhere, as text typed where the run `there` of paragraph `p` is, with what it says of itself */
-  private pastedRun(p: EPara, there: RRun, { text, d: said }: Extract<RRun, { t: 'text' }>): RRun {
+  private pastedRun(p: EPara, there: RRun, { text, d: said }: RRun): RRun {
     const set = said as PRunSet
     // (the letters of a symbol font are not text: what is pasted there is not in it)
     const run: RRun = drawnStyle(p, there).sym ? { t: 'text', text: '', s: styleOf(drawn(p).base.plain ?? { sz: p.base.endSz }) } : there
@@ -1218,7 +1241,46 @@ export class PptxEditor implements RichHost<EPara> {
       bullet: bulletOf(p),
       lvl: lvlOf(p),
       lnPct: p.pp?.lnPct ?? p.base.lnPct,
+      link: linkHref(collapsed(sel) ? p.runs[spanAt(p.runs, a.o)?.[0] ?? -1] : run),
     }
+  }
+
+  /**
+   * Links the selected text to `url` (as typed: `site.test` too), or takes its links off (null). A caret in a link means
+   * all of that link; elsewhere the address is put in as text. `at`: the selection it is for, a dialog having the focus.
+   */
+  setLink(url: string | null, at: Sel | null = this.input.sel()) {
+    if (!at || this.sid < 0 || !this.para(at.a.pa) || !this.para(at.f.pa)) return
+    const to = url === null ? null : typedHref(url)
+    if (to !== null && (!safeHref(to) || to[0] === '#')) throw new Error('This link cannot be used: a presentation takes web, mail and phone links, and files by a relative path')
+    let [a, b] = ordered(this, at)
+    if (collapsed(at)) {
+      const p = this.para(a.pa)
+      const span = spanAt(p.runs, a.o)
+      if (!span) {
+        if (to === null) return
+        const there = lookTyped(this, a) ?? this.mark(p)
+        return opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
+      }
+      const start = p.runs.slice(0, span[0]).reduce((n, r) => n + rlen(r), 0)
+      a = { pa: a.pa, o: start }
+      b = { pa: a.pa, o: start + span.reduce((n, i) => n + rlen(p.runs[i]), 0) }
+    }
+    const pas = this.span(a.pa, b.pa)
+    const next = pas.map((pa, i) => {
+      const p = this.para(pa)
+      if (!p.runs.length) return p
+      const plain = drawn(p).base.plain
+      const put = (r: RRun): RRun => {
+        if (!formats(r) || (to === null && r.lk === undefined)) return r
+        const { lk: _, ...rest } = r
+        // (the look of a link is its deck's: what the slide says once it is read again, see `adopt`)
+        return { ...formatted(rest as RRun, to === null ? { u: !!plain?.u, color: plain?.color } : { u: true, uStyle: undefined }, { link: to }), ...(to === null ? {} : { lk: `url:${to}` }) }
+      }
+      return this.withRuns(p, mapRange(p.runs, i === 0 ? a.o : 0, i === pas.length - 1 ? b.o : plen(p.runs), put))
+    })
+    if (next.every((p, i) => p.runs.every((r, k) => r === this.para(pas[i]).runs[k]))) return
+    this.replace(pas, next, at, { label: 'link' })
   }
 
   onSelection(sel: Sel | null) {

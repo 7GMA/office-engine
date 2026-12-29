@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, MAX_JOINED, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
@@ -19,13 +19,13 @@ import { useViewCommands, type TextFormat } from '../controller'
 import { cellFormat, cellPatch, marksAfter } from '../edit/format'
 import { Status } from '../common/Status'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
-import { ConfirmDialog, Toast } from '../common/Dialog'
+import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
 import { FindBar } from '../docx/FindBar'
 import { XlsxToolbar, type MergeMode } from './XlsxToolbar'
 import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
 import { sheetName } from '../../core/names'
-import { findLinks, openHref, type TextLink } from '../../core/url'
+import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { formatValue, type ShownSigns } from '../../core/xlsx/numfmt'
 import { shownSigns } from '../../core/xlsx/typed-date'
@@ -1305,6 +1305,8 @@ function LinkCard(props: {
   onCopy: (text: string) => void
   /** the cell can be edited: the link of its text or formula with it */
   onEdit?: () => void
+  /** the address of a link of the file can be changed */
+  onLink?: () => void
 }) {
   const str = useStrings()
   return (
@@ -1346,7 +1348,7 @@ function LinkCard(props: {
               {l.tooltip && <div className="de-linkcard-hint">{l.tooltip}</div>}
             </div>
             <Btn icon="copy" title={str.edit.copyLink} onClick={() => props.onCopy(l.href ?? l.location ?? '')} />
-            {props.onEdit && l.from !== 'file' && <Btn icon="edit" title={str.edit.editLink} onClick={props.onEdit} />}
+            {l.from === 'file' ? props.onLink && <Btn icon="edit" title={str.edit.editLink} onClick={props.onLink} /> : props.onEdit && <Btn icon="edit" title={str.edit.editLink} onClick={props.onEdit} />}
           </div>
         )
       })}
@@ -1573,6 +1575,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** a list to be sorted whose first row may be its header or not: asked */
   const [headAsk, setHeadAsk] = useState<{ row: number; says: string[]; desc: boolean } | null>(null)
   const [ruleFor, setRuleFor] = useState<{ range: Range; had?: CellValidation } | null>(null)
+  /** the address of the selected cells' link is asked for */
+  const [linkAsk, setLinkAsk] = useState<PromptSpec | null>(null)
   const afterDrag = useRef<(() => void) | null>(null)
   /** the fill handle being dragged: the cells it started from, and the cell it is over */
   const fillRef = useRef<{ src: Range; to?: { r: number; c: number } } | null>(null)
@@ -2821,7 +2825,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = closeFormula(e.value)
     if (value !== e.initial) {
       noteFunctions(value)
-      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
+      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value, link: true }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
     } else if (row) lastRun.current = addRowFor(row)
     if (e.sheet !== sid) return backTo(e, move)
     if (Array.isArray(move)) moveBy(move[0], move[1], false)
@@ -3062,7 +3066,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             input = value
           }
         }
-        cells.push({ r, c, input })
+        cells.push({ r, c, input, link: true })
       }
     }
     noteFunctions(value)
@@ -3843,6 +3847,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         fillFrom(k === 'd' ? 'down' : 'right')
         return
       }
+      if (k === 'k' && !e.shiftKey) {
+        e.preventDefault()
+        void askLink()
+        return
+      }
       if (k === '\\') {
         e.preventDefault()
         fmt({ clear: true })
@@ -4265,6 +4274,34 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const first = await client.call('xlsx.cell', place(), range.r0, range.c0).catch(() => undefined)
     setRuleFor({ range, had: first?.validation })
   }
+  /**
+   * The link of the selected cells: an address (as typed: `site.test` too), or `#` and a place in the workbook. What it
+   * starts from is the link of the active cell, else the address its text is.
+   */
+  const askLink = async () => {
+    const range = { ...rect }
+    // (at once where the cell is known: what is typed next is for the dialog)
+    const links = (detailReady ? detail : await client.call('xlsx.cell', place(), act.r, act.c).catch(() => undefined))?.links
+    if (!editableNow.current) return
+    const had = links?.find((l) => l.from === 'file')
+    const from = had ?? links?.find((l) => l.from === 'text')
+    const set = (link: LinkHeld | null, text?: string) => void sheetOp({ op: 'link', range, link, ...(text ? { text } : {}) })
+    setLinkAsk({
+      title: had ? str.edit.editLink : str.edit.link,
+      placeholder: str.edit.linkPlaceholder,
+      initial: from && (from.href ?? `#${from.location}`),
+      note: str.xlsx.linkNote,
+      ok: str.common.apply,
+      onOk: (v) => {
+        const text = v.trim()
+        if (!text) return void (had && set(null))
+        const to = typedHref(text)
+        if (!safeHref(to) || to === '#') return setToast(str.edit.badLink)
+        set(to[0] === '#' ? { at: to.slice(1) } : { to }, to[0] === '#' ? to.slice(1) : text)
+      },
+      extra: had ? { label: str.common.remove, run: () => set(null) } : undefined,
+    })
+  }
   // the selection holds merged cells (it always covers them whole): Unmerge / toggle unmerges them all
   const merged = s.merges.some((m) => m.r0 >= rect.r0 && m.r1 <= rect.r1 && m.c0 >= rect.c0 && m.c1 <= rect.c1)
   const toggleMerge = () => merge(merged ? 'unmerge' : 'all')
@@ -4615,6 +4652,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const rows = rowLabel()
     const cols = colLabel()
     const single = nr === 1 && nc === 1
+    const onLink = !!detail?.links?.some((l) => l.from === 'file')
     const thread = cmAt(sel.ar, sel.ac)
     const comment: MenuItem[] = thread
       ? [{ label: str.edit.showComment, icon: 'comment', run: () => cm?.select(thread) }]
@@ -4626,7 +4664,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const forCols = sel.whole !== 'row'
     const items: (MenuItem | false)[] = [
       ...comment,
-      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x'), sep: comment.length > 0, run: () => document.execCommand('cut') },
+      { label: onLink ? str.edit.editLinkMenu : str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), run: () => void askLink() },
+      onLink && { label: str.edit.removeLink, icon: 'unlink', run: () => void sheetOp({ op: 'link', range: fmtRange(), link: null }) },
+      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x'), sep: true, run: () => document.execCommand('cut') },
       { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c'), run: () => document.execCommand('copy') },
       {
         label: str.edit.paste,
@@ -4936,6 +4976,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             focusGrid()
           }}
           onEdit={editable ? () => void startEdit() : undefined}
+          onLink={editable ? () => void askLink() : undefined}
         />
       )
     }
@@ -5290,6 +5331,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onRows={rowsOp}
           onFind={() => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))}
           onValidation={() => void openRules()}
+          onLink={() => void askLink()}
         />
       )}
       {find.open && (
@@ -5351,6 +5393,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             focusGrid()
           }}
           onApply={(rule) => void sheetOp({ op: 'validate', range: ruleFor.range, rule })}
+        />
+      )}
+      {editable && linkAsk && (
+        <PromptDialog
+          spec={linkAsk}
+          onClose={() => {
+            setLinkAsk(null)
+            focusGrid()
+          }}
         />
       )}
       {editable && headAsk && (

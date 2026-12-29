@@ -1308,6 +1308,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   z-index: 50;
   min-width: 240px;
   max-width: 340px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
   padding: 6px 0;
   background: var(--de-pop);
   border-radius: var(--de-radius-lg);

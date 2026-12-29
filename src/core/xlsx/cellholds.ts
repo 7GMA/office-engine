@@ -14,7 +14,7 @@
  * | data table (`xtra`: `dt`)              | its value only   | its value     | removed | replaced                 | stays |
  * | one-cell array mark (`arrays`)         | with the formula | moved         | removed | stays with a formula     | moved |
  * | link (`<hyperlink>`, see `follow.ts`)  | taken            | moved         | removed | kept; an address typed   | moved |
- * |                                        |                  |               |         | becomes the link         |       |
+ * |                                        |                  |               |         | is, or becomes, the link |       |
  * | comment (`comments`)                   | left             | moved         | kept    | kept                     | moved |
  * | data validation (`validations`)        | left             | moved         | kept    | kept                     | moved |
  *
@@ -154,7 +154,7 @@ function isRuns(s: string): boolean {
   return !open.length
 }
 
-const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 8192 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v) ? v : undefined)
+export const text = (v: unknown): string | undefined => (typeof v === 'string' && v.length <= 8192 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(v) ? v : undefined)
 
 /** a link as a peer says it (null: none, or nothing a sheet can hold) */
 export function readLink(v: unknown): LinkHeld | null {

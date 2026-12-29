@@ -220,6 +220,7 @@ export const zhCn: Strings = {
     link: '插入链接',
     editLink: '编辑链接',
     linkPlaceholder: 'https://…',
+    badLink: '无法使用此链接：可以使用网页、邮件和电话链接，以及相对路径的文件',
     openLink: '打开链接',
     copyLink: '复制链接',
     linkCopied: '链接已复制',
@@ -533,6 +534,7 @@ export const zhCn: Strings = {
     inFormulas: '在公式中查找',
     /** data validation: the list of values cells take, its dialog, the dropdown of a cell */
     validation: '数据验证…',
+    linkNote: '工作簿中的位置以 # 开头，例如 #Sheet2!A1',
     validationTitle: '数据验证',
     validationCells: (ref: string) => `${ref} 的值列表`,
     validationValues: '在此输入的值',

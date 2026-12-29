@@ -170,6 +170,8 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - (no number of its own yet) a web or mail address typed into a cell is saved as its link, with the look of one
+ *   (`CellInput.link`), and a sheet has the operation `link`
  */
 export const OPS_REV = 76
 

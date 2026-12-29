@@ -1,0 +1,193 @@
+/** #413: a link is put in, edited and taken off with Ctrl+K, the toolbar and the menu: in a sheet and in the text of a slide */
+import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { book, rows } from '../test/xlsx-builder'
+import { SAMPLES, useBrowser, viewer, type Params, type Viewer } from './harness'
+
+useBrowser()
+
+const sheet = async (tail = '') => book({ sheets: [{ name: 'Data', rows: rows([['Site', 'Two'], [1, 2]]), tail }, { name: 'Other', rows: rows([[1], [2]]) }] })
+const openSheet = async (params: Params = {}, tail = '', viewport = { width: 1500, height: 600 }) =>
+  viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await (await sheet(tail)).arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true, onSave: true, ...params }, { viewport })
+const field = (v: Viewer) => v.page.locator('.de-dialog input')
+const answer = async (v: Viewer, text: string) => {
+  await field(v).fill(text)
+  await v.page.keyboard.press('Enter')
+  await field(v).waitFor({ state: 'detached' })
+}
+/** the links of the saved part, each with where it leads */
+const savedLinks = async (v: Viewer, part: string) => {
+  const z = unzipSync(new Uint8Array((await v.save()).bytes))
+  const at = part.replace(/([^/]+)$/, '_rels/$1.rels')
+  const rels = z[at] ? strFromU8(z[at]) : ''
+  const to = (id: string) => /Target="([^"]*)"/.exec(new RegExp(`<Relationship [^>]*Id="${id}"[^>]*>`).exec(rels)?.[0] ?? '')?.[1]
+  return [...strFromU8(z[part]).matchAll(/<(?:a:hlinkClick|hyperlink) [^>]*>/g)].map(([x]) => [/ref="([^"]*)"/.exec(x)?.[1], to(/r:id="([^"]*)"/.exec(x)?.[1] ?? '-') ?? /location="([^"]*)"/.exec(x)?.[1]].filter(Boolean).join(' '))
+}
+const SHEET = 'xl/worksheets/sheet1.xml'
+const menuAt = async (v: Viewer, ref: string) => {
+  const { x, y } = await v.cellPoint(ref)
+  await v.page.mouse.click(x, y, { button: 'right' })
+}
+const card = (v: Viewer) => v.page.locator('.de-linkcard')
+
+test('a sheet: Ctrl+K puts a link in, edits it and takes it off; the keys are the grid’s again; Undo', async () => {
+  const v = await openSheet()
+  await v.clickCell('A1')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'site.test/a')
+  await card(v).waitFor()
+  expect(await card(v).locator('a').getAttribute('href')).toBe('https://site.test/a')
+  expect(await v.shown('A1')).toBe('Site')
+  expect(await savedLinks(v, SHEET)).toEqual(['A1 https://site.test/a'])
+  // the pencil of the card: the same dialog, with the address
+  await card(v).getByTitle('Edit link').click()
+  expect(await field(v).inputValue()).toBe('https://site.test/a')
+  await answer(v, '#Other!A2')
+  await card(v).locator('.de-linkcard-goto').waitFor()
+  expect(await savedLinks(v, SHEET)).toEqual(['A1 Other!A2'])
+  await v.page.keyboard.press('Control+k')
+  expect(await field(v).inputValue()).toBe('#Other!A2')
+  await v.page.locator('.de-dialog button', { hasText: 'Remove' }).click()
+  await card(v).waitFor({ state: 'detached' })
+  expect(await savedLinks(v, SHEET)).toEqual([])
+  await v.page.keyboard.press('Control+z')
+  await card(v).waitFor()
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.type('x')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('B1', 'x')
+  expect(v.errors).toEqual([])
+})
+
+test('a sheet: the menu and the toolbar; an empty cell gets the address as its text; one that cannot be used is refused', async () => {
+  const v = await openSheet()
+  await v.clickCell('B3')
+  await v.btn('Insert link (Ctrl+K)').click()
+  await answer(v, 'ann@mail.test')
+  await v.waitShown('B3', 'ann@mail.test')
+  await menuAt(v, 'B3')
+  await v.page.locator('.de-ctx button', { hasText: 'Remove link' }).click()
+  await menuAt(v, 'A2')
+  await v.page.locator('.de-ctx button', { hasText: 'Insert link…' }).click()
+  await answer(v, 'javascript:alert(1)')
+  expect(await v.toast()).toContain('cannot be used')
+  await v.page.keyboard.press('Control+k')
+  await field(v).waitFor()
+  await v.page.keyboard.press('Escape')
+  await field(v).waitFor({ state: 'detached' })
+  // the menu is taller than this window: it stays in it, and its last entry is come to with the arrows
+  await menuAt(v, 'A2')
+  await v.page.locator('.de-ctx').waitFor()
+  await v.page.keyboard.press('ArrowUp')
+  await v.page.waitForFunction(() => {
+    const [menu, last] = [document.querySelector('.de-ctx')!, [...document.querySelectorAll('.de-ctx button')].at(-1)!].map((e) => e.getBoundingClientRect())
+    return menu.top >= 0 && menu.bottom <= innerHeight && last.bottom <= innerHeight
+  })
+  await v.page.keyboard.press('Escape')
+  expect(await savedLinks(v, SHEET)).toEqual([])
+  expect(v.errors).toEqual([])
+})
+
+test('a sheet: an address typed into a cell is saved as its link; not one after an apostrophe', async () => {
+  const v = await openSheet()
+  await v.typeCell('A4', 'www.site.test')
+  await v.typeCell('A5', "'www.site.test")
+  await v.typeCell('A6', 'ann@mail.test')
+  await v.waitShown('A6', 'ann@mail.test')
+  expect(await savedLinks(v, SHEET)).toEqual(['A4 https://www.site.test', 'A6 mailto:ann@mail.test'])
+})
+
+test('a sheet that is read has no such command; its keys stay the browser’s', async () => {
+  const v = await openSheet({ editable: false })
+  await v.clickCell('A1')
+  await v.page.keyboard.press('Control+k')
+  await v.page.waitForTimeout(150)
+  expect(await field(v).count()).toBe(0)
+})
+
+const p = (runs: string) => `<a:p>${runs}</a:p>`
+const run = (text: string, kids = '') => `<a:r><a:rPr lang="en-US" sz="1800">${kids}</a:rPr><a:t>${text}</a:t></a:r>`
+function deck(paras: string): Buffer {
+  const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
+  const xml = strFromU8(z['ppt/slides/slide1.xml'])
+  const box =
+    '<p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="6000000" cy="2400000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' +
+    `<p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+  z['ppt/slides/slide1.xml'] = strToU8(xml.slice(0, xml.indexOf('<p:grpSpPr')) + box + xml.slice(xml.indexOf('</p:spTree>')))
+  return Buffer.from(zipSync(z))
+}
+const openDeck = async (paras: string) => {
+  const v = await viewer({ src: 'gen/links.pptx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/links.pptx', (r) => r.fulfill({ body: deck(paras) })) })
+  await v.page.locator('.de-slide-frame[data-slide="1"] [data-top="2"]').click({ position: { x: 20, y: 14 } })
+  await v.page.locator('.de-txt-edit').waitFor()
+  return v
+}
+const SLIDE = 'ppt/slides/slide1.xml'
+const text = (v: Viewer) => v.page.locator('.de-txt-edit').innerText()
+
+test('a slide: the selected text gets a link, a caret in it means all of it, and it is taken off; Undo', async () => {
+  const v = await openDeck(p(run('See our site now')))
+  await v.page.keyboard.press('Home')
+  for (let i = 0; i < 4; i++) await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.down('Shift')
+  for (let i = 0; i < 8; i++) await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.up('Shift')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'site.test')
+  expect(await savedLinks(v, SLIDE)).toEqual(['https://site.test'])
+  // the caret in the link: its address, the whole of it changed
+  await v.page.locator('.de-txt-edit [data-pa="0"]').click({ position: { x: 60, y: 10 } })
+  await v.btn('Edit link (Ctrl+K)').click()
+  expect(await field(v).inputValue()).toBe('https://site.test')
+  await answer(v, 'https://new.test')
+  expect(await savedLinks(v, SLIDE)).toEqual(['https://new.test'])
+  await v.page.keyboard.press('Control+k')
+  await v.page.locator('.de-dialog button', { hasText: 'Remove' }).click()
+  expect(await savedLinks(v, SLIDE)).toEqual([])
+  await v.page.keyboard.press('Control+z')
+  expect(await savedLinks(v, SLIDE)).toEqual(['https://new.test'])
+  expect((await text(v)).trim()).toBe('See our site now')
+  expect(v.errors).toEqual([])
+})
+
+test('a slide: with nothing selected the address is put in, and what is typed after it is no link; one refused says why', async () => {
+  const v = await openDeck(p(run('Mail: ')))
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'ann@mail.test')
+  await v.page.keyboard.type(' or call')
+  expect((await text(v)).trim()).toBe('Mail: ann@mail.test or call')
+  expect(await savedLinks(v, SLIDE)).toEqual(['mailto:ann@mail.test'])
+  const z = unzipSync(new Uint8Array((await v.save()).bytes))
+  expect(strFromU8(z[SLIDE])).toMatch(/<a:rPr[^>]*(?:\/>|>(?:(?!hlinkClick).)*?<\/a:rPr>)<a:t[^>]*> or call</)
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'javascript:alert(1)')
+  expect(await v.toast()).toContain('cannot be used')
+  expect(v.errors).toEqual([])
+})
+
+test('a slide: a link to another slide has no address to show; left as it is it stays, with the caret where it was; it is replaced and taken off', async () => {
+  const jump = '<a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="" action="ppaction://hlinkshowjump?jump=lastslide"/>'
+  const v = await openDeck(p(run('Jump there', jump) + run(' and more')))
+  const xml = async () => strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))[SLIDE])
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.press('ArrowRight')
+  for (const [key, typed] of [['Enter', 'X'], ['Escape', 'Y']]) {
+    await v.page.keyboard.press('Control+k')
+    expect(await field(v).inputValue()).toBe('')
+    await v.page.keyboard.press(key)
+    await field(v).waitFor({ state: 'detached' })
+    await v.page.waitForFunction(() => !!document.activeElement?.closest('.de-txt-edit') && getSelection()!.anchorOffset > 0)
+    await v.page.keyboard.type(typed)
+  }
+  expect(await xml()).toMatch(/hlinkshowjump.*<a:t>JXYump there</)
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'docs/plan.pdf')
+  expect(await savedLinks(v, SLIDE)).toEqual(['docs/plan.pdf'])
+  await v.page.keyboard.press('Control+k')
+  await answer(v, '')
+  expect(await savedLinks(v, SLIDE)).toEqual([])
+  expect(await xml()).toContain('JXYump there')
+  expect(v.errors).toEqual([])
+})

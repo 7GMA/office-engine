@@ -147,6 +147,7 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'merge':
     case 'unmerge':
     case 'clear':
+    case 'link':
     case 'validate': {
       const range = shiftRange(op.range, axis, at, n)
       return range ? { ...op, range } : null
@@ -264,6 +265,11 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     const source = fn(op.op.rule.source.replace(/^\s*=/, ''))
     return source === op.op.rule.source ? op : { ...op, op: { ...op.op, rule: { ...op.op.rule, source } } }
   }
+  // the place in the workbook a link leads to
+  if (op.t === 'sheet' && op.op.op === 'link' && typeof op.op.link?.at === 'string') {
+    const at = fn(op.op.link.at)
+    return at === op.op.link.at ? op : { ...op, op: { ...op.op, link: { ...op.op.link, at } } }
+  }
   return op
 }
 
@@ -302,6 +308,11 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
   if (op.t === 'fmt' && op.range.r0 === op.range.r1) {
     const r = row(op.range.r0, op.range.c0, op.range.c1)
     return r === op.range.r0 ? op : { ...op, range: { ...op.range, r0: r, r1: r } }
+  }
+  if (op.t === 'sheet' && op.op.op === 'link' && op.op.range.r0 === op.op.range.r1) {
+    const g = op.op.range
+    const r = row(g.r0, g.c0, g.c1)
+    return r === g.r0 ? op : { ...op, op: { ...op.op, range: { ...g, r0: r, r1: r } } }
   }
   if (op.t === 'replace' && op.at) {
     const r = row(op.at.r, op.at.c)
@@ -564,7 +575,7 @@ const formats = (op: XOp) => {
   const pattern = (input: string) => /^\s*[=+@-]|[$€£¥₫₩₹₽₱฿%]|^\s*\d{1,3}(,\d{3})+|^\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(input) || local(input)
   // what a cell says it was read as tells: a number given a format, the mark of an apostrophe put on or taken off, a
   // formula given the format of what it reads. (The patterns stay beside it, for the cells that say nothing.)
-  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true
+  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true || c.link === true
   return op.cells.some((c) => says(c) || pattern(c.input))
 }
 
@@ -696,7 +707,7 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // derived styles are appended to one table: keep its order identical everywhere (a paint format that carries its
   // format as content may append it too: it is adopted into each table)
   const styles = (o: XOp) =>
-    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && o.op.op === 'paste' && !!o.op.styles) || multiline(o) || formats(o)
+    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && (o.op.op === 'link' || (o.op.op === 'paste' && !!o.op.styles))) || multiline(o) || formats(o)
   if (pending.some(styles) && remote.some(styles)) return true
   // The rules of a sheet (data validations) are one list, in order (a cell takes the first rule that has it), and a
   // rule some of whose cells a change takes is cut in pieces: two changes of the rules of one sheet give the same list

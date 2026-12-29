@@ -169,6 +169,8 @@ export function XlsxToolbar(props: {
   onFind: () => void
   /** opens the Data validation dialog for the selected cells; without it the toolbar has no button for it */
   onValidation?: () => void
+  /** asks for the link of the selected cells */
+  onLink?: () => void
 }) {
   const { css, onFormat: f } = props
   const [bColor, setBColor] = useState('#000000')
@@ -317,6 +319,7 @@ export function XlsxToolbar(props: {
       <Btn icon="clear" title={kb(t.edit.clearFormat, shortcut('mod+\\'))} onClick={() => f({ clear: true })} />
       <Btn icon="search" title={kb(t.edit.findReplace, shortcut('mod+f'))} onClick={props.onFind} leaves />
       {props.onValidation && <Btn icon="validation" title={t.xlsx.validation} onClick={props.onValidation} />}
+      {props.onLink && <Btn icon="link" title={kb(t.edit.link, shortcut('mod+k'))} onClick={props.onLink} />}
     </EditorBar>
   )
 }

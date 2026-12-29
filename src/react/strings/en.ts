@@ -224,6 +224,7 @@ export const en = {
     link: 'Insert link',
     editLink: 'Edit link',
     linkPlaceholder: 'https://…',
+    badLink: 'This link cannot be used: web, mail and phone links can, and files by a relative path',
     openLink: 'Open link',
     copyLink: 'Copy link',
     linkCopied: 'Link copied',
@@ -539,6 +540,8 @@ export const en = {
     inFormulas: 'In formulas',
     /** data validation: the list of values cells take, its dialog, the dropdown of a cell */
     validation: 'Data validation…',
+    /** under the address of a link */
+    linkNote: 'A place in the workbook starts with #, as in #Sheet2!A1',
     validationTitle: 'Data validation',
     validationCells: (ref: string) => `List of values for ${ref}`,
     validationValues: 'Values typed here',
