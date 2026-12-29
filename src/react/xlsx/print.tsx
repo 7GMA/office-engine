@@ -10,7 +10,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, runCss, wrapHeights } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
-import { acrossEnd, fills, fillTimes, mayRunOver, spreadPitch } from '../../core/xlsx/textrun'
+import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { type Strings } from '../strings/en'
@@ -236,7 +236,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
@@ -258,18 +258,24 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
             <span>{text.slice(fill[0])}</span>
           </span>
         )
-      const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
+      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const rtl = readsRtl(own, kind, raw)
+      const align = cellAlign(own, kind, raw)
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next)) && !anchors.has(key(r, next))))
-      // (as far as they are empty: what it is cut at, `fitText`; past the last column it runs on)
+      /** nothing is in the way of a text there */
+      const free = (at: number) => !cells.get(at)?.[1] && !covered.has(key(r, at)) && !anchors.has(key(r, at))
+      let spill = !!text && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || free(next))
+      // (a right-to-left one at the right runs over an empty neighbour before it)
+      const prev = cols[k - 1]
+      if (rtl && align === 'right') spill = !!text && !m && !whiteSpace && prev !== undefined && free(prev)
+      // (as far as they are empty: what it is cut at, `fitText`, to the left under 0; past the first or last column it runs on)
       let over: number | undefined
-      if (spill && next !== undefined) {
-        let j = k + 1
-        while (j < cols.length && !cells.get(cols[j])?.[1] && !covered.has(key(r, cols[j])) && !anchors.has(key(r, cols[j]))) j++
-        if (j < cols.length) over = l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
+      if (spill) {
+        let j = rtl ? k - 1 : k + 1
+        while (j >= 0 && j < cols.length && free(cols[j])) j += rtl ? -1 : 1
+        if (cols[j] !== undefined) over = rtl ? l.colAxis.pos(cols[j] + 1) - l.colAxis.pos(c) : l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
       }
-      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
         let end = c
@@ -298,11 +304,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)
-      if (align !== 'left') style.textAlign = align as CSSProperties['textAlign']
+      if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
       const valign = VALIGN[alignItems as string]
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
       if (color) style.color = cssColor(color)
+      if (rtl) style.direction = 'rtl'
+      else if (direction) style.direction = 'ltr'
       if (settle) {
         settle(style as Record<string, unknown>, r, c, m)
         const end = m ? Math.min(m.c1, lastC) : c

@@ -120,7 +120,7 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
 
 /**
  * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###; "runs" a
- * text in spans), and as many px past them as `data-de-over` says.
+ * text in spans), and as many px past them as `data-de-over` says (under 0: to the left).
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
  * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped,
  * and every text of a web page (`file`): nothing of it is missing there.
@@ -164,14 +164,14 @@ function fitText(host: HTMLElement, file = false) {
     const b = el.getBoundingClientRect()
     const over = Number(el.dataset.deOver ?? 0)
     // the padding box: what overflow: hidden would show
-    const left = b.left + el.clientLeft - 0.5
-    const right = b.left + el.clientLeft + el.clientWidth + over + 0.5
+    const left = b.left + el.clientLeft + Math.min(0, over) - 0.5
+    const right = b.left + el.clientLeft + el.clientWidth + Math.max(0, over) + 0.5
     if (t.left >= left && t.right <= right) continue
     const cs = view.getComputedStyle(el)
     if (el.dataset.deFit === '#') {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
       cuts.push([node as Text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
-    } else if (file || RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
+    } else if (file || over < 0 || RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
       // characters out of visual order, or lines wrapped
       clips.push([el, over])
     } else for (const text of nodes as Text[]) {
@@ -194,7 +194,7 @@ function fitText(host: HTMLElement, file = false) {
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
   for (const [el, over] of clips) {
-    if (over) el.style.clipPath = `inset(0 ${-over}px 0 0)`
+    if (over) el.style.clipPath = over > 0 ? `inset(0 ${-over}px 0 0)` : `inset(0 0 0 ${over}px)`
     else el.style.overflow = 'hidden'
   }
   for (const [el, s] of texts) el.textContent = s
@@ -311,7 +311,7 @@ export async function exportHtml(p: Printable, title: string, strings: Strings):
   const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings, true)
   try {
     linkNotes(m.host)
-    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="[\d.]+")/g, '')
+    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="-?[\d.]+")/g, '')
     const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
       try {

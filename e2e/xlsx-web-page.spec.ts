@@ -82,3 +82,26 @@ test('superscript, colors, fills and the end of a long text are those of the gri
   expect(paper[3]).toBe(LONG)
   expect(v.errors).toEqual([])
 })
+
+test('a right-to-left text ends where the filled cell before it begins', async () => {
+  const RTL = 'שלום עולם '.repeat(6).trim()
+  const file = await book({ sheets: [{ name: 'S', rows: rows([[5, null, RTL], [null, null, RTL], ['a', 'b', 'c']]) }] })
+  const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'rtl.xlsx' })
+  const { text } = await v.downloadAs('Web page')
+  expect(text).not.toContain('data-de-')
+  const page = await v.page.context().newPage()
+  await page.setContent(text)
+  const got = await page.evaluate(() =>
+    [0, 1].map((r) => {
+      const tds = document.querySelectorAll('tr')[r].querySelectorAll('td')
+      const cut = /^inset\(0px 0px 0px -([\d.]+)px\)$/.exec(getComputedStyle(tds[2]).clipPath)
+      return [tds[2].textContent, cut && Math.round(Number(cut[1]) - tds[1].getBoundingClientRect().width)]
+    }),
+  )
+  await page.close()
+  // over the empty B1, and no further than A1 ends; with nothing before it, it runs on
+  expect(got[0][0]).toBe(RTL)
+  expect(Math.abs(got[0][1] as number)).toBeLessThanOrEqual(1)
+  expect(got[1]).toEqual([RTL, null])
+  expect(v.errors).toEqual([])
+})
