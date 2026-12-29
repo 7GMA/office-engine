@@ -17,7 +17,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { stepSize } from '../src/react/edit/format-values'
-import { opBackspace, opEnter, opInsert } from '../src/react/edit/input'
+import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { plen, type Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 
@@ -1249,5 +1249,95 @@ describe('Tab in a list item (#380)', () => {
       expect(s.editor.tab(s.editor.input.lastSel!, false)).toBe(false)
       expect(s.editor.paras[0].pp?.lvl).toBeUndefined()
     }
+  })
+})
+
+describe('a command of the text is done again (#444)', () => {
+  const two = para(run('one', ' sz="2400"')) + para(run('two', ' sz="4000"'))
+  const session2 = async () => {
+    const s = await session(two)
+    const again = () => {
+      s.after()
+      s.editor.lastCommand.repeat({ words: (op) => s.editor.apply(op) })
+      s.after()
+    }
+    s.editor.onAgain = again
+    return s
+  }
+
+  for (const [name, command, got] of [
+    ['bold, not toggled off', (e: PptxEditor) => e.toggle('b'), /<a:rPr[^>]* b="1"/g],
+    ['italic', (e: PptxEditor) => e.toggle('i'), /<a:rPr[^>]* i="1"/g],
+    ['a color', (e: PptxEditor) => e.setColor('#ff0000'), /FF0000/g],
+    ['alignment', (e: PptxEditor) => e.setAlign('right'), /algn="r"/g],
+    ['a list', (e: PptxEditor) => e.toggleBullet('number'), /buAutoNum/g],
+    ['a level', (e: PptxEditor) => e.indentLevel(1), /lvl="1"/g],
+    ['a baseline', (e: PptxEditor) => e.toggleBaseline('sup'), /baseline="30000"/g],
+  ] as const) {
+    test(name, async () => {
+      const s = await session2()
+      s.select(0, 0, 0, 3)
+      command(s.editor)
+      s.after()
+      s.select(1, 0, 1, 3)
+      s.editor.again()
+      s.after()
+      expect((await s.saved()).match(got)).toHaveLength(2)
+    })
+  }
+
+  test('one size larger than its own; Delete over what is selected; Undo comes first, typing forgets', async () => {
+    const s = await session2()
+    s.select(0, 0, 0, 3)
+    s.editor.stepSize(1)
+    s.after()
+    s.select(1, 0, 1, 3)
+    s.editor.again()
+    expect(attrs(await s.saved(), 'sz')).toEqual(['2800', '4400'])
+    s.select(0, 0, 0, 1)
+    s.editor.deleting(() => opDelete(s.editor, s.editor.input.lastSel!))
+    s.after()
+    s.select(1, 0, 1, 2)
+    s.editor.again()
+    s.after()
+    const texts = () => s.editor.paras.map((p) => p.runs.map((r) => ('text' in r ? r.text : '')).join(''))
+    expect(texts()).toEqual(['ne', 'o'])
+    s.editor.undo()
+    s.after()
+    s.editor.again()
+    s.after()
+    expect(texts()).toEqual(['ne', 'o'])
+    s.select(1, 1)
+    s.type('x')
+    s.select(0, 0, 0, 2)
+    s.editor.again()
+    expect(texts()).toEqual(['ne', 'ox'])
+  })
+})
+
+describe('Change case (#444)', () => {
+  const tr = (text: string, rPr = '') => `<a:r><a:rPr lang="tr-TR"${rPr}/><a:t>${text}</a:t></a:r>`
+  const texts = (e: PptxEditor) => e.paras.map((p) => p.runs.map((r) => ('text' in r ? r.text : '')).join(''))
+
+  test('the word at the caret, then the selection: by the run’s language, looks kept, saved, taken back', async () => {
+    const s = await session(para(run('one ', ' b="1"') + run('two')) + para(tr('ılık izmir')))
+    s.select(0, 5)
+    s.editor.changeCase()
+    s.after()
+    expect(texts(s.editor)).toEqual(['one Two', 'ılık izmir'])
+    s.select(1, 0, 1, 10)
+    s.editor.changeCase()
+    s.after()
+    expect(texts(s.editor)).toEqual(['one Two', 'Ilık İzmir'])
+    const xml = await s.saved()
+    expect(attrs(xml, 'b')).toEqual(['1'])
+    expect([...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1])).toEqual(['one ', 'Two', 'Ilık İzmir'])
+    s.editor.undo()
+    s.after()
+    expect(texts(s.editor)).toEqual(['one Two', 'ılık izmir'])
+    // (done again elsewhere: the case that was given, not the next one)
+    s.select(0, 0, 0, 3)
+    s.editor.lastCommand.repeat({ words: (op) => s.editor.apply(op) })
+    expect(texts(s.editor)[0]).toBe('One Two')
   })
 })

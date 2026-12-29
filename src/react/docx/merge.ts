@@ -306,7 +306,7 @@ function sideOf(e: ParaEdit, first: number, starts: number[]): Side {
 }
 
 /** what a cut put in: the paragraphs it starts, and its text */
-function putIn(s: Side, at: number, ins: number): { pids: number[]; text: string; typed: boolean; runs: () => string } {
+function putIn(s: Side, at: number, ins: number): { pids: number[]; text: string; typed: boolean; follows: boolean; runs: () => string } {
   const rows: [number, number, number][] = []
   for (let j = rowAt(s.starts, at); j < s.starts.length && s.starts[j] <= at + ins; j++) rows.push([j, Math.max(0, at - s.starts[j]), at + ins - s.starts[j]])
   const texts = rows.map(([j, a, b]) => textOf(s.next[j]).slice(a, b))
@@ -314,13 +314,28 @@ function putIn(s: Side, at: number, ins: number): { pids: number[]; text: string
     pids: rows.slice(1).map(([j]) => s.pids[j]),
     text: texts.join(SEP),
     typed: texts.some(Boolean),
+    follows: follows(s, at),
     runs: () => JSON.stringify(rows.map(([j, a, b]) => sliceRuns(s.next[j].runs as RRun[], a, b))),
   }
 }
 
 type Put = ReturnType<typeof putIn>
+/**
+ * Whether what `s` puts in at `at` of what it made stands for what it struck right before: the new text of a tracked
+ * change. What someone else puts at that place goes behind both.
+ */
+function follows(s: Side, at: number): boolean {
+  const j = rowAt(s.starts, at)
+  const o = at - s.starts[j]
+  if (!o) return false
+  const near = sliceRuns(s.next[j].runs as RRun[], o - 1, o + 1) as (RRun & { tc?: { k: string; author?: string; date?: string } })[]
+  const [was, put] = [near[0]?.tc, near[1]?.tc]
+  return was?.k === 'del' && put?.k === 'ins' && was.author === put.author && was.date === put.date
+}
+
 /** whether what `a` put in comes before what `b` did, at the same place: asked the other way round, the same one is first */
 function isFirst(a: Side, x: Put, xDel: number, b: Side, y: Put, yDel: number): boolean {
+  if (x.follows !== y.follows) return x.follows
   // (what took the place of something goes with what comes after)
   if (!xDel !== !yDel) return !xDel
   // typing at the place of an Enter stays in the first half, and so do lines pasted

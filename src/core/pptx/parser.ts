@@ -217,7 +217,11 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   ppr.self = ppr.c.length === 0
 }
 
+/** the languages with capitals of their own */
+const CASE_LANG = /^(tr|az|lt|el|nl)(-|$)/i
+
 interface RunProps {
+  lang?: string
   sz?: number
   b?: boolean
   i?: boolean
@@ -346,7 +350,7 @@ function runLook(rp: RunProps, fontScale: number): RunLook {
 }
 
 /** what of a run's properties its model holds */
-function looks(rp: RunProps): Pick<TRun, 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
+function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
   const u = rp.u !== undefined && rp.u !== 'none'
   const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
   return {
@@ -355,6 +359,7 @@ function looks(rp: RunProps): Pick<TRun, 'b' | 'i' | 'u' | 'uStyle' | 'strike' |
     ...(rp.cap === 'small' ? { smallCaps: true } : {}),
     ...(rp.spc ? { spc: rp.spc } : {}),
     ...(sym ? { sym } : {}),
+    ...(CASE_LANG.test(rp.lang ?? '') ? { lang: rp.lang } : {}),
     ...(rp.line ? { line: rp.line } : {}),
     ...(rp.hollow ? { hollow: true as const } : {}),
     ...(rp.grad ? { grad: rp.grad } : {}),
@@ -1789,6 +1794,7 @@ class SlideRenderer {
     if (a.strike !== undefined) out.strike = a.strike !== 'noStrike'
     if (a.baseline !== undefined) out.baseline = Number(a.baseline) / 1000
     if (a.cap !== undefined) out.cap = a.cap
+    if (a.lang !== undefined) out.lang = a.lang
     // (hundredths of a point, within what the schema allows)
     const spc = num(a.spc)
     if (spc !== undefined) out.spc = clamp(spc, -400000, 400000) / 100

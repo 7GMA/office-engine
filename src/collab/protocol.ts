@@ -236,8 +236,12 @@
  *   definition), so older operations do not apply to the document: see `MARKDOWN_REV`
  * - 112: a paragraph made of a heading or another by Enter, while someone's table on its way splits that one, keeps the
  *   style and alignment given to it since (`blocksOverStarts`)
+ * - 113: a cell format says indent, shrink, reading order, pattern, protection and the lines of a range one by one
+ *   (`FmtPatch`): a copy of before would leave them out. On a protected sheet a format given, painted or cleared leaves
+ *   each cell locked or hidden as it was: a copy of before would take that from the format given. In a document, of two
+ *   texts put in at one place the new text of a tracked change that struck what is before it comes first (`mergeParas`)
  */
-export const OPS_REV = 112
+export const OPS_REV = 113
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

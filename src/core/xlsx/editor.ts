@@ -25,7 +25,8 @@ import { dateSyntax, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied, PastedSheetCell } from './types'
+import { HORIZONTAL, LINE_STYLES, PATTERNS, VERTICAL } from './types'
+import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied, PastedSheetCell } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
@@ -808,6 +809,26 @@ interface NumFmts {
   read: number
 }
 
+/** the sides and diagonals of one cell to set (null: none) */
+type CellEdges = Partial<Record<'top' | 'bottom' | 'left' | 'right' | 'diagonalDown' | 'diagonalUp', BorderLine | null>>
+
+/** what one format says: `CellFormat` with the cell's own lines in place of a range's */
+type OneFormat = Required<Omit<CellFormat, 'lines' | 'sheetProtected'>> & Required<CellEdges>
+
+/** what the cell at (r, c) gets of the lines of range `R`: its edges where it is on them, those inside elsewhere */
+function edgesAt(lines: NonNullable<FmtPatch['lines']>, R: Range, r: number, c: number): CellEdges {
+  const out: CellEdges = {
+    top: r === R.r0 ? lines.top : lines.insideH,
+    bottom: r === R.r1 ? lines.bottom : lines.insideH,
+    left: c === R.c0 ? lines.left : lines.insideV,
+    right: c === R.c1 ? lines.right : lines.insideV,
+    diagonalDown: lines.diagonalDown,
+    diagonalUp: lines.diagonalUp,
+  }
+  for (const k of Object.keys(out) as (keyof CellEdges)[]) if (out[k] === undefined) delete out[k]
+  return out
+}
+
 class StyleEditor {
   nodes: RChild[]
   root: RNode
@@ -972,6 +993,21 @@ class StyleEditor {
     return this.intern('cellXfs', xf)
   }
 
+  /** what protection does to a cell of format `xfIndex` */
+  private protectionOf(xfIndex: number): { locked: boolean; hidden: boolean } {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = xfs[xfIndex] ?? xfs[0]
+    const p = xf && kidOf(xf, 'protection')
+    return { locked: !['0', 'false'].includes((p && getAttr(p, 'locked')) || ''), hidden: ['1', 'true'].includes((p && getAttr(p, 'hidden')) || '') }
+  }
+
+  /** the format `xfIndex` with what protection does to a cell of format `from` */
+  protectedAs(xfIndex: number, from: number): number {
+    const to = this.protectionOf(from)
+    const has = this.protectionOf(xfIndex)
+    return to.locked === has.locked && to.hidden === has.hidden ? xfIndex : this.derive(xfIndex, to)
+  }
+
   derive(xfIndex: number, patch: FmtPatch): number {
     const key = xfIndex + JSON.stringify(patch)
     const hit = this.cache.get(key)
@@ -987,7 +1023,7 @@ class StyleEditor {
       if (patch.b !== undefined) put('b', patch.b ? el(P + 'b') : undefined)
       if (patch.i !== undefined) put('i', patch.i ? el(P + 'i') : undefined)
       if (patch.strike !== undefined) put('strike', patch.strike ? el(P + 'strike') : undefined)
-      if (patch.u !== undefined) put('u', patch.u ? el(P + 'u') : undefined)
+      if (patch.u !== undefined) put('u', patch.u ? el(P + 'u', patch.u === 'double' ? { val: 'double' } : {}) : undefined)
       if (patch.sz !== undefined) put('sz', el(P + 'sz', { val: String(patch.sz) }))
       const color = officeHex(patch.color)
       if ('color' in patch) put('color', color ? el(P + 'color', { rgb: 'FF' + color }) : undefined)
@@ -1000,7 +1036,8 @@ class StyleEditor {
     }
     // a fill that is not a color (it would be written into the XML as it is) leaves the cell's fill alone
     const fillHex = officeHex(patch.fill)
-    if ('fill' in patch && (!patch.fill || fillHex)) {
+    if ('pattern' in patch || 'patternColor' in patch) this.patternFill(xf, patch)
+    else if ('fill' in patch && (!patch.fill || fillHex)) {
       if (!patch.fill) setAttr(xf, 'fillId', '0')
       else {
         const fill = parseRaw(
@@ -1025,10 +1062,16 @@ class StyleEditor {
       setAttr(xf, 'borderId', String(this.intern('borders', b)))
       setAttr(xf, 'applyBorder', '1')
     }
-    if ('align' in patch || 'wrap' in patch || 'valign' in patch || 'rotate' in patch) {
+    const edges = (patch as FmtPatch & { edges?: CellEdges }).edges
+    if (edges) this.cellEdges(xf, edges)
+    if (['align', 'wrap', 'valign', 'rotate', 'indent', 'shrink', 'direction'].some((k) => k in patch)) {
       const al = clone(kidOf(xf, 'alignment') ?? el(P + 'alignment'))
-      if ('align' in patch) setAttr(al, 'horizontal', patch.align ?? undefined)
-      if ('valign' in patch) setAttr(al, 'vertical', patch.valign && patch.valign !== 'bottom' ? patch.valign : undefined)
+      // (what comes from another copy goes into the XML: only what the format has)
+      if ('align' in patch) setAttr(al, 'horizontal', HORIZONTAL.find((x) => x === patch.align))
+      if ('valign' in patch) setAttr(al, 'vertical', VERTICAL.find((x) => x === patch.valign && x !== 'bottom'))
+      if (Number.isInteger(patch.indent)) setAttr(al, 'indent', patch.indent! > 0 ? String(Math.min(250, patch.indent!)) : undefined)
+      if ('shrink' in patch) setAttr(al, 'shrinkToFit', patch.shrink ? '1' : undefined)
+      if ('direction' in patch) setAttr(al, 'readingOrder', patch.direction === 'ltr' ? '1' : patch.direction === 'rtl' ? '2' : undefined)
       if ('wrap' in patch) setAttr(al, 'wrapText', patch.wrap ? '1' : undefined)
       if ('rotate' in patch) {
         const v = patch.rotate
@@ -1038,6 +1081,14 @@ class StyleEditor {
       setOrdered(xf, al.a.trim() ? al : undefined, 'alignment', ['alignment', 'protection', 'extLst'])
       setAttr(xf, 'applyAlignment', '1')
     }
+    if (patch.locked !== undefined || patch.hidden !== undefined) {
+      const had = kidOf(xf, 'protection')
+      const locked = patch.locked ?? !['0', 'false'].includes((had && getAttr(had, 'locked')) || '')
+      const hidden = patch.hidden ?? ['1', 'true'].includes((had && getAttr(had, 'hidden')) || '')
+      const prot = locked && !hidden ? undefined : el(P + 'protection', { ...(locked ? {} : { locked: '0' }), ...(hidden ? { hidden: '1' } : {}) })
+      setOrdered(xf, prot, 'protection', ['alignment', 'protection', 'extLst'])
+      setAttr(xf, 'applyProtection', '1')
+    }
     if (patch.numFmt !== undefined) {
       setAttr(xf, 'numFmtId', String(this.numFmtId(patch.numFmt)))
       setAttr(xf, 'applyNumberFormat', '1')
@@ -1045,6 +1096,123 @@ class StyleEditor {
     const idx = this.intern('cellXfs', xf)
     this.cache.set(key, idx)
     return idx
+  }
+
+  /** the fill of `xf` with the pattern or its color changed: what is not named stays, a theme color as one */
+  private patternFill(xf: RNode, patch: FmtPatch): void {
+    const P = this.P
+    const fills = this.entries(this.section('fills'), 'fill')
+    const had = fills[Number(getAttr(xf, 'fillId') ?? 0) || 0]
+    const pf = had && kidOf(had, 'patternFill')
+    const type = (pf && getAttr(pf, 'patternType')) || 'none'
+    const now = 'pattern' in patch ? PATTERNS.find((x) => x === patch.pattern) ?? (type === 'none' ? 'none' : 'solid') : type
+    const color = (tag: string, hex: string | null | undefined): RNode | undefined => {
+      const rgb = officeHex(hex)
+      return rgb ? el(P + tag, { rgb: 'FF' + rgb }) : undefined
+    }
+    const kept = (from: 'fgColor' | 'bgColor', tag: string): RNode | undefined => {
+      const c = pf && kidOf(pf, from)
+      // (64 and 65 are "the system's": no color of the cell's own)
+      if (!c || ['64', '65'].includes(getAttr(c, 'indexed') ?? '')) return undefined
+      return { ...clone(c), q: P + tag }
+    }
+    // (a solid fill's color is its foreground; a pattern is drawn in the foreground over the background)
+    const solidWas = type === 'solid'
+    const back = 'fill' in patch ? color('fgColor', patch.fill) : type === 'none' ? undefined : kept(solidWas ? 'fgColor' : 'bgColor', 'fgColor')
+    const ink = 'patternColor' in patch ? color('fgColor', patch.patternColor) : solidWas || type === 'none' ? undefined : kept('fgColor', 'fgColor')
+    const plain = now === 'none' || now === 'solid'
+    const fill =
+      plain && !back
+        ? undefined
+        : plain
+          ? el(P + 'fill', {}, [el(P + 'patternFill', { patternType: 'solid' }, [back!, el(P + 'bgColor', { indexed: '64' })])])
+          : el(P + 'fill', {}, [el(P + 'patternFill', { patternType: now }, [ink ?? el(P + 'fgColor', { indexed: '64' }), back ? { ...back, q: P + 'bgColor' } : el(P + 'bgColor', { indexed: '65' })])])
+    setAttr(xf, 'fillId', fill ? String(this.intern('fills', fill)) : '0')
+    setAttr(xf, 'applyFill', '1')
+  }
+
+  /** the sides and diagonals of `xf`'s border named in `edges` */
+  private cellEdges(xf: RNode, edges: CellEdges): void {
+    const P = this.P
+    const borders = this.entries(this.section('borders'), 'border')
+    const b = clone(borders[Number(getAttr(xf, 'borderId') ?? 0) || 0] ?? borders[0] ?? el(P + 'border'))
+    const order = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal']
+    const line = (tag: string, l: BorderLine | null): RNode => {
+      const style = l && LINE_STYLES.find((x) => x === l.style)
+      return style ? el(P + tag, { style }, [el(P + 'color', { rgb: 'FF' + (officeHex(l.color) ?? '000000') })]) : el(P + tag)
+    }
+    for (const side of ['left', 'right', 'top', 'bottom'] as const) if (edges[side] !== undefined) setOrdered(b, line(side, edges[side]!), side, order)
+    const { diagonalDown: down, diagonalUp: up } = edges
+    if (down !== undefined || up !== undefined) {
+      const on = (a: string) => ['1', 'true'].includes(getAttr(b, a) ?? '')
+      const isDown = down !== undefined ? !!down : on('diagonalDown')
+      const isUp = up !== undefined ? !!up : on('diagonalUp')
+      // (one line's style and color for both, as the format has it)
+      const given = down || up
+      setAttr(b, 'diagonalDown', isDown ? '1' : undefined)
+      setAttr(b, 'diagonalUp', isUp ? '1' : undefined)
+      if (given || (!isDown && !isUp)) setOrdered(b, line('diagonal', given ?? null), 'diagonal', order)
+    }
+    if (!kidOf(b, 'diagonal')) setOrdered(b, el(P + 'diagonal'), 'diagonal', order)
+    setAttr(xf, 'borderId', String(this.intern('borders', b)))
+    setAttr(xf, 'applyBorder', '1')
+  }
+
+  /** what the format `xfIndex` says, as a `CellFormat` of one cell, its colors as `color` reads them */
+  describe(xfIndex: number, color: (n: RNode | undefined) => string | null): OneFormat {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = xfs[xfIndex] ?? xfs[0]
+    const of = (section: string, attr: string): RNode | undefined => this.entries(kidOf(this.root, section))[(xf && Number(getAttr(xf, attr) ?? 0)) || 0]
+    const attr = (n: RNode | undefined, a: string) => (n ? getAttr(n, a) : undefined)
+    const truth = (v: string | undefined) => v === '1' || v === 'true'
+    const child = (n: RNode | undefined, name: string) => (n ? kidOf(n, name) : undefined)
+    const font = of('fonts', 'fontId')
+    const flag = (name: string) => {
+      const n = child(font, name)
+      return !!n && !['0', 'false'].includes(getAttr(n, 'val') ?? '')
+    }
+    const u = child(font, 'u')
+    const uval = attr(u, 'val') ?? 'single'
+    const pf = child(of('fills', 'fillId'), 'patternFill')
+    const type = attr(pf, 'patternType') ?? 'none'
+    const border = of('borders', 'borderId')
+    const line = (n: RNode | undefined): BorderLine | null => {
+      const style = LINE_STYLES.find((x) => x === attr(n, 'style'))
+      return style ? { style, color: color(child(n, 'color')) ?? '#000000' } : null
+    }
+    const al = child(xf, 'alignment')
+    const rot = Number(attr(al, 'textRotation') ?? 0) || 0
+    const order = attr(al, 'readingOrder')
+    const prot = child(xf, 'protection')
+    const id = Number(attr(xf, 'numFmtId') ?? 0) || 0
+    return {
+      numFmt: this.numFmts().byId.get(id) ?? BUILTIN_FORMATS[id] ?? 'General',
+      font: attr(child(font, 'name'), 'val') ?? '',
+      sz: Number(attr(child(font, 'sz'), 'val') ?? 11),
+      b: flag('b'),
+      i: flag('i'),
+      u: !u || uval === 'none' ? false : uval.startsWith('double') ? 'double' : true,
+      strike: flag('strike'),
+      color: color(child(font, 'color')),
+      fill: type === 'none' ? null : color(child(pf, type === 'solid' ? 'fgColor' : 'bgColor')),
+      pattern: type === 'none' || type === 'solid' ? null : PATTERNS.find((x) => x === type) ?? null,
+      patternColor: type === 'none' || type === 'solid' ? null : color(child(pf, 'fgColor')),
+      align: HORIZONTAL.find((x) => x === attr(al, 'horizontal')) ?? null,
+      valign: VERTICAL.find((x) => x === attr(al, 'vertical')) ?? 'bottom',
+      indent: Number(attr(al, 'indent') ?? 0) || 0,
+      wrap: truth(attr(al, 'wrapText')),
+      shrink: truth(attr(al, 'shrinkToFit')),
+      rotate: !rot ? null : rot === 255 ? 255 : rot > 90 ? 90 - rot : rot,
+      direction: order === '1' ? 'ltr' : order === '2' ? 'rtl' : null,
+      locked: !['0', 'false'].includes(attr(prot, 'locked') ?? ''),
+      hidden: truth(attr(prot, 'hidden')),
+      top: line(child(border, 'top')),
+      bottom: line(child(border, 'bottom')),
+      left: line(child(border, 'left') ?? child(border, 'start')),
+      right: line(child(border, 'right') ?? child(border, 'end')),
+      diagonalDown: truth(attr(border, 'diagonalDown')) ? line(child(border, 'diagonal')) : null,
+      diagonalUp: truth(attr(border, 'diagonalUp')) ? line(child(border, 'diagonal')) : null,
+    }
   }
 
   xml() {
@@ -3178,6 +3346,9 @@ export class XlsxEditor {
     await this.ready()
     const d = this.sheet(sheet)
     this.denySheet(d, 'formatCells', 'formatting cells')
+    // (what protection does to a cell is the protection's own: were it changed under it, whoever may format cells
+    // could read a hidden formula and write over a locked cell. In a room every copy refuses it alike)
+    if (d.protection && (given.locked !== undefined || given.hidden !== undefined)) throw new Error('This sheet is protected: what protection does to a cell cannot be changed. Unprotect the sheet (in Excel) to change it.')
     const ed = await this.styles()
     const wholeCols = range.r0 === 0 && range.r1 >= MAX_ROWS - 1
     const wholeRows = !wholeCols && range.c0 === 0 && range.c1 >= MAX_COL - 1
@@ -3194,18 +3365,29 @@ export class XlsxEditor {
       if (styles) return typeof styles[st]?.xf === 'string' ? ed.adopt(styles[st]) : 0
       return Number.isInteger(st) && st >= 0 && st < before ? st : 0
     })
-    const styled = (st: number, r: number, c: number): number => {
+    // Every format a cell, a column or a row is given here goes through this: on a protected sheet it takes the look and
+    // keeps its own protection, however the format came (painted, repeated, cleared)
+    const kept = (s: number, st: number) => (d.protection ? ed.protectedAs(s, st) : s)
+    const styled = (st: number, r: number, c: number): number => kept(asked(st, r, c), st)
+    const asked = (st: number, r: number, c: number): number => {
       if (patch.clear) return 0
       if (block) return block.cell(r, c)
       if (patch.xf !== undefined) return patch.xf
+      if (patch.lines) return ed.derive(st, { ...patch, edges: edgesAt(patch.lines, outline, r, c) } as FmtPatch)
       if (!patch.border) return ed.derive(st, patch)
       const sides = borderSides(patch.border, outline, r, c)
       return Object.keys(sides).length ? ed.derive(st, { ...patch, sides } as FmtPatch) : st
     }
     // the format of a column / row itself: no borders but those every cell gets
-    const own = (st: number): number => {
+    const own = (st: number, line = range.c0): number => kept(askedOfLine(st, line), st)
+    const askedOfLine = (st: number, line: number): number => {
       if (patch.clear) return 0
       if (patch.xf !== undefined) return patch.xf
+      if (patch.lines) {
+        // the column's (row's) place in the range, and a row in its middle: of the far edges its cells get theirs
+        const edges = wholeCols ? edgesAt(patch.lines, { ...range, r0: -1, r1: Infinity }, 0, line) : edgesAt(patch.lines, { ...range, c0: -1, c1: Infinity }, line, 0)
+        return ed.derive(st, { ...patch, edges } as FmtPatch)
+      }
       if (!patch.border) return ed.derive(st, patch)
       if (patch.border !== 'all' && patch.border !== 'none') return st
       const on = patch.border === 'all'
@@ -3225,7 +3407,7 @@ export class XlsxEditor {
     // Whole columns of a sheet read by pages: the cells that have their column's format follow it, those of the file
     // among them whether in memory or not (`followColumns`); only the ones with a format of their own are written.
     // (An outline gives rows different borders, and rows a filter hides keep their format: those take every row.)
-    const follows = !!d.pages && wholeCols && !skip.length && !block && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
+    const follows = !!d.pages && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
     if (!follows) await this.writable(d, R.r0, R.r1)
     else if (range.c0 > 0 || range.c1 < MAX_COL - 1) {
       // (some columns get a cell where a row has a format of its own, which may be in a row of the file)
@@ -3252,8 +3434,12 @@ export class XlsxEditor {
       // must give the table of formats its entries in the same order, for they are told by number in the state)
       const lastCol = Math.min(range.c1, MAX_COL - 1)
       // (a block gives each column, and each row, the format of its place in it)
-      if (wholeCols && block && block.width > 1) for (let c = range.c0; c <= lastCol; c++) setColStyle(d, c, c, () => block.col(c))
-      else if (wholeCols) setColStyle(d, range.c0, lastCol, block ? () => block.col(range.c0) : own)
+      if (wholeCols && block && block.width > 1) for (let c = range.c0; c <= lastCol; c++) setColStyle(d, c, c, (st) => kept(block.col(c), st))
+      else if (wholeCols && patch.lines) {
+        // (the first and the last column have edges of their own)
+        const parts = [[range.c0, range.c0], [range.c0 + 1, lastCol - 1], [Math.max(range.c0 + 1, lastCol), lastCol]]
+        for (const [a, b] of parts) if (a <= b) setColStyle(d, a, b, (st) => own(st, a))
+      } else if (wholeCols) setColStyle(d, range.c0, lastCol, block ? (st) => kept(block.col(range.c0), st) : (st) => own(st))
       const before = (c: number) => Number(lay!.colInfo!.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0
       // A block may give a format to places that have no cell yet: those of its own rows (columns) are all looked at
       let made = 0
@@ -3287,7 +3473,7 @@ export class XlsxEditor {
         for (const [r, a] of d.rowAttrs) {
           const st = rowStyle(a)
           if (st === undefined || inRuns(skip, r)) continue
-          if (sheetWide) d.rowAttrs.set(r, { ...a, x: { ...a.x, s: String(block ? block.row(r) : own(st)), customFormat: '1' } })
+          if (sheetWide) d.rowAttrs.set(r, { ...a, x: { ...a.x, s: String(block ? kept(block.row(r), st) : own(st, r)), customFormat: '1' } })
           else for (let c = range.c0; r > done && c <= range.c1 && made < MAX_CELLS_MADE; c++) if (!getEntry(d, r, c)) (put(r, c, st, false), made++)
           d.dirtyRows.add(r)
         }
@@ -3302,7 +3488,7 @@ export class XlsxEditor {
           const a = d.rowAttrs.get(r)
           const st = rowStyle(a)
           for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c) && !(block && c <= block.last)) (put(r, c, Number(ci.x!.style) || 0, false), made++)
-          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(block ? block.row(r) : own(st ?? 0)), customFormat: '1' } })
+          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(block ? kept(block.row(r), st ?? 0) : own(st ?? 0, r)), customFormat: '1' } })
           d.dirtyRows.add(r)
         }
       }
@@ -3316,6 +3502,64 @@ export class XlsxEditor {
     const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
     res.styles = added
     return skipping(res, skip)
+  }
+
+  /**
+   * What the cells of `range` have of their formats, for a dialog that shows and changes them: a value they differ in
+   * is left out. Of a range too large to walk (whole rows or columns, the sheet), the cells there are and the formats
+   * of the rows and columns themselves.
+   */
+  async formatOf(sheet: number, range: Range): Promise<CellFormat> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const ed = await this.styles()
+    const R = { r0: range.r0, c0: range.c0, r1: Math.min(range.r1, MAX_ROWS - 1), c1: Math.min(range.c1, MAX_COL - 1) }
+    const walk = (R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1) <= MAX_CELLS_AT_ONCE
+    const last = walk ? R : { ...R, ...this.used(d, R) }
+    await this.wb.ensure(d, R.r0, Math.min(R.r1, last.r1))
+    // each format once for each place it has in the range: which edges of it the cell is on
+    const seen = new Map<number, [st: number, at: number]>()
+    const put = (st: number, r: number, c: number) => {
+      const at = (r === R.r0 ? 1 : 0) | (r === R.r1 ? 2 : 0) | (c === R.c0 ? 4 : 0) | (c === R.c1 ? 8 : 0)
+      seen.set(st * 16 + at, [st, at])
+    }
+    if (walk) for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) put(this.lockStyleAt(d, r, c), r, c)
+    else {
+      // (the corners and the first cells of each edge say what has no cell of its own)
+      for (const r of [R.r0, Math.min(R.r0 + 1, R.r1), R.r1]) for (const c of [R.c0, Math.min(R.c0 + 1, R.c1), R.c1]) put(this.lockStyleAt(d, r, c), r, c)
+      for (let r = R.r0; r <= Math.min(R.r1, last.r1); r++) {
+        const row = d.rows[r]
+        for (let k = row ? colAt(row, R.c0) : 0; row && k < row.length && (row[k] as number) <= R.c1; k += 4) put(row[k + 3] as number, r, row[k] as number)
+      }
+    }
+    const color = (n: RNode | undefined): string | null => {
+      if (!n) return null
+      const a = Object.fromEntries(['auto', 'rgb', 'theme', 'indexed', 'tint'].flatMap((k) => (getAttr(n, k) === undefined ? [] : [[k, getAttr(n, k)!]])))
+      return this.wb.colorOf(a) ?? null
+    }
+    const known = new Map<number, ReturnType<StyleEditor['describe']>>()
+    const out: Record<string, unknown> = {}
+    const lines: Record<string, BorderLine | null> = {}
+    const mixed = new Set<string>()
+    const mixedLines = new Set<string>()
+    const merge = (into: Record<string, unknown>, not: Set<string>, key: string, v: unknown) => {
+      if (not.has(key)) return
+      if (!(key in into)) into[key] = v
+      else if (JSON.stringify(into[key]) !== JSON.stringify(v)) (delete into[key], not.add(key))
+    }
+    for (const [st, at] of seen.values()) {
+      let one = known.get(st)
+      if (!one) known.set(st, (one = ed.describe(st, color)))
+      const { top, bottom, left, right, diagonalDown, diagonalUp, ...rest } = one
+      for (const [k, v] of Object.entries(rest)) merge(out, mixed, k, v)
+      merge(lines, mixedLines, at & 1 ? 'top' : 'insideH', top)
+      merge(lines, mixedLines, at & 2 ? 'bottom' : 'insideH', bottom)
+      merge(lines, mixedLines, at & 4 ? 'left' : 'insideV', left)
+      merge(lines, mixedLines, at & 8 ? 'right' : 'insideV', right)
+      merge(lines, mixedLines, 'diagonalDown', diagonalDown)
+      merge(lines, mixedLines, 'diagonalUp', diagonalUp)
+    }
+    return { ...(out as Omit<CellFormat, 'lines'>), lines, ...(d.protection ? { sheetProtected: true } : {}) }
   }
 
   /** the formats of the cells of `range` as a block, for `format` to give to other cells (paint format). Rows a filter hides are not of it. */

@@ -17,7 +17,7 @@ import { plen } from '../edit/rich'
 import { copyText } from './viewCopy'
 import { readShapes, writeShapes } from './clipboard-shapes'
 import type { LayoutInfo, ShapeClip } from '../../core/pptx/types'
-import { formatOf, PptxEditor, shapeText, type TextCommands } from './PptxEditor'
+import { formatOf, PptxEditor, shapeText, type PptxNow, type TextCommands, type TextOp } from './PptxEditor'
 import { PptxToolbar, type Rotate, type SlideCmd } from './PptxToolbar'
 import type { Arrange } from './shapes'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
@@ -31,7 +31,7 @@ import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
-import { cmd, isApple, keyOf, shortcut } from '../common/keys'
+import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
 
 interface SlideCache {
@@ -416,7 +416,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       syncHist()
     }
     editor.onCellMove = (d, caret, row) => moveCell(d, caret, row)
-    editor.onPast = (redo) => void (past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)))
+    editor.onPast = (redo) => {
+      undoing.current++
+      past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)).finally(() => undoing.current--)
+    }
     editor.shape = (slide, sid) => cacheFor(client).models.get(slide)?.els.find((e): e is Extract<typeof e, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
     editor.onCommitted = (slide, m) => {
       putSlide(client, slide, m)
@@ -447,6 +450,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       else if (c === 'larger' || c === 'smaller') editor.stepSize(c === 'larger' ? 1 : -1)
       else if (c === 'sub' || c === 'sup') editor.toggleBaseline(c)
       else if (c === 'clear') editor.clearFormat()
+      else if (c === 'case') editor.changeCase()
       else return false
       return true
     }
@@ -831,6 +835,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   const runShapes = async (slide: number, ops: ShapeOp[], selectNew = false, kept: number[] = []) => {
     if (!ops.length) return
+    editor.lastCommand.edited()
     const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
     try {
       const m = await client.call('pptx.shapes', slide, ops)
@@ -1033,6 +1038,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [viewer.editable])
 
   const slideAction = async (op: SlideOp, goTo?: number) => {
+    editor.lastCommand.edited()
     stopEditing()
     select(0, [])
     // text typed a moment ago is written first: it is the older edit, and is written by the number its slide has now.
@@ -1061,10 +1067,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (to !== undefined) go(to)
   }, [slidesVer]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Undos and Redos asked and not answered: until then the history is not known */
+  const undoing = useRef(0)
   const undoShapes = async (redo: boolean) => {
     // text typed a moment ago is written first: it is the newest edit
+    undoing.current++
     await editor.flush().catch(() => undefined)
-    const r = await client.call('pptx.undo', redo)
+    const r = await client.call('pptx.undo', redo).finally(() => undoing.current--)
     syncHist()
     if (!r) return
     if (r.meta) {
@@ -1086,7 +1095,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     select(r.index, kept)
   }
 
-  const slideCmd = (kind: SlideCmd, i = current) => {
+  const slideCmd = (kind: SlideCmd, i = current) => editor.lastCommand.command(() => commands.current.slide(kind), () => slideDo(kind, i))
+  const slideDo = (kind: SlideCmd, i: number) => {
     if (kind === 'add') void slideAction({ op: 'add', after: i }, i + 1)
     else if (kind === 'duplicate') void slideAction({ op: 'duplicate', index: i }, i + 1)
     else if (kind === 'delete') void slideAction({ op: 'delete', index: i }, Math.max(0, i - 1))
@@ -1115,6 +1125,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (sel) void runShapes(sel.slide, sel.tops.flatMap((t) => op(t, sel.slide) ?? []), selectNew)
   }
   const shapeCmd = {
+    background: (color: string | null) => void runShapes(current, [{ op: 'bg', color }]),
     arrange: (to: Arrange) => {
       const sel = targets()
       if (sel) void runShapes(sel.slide, orderOps(modelOf(sel.slide), sel.tops, to))
@@ -1186,6 +1197,45 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     },
   }
 
+  // what F4 does again, by the commands as they are when it is pressed, and only where the toolbar offers them
+  const offers = (name: keyof typeof shapeCmd) => {
+    // (with a text open the toolbar offers no command of the shape but these: Delete there is a letter's)
+    if (editor.active) return name === 'anchor' || name === 'background'
+    // (nor a fill or a border where no selected element takes one: the button is off)
+    const sel = targets()
+    return name === 'fill' || name === 'line' ? !!sel && can(sel)[name] : true
+  }
+  const commands = useRef({ shape: shapeCmd, slide: slideCmd, offers })
+  for (const name of Object.keys(shapeCmd) as (keyof typeof shapeCmd)[]) {
+    const run = shapeCmd[name] as (...a: unknown[]) => void
+    ;(shapeCmd as Record<typeof name, unknown>)[name] = (...a: unknown[]) =>
+      editor.lastCommand.command(
+        () => void (commands.current.offers(name) && (commands.current.shape[name] as (...a: unknown[]) => void)(...a)),
+        () => run(...a),
+      )
+  }
+  commands.current = { shape: shapeCmd, slide: slideCmd, offers }
+  /** a command of the text, to all the text of the selected shapes */
+  const onWords = (o: TextOp) =>
+    !o.letters &&
+    editor.lastCommand.command((on) => on.words(o), () => onEach((top, slide) => (textsIn(modelOf(slide), top).length ? { op: 'format', top, ...o } : undefined)))
+  const now = useRef<PptxNow>({ words: () => {} })
+  now.current = {
+    words: (o) => {
+      if (!editor.active) return targets() ? onWords(o) : undefined
+      editor.apply(o)
+    },
+  }
+  /** F4, and Ctrl+Y: what was undone is brought back, else the last command is done again */
+  const again = () => {
+    if (!viewer.editable) return
+    if (!(editor.active && editor.typed) && (hist.redo > 0 || undoing.current)) {
+      if (editor.active) editor.redo()
+      else void undoShapes(true)
+    } else editor.lastCommand.repeat({ words: (o) => now.current.words(o) })
+  }
+  useEffect(() => void (editor.onAgain = again))
+
   /** the text of the selected shapes, as the toolbar shows and changes it */
   const words = (): { cmds: TextCommands; st: ReturnType<typeof formatOf> } | null => {
     const sel = targets()
@@ -1193,7 +1243,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const body = sel.tops.flatMap((t) => textsIn(modelOf(sel.slide), t))[0]
     if (!body) return null
     const st = formatOf(body)
-    return { st, cmds: shapeText(st, (o) => onEach((top, slide) => (textsIn(modelOf(slide), top).length ? { op: 'format', top, ...o } : undefined))) }
+    return { st, cmds: shapeText(st, onWords) }
   }
 
   // ---- layouts ----
@@ -1602,6 +1652,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // ---- comments: a thread points at a point of a slide ----
   const cm = useCommentsCtl()
+  // (a comment written here is the last thing done, and none that is done again)
+  useEffect(() => cm?.onOwnWrite(() => editor.lastCommand.forget()), [cm, editor])
   cmRef.current = cm
   const cmState = useCommentsState(cm)
   const commentAt = (i: number, x: number, y: number): PendingComment | null => {
@@ -1716,9 +1768,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       void viewer.save()
       return
     }
-    if (viewer.editable && command && (k === 'z' || k === 'y')) {
+    if (viewer.editable && command && k === 'z') {
       e.preventDefault()
-      void undoShapes(k === 'y' || e.shiftKey)
+      void undoShapes(e.shiftKey)
+      return
+    }
+    if (viewer.editable && ((command && k === 'y') || repeatKey(e))) {
+      e.preventDefault()
+      again()
       return
     }
     if (viewer.editable && newSlideKey(e)) {
@@ -1989,7 +2046,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onAnchor={shapeCmd.anchor}
             onDuplicate={shapeCmd.duplicate}
             onDelete={shapeCmd.remove}
-            onBackground={(color) => void runShapes(current, [{ op: 'bg', color }])}
+            onBackground={shapeCmd.background}
             onSlide={(k) => slideCmd(k)}
             onPresent={(fromStart) => setPresenting(fromStart ? 0 : current)}
           />

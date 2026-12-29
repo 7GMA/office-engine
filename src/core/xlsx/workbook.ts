@@ -431,6 +431,8 @@ export class SheetData implements MarkHolder {
   zeroHeight = false
   frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
+  /** the sheet's view shows each formula in place of its value (`showFormulas`) */
+  showFormulas = false
   /** what else the sheet's view says: its zoom (1: 100%), whether zeros and the row and column headings are shown */
   zoom = 1
   /** `<tabColor>` as the sheet's part says it */
@@ -761,6 +763,7 @@ class SheetHandler implements SaxHandler {
       case 'sheetView':
         if (a.tabSelected === '1' || a.tabSelected === 'true') this.d.tabSelected = true
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
+        if (a.showFormulas === '1' || a.showFormulas === 'true') this.d.showFormulas = true
         if (a.showZeros === '0' || a.showZeros === 'false') this.d.zeros = false
         if (a.showRowColHeaders === '0' || a.showRowColHeaders === 'false') this.d.headings = false
         if (a.rightToLeft === '1' || a.rightToLeft === 'true') this.d.rtl = true
@@ -1861,6 +1864,11 @@ export class XlsxWorkbook {
     await Promise.all(pending.map((s) => this.loadSheet(s.index, () => {})))
   }
 
+  /** the color the attributes of a styles part's `<color>` say (`#rrggbb`); undefined: the automatic one */
+  colorOf(a: Record<string, string>): string | undefined {
+    return sheetColor({ a } as unknown as XEl, this.theme, this.indexedColors)
+  }
+
   private snapshot(sheet: number, d: SheetData, rowSizes: [number, number][], header: boolean): SheetProgress {
     const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done, ...(d.pages ? { paged: true } : {}) }
     if (header) {
@@ -1869,6 +1877,7 @@ export class XlsxWorkbook {
       p.defaultRowH = d.defaultRowH
       p.frozen = d.frozen
       p.gridLines = d.gridLines
+      p.showFormulas = d.showFormulas
       p.zoom = d.zoom
       p.headings = d.headings
       p.rtl = d.rtl
@@ -1907,13 +1916,16 @@ export class XlsxWorkbook {
     if (d.pages) await d.pages.ensure(Math.max(0, r0), r1)
   }
 
-  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
-  /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
+    /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
   private formatted(v: number, xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): Formatted {
     return formatValue(v, this.shownFormat(xf, signs), this.date1904, false, signs)
   }
 
-  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns): Promise<BlockOut> {
+  /**
+   * Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them
+   * (`RowOut.cf`). `formulas`: also what a sheet that shows its formulas draws (`RowOut.drawn`).
+   */
+  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns, formulas = false): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
     if (!d) return { sheet, r0, r1, rows, complete: false }
@@ -1985,6 +1997,7 @@ export class XlsxWorkbook {
       }
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
+    if (formulas) this.showingFormulas(d, r0, r1, rows)
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
     // (where the sheet shows no zeros, a number or a formula's result that is 0 has its text hidden, as a bar that stands
@@ -1995,6 +2008,43 @@ export class XlsxWorkbook {
     const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
     for (const [row, cols] of zeros) if (cols.length) row.cf = hiding(row.cf ?? [], cols)
     return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
+  }
+
+  /**
+   * Gives `rows` their cells as a sheet that shows its formulas draws them (`RowOut.drawn`), all as text: a formula as it is typed (that of a
+   * hidden cell stays out, its value stands), an array formula in braces in each of its cells, any other value
+   * without its number format (a date is its number).
+   */
+  private showingFormulas(d: SheetData, r0: number, r1: number, rows: RowOut[]): void {
+    const arrays = new Map<number, number>()
+    for (const [anchor, g] of d.arrays) {
+      if (d.dynamic.has(anchor)) continue
+      for (let r = Math.max(r0, g.r0); r <= Math.min(r1 - 1, g.r1); r++) for (let c = g.c0; c <= g.c1; c++) arrays.set(r * MAX_COL + c, anchor)
+    }
+    for (const row of rows) {
+      const stored = d.rows[row.r]
+      if (!stored) continue
+      // (`row.cells` are the stored ones, one of four values each, in the same order)
+      row.drawn = row.cells.map((out, i): CellOut => {
+        const key = row.r * MAX_COL + out[0]
+        const anchor = arrays.get(key)
+        const at = anchor ?? key
+        const text = this.hides(d, at) || this.hides(d, key) ? undefined : formulaAt(d, at)
+        if (text) {
+          const formula = '=' + stripFunctionPrefixes(text)
+          return [out[0], anchor === undefined ? formula : `{${formula}}`, out[2], 0]
+        }
+        const t = stored[i * 4 + 1] as number
+        const v = stored[i * 4 + 2]
+        const date = t === T_DATE ? isoToSerial(v as string, this.date1904) : null
+        const n = t === T_NUM ? (v as number) : date
+        // (to the 15 digits Excel has)
+        if (n !== null) return [out[0], String(Number(n.toPrecision(15))), out[2], 0]
+        // (a text is itself: a format may have put words around it)
+        const own = t === T_SST ? this.sst[v as number] : t === T_STR ? (v as string) : undefined
+        return own === undefined || own === out[1] ? out : [out[0], own, out[2], 0]
+      })
+    }
   }
 
   /** what cell (r, c), a number or a date, shows to a reader of `signs`; undefined: it is neither. The row is in memory. */

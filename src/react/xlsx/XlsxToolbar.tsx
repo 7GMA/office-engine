@@ -279,8 +279,8 @@ export function XlsxToolbar(props: {
           { value: 'delCol', label: t.xlsx.delCols, icon: 'delCol', disabled: props.noColumns },
           { value: 'hideRows', label: t.xlsx.hideRows, icon: 'hide', sep: true, disabled: props.noRows },
           { value: 'hideCols', label: t.xlsx.hideCols, icon: 'hide', disabled: props.noColumns },
-          { value: 'unhideRows', label: t.xlsx.unhideRows, icon: 'view', disabled: props.noRows },
-          { value: 'unhideCols', label: t.xlsx.unhideCols, icon: 'view', disabled: props.noColumns },
+          { value: 'unhideRows', label: t.xlsx.unhideRows, icon: 'view' },
+          { value: 'unhideCols', label: t.xlsx.unhideCols, icon: 'view' },
         ]}
         onPick={(v) => props.onRows(v as 'rowAbove')}
       />

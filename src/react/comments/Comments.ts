@@ -136,6 +136,13 @@ export class CommentsCtl {
   }
   /** told after each comment this user wrote, edited, resolved or deleted: the file is unsaved */
   onWrite: (() => void) | null = null
+  private writes = new Set<() => void>()
+
+  /** told of each comment written here (not those of others); returns how to stop */
+  onOwnWrite(fn: () => void): () => void {
+    this.writes.add(fn)
+    return () => void this.writes.delete(fn)
+  }
   loaded = false
   private subs = new Set<() => void>()
   private offs: (() => void)[] = []
@@ -399,6 +406,7 @@ export class CommentsCtl {
     try {
       await this.client.call('comments.set', id, c)
       this.onWrite?.()
+      this.writes.forEach((f) => f())
       return true
     } catch (e) {
       this.set({ notice: this.t.comments.saveFailed((e as Error).message) })

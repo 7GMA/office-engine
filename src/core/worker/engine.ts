@@ -69,7 +69,7 @@ const WRITES = new Set<string>([
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
-  'xlsx.copy', 'xlsx.formats',
+  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
@@ -449,6 +449,8 @@ export class Engine {
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
+      case 'xlsx.formatOf':
+        return this.xed().formatOf(args[0] as number, args[1] as Range)
       case 'xlsx.formats':
         return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
@@ -535,7 +537,7 @@ export class Engine {
       case 'collab.docx.places':
         return docxPlaces(this.need(this.docx))
       case 'xlsx.block':
-        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
+        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]), args[5] === true)
       case 'xlsx.cell':
         // (the formula of a hidden cell does not leave the worker)
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number).then((d) => (d?.hidden ? { ...d, value: '', formula: undefined } : d))
@@ -699,7 +701,7 @@ export class Engine {
       for (const p of opts.pages) if (!Number.isInteger(p) || p < 0) throw new Error(`No page ${p}: pages are counted from 0`)
     }
     const wanted = opts.pages ? new Set(opts.pages) : undefined
-    const { pages, count } = await workbookPages(wb, [...new Set(which)], { ...this.sheetDrawOptions(opts.timeZone, fonts), signs: signsOf(opts.shown), ...(paint ? { between: paint.between } : {}) }, wanted || paint ? (i, held) => (!wanted || wanted.has(i)) && (!paint || paint.take(held)) : undefined)
+    const { pages, count } = await workbookPages(wb, [...new Set(which)], { ...this.sheetDrawOptions(opts.timeZone, fonts), signs: signsOf(opts.shown), ...(opts.showFormulas !== undefined ? { showFormulas: opts.showFormulas } : {}), ...(paint ? { between: paint.between } : {}) }, wanted || paint ? (i, held) => (!wanted || wanted.has(i)) && (!paint || paint.take(held)) : undefined)
     if (paint) paint.total = wanted ? wanted.size : count
     if (wanted) for (const p of wanted) if (p >= count) throw new Error(`No page ${p + 1}: the sheets are printed on ${count}`)
     // nothing to print (empty sheets): one empty page, as a printer gives
