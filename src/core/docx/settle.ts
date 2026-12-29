@@ -3,13 +3,13 @@
  * document was read from, as if the file had always been so, in the body and in the parts beside it. The editor does the
  * others itself, on top of it. What it was is kept under the name the editor gives, to undo it.
  */
-import { clone, isNode, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../raw'
+import { clone, isNode, kidOf, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD, parseXml } from '../xml'
 import { ChangeSettler, countChanges, holdsMark, MAY_CHANGE } from './changes'
 import { commentText } from './comments'
 import { pageSetup, type DocxDocument } from './parser'
 import type { Block, ChangesLeft, DocxSettled, Table } from './types'
-import { collectParasRaw, editResult, forgetItems, savedParts, sectionSetups } from './writer'
+import { collectParasRaw, collectRunsRaw, editResult, forgetItems, savedParts, sectionSetups } from './writer'
 
 /** what something was, and what it is since */
 type Turn = [was: string, now: string]
@@ -23,6 +23,10 @@ interface Step {
   /** the paragraphs whose XML in the file changed, and those that hold runs of such a one */
   pids: number[]
   drop: number[]
+  /** the runs a change of format is decided of (see `DocxDocument.decided`) */
+  looks: string[]
+  /** what the editor had written then: paragraphs and new tables, tables of the file */
+  wrote: { paras: Map<number, string>; items: Map<number, string> }
 }
 
 const stepsOf = new WeakMap<DocxDocument, Map<string, Step>>()
@@ -36,7 +40,7 @@ const holder = (c: RChild[]): RNode => ({ q: '', a: '', c, self: false })
 const partsOf = (doc: DocxDocument) => new Set([...doc.rels.values()].filter((r) => !r.external && TEXT_PART.test(r.type) && doc.pkg.has(r.target)).map((r) => r.target))
 
 async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
-  const step: Step = { accept, count: 0, items: new Map(), parts: new Map(), comments: new Map(), pids: [], drop: [] }
+  const step: Step = { accept, count: 0, items: new Map(), parts: new Map(), comments: new Map(), pids: [], drop: [], looks: [], wrote: { paras: new Map(), items: new Map() } }
   /** `xml` settled as a whole; undefined: nothing in it is */
   const settled = (xml: string): { now: string; n: number } | undefined => {
     if (!MAY_CHANGE.test(xml)) return undefined
@@ -70,7 +74,9 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
         const pid = doc.ordPid.get(`${i}:${ord}`)
         if (pid === undefined) return []
         pidOf.set(node, pid)
-        was.set(pid, serialize(node))
+        const xml = serialize(node)
+        was.set(pid, xml)
+        if (/rPrChange[\s>]/.test(xml)) collectRunsRaw(node).forEach((r, k) => kidOf(kidOf(r, 'rPr'), 'rPrChange') && step.looks.push(`${pid}:${k}`))
         return [pid]
       })
       // (what the editor took out of the document is no change anyone sees)
@@ -120,6 +126,15 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
 /** a paragraph the editor has, of those of a table */
 const anyIn = (doc: DocxDocument, pids: number[] | undefined): number => pids?.find((pid) => !doc.within.has(pid)) ?? -1
 
+/** what the editor wrote since `step` was made, with what it left (nothing in that says it was a change): a paragraph of each */
+function writtenSince(doc: DocxDocument, step: Step): number[] {
+  if (!step.items.size) return []
+  const since = (now: Map<number, string>, was: Map<number, string>) => [...now].flatMap(([id, xml]) => (was.get(id) === xml ? [] : [id]))
+  const own = since(doc.itemXml, step.wrote.items).map((id) => anyIn(doc, doc.itemTables.get(id)))
+  const paras = since(doc.genXml, step.wrote.paras).map((id) => (doc.newTables.has(id) ? anyIn(doc, doc.newTables.get(id)) : id))
+  return [...own, ...paras].filter((pid) => pid >= 0)
+}
+
 const isEmpty = (s: Step) => !s.items.size && !s.parts.size && !s.comments.size
 
 /**
@@ -139,6 +154,7 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   const items: number[] = []
   for (const [i, x] of step.items) if (doc.items[i] === x[from]) (doc.items[i] = x[to]), items.push(i)
   forgetItems(doc, items)
+  for (const run of step.looks) doc.decided.add(run)
   const parts: string[] = []
   // (a header written since stays as it was written)
   for (const [part, x] of step.parts) if ((await doc.pkg.text(part)) === x[from]) doc.pkg.setPart(part, x[to]), parts.push(part)
@@ -152,10 +168,10 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
     o.text = text
   }
   if (back) steps.delete(key)
-  else steps.set(key, step)
+  else (step.wrote = { paras: new Map(doc.genXml), items: new Map(doc.itemXml) }), steps.set(key, step)
   doc.settled = steps.size > 0
   doc.markEdited()
-  return { ...(await shown(doc, step, items, parts)), count: step.count, pids: step.pids, drop: back ? [] : step.drop }
+  return { ...(await shown(doc, step, items, parts)), count: step.count, pids: back ? [...new Set([...step.pids, ...writtenSince(doc, step)])] : step.pids, drop: back ? [] : step.drop }
 }
 
 /** what the editor has to show anew: tables with what is in their cells, headers, the page */

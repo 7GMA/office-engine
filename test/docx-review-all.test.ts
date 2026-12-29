@@ -4,9 +4,10 @@
  */
 import { describe, expect, test } from 'bun:test'
 import { MAY_CHANGE } from '../src/core/docx/changes'
-import type { Table } from '../src/core/docx/types'
+import type { Paragraph, Table } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
+import { opInsert } from '../src/react/edit/input'
 import { bareDocx, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
 import { caret, load, tableAt, textOf } from './docx-table-harness'
 import { problems } from './docx-valid'
@@ -374,3 +375,43 @@ describe('a row at the caret', () => {
     d.close()
   })
 })
+
+test('a table changed since, its change undone and the decision too: the change in the table of its cell is back', async () => {
+  const nested = tbl(cell(p(run('in') + ins('new'))))
+  const d = await load(await bareDocx(para('a') + tbl(cell(nested + para('one')) + cell(para('two'))) + para('z')))
+  const changes = async () => (await d.xml()).match(/<w:ins [^]*?<\/w:ins>/g) ?? []
+  const was = await changes()
+  expect(was).toHaveLength(1)
+  await d.ed.reviewAll(true)
+  d.ed.input.lastSel = caret('1.0.1.0')
+  d.ed.tableOp('rowBelow')
+  await d.settle()
+  expect(await changes()).toEqual([])
+  d.ed.undo()
+  await d.settle()
+  d.ed.undo()
+  await d.settle()
+  expect(await changes()).toEqual(was)
+  d.close()
+})
+
+for (const accept of [true, false])
+  for (const when of ['before', 'after'] as const)
+    test(`a change of format ${accept ? 'accepted' : 'rejected'} in a paragraph edited ${when} it, taken back: only its own text looks so`, async () => {
+      const look = p(`<w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr><w:t>Look</w:t></w:r>` + run(' tail'))
+      const d = await load(await bareDocx(para('a') + look + para('z')))
+      const bold = () => (d.blocks[1] as Paragraph).runs.map((r) => (r.t === 'text' ? [r.text, !!r.s.b] : [])) as unknown[]
+      const type = async () => (opInsert(d.ed, caret('1', 9), 'X'), await d.settle())
+      if (when === 'before') await type()
+      const was = await d.xml()
+      await d.ed.reviewAll(accept)
+      await d.settle()
+      if (when === 'after') await type()
+      expect(await d.xml()).not.toMatch(MAY_CHANGE)
+      d.ed.undo()
+      await d.settle()
+      if (when === 'after') (d.ed.undo(), await d.settle())
+      expect(bold()).toEqual([['Look', true], [when === 'before' ? ' tailX' : ' tail', false]])
+      expect(await d.xml()).toBe(was)
+      d.close()
+    })

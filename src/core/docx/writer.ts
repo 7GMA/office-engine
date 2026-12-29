@@ -1774,7 +1774,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           // Runs that differ in the comment threads covering them stay two: the one written is converted back with what
           // the first of them holds (`map`), and the second would lose its threads in the editor's model, on the copy
           // that converts it.
-          const key = props + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '')
+          // So do those a change of format was decided of: taken back, it is that of the one alone.
+          const key = props + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '') + (run.src && doc.decided.has(`${run.src[0]}:${run.src[1]}`) ? '\u0000' + run.src.join(':') : '')
           if (lastText && lastText.end === body.length && lastText.key === key) {
             // written the same way as the text run just before it, with nothing between them: one run (see `lastText`)
             lastText.text += run.text
