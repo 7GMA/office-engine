@@ -1,38 +1,50 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
+import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
-import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra } from './cellxtra'
+import { measureOf, type Measure } from './anchors'
+import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
 import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
-import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { readExternalLinks, type ExternalSheet } from './external'
+import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
+import { elapsedFormat, formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
+import { panesRead } from './panes'
 import { filteredRow } from './filtered'
-import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
-import { linksAt } from './links'
-import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
+import { linksAt, readPlaces } from './links'
+import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
+import { watchDataTables } from './datatable'
 import { joinCols } from './layout'
-import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
-import { rowKeepsHeight } from './rowfit'
+import { DEFAULT_COL_W, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
+import { totalsFor, type TotalAt } from './totals'
+import type { TableEnd } from './types'
 import type { TailOf } from './follow'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import { dateGroup, limits, type Criterion } from './criteria'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
+
+/** the last row of a range: a whole column runs on to the end of a sheet read from a text file longer than Excel's */
+export const lastRowOf = (g: { r0: number; r1: number }): number => (wholeColumns(g) ? Infinity : g.r1)
 
 export const T_NUM = 0
 export const T_SST = 1
@@ -42,7 +54,7 @@ export const T_ERR = 4
 export const T_DATE = 5
 export const T_EMPTY = 6
 
-export { MAX_COL, MAX_ROWS } from './limits'
+export { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS } from './limits'
 
 const decodeX = (s: string) => (s.indexOf('_x') >= 0 ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s)
 
@@ -117,11 +129,11 @@ export function ownRow(d: SheetData, r: number): unknown[] | undefined {
 
 /**
  * The criterion of a filter column. `shown`: the values (as the cells show them, '' for blank cells) whose rows are
- * shown. `kept`: a criterion of a kind that is not evaluated here (custom, top 10, dynamic, color, icon, dates by
- * group), by the `colId` its element has in the file: it is written back as read. `bare`: that element holds no
- * criterion (it only hides the column's button).
+ * shown. `kept`: a criterion of a kind that is not set here (custom, top 10, dynamic, color, icon, dates by group), by
+ * the `colId` its element has in the file: it is written back as read. `test`: what it asks of a cell, where that can
+ * be told (not of a color or an icon). `bare`: that element holds no criterion (it only hides the column's button).
  */
-export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean }
+export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean; test?: Criterion }
 
 /** the filter of a sheet as the view shows it: its cells, the columns with a criterion */
 export function sheetFilter(d: SheetData): SheetFilter | null {
@@ -143,6 +155,28 @@ export function wrote(d: SheetData, c?: number) {
   else d.written.set(c, ++d.writes)
 }
 
+/**
+ * A sheet read from its file by pages: a cell that has its column's format has the one the column has now. The cells
+ * of the file are not kept (they are read again) and have no format of their own, so a whole column is formatted by
+ * the column's format alone, whatever its length. `rows`: those to bring from the columns `before` to `after`.
+ */
+export function followColumns(rows: (unknown[] | undefined)[], before: ColInfo[], after: ColInfo[]): void {
+  if (![...before, ...after].some((ci) => ci.x?.style)) return
+  const styles = (cols: ColInfo[]) => {
+    const memo = new Map<number, number>()
+    return (c: number) => {
+      let st = memo.get(c)
+      if (st === undefined) memo.set(c, (st = Number(cols.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0))
+      return st
+    }
+  }
+  const was = styles(before)
+  const is = styles(after)
+  rows.forEach((row) => {
+    if (row) for (let k = 0; k < row.length; k += 4) if (row[k + 3] === was(row[k] as number)) row[k + 3] = is(row[k] as number)
+  })
+}
+
 /** what the rows of a sheet say of themselves, with a count of the changes: what is found over all of them is kept by it */
 export class RowAttrMap extends Map<number, RowAttrs> {
   // (declared only: `Map`'s constructor already calls `set`)
@@ -162,6 +196,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 }
 
 export class SheetData implements MarkHolder {
+  /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
+  fromText?: boolean
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
   readonly written = new Map<number, number>()
@@ -197,10 +233,15 @@ export class SheetData implements MarkHolder {
   /** edited cell keys (r * MAX_COL + c) */
   edited = new MarkSet(this)
   /** what cells of the file hold that the model has no place for (rich value metadata, runs of inline text, data tables…), by cell key: see `CellXtra` */
-  xtra = new Map<number, CellXtra>()
+  xtra: Map<number, CellXtra> = new XtraMap()
+  /** of a sheet with a drawing: the sizes the corners of its anchors are written for (see `anchors.ts`) */
+  measure?: Measure
   /** row heights in pt / hidden flags (from the file or the editor) */
   rowAttrs = new RowAttrMap()
-  /** rows grown to fit a large font (no explicit height in the file): px */
+  /**
+   * px of the rows grown for a large font when the file was read (they say no height there): where the rows after them
+   * are until their own cells are read, which the views fit them to (`rowfit.ts`)
+   */
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
@@ -255,6 +296,12 @@ export class SheetData implements MarkHolder {
   headed = false
   /** formula cells stored without a cached value (to compute after load) */
   uncached: number[] = []
+  /** the same cells, for as long as the sheet is read: the file has no value for them, and a save that writes the sheet gives them the one known by then */
+  valueless: number[] = []
+  /** formula cells with no value anywhere: a function the engine does not have, and no value in the file (they show #NAME?) */
+  uncomputed = new Set<number>()
+  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that keeps its rows keeps them */
+  blank?: Merge
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
   calculated = false
   /** it has formulas whose value is of the moment they are computed (TODAY, NOW, RAND): computed when the file is read, as Excel does */
@@ -265,6 +312,15 @@ export class SheetData implements MarkHolder {
   /** a sheet too large for memory: its rows are read from the file by pages, those in memory being in `rows` */
   pages?: RowPages
   maxRow = -1
+  /** it has had more rows than Excel's (kept: rows deleted may leave it fewer, and Undo brings them back) */
+  longer = false
+  /**
+   * No row of the sheet is at or past this one, for whatever names a row of it: operations, what a revert says and what
+   * others send. Excel's, but for a sheet read from a longer text file.
+   */
+  get rowLimit(): number {
+    return this.longer || this.maxRow >= MAX_ROWS ? MAX_TEXT_ROWS : MAX_ROWS
+  }
   maxCol = -1
   formulas = new Map<number, string>()
   merges: Merge[] = []
@@ -283,11 +339,11 @@ export class SheetData implements MarkHolder {
     this.marks.set(F.dirtyValidations, v)
   }
   colInfo: ColInfo[] = []
-  defaultColW = 64
+  defaultColW = DEFAULT_COL_W
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
-  frozen = { rows: 0, cols: 0 }
+  frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
   page?: PageRaw
@@ -326,6 +382,7 @@ interface LineTexts {
   from: number
   to: number
   /** the places that show a text, and the text cells that hold it, by it in lower case */
+  label: Map<string, number[]>
   shown: Map<string, number[]>
   held: Map<string, number[]>
   items: Map<number, ListItem>
@@ -336,6 +393,8 @@ export interface ListItem {
   input: string
   num?: number
   date?: boolean
+  /** `text` with the reader's signs, where those were asked for: what a dropdown lists (`text` is what is matched) */
+  label?: string
   /** a cell that holds it as text */
   str?: boolean
 }
@@ -352,6 +411,9 @@ const keep = (a: Attrs, names: string[]): Record<string, string> | undefined => 
   return out
 }
 
+/** a text of the sheet read in pieces: the rows stream past however many they are, one text is held whole (a cell has 32,767 characters at most) */
+const held = (a: string, b: string) => joined(a, b, 'A text of the sheet', ZIP_LIMITS.run)
+
 class SheetHandler implements SaxHandler {
   private row = -1
   private rowCells: unknown[] | null = null
@@ -366,6 +428,10 @@ class SheetHandler implements SaxHandler {
   private dv?: DataValidation
   /** the validations seen so far, those left out too */
   private dvs = 0
+  /** inside the sheet's extension list, of which the validations are read; how many there were, and the cells of the one being read */
+  private inExt = false
+  private extDvs = 0
+  private extSqref = ''
   private fShared = -1
   private fArray = ''
   private cm = 0
@@ -383,9 +449,11 @@ class SheetHandler implements SaxHandler {
   private xdt?: Record<string, string>
   /** inside the sheet's <autoFilter>; the <filterColumn> being read */
   private inFilter = false
-  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean }
+  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean; test?: Criterion; dates?: (number[] | undefined)[] }
   newSizes: [number, number][] = []
   headerReady = false
+  /** the first cell in view (`<sheetView topLeftCell>`) */
+  private topLeft?: string
   private rowHasHt = false
   private rowMaxPt = 0
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
@@ -411,6 +479,7 @@ class SheetHandler implements SaxHandler {
       this.isSelf = selfClosing
       if (name === 'r' || name === 'rPh' || name === 'phoneticPr') this.isRich = true
     }
+    if (this.inExt) return this.openExt(name, a)
     switch (name) {
       case 'c': {
         if (!this.rowCells) return true
@@ -454,14 +523,30 @@ class SheetHandler implements SaxHandler {
       case 'filter':
         if (this.fcol && a.val !== undefined) this.fcol.shown.push(a.val)
         return true
-      // criteria that are not evaluated: their column keeps them as they are in the file
+      // criteria that are not set here: their column keeps them as they are in the file
       case 'dateGroupItem':
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        ;(this.fcol.dates ??= []).push(dateGroup(a))
+        return true
       case 'customFilters':
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        this.fcol.test = { custom: [], and: a.and === '1' || a.and === 'true' }
+        return
+      case 'customFilter': {
+        const test = this.fcol?.test
+        if (test && 'custom' in test) test.custom.push({ op: a.operator ?? 'equal', val: a.val ?? '' })
+        return true
+      }
       case 'top10':
       case 'dynamicFilter':
       case 'colorFilter':
       case 'iconFilter':
-        if (this.fcol) this.fcol.any = this.fcol.other = true
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        // (what a color or an icon asks is not looked at)
+        if (name === 'top10' || name === 'dynamicFilter') this.fcol.test = limits(name, a)
         return true
       // (the filter of a custom view is the view's, not the sheet's)
       case 'customSheetViews':
@@ -551,7 +636,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
-          this.d.frozen = { rows: ooxmlInt(a.ySplit, 0, MAX_ROWS - 1) ?? 0, cols: ooxmlInt(a.xSplit, 0, MAX_COL - 1) ?? 0 }
+          this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
         }
         return
       // how the sheet is printed (pagesetup.ts reads it)
@@ -590,6 +675,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'sheetView':
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
+        this.topLeft = a.topLeftCell
         return
       case 'sheetData':
         this.headerReady = true
@@ -621,14 +707,56 @@ class SheetHandler implements SaxHandler {
         return
       // (read when asked for, from what follows the rows: `condfmt.ts`)
       case 'extLst':
+        this.d.ruled = true
+        // (that of a cell, inside the rows, holds no rule)
+        if (this.rowCells) return true
+        this.inExt = true
+        return
       case 'conditionalFormatting':
         this.d.ruled = true
         return true
     }
   }
 
+  private openExt(name: string, a: Attrs): boolean | void {
+    switch (name) {
+      case 'ext':
+      case 'dataValidations':
+        return
+      case 'dataValidation':
+        this.dv = { ranges: [], a: { ...a }, n: IN_EXT + this.extDvs++ }
+        this.extSqref = ''
+        return
+      case 'formula1':
+      case 'formula2':
+        if (!this.dv) return true
+        this.capture = name === 'formula1' ? 4 : 5
+        return
+      case 'f':
+        return !this.dv
+      case 'sqref':
+        if (!this.dv) return true
+        this.capture = 7
+        return
+      default:
+        return true
+    }
+  }
+
   /** the columns with a format (1), known once the rows begin */
   private colStyled?: Uint8Array
+  /** an empty cell of column `c` the model does not hold: the file still has it, and `<dimension>` names it (`usedRange`) */
+  private blankAt(c: number) {
+    const b = this.d.blank
+    if (!b) this.d.blank = { r0: this.row, r1: this.row, c0: c, c1: c }
+    else {
+      b.r0 = Math.min(b.r0, this.row)
+      b.r1 = Math.max(b.r1, this.row)
+      b.c0 = Math.min(b.c0, c)
+      b.c1 = Math.max(b.c1, c)
+    }
+  }
+
   /**
    * An empty cell of column `c` without a format says something: its row or its column has one, which shows without the
    * cell. The one of the column counts under a row whose own format is the plain one too: the cell may be sorted into
@@ -650,8 +778,12 @@ class SheetHandler implements SaxHandler {
     this.isSelf = false
     if (name === 'rPh') this.inPh = false
     switch (name) {
-      case 'v':
       case 'f':
+        // (the `<xm:f>` of a rule of the extension list: its formula element goes on until it ends)
+        if (this.inExt) return
+        this.capture = 0
+        return
+      case 'v':
       case 't':
         this.capture = 0
         return
@@ -660,7 +792,10 @@ class SheetHandler implements SaxHandler {
         const rg = this.d.filter
         this.fcol = undefined
         if (!f || !rg || rg.c0 + f.id > rg.c1) return
-        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id } : f.any ? { shown: f.blank ? [...f.shown, ''] : f.shown } : { kept: f.id, bare: true })
+        const values = f.blank ? [...f.shown, ''] : f.shown
+        // (a group of dates that cannot be read: nothing is known of the others either)
+        const test: Criterion | undefined = !f.dates ? (f.test && 'custom' in f.test && !f.test.custom.length ? undefined : f.test) : f.dates.every((x) => !!x) ? { dates: f.dates as number[][], shown: values } : undefined
+        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id, ...(test ? { test } : {}) } : f.any ? { shown: values } : { kept: f.id, bare: true })
         return
       }
       case 'autoFilter':
@@ -687,8 +822,15 @@ class SheetHandler implements SaxHandler {
         this.hf = ''
         this.capture = 0
         return
+      case 'sqref':
+        this.capture = 0
+        return
+      case 'extLst':
+        this.inExt = false
+        return
       case 'dataValidation':
-        if (this.dv) this.d.validations.push(this.dv)
+        if (this.dv && this.inExt) this.dv.ranges = parseSqref(this.extSqref)
+        if (this.dv?.ranges.length && this.d.validations.length < MAX_VALIDATIONS) this.d.validations.push(this.dv)
         this.dv = undefined
         return
       case 'c': {
@@ -727,10 +869,12 @@ class SheetHandler implements SaxHandler {
         }
         if (!this.hasVal || (this.formula && this.val === '' && this.cType !== 'str')) {
           if (this.formula) {
-            this.d.uncached.push(this.row * MAX_COL + c)
+            this.d.uncached.push(key)
+            this.d.valueless.push(key)
             cells.push(c, T_EMPTY, '', this.cStyle)
             this.keepXtra(key, T_EMPTY, '')
           } else if (this.cStyle || this.dressed(c)) cells.push(c, T_EMPTY, '', this.cStyle)
+          else this.blankAt(c)
           return
         }
         let type = T_NUM
@@ -774,8 +918,8 @@ class SheetHandler implements SaxHandler {
         return
       }
       case 'row':
-        if (!this.rowHasHt && this.rowMaxPt > this.basePt * 1.15) {
-          const px = Math.min(MAX_ROW_HEIGHT_PT * (4 / 3), Math.round(this.rowMaxPt * (4 / 3) * 1.3 + 3))
+        if (!this.rowHasHt) {
+          const px = fontRowHeight((this.rowMaxPt * 4) / 3, (this.basePt * 4) / 3)
           if (px > this.d.defaultRowH) {
             this.newSizes.push([this.row, px])
             this.d.autoRowH.set(this.row, px)
@@ -801,13 +945,14 @@ class SheetHandler implements SaxHandler {
   }
 
   text(t: string): void {
-    if (this.inIs) this.isRaw += escText(t)
-    if (this.capture === 1) this.val += t
-    else if (this.capture === 2) this.formula += t
-    else if (this.capture === 3) this.val += t
-    else if (this.capture === 4 && this.dv) this.dv.f1 = (this.dv.f1 ?? '') + t
-    else if (this.capture === 5 && this.dv) this.dv.f2 = (this.dv.f2 ?? '') + t
-    else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] += t
+    if (this.inIs) this.isRaw = held(this.isRaw, escText(t))
+    if (this.capture === 1) this.val = held(this.val, t)
+    else if (this.capture === 2) this.formula = held(this.formula, t)
+    else if (this.capture === 3) this.val = held(this.val, t)
+    else if (this.capture === 4 && this.dv) this.dv.f1 = held(this.dv.f1 ?? '', t)
+    else if (this.capture === 5 && this.dv) this.dv.f2 = held(this.dv.f2 ?? '', t)
+    else if (this.capture === 7) this.extSqref = held(this.extSqref, t)
+    else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] = held(String(this.d.page.hf[this.hf] ?? ''), t)
   }
 }
 
@@ -824,7 +969,7 @@ function ordered(cells: unknown[]): unknown[] {
 }
 
 /** a formula calling a function whose value is of the moment (what the file holds for it is of the day it was saved) */
-const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
+export const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
 
 class SstHandler implements SaxHandler {
   strings: string[] = []
@@ -878,7 +1023,7 @@ class SstHandler implements SaxHandler {
   }
   text(t: string): void {
     if (!this.capture) return
-    this.cur += t
+    this.cur = held(this.cur, t)
     if (this.runs?.length) this.runs[this.runs.length - 1].t += t
   }
 }
@@ -900,18 +1045,20 @@ const numberCell = (c: number, s: number, f: Formatted): CellOut =>
   f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
 
 /**
- * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format
- * (General), which keeps its digits (what is shown is rounded to the column's width), and a text another program
- * would take for a formula (starting with = + - @, a tab or a return), which gets an apostrophe in front (CSV
- * injection: OWASP). Numbers, dates and booleans are not texts: `-5` stays one.
+ * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format to show
+ * (General, or Text), which keeps its digits (what is shown is rounded to the column's width; `exact`: every one, else
+ * 15 where it is not whole), and a text another program would take for a formula (starting with = + - @, a tab or a
+ * return), which gets an apostrophe in front (CSV injection: OWASP). Numbers, dates and booleans are not texts: `-5`
+ * stays one.
  */
-function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined): string {
+function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean): string {
   const [, text, , kind] = c
   if (kind === 0) return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
-  if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt.toLowerCase() === 'general')) {
-    // 15 significant digits are all a double keeps; the plain form, while it is short
-    const full = String(Number(raw.toPrecision(15)))
-    if (full.length <= 21 && !full.includes('e')) return full
+  if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
+    // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
+    // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
+    // sure of
+    return String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
   }
   return text
 }
@@ -953,6 +1100,32 @@ async function readDynamicCm(pkg: OpcPackage, rels: Rels): Promise<Set<number>> 
   return out
 }
 
+/** what table part `part` (its root `t`) says of its table, on the sheet named `sheet`; undefined when it describes none */
+export function tableInfo(t: XEl, sheet: string, part: string): TableInfo | undefined {
+  const ref = t.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
+  const name = t.a.displayName ?? t.a.name
+  if (!ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) return undefined
+  const listed = kid(t, 'autoFilter')?.a.ref
+  const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
+  const info = kid(t, 'tableStyleInfo')
+  const on = (v: string | undefined) => v === '1' || v === 'true'
+  const look = info?.a.name
+    ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
+    : undefined
+  return {
+    name,
+    sheet,
+    ...ref,
+    headers: t.a.headerRowCount === '0' ? 0 : 1,
+    totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
+    columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
+    ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
+    ...(look ? { look } : {}),
+    part,
+    ...((t.a.tableType ?? 'worksheet') !== 'worksheet' ? { bound: true } : {}),
+  }
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -975,6 +1148,8 @@ export class XlsxWorkbook {
   active?: number
   /** `<workbookProtection lockStructure>`: sheets cannot be added, renamed, deleted or moved */
   lockStructure = false
+  /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
+  iterate?: { count: number; delta: number }
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -986,6 +1161,14 @@ export class XlsxWorkbook {
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
+  /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
+  externals = new Map<string, ExternalSheet>()
+  /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
+  macros = false
+  /** made from a file of another format, whose macros and some names are not here (`packXlsx`) */
+  converted = false
+  /** names the file declares that are not read as formulas (`loadNames`), in lower case, without `_xlnm.` */
+  skippedNames = new Set<string>()
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
   readonly loaders = new Map<string, SheetLoader>()
 
@@ -1021,12 +1204,24 @@ export class XlsxWorkbook {
     const styles = parseSheetStyles(stylesPath ? await pkg.xml(stylesPath) : undefined, theme)
     const pr = kid(root, 'workbookPr')
     const date1904 = pr?.a.date1904 === '1' || pr?.a.date1904 === 'true'
-    const full = kid(root, 'calcPr')?.a.fullCalcOnLoad
+    const calcPr = kid(root, 'calcPr')?.a ?? {}
+    const full = calcPr.fullCalcOnLoad
     const wb = new XlsxWorkbook(pkg, mainPath, rels, sheets, styles, date1904, theme, full === '1' || full === 'true')
     const lock = kid(root, 'workbookProtection')?.a.lockStructure
     wb.lockStructure = lock === '1' || lock === 'true'
+    if (calcPr.iterate === '1' || calcPr.iterate === 'true') {
+      const count = Math.floor(Number(calcPr.iterateCount ?? 100))
+      const delta = Number(calcPr.iterateDelta ?? 0.001)
+      wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
+    }
     wb.active = active
+    wb.macros = !!relOfType(rels, 'vbaProject')
+    wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
+    wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
+      console.warn('[office-engine] values of linked workbooks not read:', e.message)
+      return new Map<string, ExternalSheet>()
+    })
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1058,7 +1253,11 @@ export class XlsxWorkbook {
     for (const n of kids(kid(root, 'definedNames'), 'definedName')) {
       const name = n.a.name
       // (macros and the names Excel keeps for itself — print areas, filters — are not formulas to evaluate)
-      if (!name || n.a.function === '1' || n.a.vbProcedure === '1' || n.a.xlm === '1' || name.startsWith('_xlnm.')) continue
+      if (!name) continue
+      if (n.a.function === '1' || n.a.vbProcedure === '1' || n.a.xlm === '1' || name.startsWith('_xlnm.')) {
+        this.skippedNames.add(name.toLowerCase().replace('_xlnm.', ''))
+        continue
+      }
       const local = n.a.localSheetId !== undefined ? (listed[Number(n.a.localSheetId)] ?? -1) : undefined
       // (local to a sheet that is not a worksheet: no formula of a cell can use it)
       if (local !== undefined && local < 0) continue
@@ -1075,27 +1274,8 @@ export class XlsxWorkbook {
         for (const r of rels?.values() ?? []) {
           if (!r.type.endsWith('/table') || r.external || !this.pkg.has(r.target)) continue
           const t = await this.pkg.xml(r.target, false).catch(() => undefined)
-          const ref = t?.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
-          const name = t?.a.displayName ?? t?.a.name
-          if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
-          const listed = kid(t, 'autoFilter')?.a.ref
-          const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
-          const info = kid(t, 'tableStyleInfo')
-          const on = (v: string | undefined) => v === '1' || v === 'true'
-          const look = info?.a.name
-            ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
-            : undefined
-          out.push({
-            name,
-            sheet: sheet.name,
-            ...ref,
-            headers: t.a.headerRowCount === '0' ? 0 : 1,
-            totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
-            columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
-            ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
-            ...(look ? { look } : {}),
-            part: r.target,
-          })
+          const info = t && tableInfo(t, sheet.name, r.target)
+          if (info) out.push(info)
         }
         return out
       }),
@@ -1124,6 +1304,14 @@ export class XlsxWorkbook {
     return this.listed.by.get(this.sheets[index]?.name ?? '') ?? []
   }
 
+  /** the last data cell of each table of a sheet that takes a new row from Tab there (none where the sheet is protected) */
+  tableEnds(index: number): TableEnd[] {
+    const d = this.sheetsData.get(index)
+    const on = this.sheets[index]?.name
+    if (!d || d.protection || d.pages) return []
+    return this.tables.filter((t) => t.sheet === on && !t.bound && t.r1 - t.totals >= t.r0 + t.headers).map((t) => ({ table: t.name, r: t.r1 - t.totals, c: t.c1, c0: t.c0, ...(t.totals ? { totals: true } : {}) }))
+  }
+
   /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
   filters(index: number): Merge[] {
     const own = this.sheetsData.get(index)?.filter
@@ -1141,12 +1329,44 @@ export class XlsxWorkbook {
     }
   }
 
+  /** the color of a part of a rich text */
+  private runColor(a: Attrs): string | undefined {
+    return sheetColor({ a } as XEl, this.theme)
+  }
+
+  /** the parts of the inline texts asked for so far, by what the cells hold of them (null: a text of one font) */
+  private inlineRuns = new WeakMap<CellXtra, TextRun[] | null>()
+
+  /**
+   * The parts with a font of their own of the text `v` of cell `key`, stored in the cell itself (`<is>`): read as a
+   * shared string is, when it is shown first. Undefined: it has none, or the cell holds another text by now.
+   */
+  private richInline(d: SheetData, key: number, v: string): TextRun[] | undefined {
+    const x = xtraOf(d.xtra, key, T_STR, v)
+    if (!x?.is || d.formulas.has(key) || d.depOf.has(key)) return undefined
+    let runs = this.inlineRuns.get(x)
+    if (runs === undefined) {
+      const h = new SstHandler((a) => this.runColor(a))
+      try {
+        const p = new SaxParser(h)
+        p.write(`<si>${x.is}</si>`)
+        p.end()
+      } catch {
+        // (what another copy of a room sent is not XML: the plain text)
+      }
+      // (nor are parts that say another text than the cell)
+      runs = (h.strings[0] === v && h.rich.get(0)) || null
+      this.inlineRuns.set(x, runs)
+    }
+    return runs ?? undefined
+  }
+
   private loadSst(onProgress?: (loaded: number, total: number) => void): Promise<void> {
     if (!this.sstLoading) {
       this.sstLoading = (async () => {
         const rel = relOfType(this.rels, 'sharedStrings')
         if (!rel || !this.pkg.has(rel.target)) return
-        const h = new SstHandler((a) => sheetColor({ a } as XEl, this.theme))
+        const h = new SstHandler((a) => this.runColor(a))
         this.sst = h.strings
         this.rich = h.rich
         await parseXmlStream(await this.pkg.stream(rel.target, onProgress), h)
@@ -1228,6 +1448,10 @@ export class XlsxWorkbook {
         }
         // (one form of the columns, whatever runs the file cut them in: see `joinCols`)
         d.colInfo = joinCols(d.colInfo)
+        const rels = await this.pkg.rels(info.path).catch(() => undefined)
+        readPlaces(d, rels)
+        if ([...(rels?.values() ?? [])].some((r) => !r.external && r.type.endsWith('/drawing'))) d.measure = measureOf(d)
+        watchDataTables(d)
         d.done = true
         tell({ ...this.snapshot(index, d, sizes, !sentHeader), merges: d.merges, ...(stale ? { recalc: true } : {}) })
         d.hearing = []
@@ -1241,7 +1465,7 @@ export class XlsxWorkbook {
         }
       } catch (e) {
         d.done = true
-        d.error = (e as Error).message
+        d.error = readable(e).message
         tell({ ...this.snapshot(index, d, [], true), error: d.error })
         d.hearing = []
       }
@@ -1263,15 +1487,16 @@ export class XlsxWorkbook {
     return !this.fullCalc && !d.uncached.length && !(d.clock && !d.calculated)
   }
 
-  private restyling = new Set<SheetData>()
+  private restyling = { restyled: new Set<SheetData>(), recalc: new Set<SheetData>() }
 
   /**
    * A look of the sheet `d` waits for the sheets `need` and for values being computed: once they are in, `onValues`
-   * says the sheet is to be read again.
+   * says the sheet is to be read again (`what`: its look, or what its cells hold too).
    */
-  restyleLater(d: SheetData, need: number[]) {
-    if (this.restyling.has(d)) return
-    this.restyling.add(d)
+  restyleLater(d: SheetData, need: number[], what: 'restyled' | 'recalc' = 'restyled') {
+    const waiting = this.restyling[what]
+    if (waiting.has(d)) return
+    waiting.add(d)
     void (async () => {
       try {
         await Promise.all(need.map((i) => this.loadSheet(i, () => {})))
@@ -1279,11 +1504,11 @@ export class XlsxWorkbook {
         // (after the reply to the block that asked)
         await new Promise((r) => setTimeout(r, 0))
       } finally {
-        this.restyling.delete(d)
+        waiting.delete(d)
       }
       const now = [...this.sheetsData].find(([, x]) => x === d)?.[0]
-      if (now !== undefined) this.onValues?.({ ...this.snapshot(now, d, [], false), restyled: true })
-    })().catch((e: Error) => console.warn('[office-engine] conditional formats not shown:', e.message))
+      if (now !== undefined) this.onValues?.({ ...this.snapshot(now, d, [], false), [what]: true })
+    })().catch((e: Error) => console.warn(`[office-engine] ${what === 'recalc' ? 'a link' : 'conditional formats'} not shown:`, e.message))
   }
 
   /**
@@ -1310,7 +1535,7 @@ export class XlsxWorkbook {
       this.calc.invalidate()
       const sheets = this.calc.computeMissing(cells, clock)
       // what computing them built (a parsed formula per cell) is not kept for a document that may only be read
-      this.calc.invalidate()
+      this.calc.invalidate(true)
       // the sheets shown meanwhile show the values as they are now
       for (const i of sheets) {
         const d = this.sheetsData.get(i)
@@ -1338,7 +1563,7 @@ export class XlsxWorkbook {
   }
 
   private snapshot(sheet: number, d: SheetData, rowSizes: [number, number][], header: boolean): SheetProgress {
-    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done }
+    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done, ...(d.pages ? { paged: true } : {}) }
     if (header) {
       p.colInfo = d.colInfo
       p.defaultColW = d.defaultColW
@@ -1350,11 +1575,24 @@ export class XlsxWorkbook {
       p.merges = d.merges
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
+      p.tableEnds = this.tableEnds(sheet)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
     if (d.error) p.error = d.error
     return p
+  }
+
+  /**
+   * Refuses what would write a sheet out while its load has failed: the rows that did not arrive would be gone from
+   * what is written, without a word.
+   */
+  denyPartial(sheet: number): void {
+    const d = this.sheetsData.get(sheet)
+    if (!d?.error) return
+    throw new Error(
+      `Sheet “${this.sheets[sheet]?.name}” did not load completely (${(d.maxRow + 1).toLocaleString()} rows arrived: ${d.error}). Saving or exporting it would leave out the rest: open the file again.`,
+    )
   }
 
   /** rows [r0, r1] of a sheet in memory (a sheet whose rows are read from its file by pages); throws when they cannot all be */
@@ -1363,7 +1601,13 @@ export class XlsxWorkbook {
   }
 
   /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
-  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false): Promise<BlockOut> {
+  /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
+  private formatted(v: number, xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): Formatted {
+    const fmt = signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt
+    return formatValue(v, fmt, this.date1904, false, signs)
+  }
+
+  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
     if (!d) return { sheet, r0, r1, rows, complete: false }
@@ -1375,8 +1619,10 @@ export class XlsxWorkbook {
       const row = d.rows[r]
       const x = d.rowAttrs.size ? d.rowAttrs.get(r)?.x : undefined
       const own = x && (x.customFormat === '1' || x.customFormat === 'true') ? Number(x.s ?? 0) || 0 : undefined
+      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       if (!row) {
-        if (own) rows.push({ r, cells: [], s: own })
+        // (an empty row is told of too when it has a height of its own, or is hidden: the view fits the others)
+        if (own || fixed) rows.push({ r, cells: [], ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
         continue
       }
       const cells: CellOut[] = []
@@ -1388,7 +1634,7 @@ export class XlsxWorkbook {
         const xf = xfs[s] ?? xfs[0]
         switch (t) {
           case T_NUM: {
-            const f = formatValue(v as number, xf.numFmt, this.date1904)
+            const f = this.formatted(v as number, xf, signs)
             cells.push(numberCell(c, s, f))
             break
           }
@@ -1399,9 +1645,12 @@ export class XlsxWorkbook {
             cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
           }
-          case T_STR:
-            cells.push([c, formatText(v as string, xf.numFmt), s, 0])
+          case T_STR: {
+            const text = formatText(v as string, xf.numFmt)
+            const runs = d.xtra.size && text === v ? this.richInline(d, r * MAX_COL + c, v) : undefined
+            cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
+          }
           case T_BOOL:
             cells.push([c, v ? 'TRUE' : 'FALSE', s, 2])
             break
@@ -1413,7 +1662,7 @@ export class XlsxWorkbook {
             const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null
             if (serial === null) cells.push([c, (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, ''), s, 1])
             else {
-              const f = formatValue(serial, xf.numFmt, this.date1904)
+              const f = this.formatted(serial, xf, signs)
               cells.push(numberCell(c, s, f))
             }
             break
@@ -1428,15 +1677,25 @@ export class XlsxWorkbook {
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
         if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
       }
-      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
-    const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole'))
+    const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole', signs))
     // (under the conditional formats, so after them; stripes and edges depend on other rows, as a rule may: `cond`)
     const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
     return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
+  }
+
+  /** what cell (r, c), a number or a date, shows to a reader of `signs`; undefined: it is neither. The row is in memory. */
+  labelAt(d: SheetData, r: number, c: number, signs: ShownSigns): string | undefined {
+    const row = d.rows[r]
+    for (let k = 0; row && k < row.length; k += 4) {
+      if (row[k] !== c) continue
+      const value = this.listValue(row, k, signs)
+      return value?.label
+    }
+    return undefined
   }
 
   /**
@@ -1481,14 +1740,14 @@ export class XlsxWorkbook {
    * the sheet's filter hides are left out, as Excel's status bar does (rows hidden by hand still count). A sheet read
    * by pages is read up to `pagedLimit` rows from the first of the range: past that the figures say `partial`.
    */
-  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS): Promise<RangeStats> {
+  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
     const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
     const d = this.sheetsData.get(sheet)
     if (!d) return out
     await this.settled()
     const r0 = Math.max(0, range.r0)
-    // (a sheet read by pages can hold more rows than a workbook: its range is not cut at MAX_ROWS)
-    let r1 = Math.min(d.pages ? d.maxRow : MAX_ROWS - 1, range.r1)
+    // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
+    let r1 = Math.min(lastRowOf(range), Math.max(d.maxRow, d.rows.length - 1))
     const c0 = Math.max(0, range.c0)
     const c1 = Math.min(MAX_COL - 1, range.c1)
     if (r1 < r0 || c1 < c0) return out
@@ -1499,6 +1758,11 @@ export class XlsxWorkbook {
     const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
+    // the format the figures are shown in: the active cell's when it is counted, else the first number's
+    let first: number | undefined
+    let active: number | undefined
+    // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
+    let lost = 0
     const scan = (r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
@@ -1509,6 +1773,7 @@ export class XlsxWorkbook {
         const formula = d.formulas.has(r * MAX_COL + c)
         if ((t === T_EMPTY || (t === T_STR && v === '')) && !formula) continue
         out.count++
+        if (t === T_ERR) out.errors = (out.errors ?? 0) + 1
         let num: number | undefined
         if (t === T_NUM) num = v as number
         else if (t === T_DATE) {
@@ -1518,7 +1783,12 @@ export class XlsxWorkbook {
         if (num !== undefined && Number.isFinite(num)) {
           out.numericCount++
           const sum = out.sum + num
-          if (Number.isFinite(sum)) out.sum = sum
+          if (Number.isFinite(sum)) {
+            lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
+            out.sum = sum
+          }
+          first ??= row[k + 3] as number
+          if (look.at && r === look.at.r && c === look.at.c) active = row[k + 3] as number
         }
       }
     }
@@ -1540,47 +1810,112 @@ export class XlsxWorkbook {
         }
       }
     }
+    if (Number.isFinite(out.sum + lost)) out.sum += lost
+    const shown = active ?? first
+    if (shown !== undefined) {
+      // (said only where it writes something: General, and cells with an error, leave the figures as they are)
+      if (Object.keys(this.written(first!, out, look.signs)).length) out.format = first
+      Object.assign(out, this.written(shown, out, look.signs))
+    }
     return out
   }
 
   /**
-   * The last row a double-click on the fill handle fills down to: the end of the contiguous data in the column
-   * next to `range` (the one on its left, else the one on its right), as Excel fills to the neighbouring data.
-   * `null` when there is nothing next to the selection to follow.
+   * The sum and the average of `of`, figures already counted, in the format of the active cell `at` when it holds a
+   * number, else of the first number counted: what changes as the active cell moves within a selection, without the
+   * selection being counted again.
+   */
+  async figures(sheet: number, at: { r: number; c: number }, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors' | 'format'>, signs?: ShownSigns): Promise<Pick<RangeStats, 'sumText' | 'averageText'>> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return {}
+    await this.settled()
+    const size = d.pages?.size
+    const row = size ? (await d.pages!.peek(Math.floor(at.r / size)))[at.r % size] : d.rows[at.r]
+    let shown = of.format ?? -1
+    for (let k = 0; row && k < row.length; k += 4) {
+      if (row[k] !== at.c) continue
+      const style = row[k + 3] as number
+      const format = this.styles.xfs[style]?.numFmt
+      if (row[k + 1] === T_NUM || (row[k + 1] === T_DATE && format && format !== 'General')) shown = style
+    }
+    return this.written(shown, of, signs)
+  }
+
+  /** the sum and the average of `of` as a cell in format `style` shows a number: none with an error among the cells, or in General */
+  private written(style: number, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors'>, signs?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'> {
+    const xf = this.styles.xfs[style]
+    const out: Pick<RangeStats, 'sumText' | 'averageText'> = {}
+    if (!xf || of.errors || !of.numericCount) return out
+    // (15 significant digits, as Excel holds a number)
+    const figure = (v: number) => {
+      const n = Number(v.toPrecision(15))
+      const fmt = elapsedFormat(xf.numFmt, n)
+      if (!fmt || fmt === '@' || /^general$/i.test(fmt)) return undefined
+      const f = this.formatted(n, fmt === xf.numFmt ? xf : { numFmt: fmt }, signs)
+      return f.invalid ? undefined : f.text.trim() || undefined
+    }
+    const [sum, average] = [figure(of.sum), figure(of.sum / of.numericCount)]
+    if (sum !== undefined) out.sumText = sum
+    if (average !== undefined) out.averageText = average
+    return out
+  }
+
+  /**
+   * The last row a double click on the fill handle fills down to: the end of the data in the column beside the
+   * selection. It writes over nothing further down: where a column being filled holds something, the fill ends above it.
+   * What stands right under the selection is filled again (a formula corrected at the top of its column). The rows a
+   * filter hides are not filled, and what they hold ends nothing.
    */
   async fillTarget(sheet: number, range: Range): Promise<number | null> {
     const d = this.sheetsData.get(sheet)
     if (!d) return null
     await this.settled()
     const start = range.r1 + 1
-    const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
+    const limit = Math.max(d.maxRow, d.rows.length - 1)
     if (start < 0 || start > limit) return null
-    const filled = (r: number, c: number): boolean => {
+    /** the columns of `c0..c1` that hold something in row `r` */
+    const held = (r: number, c0: number, c1: number): Set<number> => {
+      const out = new Set<number>()
       const row = d.rows[r]
-      if (!row) return false
-      for (let k = 0; k < row.length; k += 4) {
-        if (row[k] !== c) continue
+      for (let k = 0; row && k < row.length; k += 4) {
+        const c = row[k] as number
+        if (c < c0 || c > c1) continue
         const t = row[k + 1] as number
         const v = row[k + 2]
-        return !((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))
+        if (!((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))) out.add(c)
       }
-      return false
+      return out
     }
+    const lists = this.filters(sheet)
     // Excel follows the column on the left first, and only falls back to the one on the right
     // when that left column has nothing in the row just below the selection.
     for (const c of [range.c0 - 1, range.c1 + 1]) {
       if (c < 0 || c >= MAX_COL) continue
       if (d.pages) await this.ensure(d, start, start)
-      if (!filled(start, c)) continue
-      let target = start
-      for (let r = start + 1; r <= limit; r++) {
+      if (!held(start, c, c).size) continue
+      let target: number | null = null
+      /** the columns being filled that hold something in every row so far */
+      let over: Set<number> | undefined
+      for (let r = start; r <= limit; r++) {
         if (d.pages) await this.ensure(d, r, r)
-        if (!filled(r, c)) break
+        if (!held(r, c, c).size) break
+        if (filteredRow(lists, r, !!d.rowAttrs.get(r)?.hidden)) continue
+        const now = held(r, range.c0, range.c1)
+        if (over && [...now].some((x) => !over!.has(x))) break
+        over = now
         target = r
       }
       return target
     }
     return null
+  }
+
+  /** see `totalsFor` */
+  async totals(sheet: number, range: Range, whole = false): Promise<TotalAt[]> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return []
+    await this.settled()
+    return totalsFor(d, range, whole, this.filters(sheet), (r0, r1) => this.ensure(d, r0, r1))
   }
 
   /**
@@ -1591,6 +1926,7 @@ export class XlsxWorkbook {
   async text(sheet: number, sep: string, limit = Infinity): Promise<Blob> {
     const d = this.sheetsData.get(sheet)
     if (!d?.done) throw new Error('Sheet is still loading')
+    this.denyPartial(sheet)
     // the values the file gives no result for are being computed: the text has them
     await this.settled()
     let lastR = d.maxRow
@@ -1631,7 +1967,7 @@ export class XlsxWorkbook {
         const raw = d.rows[row.r]
         row.cells.forEach((c, i) => {
           if (c[0] > lastC) return
-          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt)
+          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt, !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0]))
         })
         lines.push(line)
         next++
@@ -1652,51 +1988,64 @@ export class XlsxWorkbook {
     return new Blob(blobs, { type: sep === '\t' ? 'text/tab-separated-values' : 'text/csv' })
   }
 
-  /** cells whose shown value (or formula) contains `query`, in row order */
-  async find(sheet: number, query: string, opts: FindOptions = {}, limit = 20_000): Promise<FindMatch[]> {
+  /**
+   * The cells whose shown value (or formula) contains `query`, in row order: all of them counted, `limit` of them
+   * returned, from the one `part.from` says. While the sheet is read, the rows that are whole are searched.
+   */
+  async find(sheet: number, query: string, opts: FindOptions = {}, part: FindPart = {}): Promise<FindResult> {
+    const limit = part.limit ?? 20_000
     const d = this.sheetsData.get(sheet)
     const out: FindMatch[] = []
-    if (!d || !query) return out
-    const norm = (t: string) => comparable(t, opts.matchCase)
+    const from = Math.max(0, part.from ?? 0)
+    let total = 0
+    if (!d || !query) return { matches: out, from, total, rows: 0, done: !!d?.done }
+    const done = d.done
+    // (the last row of a sheet being read may have more cells coming; of a sheet read by pages, the rows its scan passed are there to be read)
+    const known = d.pages && !d.pages.complete ? Math.min(d.maxRow + 1, d.pages.scanned) : Math.max(d.maxRow + 1, d.rows.length)
+    const end = done ? known : Math.max(0, known - 1)
+    const r0 = Math.max(0, part.r0 ?? 0)
+    const signs = signsOf(opts.shown)
+    const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
     const q = norm(query)
     const xfs = this.styles.xfs
     if (opts.formulas) expandShared(d)
     const scan = (r: number, row: unknown[]) => {
-      for (let k = 0; k < row.length && out.length < limit; k += 4) {
+      for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         const t = row[k + 1] as number
         const v = row[k + 2]
         const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
         if (f) text = '=' + stripFunctionPrefixes(f)
-        else if (t === T_NUM) text = formatValue(v as number, (xfs[row[k + 3] as number] ?? xfs[0])?.numFmt, this.date1904).text
+        else if (t === T_NUM) text = this.formatted(v as number, xfs[row[k + 3] as number] ?? xfs[0], signs).text
         else if (t === T_SST) text = this.sst[v as number] ?? ''
         else if (t === T_BOOL) text = v ? 'TRUE' : 'FALSE'
         else if (t === T_EMPTY) text = ''
         else text = String(v)
         if (!text) continue
         const h = norm(text)
-        if (opts.whole ? h === q : h.includes(q)) out.push({ r, c, text })
+        if (!(opts.whole ? h === q : h.includes(q))) continue
+        if (total++ >= from && out.length < limit) out.push({ r, c, text })
       }
     }
-    const last = Math.max(d.maxRow, d.rows.length - 1)
-    if (!d.pages) {
-      for (let r = 0; r <= last && out.length < limit; r++) {
-        const row = d.rows[r]
-        if (row) scan(r, row)
+    // block by block (a page, of a sheet read by pages), each read for the look only: a look for some time stops after one
+    const size = d.pages?.size ?? 1024
+    const until = part.ms === undefined ? Infinity : performance.now() + part.ms
+    let next = r0
+    while (next < end && !(part.first && out.length >= limit)) {
+      const p = Math.floor(next / size)
+      const rows = d.pages ? await d.pages.peek(p) : d.rows
+      const base = d.pages ? p * size : 0
+      const stop = Math.min(end, (p + 1) * size)
+      for (; next < stop; next++) {
+        const row = rows[next - base]
+        if (row) scan(next, row)
       }
-    } else {
-      // page by page, each read for the look only
-      const size = d.pages.size
-      for (let p = 0; p * size <= last && out.length < limit; p++) {
-        const rows = await d.pages.peek(p)
-        for (let k = 0; k < rows.length && out.length < limit; k++) {
-          const row = rows[k]
-          if (row) scan(p * size + k, row)
-        }
-      }
+      if (performance.now() >= until) break
     }
-    return out
+    // (there are fewer than were asked from, an edit took some: the last ones)
+    if (part.ms === undefined && !r0 && from && total <= from && total) return this.find(sheet, query, opts, { ...part, from: Math.max(0, total - limit) })
+    return { matches: out, from, total, rows: next, done: done && next >= end }
   }
 
   /** what cell (r, c) holds, and where it links to (`withLinks`) */
@@ -1738,7 +2087,7 @@ export class XlsxWorkbook {
    * entry) or what they are (the check of what is typed: both are in the list).
    * `cache`: the lists of cells read before by the same caller, by the cells they come from.
    */
-  async listItems(sheet: number, r: number, c: number, max: number, by: 'text' | 'value' = 'text', cache?: Map<string, ListRead>): Promise<ListRead | undefined> {
+  async listItems(sheet: number, r: number, c: number, max: number, by: 'text' | 'value' = 'text', cache?: Map<string, ListRead>, signs?: ShownSigns): Promise<ListRead | undefined> {
     const d = this.sheetsData.get(sheet)
     const v = d && validationAt(d.validations, r, c)
     if (!v || v.a.type !== 'list' || !v.f1) return undefined
@@ -1758,16 +2107,17 @@ export class XlsxWorkbook {
     const key = `${by} ${max} ${at.sheet} ${at.r0} ${at.c0} ${at.r1} ${at.c1}`
     const hit = cache?.get(key)
     if (hit) return hit
-    const read = await this.readList(at, max, by)
+    const read = await this.readList(at, max, by, signs)
     cache?.set(key, read)
     return read
   }
 
   /** the value of a list that the cell at `row[k]` holds (undefined: none) */
-  private listValue(row: unknown[], k: number): ListItem | undefined {
+  private listValue(row: unknown[], k: number, signs?: ShownSigns): ListItem | undefined {
     const t = row[k + 1] as number
     const val = row[k + 2]
-    const fmt = (this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0])?.numFmt
+    const xf = this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0]
+    const fmt = xf?.numFmt
     let item: ListItem
     if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
     else if (t === T_SST || t === T_STR) {
@@ -1781,6 +2131,7 @@ export class XlsxWorkbook {
       const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
       item = serial === null ? { text, input: text, str: true } : { text, input: String(serial), num: serial, date: true }
     } else return undefined
+    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text
     return item
   }
 
@@ -1789,8 +2140,10 @@ export class XlsxWorkbook {
    * that holds it; values typed in the rule (`typed`) are compared with their case, those of cells without it.
    * `cache`: kept by one caller over many cells. The text of a source cell is worked out once in it however many lists
    * hold the cell (a list with relative references is another range in every cell). Past `max` values: none.
+   * `signs`: those of who types (the same for all of a `cache`): a value is found by the text their dropdown lists
+   * first (`ListItem.label`).
    */
-  async listHit(sheet: number, r: number, c: number, text: string, max: number, cache: ListCache): Promise<{ item: ListItem; typed: boolean } | undefined> {
+  async listHit(sheet: number, r: number, c: number, text: string, max: number, cache: ListCache, signs?: ShownSigns): Promise<{ item: ListItem; typed: boolean } | undefined> {
     const d = this.sheetsData.get(sheet)
     const v = d && validationAt(d.validations, r, c)
     if (!v || v.a.type !== 'list' || !v.f1) return undefined
@@ -1819,9 +2172,9 @@ export class XlsxWorkbook {
     const across = c1 - at.c0 > r1 - at.r0
     const [first, last, from, to] = across ? [at.r0, r1, at.c0, c1] : [at.c0, c1, at.r0, r1]
     const lines: LineTexts[] = []
-    for (let line = first; line <= last; line++) lines.push(await this.lineTexts(src, at.sheet, across, line, from, to, cache))
-    const key = text.toLowerCase()
-    for (const which of ['shown', 'held'] as const) {
+    for (let line = first; line <= last; line++) lines.push(await this.lineTexts(src, at.sheet, across, line, from, to, cache, signs))
+    for (const which of ['label', 'shown', 'held'] as const) {
+      const key = (which === 'label' ? spaced(text, signs) : text).toLowerCase()
       // (the first of the range row by row)
       let best: { at: number; line: LineTexts } | undefined
       for (const line of lines) {
@@ -1846,11 +2199,11 @@ export class XlsxWorkbook {
    * The values of a column of a sheet (`across`: of a row) by their text, places `from..to` at least, read once each
    * (see `listHit`)
    */
-  private async lineTexts(src: SheetData, sheet: number, across: boolean, line: number, from: number, to: number, cache: ListCache): Promise<LineTexts> {
+  private async lineTexts(src: SheetData, sheet: number, across: boolean, line: number, from: number, to: number, cache: ListCache, signs?: ShownSigns): Promise<LineTexts> {
     const id = `${sheet}:${across ? 'r' : 'c'}${line}`
     let x = cache.lines.get(id)
     // (ranges move on as the cells that take them do: one that starts further back is rare, and read anew)
-    if (!x || from < x.from) cache.lines.set(id, (x = { from, to: from - 1, shown: new Map(), held: new Map(), items: new Map() }))
+    if (!x || from < x.from) cache.lines.set(id, (x = { from, to: from - 1, label: new Map(), shown: new Map(), held: new Map(), items: new Map() }))
     if (to <= x.to) return x
     const next = x.to + 1
     x.to = to
@@ -1860,9 +2213,11 @@ export class XlsxWorkbook {
       else map.set(key, [place])
     }
     const take = (row: unknown[], k: number, place: number) => {
-      const item = this.listValue(row, k)
+      const item = this.listValue(row, k, signs)
       if (!item || item.text === '') return
       x!.items.set(place, item)
+      // (an accounting format leaves room at the ends, which nobody types)
+      if (signs) add(x!.label, spaced(item.label ?? item.text, signs).trim().toLowerCase(), place)
       add(x!.shown, item.text.toLowerCase(), place)
       if (item.str) add(x!.held, item.input.toLowerCase(), place)
     }
@@ -1882,7 +2237,7 @@ export class XlsxWorkbook {
     return x
   }
 
-  private async readList(at: { sheet: number; r0: number; c0: number; r1: number; c1: number }, max: number, by: 'text' | 'value'): Promise<ListRead> {
+  private async readList(at: { sheet: number; r0: number; c0: number; r1: number; c1: number }, max: number, by: 'text' | 'value', signs?: ShownSigns): Promise<ListRead> {
     const items: ListItem[] = []
     await this.loadSheet(at.sheet, () => {})
     const src = this.sheetsData.get(at.sheet)
@@ -1894,7 +2249,7 @@ export class XlsxWorkbook {
       const row = src.rows[rr]
       if (!row) continue
       for (let k = colAt(row, at.c0); k < row.length && (row[k] as number) <= at.c1; k += 4) {
-        const item = this.listValue(row, k)
+        const item = this.listValue(row, k, signs)
         if (!item) continue
         const id = by === 'text' ? item.text : item.input
         if (item.text === '' || seen.has(id)) continue

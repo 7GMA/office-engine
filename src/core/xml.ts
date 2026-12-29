@@ -4,6 +4,7 @@
  * attributes too, except relationship-namespace ones which become `r:<local>`.
  */
 import { dict } from './dict'
+import { decodeWhole } from './limits'
 
 export type Attrs = Record<string, string>
 
@@ -55,7 +56,7 @@ export const MAX_XML_DEPTH = 1024
 export const tooDeep = () => new Error(`XML nested deeper than ${MAX_XML_DEPTH} elements`)
 
 /** characters an unfinished tag may run to before the file is refused (a tag is held whole: its attributes are read together) */
-const MAX_XML_TAG = 16 * 1024 * 1024
+export const MAX_XML_TAG = 16 * 1024 * 1024
 
 export class SaxParser {
   /** what of the last chunk waits for the next one: the start of a token, a few characters at most */
@@ -392,9 +393,9 @@ export function xmlEncoding(b: Uint8Array): string {
   }
 }
 
-/** the text of a part: any encoding XML allows (the byte order mark is dropped) */
-export function decodeXml(b: Uint8Array): string {
-  return new TextDecoder(xmlEncoding(b)).decode(b)
+/** the text of a part (`name`, for the error of one too large): any encoding XML allows (the byte order mark is dropped) */
+export function decodeXml(b: Uint8Array, name = 'The file'): string {
+  return decodeWhole(new TextDecoder(xmlEncoding(b)), b, name)
 }
 
 /** a part written out as UTF-8 must not declare another encoding */

@@ -7,6 +7,7 @@
  * place in it is a paragraph and an offset. A join takes out the start of a paragraph, an Enter puts one in: a paragraph
  * is there (with its id, its style) as long as its start is, and holds the text from there to the next start.
  */
+import { markedAs } from '../../core/docx/spec'
 import type { Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { endAlike, normalize, plen, runsText, sliceRuns, textDiff, type RRun } from '../edit/rich'
 
@@ -163,11 +164,11 @@ export function cutOf(before: Paragraph[], next: Paragraph[], [head, tail]: [num
 
 /** `x` as JSON, whatever order its keys were set in */
 const stable = (x: unknown) => JSON.stringify(x, (_, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
-const lookOf = (p: Paragraph, pd = p.pd) => stable([p.sid, pd, p.ps])
+const lookOf = (p: Paragraph, pd = p.pd) => stable([p.sid, markedAs(pd, undefined), p.ps])
 /** what the second half of a split paragraph says besides: the page break before the paragraph stays with the first */
 const half = (pd?: ParaDirty): ParaDirty => ({ ...pd, pageBreak: false })
 /** `p` with the style, list and spacing of `like` */
-const withLook = (p: Paragraph, { sid, pd, ps, lst, ilvl, marker, markSz, markFont, code }: Paragraph): Paragraph => ({ ...p, sid, pd: p.pd?.pageBreak === false ? half(pd) : pd, ps, lst, ilvl, marker, markSz, markFont, code })
+const withLook = (p: Paragraph, { sid, pd, ps, lst, ilvl, marker, markSz, markFont, code }: Paragraph): Paragraph => ({ ...p, sid, pd: markedAs(p.pd?.pageBreak === false ? half(pd) : pd, p.pd?.mark), ps, lst, ilvl, marker, markSz, markFont, code })
 
 /** what the change of `before` to `next`, besides replacing `cuts`, gave another look */
 export function relooked(before: Paragraph[], next: Paragraph[], cuts: Cut[]): Look | undefined {
@@ -181,6 +182,9 @@ export function relooked(before: Paragraph[], next: Paragraph[], cuts: Cut[]): L
         text.push([1, ''])
       }
       // (not where in the file each comes from: runs alike become one, which has that of the first)
+      // (a paragraph mark marked as a change, or no longer: the paragraph's look, for this)
+      const mark = starts[j] + plen(ps[j].runs as RRun[])
+      if (ps[j].end && mark >= x && mark <= y) paras.push(stable(ps[j].end))
       for (const r of sliceRuns(ps[j].runs as RRun[], Math.max(0, x - starts[j]), y - starts[j])) text.push([plen([r]), stable(r.t === 'text' ? { ...r, text: '', src: undefined, rp: undefined } : r)])
     }
     return { paras: paras.join(), text }
@@ -349,7 +353,12 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit 
     const renamed = (s: Side) => s.renamed && i === s.first
     const mine = renamed(A) !== renamed(B) ? renamed(A) : pick(A.styled, B.styled) === A
     into[i] = rows.length
-    rows.push({ p: (p && q ? (mine ? p : q) : (p ?? q))!, part: isPart(ids, i), made: false, runs: [] })
+    const [won, lost] = !p || (q && !mine) ? [q!, p] : [p, q]
+    // (who gave it a look, or won a tie, need not be the one whose edit gave its mark one)
+    let row = won.pd?.mark || !lost?.pd?.mark ? won : { ...won, pd: markedAs(won.pd, lost.pd.mark) }
+    // (a change of the paragraph mark that one of the two made is not lost to the other's look)
+    if (!row.end && lost?.end) row = { ...row, end: lost.end }
+    rows.push({ p: row, part: isPart(ids, i), made: false, runs: [] })
   }
   const insert = (s: Side, at: number, ins: number) =>
     put(s, at, at + ins, (j) => {

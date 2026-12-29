@@ -1,5 +1,6 @@
 /** `\listtable` / `\listoverridetable` and legacy `\pn` paragraph numbering → numbering.xml. */
 import { escAttr } from '../../raw'
+import { NFC } from '../nfc'
 import { levelInd, rPrSet, type Chp, type Pap, type Pn, type Tables } from './props'
 import { dict } from '../../dict'
 
@@ -26,23 +27,10 @@ export interface Override {
   ls?: number
   /** start-at overrides by level */
   starts: Map<number, number>
+  /** levels given anew (`\listoverrideformat`) */
+  levels: Map<number, Level>
   /** \lfolevel groups seen */
   lfo: number
-}
-
-/** \levelnfc → w:numFmt */
-const NFC: Record<number, string> = {
-  0: 'decimal', 1: 'upperRoman', 2: 'lowerRoman', 3: 'upperLetter', 4: 'lowerLetter', 5: 'ordinal', 6: 'cardinalText',
-  7: 'ordinalText', 10: 'japaneseCounting', 11: 'aiueo', 12: 'iroha', 13: 'decimalFullWidth', 14: 'decimalHalfWidth',
-  16: 'japaneseDigitalTenThousand', 17: 'decimalEnclosedCircle', 18: 'decimalFullWidth2', 19: 'aiueoFullWidth',
-  20: 'irohaFullWidth', 22: 'decimalZero', 23: 'bullet', 24: 'ganada', 25: 'chosung', 26: 'decimalEnclosedFullstop',
-  27: 'decimalEnclosedParen', 28: 'decimalEnclosedCircleChinese', 29: 'ideographEnclosedCircle', 30: 'ideographTraditional',
-  31: 'ideographZodiac', 32: 'ideographZodiacTraditional', 33: 'taiwaneseCounting', 34: 'ideographLegalTraditional',
-  35: 'taiwaneseCountingThousand', 36: 'taiwaneseDigital', 37: 'chineseCounting', 38: 'chineseLegalSimplified',
-  39: 'chineseCountingThousand', 41: 'koreanDigital', 42: 'koreanCounting', 43: 'koreanLegal', 44: 'koreanDigital2',
-  45: 'hebrew1', 46: 'arabicAlpha', 47: 'hebrew2', 48: 'arabicAbjad', 49: 'hindiVowels', 50: 'hindiConsonants',
-  51: 'hindiNumbers', 52: 'hindiCounting', 53: 'thaiLetters', 54: 'thaiNumbers', 55: 'thaiCounting', 56: 'vietnameseCounting',
-  57: 'numberInDash', 58: 'russianLower', 59: 'russianUpper', 255: 'none',
 }
 
 const PN_FMT: Record<string, string> = dict({
@@ -81,7 +69,10 @@ export class Numbering {
   private pnAbstract = new Map<string, number>()
   private pnLevels: string[] = []
   private pnNums: string[] = []
-  private nextPn = 0
+  /** the last w:numId given to a list without a number of its own in the file */
+  private lastNum = 0
+  /** the w:numId of `\ls0` */
+  private zero?: number
 
   constructor(private t: Tables) {}
 
@@ -95,8 +86,19 @@ export class Numbering {
     return !!o && this.lists.some((l) => l.id === o.listid)
   }
 
+  /** a w:numId no `\ls` of the file has (the list override table stands before the text) */
+  private freeNum(): number {
+    if (!this.lastNum) for (const ls of this.overrides.keys()) this.lastNum = Math.max(this.lastNum, ls)
+    return ++this.lastNum
+  }
+
+  /** the w:numId of `\lsN`: 0 means "no list" in a DOCX file, so a list 0 that the file defines takes a free number */
+  numId(ls: number): number {
+    return ls === 0 && this.has(0) ? (this.zero ??= this.freeNum()) : ls
+  }
+
   private levelXml(lv: Level, k: number): string {
-    const fmt = NFC[lv.nfc ?? 0] ?? 'decimal'
+    const fmt = lv.nfc === 255 ? 'none' : (NFC[lv.nfc ?? 0] ?? 'decimal')
     let text = lvlText(lv, this.isSymbol(lv.ch.f))
     if (fmt === 'bullet' && !text) text = '•'
     const suff = lv.follow === 1 ? 'space' : lv.follow === 2 ? 'nothing' : 'tab'
@@ -117,14 +119,15 @@ export class Numbering {
   /** numId of a legacy `\pn` paragraph, or undefined (\pnlvlcont: no number) */
   pn(pn: Pn, prev: { key?: string; num?: number }): { num: number; ilvl: number } | undefined {
     if (pn.lvl === 'cont' || pn.lvl === undefined) return undefined
-    if (!this.nextPn) this.nextPn = Math.max(0, ...this.overrides.keys()) + 1
     const outline = typeof pn.lvl === 'number'
     const ilvl = outline ? Math.max(0, Math.min(8, (pn.lvl as number) - 1)) : 0
     const key = outline ? 'outline' : JSON.stringify({ ...pn, start: undefined })
-    let abs = this.pnAbstract.get(key)
+    // (lists of one definition count together: those with another start have one of their own)
+    const kind = key + (pn.start !== undefined && pn.start !== 1 ? ' start' : '')
+    let abs = this.pnAbstract.get(kind)
     if (abs === undefined) {
       abs = this.lists.length + this.pnAbstract.size
-      this.pnAbstract.set(key, abs)
+      this.pnAbstract.set(kind, abs)
       let levels = ''
       for (let k = 0; k < 9; k++) {
         const p: Pn = outline ? { ...this.pnSec[k + 1], ...(k === ilvl ? pn : {}) } : k === 0 ? pn : {}
@@ -133,7 +136,7 @@ export class Numbering {
       this.pnLevels.push(`<w:abstractNum w:abstractNumId="${abs}"><w:multiLevelType w:val="${outline ? 'multilevel' : 'singleLevel'}"/>${levels}</w:abstractNum>`)
     }
     if (prev.key === key && prev.num !== undefined) return { num: prev.num, ilvl }
-    const num = this.nextPn++
+    const num = this.freeNum()
     this.pnNums.push(`<w:num w:numId="${num}"><w:abstractNumId w:val="${abs}"/>${pn.start !== undefined && pn.start !== 1 ? `<w:lvlOverride w:ilvl="${ilvl}"><w:startOverride w:val="${pn.start}"/></w:lvlOverride>` : ''}</w:num>`)
     prev.key = key
     prev.num = num
@@ -168,10 +171,14 @@ export class Numbering {
     })
     for (const [ls, o] of this.overrides) {
       const k = o.listid === undefined ? undefined : listIndex.get(o.listid)
-      if (k === undefined || ls <= 0) continue
+      if (k === undefined || ls < 0) continue
       let over = ''
-      for (const [lvl, start] of o.starts) over += `<w:lvlOverride w:ilvl="${lvl}"><w:startOverride w:val="${start}"/></w:lvlOverride>`
-      nums += `<w:num w:numId="${ls}"><w:abstractNumId w:val="${k}"/>${over}</w:num>`
+      for (const lvl of [...new Set([...o.starts.keys(), ...o.levels.keys()])].sort((a, b) => a - b)) {
+        const start = o.starts.get(lvl)
+        const own = o.levels.get(lvl)
+        over += `<w:lvlOverride w:ilvl="${lvl}">${start === undefined ? '' : `<w:startOverride w:val="${start}"/>`}${own ? this.levelXml(own, lvl) : ''}</w:lvlOverride>`
+      }
+      nums += `<w:num w:numId="${this.numId(ls)}"><w:abstractNumId w:val="${k}"/>${over}</w:num>`
     }
     abs += this.pnLevels.join('')
     nums += this.pnNums.join('')

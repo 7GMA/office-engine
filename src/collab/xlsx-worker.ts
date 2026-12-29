@@ -4,13 +4,14 @@
  */
 import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
-import type { BookOp, CellInput, ClipCell, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
+import type { BookOp, CellInput, ClipCell, FmtBlock, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
+import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns } from '../core/xlsx/filtered'
 import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { changeOf, isStructural, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
+import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
 
@@ -35,16 +36,6 @@ interface Rec {
   site: string
 }
 
-/**
- * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
- * made them, so 300 of a site are never short; records are not kept by the order they were made *here*: that order
- * differs between replicas (an op that commuted with a remote one was applied before it here and after it there), and
- * with it which record a global limit drops, so a shared revert was applied by one replica and skipped by another.
- * The ops of one site are applied in the order of their ids everywhere, so the last `MAX_RECS` of each are the same
- * on every replica.
- */
-const MAX_RECS = 300
-
 /** the site of an op id (`site.counter.nonce`, see `CollabSession.nextId`; any other id is a site of its own) */
 const siteOf = (id: string) => {
   const i = id.indexOf('.')
@@ -55,6 +46,8 @@ const siteOf = (id: string) => {
 export interface Carried {
   /** the format a paint-format op points at, as content (a style index is this workbook's alone) */
   style?: XfSpec
+  /** the block of a paint format with its formats as content */
+  block?: FmtBlock
   /** the formats of the cells a paste writes, as content, by their index in the op's cells (see `SheetOp` paste) */
   styles?: Record<number, XfSpec>
   /** the range a filter was put on, cut to the cells the sheet had here (null: taken off; see `SheetOp` filter `exact`) */
@@ -69,6 +62,8 @@ export interface Carried {
   skip?: SkipRows
   /** what a change of rows, columns or sheets found (see `Did`) */
   did?: Did
+  /** the growth of a table that a cell edit made here asks for, to be applied and shared after it */
+  grows?: SheetOp
 }
 
 export class XlsxCollabWorker {
@@ -88,7 +83,10 @@ export class XlsxCollabWorker {
     private ed: XlsxEditor,
     private wb: XlsxWorkbook,
     private emit: (p: SheetProgress) => void,
-  ) {}
+  ) {
+    // every copy of a room must reach the same values, however often each computed them (see `Calc.shared`)
+    wb.calc.shared = true
+  }
 
   private index(path: string): number {
     const i = this.wb.sheets.findIndex((s) => s.path === path)
@@ -105,6 +103,12 @@ export class XlsxCollabWorker {
   /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
   async vet(op: XOp): Promise<void> {
     if (op.t === 'sheet') await this.ed.vet(await this.sheet(op.sheet), [op.op])
+    // (where the sheet is gone by now, applying it finds that out)
+    else if (op.t === 'book' && op.op.op === 'duplicate') {
+      const path = op.op.path
+      const at = this.wb.sheets.findIndex((s) => s.path === path)
+      if (at >= 0) await this.ed.vetCopy(at)
+    }
   }
 
   /** whether the rows / columns `op` deletes hold something put in them (see `XlsxEditor.holds`) */
@@ -137,10 +141,17 @@ export class XlsxCollabWorker {
     // (before the op is marked: resolving reads, it marks nothing)
     // (read once, on the machine it was typed on: the others and a replay take what it says)
     const inputs = op.t === 'set' && kind === 'local' && op.cells.some((c) => c.read === undefined) ? await this.ed.readInputs(await this.sheet(op.sheet), op.cells, readOptions(op)) : undefined
+    // (before the edit: a table grows into cells that are empty by now)
+    const grows =
+      kind !== 'local' ? undefined
+        : op.t === 'set' && op.grow ? await this.ed.growthOfInputs(await this.sheet(op.sheet), inputs ?? op.cells)
+          : op.t === 'sheet' && op.op.op === 'paste' && op.op.grow ? await this.ed.growthOfPaste(await this.sheet(op.sheet), op.op)
+            : undefined
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
     try {
-      return await this.applyMarked(op, styles, marks, kind, inputs)
+      const out = await this.applyMarked(op, styles, marks, kind, inputs)
+      return grows ? { ...out, carried: { ...out.carried, grows } } : out
     } finally {
       this.ed.markEnd()
     }
@@ -149,10 +160,17 @@ export class XlsxCollabWorker {
   /** the rows `op` leaves as they are by this copy's filter (undefined: it is no edit that leaves any out) */
   private async skipOf(op: XOp): Promise<SkipRows | undefined> {
     const rows = (r0: number, r1: number): SheetOp => ({ op: 'clear', range: { r0, c0: 0, r1, c1: 0 } })
-    const of = op.t === 'fmt' ? (isRuns(op.patch.skip) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
+    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
     // (an edit of a sheet that is gone does nothing: see `run`)
     const sheet = of && 'sheet' in op ? this.wb.sheets.findIndex((s) => s.path === op.sheet) : -1
     return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
+  }
+
+  /** a block of formats with each of them as content */
+  private async blockContent(block: FmtBlock): Promise<FmtBlock> {
+    const styles: Record<number, XfSpec> = {}
+    for (const st of [...block.xfs.flat(), ...(block.cols ?? []), ...(block.rows ?? [])]) styles[st] ??= await this.ed.xfSpec(st)
+    return { ...block, styles }
   }
 
   private async applyMarked(op: XOp, styles: Record<string, number>, marks: MarkOwner | null, kind: ApplyKind, inputs?: CellInput[]): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
@@ -162,6 +180,8 @@ export class XlsxCollabWorker {
     let carried: Carried | undefined =
       op.t === 'fmt' && op.patch.xf !== undefined && !op.patch.style
         ? { style: await this.ed.xfSpec(op.patch.xf) }
+        : op.t === 'fmt' && op.patch.block && !op.patch.block.styles
+          ? { block: await this.blockContent(op.patch.block) }
         : op.t === 'sheet' && op.op.op === 'paste' && !op.op.styles
           ? { styles: await this.pasteStyles(op.op.cells) }
           : inputs
@@ -182,6 +202,8 @@ export class XlsxCollabWorker {
     let run: XOp =
       carried?.style && op.t === 'fmt'
         ? { ...op, patch: { ...op.patch, style: carried.style } }
+        : carried?.block && op.t === 'fmt'
+          ? { ...op, patch: { ...op.patch, block: carried.block } }
         : carried?.styles && op.t === 'sheet' && op.op.op === 'paste'
           ? { ...op, op: { ...op.op, styles: carried.styles } }
           : carried?.cells && op.t === 'set'
@@ -199,8 +221,8 @@ export class XlsxCollabWorker {
     // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
     // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
     // columns inserted or deleted, which are asked about before they are sent (`vet`) and applied here when the hub has
-    // ordered them, after what others did meanwhile.
-    this.ed.unchecked = kind !== 'local' || isStructural(op)
+    // ordered them, after what others did meanwhile. The parts of a file imported (`ordered`) wait for the hub too.
+    this.ed.unchecked = kind !== 'local' || isStructural(op) || (op.t === 'set' && !!op.ordered)
     try {
       res = await this.run(run)
     } catch (e) {
@@ -215,6 +237,7 @@ export class XlsxCollabWorker {
       const f = this.wb.sheetsData.get(this.index(op.sheet))?.filter
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
+    this.ed.tellCircles(res)
     const ch = this.ed.takeRecord()
     if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()
@@ -227,6 +250,10 @@ export class XlsxCollabWorker {
       this.paths = undefined
       // (the name the sheet was given, as it came out)
       if (found?.to !== undefined && op.t === 'book' && op.op.op === 'rename') found.to = this.wb.sheets[this.index(op.op.path)].name
+      // (where the sheet's rows end now, for what was recorded to follow them: not said of one that ends where Excel's do)
+      const rows = found && op.t === 'sheet' ? this.wb.sheetsData.get(this.index(op.sheet))?.rowLimit : undefined
+      if (rows === MAX_TEXT_ROWS) found!.rows = rows
+      if (found && res?.keptRow) found.kept = true
       if (found) carried = { ...carried, did: found }
       const change = changeOf({ ...op, did: found, renamed: ch?.renamed })
       if (change) this.changes.push(change)
@@ -269,8 +296,14 @@ export class XlsxCollabWorker {
       // comments are set through the engine (main-thread adapter)
       case 'comment':
         return null
-      case 'set':
-        return ed.setCells(await this.sheet(op.sheet), op.cells, setOptions(op))
+      case 'set': {
+        const at = await this.sheet(op.sheet)
+        // (rows inserted meanwhile can push a cell past the end of the sheet: dropped, as they drop what is there)
+        const end = this.wb.sheetsData.get(at)?.rowLimit ?? Infinity
+        const cells = op.cells.some((c) => c.r >= end) ? op.cells.filter((c) => c.r < end) : op.cells
+        if (!cells.length && op.cells.length) throw new SkipOp()
+        return ed.setCells(at, cells, setOptions(op))
+      }
       case 'fmt':
         return ed.format(await this.sheet(op.sheet), op.range, op.patch)
       case 'sheet':
@@ -381,6 +414,7 @@ export class XlsxCollabWorker {
       const r = this.recs.get(id)
       if (r?.marks) this.ed.markKeep(r.marks)
       if (r) r.marks = undefined
+      if (r?.ch) r.ch.circles = undefined
     }
   }
 
@@ -391,7 +425,9 @@ export class XlsxCollabWorker {
     const marks = r.marks
     r.marks = undefined
     this.forget(id, r)
-    const res = this.ed.revertRecord(r.ch, marks)
+    const res = await this.ed.recompute(this.ed.revertRecord(r.ch, marks))
+    // (what a rebase takes back is no action of anyone's: nothing is to be said of it)
+    this.wb.calc.forgetCircles()
     if (r.styles) await this.ed.styleTruncate(r.styles)
     return res
   }
@@ -553,9 +589,9 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
         const f = d.formulas.get(key)
         const t = row[k + 1] as number
         const st = styleOf(row[k + 3] as number)
-        const empty = t === T_EMPTY || row[k + 2] === ''
-        // (a value a dynamic array formula spilled is not the cell's own)
-        if (f === undefined && d.dynamic.size && wb.calc.spilledAt(s.index, key)) continue
+        // (a value a dynamic array formula spilled is not the cell's own: the cell counts as the empty one it is for a
+        // copy that could not fill it, one reading the sheet by pages that did not have the rows at hand)
+        const empty = t === T_EMPTY || row[k + 2] === '' || (f === undefined && !!d.dynamic.size && wb.calc.spilledAt(s.index, key))
         if (f === undefined && empty && st[0] === plain[0] && st[1] === plain[1]) continue
         h.tag('c')
         h.num(r)
@@ -598,7 +634,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
       h.json([a.ht, a.auto, a.hidden, a.x])
     }
     h.tag('P')
-    h.json([d.frozen.rows, d.frozen.cols, d.gridLines])
+    h.json([d.frozen.rows, d.frozen.cols, d.gridLines, ...(d.frozen.top || d.frozen.left ? [d.frozen.top ?? 0, d.frozen.left ?? 0] : [])])
     h.tag('F')
     // (a criterion kept as the file has it is named by its place in the file this copy opened: that it is there is
     // what the copies agree on)

@@ -1,16 +1,16 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, setDate1904 } from './dates'
-import { eachRef, guard, pick, type Ev } from './fn'
+import { getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
+import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
 import { binop } from './ops'
 import { INTERSECT, parseFormula, type Ast } from './parser'
 import { sameSheet, type RefAddr } from './refs'
-import { SUMS_OF_ARRAYS } from './spill'
+import { takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
-import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, type CellProvider, type EvalContext, type Value } from './types'
+import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
 import { ArrayV, LambdaV, RangeV, RefsV, toNum, UnionV, type Val } from './values'
 
 /** a name of LET or a parameter of LAMBDA, and what it stands for (undefined: an argument left out) */
@@ -62,7 +62,7 @@ export class Evaluator implements Ev {
   readonly c: number
   private readonly strict: boolean
   private legacy: boolean
-  /** sums of arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
+  /** arguments that take arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
   private arrays = 0
   /** the formula being evaluated: its last operation is the one that rounds noise to zero */
   private root: Ast | undefined
@@ -73,8 +73,11 @@ export class Evaluator implements Ev {
   private calls = 0
   private steps = 0
 
+  private readonly ctx: EvalContext
+
   constructor(ctx: EvalContext, root?: Ast) {
     this.root = root
+    this.ctx = ctx
     this.provider = ctx.provider
     this.sheet = ctx.sheet
     this.r = ctx.r
@@ -93,10 +96,19 @@ export class Evaluator implements Ev {
     return v instanceof RangeV && top ? this.intersect(v) : this.operand(v, false)
   }
 
-  /** what the engine cannot compute: #NAME?, or the evaluation stopped (`EvalContext.strict`) */
-  private unsupported(): Val {
-    if (this.strict) throw new UnsupportedFormula()
-    return ERR.NAME
+  /**
+   * What the engine does not have or know. `catchable`: known to have no answer anywhere, so it is its error, noted in
+   * `EvalContext.missed`; else the answer may be had elsewhere, which stops a `strict` evaluation.
+   */
+  private unknown(catchable: boolean, error: FormulaError = ERR.NAME): Val {
+    if (!catchable && this.strict) throw new UnsupportedFormula()
+    ;(this.ctx.missed ??= new Set()).add(error.code)
+    return error
+  }
+
+  /** an operand of an operator, a condition: one value of a range in the older language (`intersects`) */
+  value(v: Val, top: boolean): Operand {
+    return this.operand(v, top || this.intersects())
   }
 
   evaluate(ast: Ast, top: boolean): Val {
@@ -132,7 +144,7 @@ export class Evaluator implements Ev {
         return new UnionV(areas)
       }
       case 'unary': {
-        const v = this.operand(this.evaluate(ast.arg, top), top)
+        const v = this.value(this.evaluate(ast.arg, top), top)
         if (ast.op === '+') return Array.isArray(v) ? new ArrayV(v) : v
         return map1(v, (x) => {
           const n = toNum(x)
@@ -140,13 +152,13 @@ export class Evaluator implements Ev {
         })
       }
       case 'percent':
-        return map1(this.operand(this.evaluate(ast.arg, top), top), (x) => {
+        return map1(this.value(this.evaluate(ast.arg, top), top), (x) => {
           const n = toNum(x)
           return n instanceof FormulaError ? n : n / 100
         })
       case 'binary': {
-        const l = this.operand(this.evaluate(ast.left, top), top)
-        const r = this.operand(this.evaluate(ast.right, top), top)
+        const l = this.value(this.evaluate(ast.left, top), top)
+        const r = this.value(this.evaluate(ast.right, top), top)
         const op = ast.op
         const last = ast === this.root
         return map2(l, r, (a, b) => binop(op, a, b, last))
@@ -196,7 +208,9 @@ export class Evaluator implements Ev {
       if (s) return s.value === undefined ? null : s.value
       if (name.includes('[')) return this.structured(name)
     }
-    const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined)
+    // (a name of another workbook: the file keeps no definition to compute it by here)
+    if (sheet?.startsWith('[')) return this.unknown(false)
+    const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
     if (def) return guard(() => this.apart(() => this.evaluate(def, top)))
     if (sheet === undefined) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
@@ -204,14 +218,15 @@ export class Evaluator implements Ev {
       const fn = stripFnPrefix(name)
       if (Object.hasOwn(FUNCTIONS, fn)) return this.builtin(fn)
     }
-    return this.unsupported()
+    // a name the workbook does not have is known to mean nothing; `_xl…` is a function written as a value
+    return this.unknown(/^__?xludf\./i.test(name) || (!/^_xl/i.test(name) && !this.provider.elsewhere?.(name, sheet ?? this.sheet)))
   }
 
   private structured(text: string): Val {
     const ref = parseStructured(text)
-    if (!ref || !this.provider.table) return this.unsupported()
+    if (!ref || !this.provider.table) return this.unknown(false)
     const tb = this.provider.table(ref.table, this.sheet, this.r, this.c)
-    if (!tb) return ref.table === undefined ? ERR.REF : this.unsupported()
+    if (!tb) return ref.table === undefined ? ERR.REF : this.unknown(false)
     const rg = resolveStructured(ref, tb, sameSheet(tb.sheet, this.sheet) ? this.r : -1)
     if (rg === 'row') return ERR.VALUE
     if (!rg) return ERR.REF
@@ -267,7 +282,7 @@ export class Evaluator implements Ev {
           const ref = parseStructured(a.name)
           return !!ref && !!this.provider.table?.(ref.table, this.sheet, this.r, this.c)
         }
-        const def = this.provider.name?.(a.name, a.sheet ?? this.sheet, a.sheet !== undefined)
+        const def = this.provider.name?.(a.name, a.sheet ?? this.sheet, a.sheet !== undefined, this.r, this.c)
         // (A1 text in a definition is what it is, however the text naming it is read)
         if (def) return depth < 8 && this.refers(def, true, depth + 1)
         return a.sheet === undefined && !!this.provider.table?.(a.name, this.sheet, this.r, this.c)
@@ -382,6 +397,8 @@ export class Evaluator implements Ev {
   }
 
   private ref(a: RefAddr): Val {
+    // another workbook (`[1]Sheet1`): as far as its values are known
+    if (a.sheet?.startsWith('[')) return this.provider.external?.(a.sheet, a.r0, a.c0, a.r1, a.c1) ? new RangeV(a.sheet, a.r0, a.c0, a.r1, a.c1) : this.unknown(true, ERR.REF)
     if (a.sheet !== undefined && !this.hasSheet(a.sheet)) {
       const span = this.span(a.sheet)
       if (!span) return ERR.REF
@@ -409,12 +426,13 @@ export class Evaluator implements Ev {
     }
     if (!Object.hasOwn(FUNCTIONS, name)) {
       // a defined name that is a LAMBDA
-      const def = this.provider.name?.(name, this.sheet)
+      const def = this.provider.name?.(name, this.sheet, false, this.r, this.c)
       if (def) {
         const f = guard(() => this.apart(() => this.evaluate(def, false)))
         if (f instanceof LambdaV) return this.invoke(f, this.args(args))
       }
-      return this.unsupported()
+      // only what a file writes as a function of no program (`_xludf.`, Google's `__xludf.`) is known to have no answer
+      return this.unknown(name.startsWith('__XLUDF.') || !!this.ctx.written?.toUpperCase().includes(`_XLUDF.${name}(`))
     }
     const def = FUNCTIONS[name]
     if (args.length < def.min || args.length > def.max) return ERR.VALUE
@@ -429,19 +447,20 @@ export class Evaluator implements Ev {
       }
     }
     let refs = false
-    const summed = SUMS_OF_ARRAYS.has(name)
-    if (summed) this.arrays++
-    let vals: Val[]
-    try {
-      vals = args.map((a) => {
+    const vals = args.map((a, i) => {
+      const arrays = takesArrays(name, i, args) ? 1 : 0
+      this.arrays += arrays
+      try {
         const v = this.evaluate(a, def.scalarArgs && top)
         if (v instanceof RefsV) refs = true
         return v
-      })
-    } finally {
-      if (summed) this.arrays--
-    }
-    return guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+      } finally {
+        this.arrays -= arrays
+      }
+    })
+    const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
+    return out
   }
 
   hasSheet(name: string): boolean {
@@ -487,11 +506,31 @@ export class Evaluator implements Ev {
     if ((r1 >= MAX_ROW || c1 === MAX_COL) && this.provider.bounds) {
       const b = this.provider.bounds(rg.sheet)
       const ext = this.wholeExtent()
-      // a whole column is all the rows the sheet has: more than Excel's when it was read from a large text file
-      if (r1 >= MAX_ROW) r1 = Math.max(rg.r0, Math.max(b.rows, ext.rows) - 1)
+      // A whole column is all the rows the sheet has: more than Excel's when it was read from a large text file. A range
+      // that only ends that far down ends where it says, or with the sheet.
+      if (r1 >= MAX_ROW) {
+        const last = Math.max(b.rows, ext.rows) - 1
+        r1 = Math.max(rg.r0, wholeColumns(rg) ? last : Math.min(r1, last))
+      }
       if (c1 === MAX_COL) c1 = Math.max(rg.c0, Math.min(c1, Math.max(b.cols, ext.cols) - 1))
     }
     return { r1, c1 }
+  }
+
+  /**
+   * A function that stopped at an error has asked for the values of its other ranges all the same: an error ends its
+   * arithmetic, not the asking, or who reads whom would follow from where an error is. (Not of an argument it takes
+   * one cell of: by the formula's own row or column, or, XLOOKUP's results, by what it finds.)
+   */
+  private askRest(name: string, def: Extract<FnDef, { kind: 'eager' }>, vals: Val[], top: boolean) {
+    vals.forEach((v, i) => {
+      if ((name === 'XLOOKUP' && i === 2) || ((top || this.intersects()) && def.single?.(i, vals.length))) return
+      const ranges = v instanceof UnionV ? v.areas : v instanceof RangeV ? [v] : v instanceof RefsV ? v.data.flat().filter((x) => x instanceof RangeV) : []
+      for (const rg of ranges) {
+        const { r1, c1 } = this.clip(rg)
+        this.provider.ask!(rg.sheet, rg.r0, rg.c0, r1, c1)
+      }
+    })
   }
 
   forEach(rg: RangeV, cb: (v: Value, i: number, j: number) => void): void {
@@ -595,6 +634,13 @@ export class Evaluator implements Ev {
   }
 }
 
+/** the functions that only look at where a reference is, or pick cells of it */
+const LOOKS = new Set(['ANCHORARRAY', 'AREAS', 'CELL', 'COLUMN', 'COLUMNS', 'FORMULATEXT', 'GETPIVOTDATA', 'INDEX', 'ISFORMULA', 'ISREF', 'OFFSET', 'ROW', 'ROWS', 'SHEET', 'SHEETS'])
+
+function failed(v: Val): boolean {
+  return v instanceof FormulaError || (v instanceof ArrayV && v.data.some((row) => row.some((x) => x instanceof FormulaError)))
+}
+
 /** a value as a cell holds it: an empty one is 0, a number that is not one is #NUM! */
 function settle(x: Value): Value {
   if (x === null) return 0
@@ -602,13 +648,67 @@ function settle(x: Value): Value {
   return x
 }
 
+/** the texts written in a formula, those of its array constants too */
+function eachText(a: Ast, on: (text: string) => void): void {
+  switch (a.type) {
+    case 'str':
+      return on(a.value)
+    case 'array':
+      for (const row of a.rows) for (const v of row) if (typeof v === 'string') on(v)
+      return
+    case 'unary':
+    case 'percent':
+      return eachText(a.arg, on)
+    case 'binary':
+    case 'range':
+      eachText(a.left, on)
+      return eachText(a.right, on)
+    case 'union':
+      for (const x of a.items) eachText(x, on)
+      return
+    case 'invoke':
+    case 'call':
+      if (a.type === 'invoke') eachText(a.fn, on)
+      for (const x of a.args) eachText(x, on)
+  }
+}
+
+const orders = new WeakMap<Ast, boolean>()
+
+/**
+ * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
+ * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
+ * second says what the first means. It goes by the formula alone, never by who looks at it: every copy of a shared
+ * workbook computes for itself, and all have to come to the same value.
+ */
+function dayFirst(ast: Ast): boolean {
+  let day = orders.get(ast)
+  if (day === undefined) {
+    const found = new Set<'day' | 'month' | undefined>()
+    eachText(ast, (text) => found.add(writtenOrder(text)))
+    orders.set(ast, (day = found.has('day') && !found.has('month')))
+  }
+  return day
+}
+
+/** the date system and the order of day and month `ast` is evaluated with; what is given back puts back those before */
+function readDates(ast: Ast, ctx: EvalContext): () => void {
+  const system = getDate1904()
+  const order = getDayFirst()
+  setDate1904(!!ctx.provider.date1904)
+  setDayFirst(dayFirst(ast))
+  return () => {
+    setDate1904(system)
+    setDayFirst(order)
+  }
+}
+
 /**
  * Evaluate a parsed formula for the cell at ctx.{sheet,r,c}. Errors come back as FormulaError; it throws nothing but
  * an `EvalSignal` (one the provider throws, or `UnsupportedFormula` when `ctx.strict`).
  */
 export function evaluate(ast: Ast, ctx: EvalContext): Value {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, true)
@@ -617,7 +717,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -626,8 +726,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
  * each cell. A result of one row / column / value repeats over the cells; cells past a larger one are #N/A.
  */
 export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number): Value[][] {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   const fill = (f: (i: number, j: number) => Value) => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => f(i, j)))
   try {
     const ev = new Evaluator(ctx, ast)
@@ -639,7 +738,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
     const err = e instanceof FormulaError ? e : ERR.VALUE
     return fill(() => err)
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -648,8 +747,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
  * value when it gives a single one). Those spill over the cells next to the formula's.
  */
 export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, false)
@@ -661,7 +759,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
     if (e instanceof EvalSignal) throw e
     return [[e instanceof FormulaError ? e : ERR.VALUE]]
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -670,8 +768,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
  * of a list names. `sheet` as the formula says it (undefined: its own). Undefined when it gives values, or an error.
  */
 export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number } | undefined {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const v = new Evaluator(ctx, ast).evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
@@ -679,7 +776,7 @@ export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | und
     if (e instanceof EvalSignal) throw e
     return undefined
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 

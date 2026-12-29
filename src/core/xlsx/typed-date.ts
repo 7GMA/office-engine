@@ -5,9 +5,9 @@
  * shared cell edit carries what was read there (`CellInput.read`).
  * What is not certainly a date or a time stays text. (Formulas and text files have readers of their own.)
  */
-import { inputLocale, readTyped } from '../number-input'
+import { inputLocale, numberSyntax, readTyped } from '../number-input'
 import { parseTime, year2 } from './formula/dates'
-import { isDateFormat } from './numfmt'
+import { isDateFormat, type ShownSigns } from './numfmt'
 
 export interface DateContext {
   date1904: boolean
@@ -99,6 +99,16 @@ function syntaxOf(tag: string): DateSyntax {
   const dayFirst = order.indexOf('day') < order.indexOf('month')
   const hour = new Intl.DateTimeFormat(loc, { hour: 'numeric' }).resolvedOptions().hourCycle
   return { dayFirst, sep, short, tail, months, monthFirstNames: lang === 'en' || !dayFirst, cjk, twelveHour: lang === 'en' && (hour === 'h12' || hour === 'h11') }
+}
+
+/** the signs cells are shown with in `locale`: those what is typed there is read with. Undefined: no locale */
+export function shownSigns(locale?: string | null): ShownSigns | undefined {
+  const tag = inputLocale(locale)
+  if (!tag) return undefined
+  const { decimal, group } = numberSyntax(tag)
+  // (a number is not broken at the space between its thousands)
+  const sep = group[0] === ' ' ? '\u00a0' : (group[0] ?? '')
+  return { decimal, group: sep, date: dateSyntax(tag).short }
 }
 
 /** the serial of a day of the calendar; undefined for no day, and for those before March 1900 (see below) */

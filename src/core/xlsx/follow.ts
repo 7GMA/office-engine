@@ -21,10 +21,13 @@
  * or a shape of ANOTHER sheet (it names the sheet; only the references a sheet's own controls make are followed when
  * cells move; a sheet renamed or deleted is named by all of them).
  */
+import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
-import { relsPathFor, type OpcPackage } from '../opc'
+import { relsPathFor, type OpcPackage, type Rel } from '../opc'
+import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
-import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { quoteSheet } from './formula/refs'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -33,7 +36,12 @@ export interface Shift {
   axis: 'row' | 'col'
   at: number
   delta: number
+  /** the sheet's `rowLimit`, where it is not Excel's */
+  rows?: number
 }
+
+/** the last row / column of the sheet of a shift */
+const lastOf = (s: Shift, axis = s.axis) => (axis === 'row' ? s.rows ?? MAX_ROWS : MAX_COL) - 1
 
 /** a part rewritten by an edit: its text before and after (undoing puts the first back) */
 export interface PartEdit {
@@ -63,7 +71,7 @@ function shiftSpan(a: number, b: number, s: Shift, max: number): [number, number
   return nb < na ? null : [na, nb]
 }
 
-const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-z]{1,3})\$?(\d{1,7}))?$/
+const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
 
 /** One range of a list (`A1`, `B2:C9`) after the shift; null when deleted; the text itself when it is not a range. */
 function shiftRange(text: string, s: Shift): string | null {
@@ -71,8 +79,8 @@ function shiftRange(text: string, s: Shift): string | null {
   if (!m) return text
   const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
   const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
-  const rows = s.axis === 'row' ? shiftSpan(r0, r1, s, MAX_ROWS - 1) : ([r0, r1] as [number, number])
-  const cols = s.axis === 'col' ? shiftSpan(c0, c1, s, MAX_COL - 1) : ([c0, c1] as [number, number])
+  const rows = s.axis === 'row' ? shiftSpan(r0, r1, s, lastOf(s)) : ([r0, r1] as [number, number])
+  const cols = s.axis === 'col' ? shiftSpan(c0, c1, s, lastOf(s)) : ([c0, c1] as [number, number])
   if (!rows || !cols) return null
   const a = `${colName(cols[0])}${rows[0] + 1}`
   const b = `${colName(cols[1])}${rows[1] + 1}`
@@ -150,6 +158,8 @@ export interface Piece {
 /** what the walk asks of a change. `home`: the sheet that holds what is asked about, as it is called before the change */
 export interface Rewrite {
   formula(text: string, home: string): string
+  /** the text of a defined name, whose relative parts are not cells (`shiftName`) */
+  name(text: string): string
   /**
    * `leaves`: whether this element can go to another sheet (else it stays when its cells do). `safe`: written for the
    * top-left-most cells, a formula of the rule would read before the sheet's first row or column (see `lost`)
@@ -162,6 +172,21 @@ export interface Rewrite {
   brk(id: number, axis: 'row' | 'col', home: string): number
   /** the data of a pivot cache: cells of a sheet */
   source(sheet: string, ref: string): { sheet: string; ref: string }
+}
+
+/** the cells a link is split into, at most: as many links as Excel keeps on a sheet */
+export const MAX_SPLIT = 65_530
+
+/**
+ * The cells of `g`, each as a range of its own, row by row; undefined when they are over `MAX_SPLIT`. A link over
+ * several cells that an edit reaches is split into all of them, not into the rectangles left around what was reached:
+ * those would depend on the order of two edits that two copies of a room apply in either order.
+ */
+export function cellsOf(g: Range): Range[] | undefined {
+  if ((g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1) > MAX_SPLIT) return undefined
+  const out: Range[] = []
+  for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) out.push({ r0: r, c0: c, r1: r, c1: c })
+  return out
 }
 
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
@@ -182,7 +207,7 @@ export function outside(g: Range, cut: Range): Range[] {
 }
 
 /** the ranges of a list; undefined when one of them is not one (what cannot be read is left as it is) */
-function areasOf(text: string): Range[] | undefined {
+export function areasOf(text: string): Range[] | undefined {
   const out: Range[] = []
   for (const part of text.trim().split(/\s+/)) {
     const m = RANGE.exec(part)
@@ -206,7 +231,7 @@ const as = (sheet: string, areas: string, formula: (text: string) => string): Pi
 export function deletedBy(s: Shift): Range | undefined {
   if (s.delta >= 0) return undefined
   const end = s.at - s.delta - 1
-  return s.axis === 'row' ? { r0: s.at, c0: 0, r1: end, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: MAX_ROWS - 1, c1: end }
+  return s.axis === 'row' ? { r0: s.at, c0: 0, r1: end, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: lastOf(s, 'row'), c1: end }
 }
 
 /** a formula of a rule written for the first cell of `origin`, written for that of `first` */
@@ -247,6 +272,7 @@ function renewed(old: string, seed: string): string {
 export function rewriteFor(t: Transform): Rewrite {
   const same: Rewrite = {
     formula: (text) => text,
+    name: (text) => same.formula(text, ''),
     place: (areas, home) => [as(home, areas, (f) => same.formula(f, home))],
     location: (text, home) => same.formula(text, home),
     brk: (id) => id,
@@ -256,6 +282,7 @@ export function rewriteFor(t: Transform): Rewrite {
     case 'shift': {
       const { sheet, shift } = t
       same.formula = (text, home) => shiftFormula(text, { sheet, formulaSheet: home, ...shift })
+      same.name = (text) => shiftName(text, { sheet, ...shift })
       same.place = (areas, home, _kind, _leaves, _safe, byCorner) => {
         const own = sameName(home, sheet)
         const next = own ? shiftSqref(areas, [shift]) : areas
@@ -291,6 +318,8 @@ export function rewriteFor(t: Transform): Rewrite {
       const to: Range = { r0: m.r0 + m.dr, c0: m.c0 + m.dc, r1: m.r1 + m.dr, c1: m.c1 + m.dc }
       const carried = (g: Range): Range => ({ r0: g.r0 + m.dr, c0: g.c0 + m.dc, r1: g.r1 + m.dr, c1: g.c1 + m.dc })
       same.formula = (text, home) => moveRefsInFormula(text, m, home, home, true)
+      // (the relative parts of a defined name say how far from the cell that uses it: cells moved change none of them)
+      same.name = (text) => moveRefsInFormula(text, m, '', '', true, undefined, (a) => a.ar0 && a.ac0 && a.ar1 && a.ac1)
       same.location = (text, home, out) => (out ? text : same.formula(text, home))
       const seed = [m.from, m.to, m.r0, m.c0, m.r1, m.c1, m.dr, m.dc].join(',')
       same.place = (areas, home, kind, leaves, safe, byCorner) => {
@@ -319,12 +348,14 @@ export function rewriteFor(t: Transform): Rewrite {
           return { ...as(sheet, after.map(areaText).join(' '), formula), first: after[0] }
         }
         const out: Piece[] = []
-        if (left.length) {
-          const cells = kind === 'rule' ? topFirst(left, safe ? origin : undefined) : left
+        // (a link is on one range, never on a list of them: an element for each, of its cells: see `cellsOf`)
+        const each = (cells: Range[]) => (kind === 'link' ? cells.flatMap((g) => cellsOf(g) ?? [g]).map((g) => [g]) : cells.length ? [cells] : [])
+        for (const part of each(left)) {
+          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
           out.push(piece(cells, home, cells))
         }
-        if (taken.length) {
-          const cells = kind === 'rule' ? topFirst(taken, safe ? origin : undefined) : taken
+        for (const part of each(taken)) {
+          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
           out.push({ ...piece(cells, m.to, cells.map(carried)), ...(left.length ? { renew: (id: string) => renewed(id, seed) } : {}) })
         }
         // (the pieces merged into one element are written for the first cell of the first of them)
@@ -346,14 +377,20 @@ export function rewriteFor(t: Transform): Rewrite {
       const { sheet, range, to } = t
       same.place = (areas, home, kind) => {
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
-        // (what is on one row of the sorted cells goes with that row; over several rows, or beside them, it stays)
-        const next = list?.map((g) => {
-          if (g.r0 !== g.r1 || g.r0 < range.r0 || g.r0 > range.r1 || g.c0 < range.c0 || g.c1 > range.c1) return g
-          const r = range.r0 + to[g.r0 - range.r0]
-          return { ...g, r0: r, r1: r }
+        const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
+        // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,
+        // one of which moves, is split into its cells: see `cellsOf`)
+        let moved = false
+        const next = list?.flatMap((g) => {
+          const sorted = g.c0 <= range.c1 && g.c1 >= range.c0
+          let any = false
+          for (let r = Math.max(g.r0, range.r0); sorted && !any && r <= Math.min(g.r1, range.r1); r++) any = moves(r)
+          const cells = any ? cellsOf(g) : undefined
+          if (!cells) return [g]
+          moved = true
+          return cells.map((x) => (x.c0 >= range.c0 && x.c0 <= range.c1 && moves(x.r0) ? { ...x, r0: range.r0 + to[x.r0 - range.r0], r1: range.r0 + to[x.r0 - range.r0] } : x))
         })
-        const moved = next?.some((g, i) => g !== list![i])
-        return [as(home, moved ? next!.map(areaText).join(' ') : areas, (f) => f)]
+        return moved ? next!.map((g) => as(home, areaText(g), (f) => f)) : [as(home, areas, (f) => f)]
       }
       return same
     }
@@ -370,6 +407,7 @@ function composed(list: { t: Transform; own: boolean }[], name: string): { rw: R
   }
   const rw: Rewrite = {
     formula: (text) => steps.reduce((f, s) => s.rw.formula(f, s.home), text),
+    name: (text) => steps.reduce((f, s) => s.rw.name(f), text),
     place: (areas, _home, _kind, _leaves, _safe, byCorner) => {
       let a = areas
       const formulas: Piece['formula'][] = []
@@ -454,7 +492,9 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
         const node = worked(p.formula)
         if (node) made.push({ sheet: p.sheet, node, areas: p.areas, first: p.first, renew: p.renew })
       }
-      for (const x of made) {
+      for (const [k, x] of made.entries()) {
+        // (an id of a link split is one element's)
+        if (k && name === 'hyperlink') x.node.a = x.node.a.replace(/\sxr:uid\s*=\s*("[^"]*"|'[^']*')/, '')
         // (two elements of one rule now: they must not be known by one name)
         if (x.renew && made.length > 1) rename(x.node, x.renew)
         if (x.areas !== areas) {
@@ -779,10 +819,48 @@ function replay(nodes: RChild[], log: RefChange[], path: string, name: string): 
   return nodes
 }
 
-/** what follows `</sheetData>` in the sheet at `path` (called `name` now), after the changes of `log` */
-export function followTail(xml: string, log: RefChange[], path: string, name: string): string {
+/**
+ * The places in the workbook a sheet's links name by a relationship (`Target="#Other!A1"`, what openpyxl writes for
+ * `cell.hyperlink = "#Other!A1"`), by its id: a link with one is read as one with that `location`.
+ */
+export function placeRels(rels: Map<string, Rel> | undefined): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const r of rels?.values() ?? []) {
+    if (!r.external || !/^\s*#\s*\S/.test(r.target)) continue
+    const text = r.target.trim().slice(1)
+    let place = text
+    try {
+      // (a target is an address: some write the space of a sheet's name as `%20`)
+      place = decodeURIComponent(text)
+    } catch {
+      // (a `%` of the name itself)
+    }
+    out.set(r.id, /[\0-\x1f]/.test(place) ? text : place)
+  }
+  return out
+}
+
+/** `xml` with the links whose relationship is one of `places` saying the place themselves */
+export function withPlaces(xml: string, places: Map<string, string>): string {
+  if (!places.size) return xml
+  return xml.replace(/<(?:[\w.-]+:)?hyperlink\b(?:[^>"']|"[^"]*"|'[^']*')*>/g, (el) => {
+    const m = /\s[\w.-]+:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(el)
+    const place = m ? places.get(decodeEntities(m[1] ?? m[2])) : undefined
+    if (!m || place === undefined) return el
+    // (one that says a place beside it goes to that)
+    if (/\slocation\s*=\s*(?:"[^"]|'[^'])/.test(el)) return el.replace(m[0], '')
+    return el.replace(/\slocation\s*=\s*(?:""|'')/, '').replace(m[0], () => ` location="${escAttr(place)}"`)
+  })
+}
+
+/**
+ * What follows `</sheetData>` in the sheet at `path` (called `name` now), after the changes of `log`; `places`: see
+ * `placeRels`.
+ */
+export function followTail(xml: string, log: RefChange[], path: string, name: string, places: Map<string, string>): string {
   // (changes of other sheets' sections say nothing here: the text is written as it is, unparsed)
   if (!tailSteps(log, path, name).length) return xml
+  xml = withPlaces(xml, places)
   // the tail ends with the tag that closes the sheet: not part of what is parsed
   const end = xml.lastIndexOf('</')
   if (end < 0) return xml
@@ -884,8 +962,8 @@ function carried(named: Named, c: Extract<RefChange, { kind: 'shift' | 'rename' 
     return out
   }
   const move = (g: Range): Range | undefined => {
-    const rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, MAX_ROWS - 1) : ([g.r0, g.r1] as [number, number])
-    const cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, MAX_COL - 1) : ([g.c0, g.c1] as [number, number])
+    const rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, lastOf(c.shift)) : ([g.r0, g.r1] as [number, number])
+    const cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, lastOf(c.shift)) : ([g.c0, g.c1] as [number, number])
     return rows && cols ? { r0: rows[0], c0: cols[0], r1: rows[1], c1: cols[1] } : undefined
   }
   if (own) for (const g of named.on.values()) {
@@ -1139,6 +1217,22 @@ export function dropTableParts(s: TailOf, ids: Set<string>): SectionEdit[] {
   return changes.length ? [{ path: s.path, name: 'tableParts', prefix, changes, ...(holder?.a ? { holder: holder.a } : {}) }] : []
 }
 
+/** the conditional formats of the sheet of `s` with their cells (`sqref`) as `fn` says */
+export function resizeRules(s: TailOf, fn: (sqref: string) => string): SectionEdit[] {
+  const nodes = tailNow(s)
+  if (!nodes) return []
+  const changes: SectionEdit['changes'] = []
+  entriesOf(nodes, 'conditionalFormatting').forEach((n, i) => {
+    const sqref = getAttr(n, 'sqref')
+    if (sqref === undefined || fn(sqref) === sqref) return
+    const next = clone(n)
+    setAttr(next, 'sqref', fn(sqref))
+    changes.push([i, serialize([n]), [serialize([next])]])
+  })
+  const prefix = prefixOf(/<\/((?:[\w.-]+:)?worksheet)\s*>\s*$/.exec(s.tail)?.[1] ?? '')
+  return changes.length ? [{ path: s.path, name: 'conditionalFormatting', prefix, changes }] : []
+}
+
 // ---------------------------------------------------------------- the other parts
 
 /** rewrites the text of every `<c:f>` (the cells a chart draws) of a chart part */
@@ -1209,6 +1303,32 @@ function cacheSources(xml: string, rw: Rewrite): string {
   }
   walk(nodes)
   return changed ? serialize(nodes) : xml
+}
+
+/** the formulas of the columns of a table part (calculated, totals), by `formula` */
+export function rewriteTable(xml: string, formula: (text: string) => string): string {
+  return followTable(xml, undefined, formula, { parts: [], headers: [], gone: [], removed: [] })!
+}
+
+/**
+ * The formulas of a drawing and what it shows, copied with their sheet: the cells its charts draw and the cells its
+ * shapes are linked to, by `formula`. `names`: the defined names; a chart of the newer kind names its cells by hidden
+ * ones, whose formulas the copy says itself. A pivot chart of a pivot table of the sheet is the copy's one.
+ */
+export async function rewriteDrawn(pkg: OpcPackage, parts: { path: string; type: string }[], formula: (text: string) => string, names: Map<string, string>, sheet: { from: string; to: string }): Promise<void> {
+  const of = (test: (type: string) => boolean) => parts.filter((p) => test(p.type)).map((p) => p.path)
+  const cells = (f: string) => {
+    const named = /^_xlchart\./i.test(f) ? names.get(f.toLowerCase()) : undefined
+    if (named === undefined) return formula(f)
+    const next = formula(named)
+    return next === named ? f : next
+  }
+  const pivot = (xml: string) =>
+    xml.replace(/(<(?:[\w.-]+:)?pivotSource>\s*<(?:[\w.-]+:)?name>(?:\[\d+\])?)([^<]*)!/, (all, open: string, name: string) =>
+      textContent(name).replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase() === sheet.from.toLowerCase() ? `${open}${escText(quoteSheet(sheet.to))}!` : all,
+    )
+  await editParts(pkg, of((t) => t === 'chart' || t === 'chartEx'), (xml) => pivot(chartFormulas(xml, cells)))
+  await editParts(pkg, of((t) => t === 'drawing' || t === 'chartUserShapes'), links(formula))
 }
 
 /** `fn` over the text of each part of `paths` that the package has: the parts it changed */
@@ -1296,20 +1416,20 @@ export async function renameTableColumns(pkg: OpcPackage, part: string, names: M
  * the sheet itself, which are on cells (`own`). The formulas of the tables of every sheet of `book` follow as those of
  * cells do, and a table with none of its cells left is taken out of the package.
  */
-export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own): Promise<FollowedParts> {
+export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own, measures?: { was: Measure; now: Measure }): Promise<FollowedParts> {
   const parts: PartEdit[] = []
   const found: FollowedParts = { parts, headers: [], gone: [], removed: [] }
   // (a sort moves cells within a range: nothing outside the sheet refers to their places)
   if (t.kind === 'sort') return found
   const rw = rewriteFor(t)
   const formula = (f: string) => rw.formula(f, '')
-  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, formula))))
+  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, rw.name))))
   parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => chartFormulas(xml, formula))))
   const everywhere = t.kind === 'rename' || t.kind === 'drop'
   const rels = await Promise.all(own.map(async (s) => ({ name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
   const of = (type: string) => rels.flatMap((s) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target))
   if (t.kind === 'shift') {
-    parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift))))
+    parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift, measures))))
     // the pivot tables of the sheet (where they are)
     parts.push(...(await editParts(pkg, of('pivotTable'), (xml) => followPivotLocation(xml, t.shift))))
   }
@@ -1518,10 +1638,14 @@ function followPivotLocation(xml: string, s: Shift): string {
   return serialize(nodes)
 }
 
-/** A drawing after the shift: the cells its pictures and charts are anchored to moved. */
-function followDrawing(xml: string, s: Shift): string {
+/**
+ * A drawing after the shift: the cells its pictures and charts are anchored to moved. One that is to keep its size or
+ * its place (`editAs`) gets the cells that keep it, by the sizes before and after (`measures`, see `anchors.ts`).
+ */
+function followDrawing(xml: string, s: Shift, measures?: { was: Measure; now: Measure }): string {
+  if (measures) return fitDrawing(xml, measures.was, measures.now, s, (piece) => followDrawing(piece, s))
   const tag = s.axis === 'row' ? 'row' : 'col'
-  const max = (s.axis === 'row' ? MAX_ROWS : MAX_COL) - 1
+  const max = lastOf(s)
   // <xdr:row>12</xdr:row> inside <xdr:from> / <xdr:to>: a corner in a deleted row / column lands on the first one after
   return xml.replace(new RegExp(`(<((?:[\\w.-]+:)?)${tag}>)\\s*(\\d+)\\s*(</\\2${tag}>)`, 'g'), (all, open: string, _p: string, v: string, close: string) => {
     const x = Number(v)
@@ -1536,7 +1660,7 @@ function followDrawing(xml: string, s: Shift): string {
  */
 function followVml(xml: string, s: Shift): string {
   const corners = s.axis === 'row' ? [2, 6] : [0, 4]
-  const max = (s.axis === 'row' ? MAX_ROWS : MAX_COL) - 1
+  const max = lastOf(s)
   return xml.replace(/<((?:[\w.-]+:)?)ClientData\b[^>]*>[\s\S]*?<\/\1ClientData>/g, (data) =>
     /ObjectType\s*=\s*["']Note["']/.test(data)
       ? data
@@ -1564,7 +1688,7 @@ export function tailOfXml(xml: string): string {
  * `</sheetData>`), read without holding the rows.
  */
 export async function sheetTail(pkg: OpcPackage, path: string): Promise<string> {
-  const reader = (await pkg.stream(path)).getReader()
+  const reader = (await pkg.plainStream(path)).getReader()
   const dec = new TextDecoder()
   let tail = ''
   let found = false

@@ -101,7 +101,7 @@ let shared: Range | null = null
 const theRange = () => (shared ??= document.createRange())
 
 /** inline boxes measured as a whole (pictures, text boxes, list markers), not by the text inside them */
-const ATOMIC = 'img, .de-tbox, .de-ddgm, .de-ph, .de-img-missing, .de-away, .de-marker'
+const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-missing, .de-away, .de-marker-box'
 
 /**
  * The lines of a rendered paragraph (`el`: its box): the top of the first, the boundary between each two, the bottom
@@ -131,6 +131,8 @@ export function paraLines(el: HTMLElement): Lines {
         range.selectNodeContents(c)
         for (const r of range.getClientRects()) add(r)
       } else if (c.nodeType === 1) {
+        // (a shape over or behind the text is on no line)
+        if ((c as Element).matches('.de-float')) continue
         if ((c as Element).matches(ATOMIC)) add((c as Element).getBoundingClientRect())
         else walk(c)
       }
@@ -175,6 +177,8 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
   }
   if (!runs.length) return undefined
   const len = runs[runs.length - 1].o + runs[runs.length - 1].n
+  const end = runs[runs.length - 1].text?.data
+  const broken = !!end?.endsWith('\n')
   const range = theRange()
   const runAt = (o: number) => {
     let lo = 0
@@ -213,7 +217,8 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
     // a line break belongs to the line it ends
     const r = lo < len ? runAt(lo) : undefined
     if (r?.text && r.text.data[lo - r.o] === '\n') lo++
-    if (lo >= len) return undefined
+    // (nothing but the empty line after the break that ends the paragraph)
+    if (lo >= len && !(k === ys.length - 2 && broken)) return undefined
     at.push(lo)
   }
   return at

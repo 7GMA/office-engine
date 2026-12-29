@@ -8,7 +8,7 @@
  * `cm:<id>`); `fixCommentMarks` then turns the marks of the whole body into one range per thread when the document is
  * saved, with the replies' ranges at the same place, as Word writes them.
  */
-import { CommentStore, initialsOf, mentionsIn, paraIdFrom, type CommentUser, type DocComment } from '../comments'
+import { asDateTime, CommentStore, hasZone, initialsOf, mentionsIn, momentOf, paraIdFrom, wallTime, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
@@ -37,6 +37,9 @@ export interface DocxCommentOrig {
   /** its <w:comment> element, as read */
   xml: string
   text: string
+  /** its time as read, and the w:date it was read from */
+  time: string
+  date?: string
   /** w14:paraId of its last paragraph */
   paraId?: string
   /** the root of the thread it is a reply in */
@@ -52,6 +55,15 @@ export class DocxComments extends CommentStore<DocxCommentOrig> {
   rootTag?: string
   /** the parts were found in the package (paths) */
   paths: { comments?: string; ex?: string; ids?: string; ext?: string; people?: string } = {}
+  /** the time in UTC where its zone is known, with that zone; as the file can say it */
+  protected override canon(c: DocComment): DocComment {
+    // (the w:date of the file as an older version took it, `Z` and all, from a room's history or a host that kept it: no moment)
+    const o = this.orig.get(c.id)
+    const time = o && c.time === o.date && !hasZone(o.time) ? o.time : asDateTime(c.time)
+    if (!hasZone(time) || time.endsWith('Z')) return time === c.time ? c : { ...c, time }
+    const [, sign, h, m] = /([+-])(\d\d):(\d\d)$/.exec(time)!
+    return { zone: (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)), ...c, time: momentOf(undefined, time) }
+  }
   /**
    * w:id of a comment in the body as read → its thread root (replies mark nothing themselves). As the file has it, also
    * for a reply deleted since: a paragraph written from its model as read is kept, and must not say what was deleted then.
@@ -85,7 +97,7 @@ function rawComments(xml: string): Map<number, string> {
   const out = new Map<number, string>()
   const re = /<(\w+:)?comment\b[^>]*?(\/>|>[\s\S]*?<\/\1comment>)/g
   for (let m = re.exec(xml); m; m = re.exec(xml)) {
-    const id = /\s(?:\w+:)?id="(-?\d+)"/.exec(m[0].slice(0, m[0].indexOf('>') + 1))
+    const id = /\s(?:\w+:)?id\s*=\s*["'](-?\d+)["']/.exec(m[0].slice(0, m[0].indexOf('>') + 1))
     if (id) out.set(Number(id[1]), m[0])
   }
   return out
@@ -143,10 +155,10 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
     if (c.a.initials) author.initials = c.a.initials
     const uid = people.get(name)
     if (uid) author.id = uid
-    const dateUtc = ext.get(id)
+    const time = momentOf(c.a.date, ext.get(id) ?? c.a.dateUtc)
     const mentions = mentionsIn(text, persons)
-    store.map.set(id, { id, author, time: dateUtc ?? c.a.date ?? '', text, ...(mentions ? { mentions } : {}) })
-    store.orig.set(id, { num, xml: raw.get(num) ?? '', text, paraId })
+    store.map.set(id, { id, author, time, text, ...(mentions ? { mentions } : {}) })
+    store.orig.set(id, { num, xml: raw.get(num) ?? '', text, time, date: c.a.date, paraId })
     store.byNum.set(num, id)
     if (paraId) byPara.set(paraId, id)
   }
@@ -170,7 +182,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
 
 /** the start / end marks and reference runs of comments in body XML */
 const MARK_RE = /<(\w+:)?(commentRangeStart|commentRangeEnd)\b([^>]*?)\/?>(?:<\/\1\2>)?|<(\w+:)?r(?:\s[^>]*)?>(?:(?!<\/?\4r[\s>])[\s\S])*?<\4commentReference\b([^>]*?)\/?>(?:(?!<\/?\4r[\s>])[\s\S])*?<\/\4r>/g
-const ID_RE = /\s(?:\w+:)?id="([^"]*)"/
+const ID_RE = /\s(?:\w+:)?id\s*=\s*["']([^"']*)["']/
 
 /** what the save of the body found: thread roots with a range in it */
 export interface FixResult {
@@ -395,10 +407,17 @@ export function numbering(store: DocxComments): (id: string) => number {
   }
 }
 
-function commentXml(c: DocComment, n: number, paraIds: string[]): string {
+/** the w:date of a comment: the file's, or the time its author's clock said (see `momentOf`; in UTC where nobody knows its zone) */
+function dateOf(c: DocComment, o: DocxCommentOrig | undefined): string | undefined {
+  if (o && o.time === c.time) return o.date
+  if (!hasZone(c.time)) return c.time && `${c.time}Z`
+  return c.zone === undefined ? c.time : wallTime(Date.parse(c.time), c.zone)
+}
+
+function commentXml(c: DocComment, n: number, paraIds: string[], w: string | undefined): string {
   const lines = c.text.split('\n')
   const ini = c.author.initials ?? initialsOf(c.author.name)
-  const date = c.time ? ` w:date="${escAttr(c.time)}"` : ''
+  const date = w ? ` w:date="${escAttr(w)}"` : ''
   let body = ''
   lines.forEach((line, i) => {
     const runs = line
@@ -412,7 +431,7 @@ function commentXml(c: DocComment, n: number, paraIds: string[]): string {
 
 /** a comment element read from the file, with its id set to `n` and its last paragraph given `paraId` when it had none */
 function keepXml(xml: string, n: number, paraId: string, had: boolean): string {
-  let out = xml.replace(/^(<(?:\w+:)?comment\b[^>]*?\s(?:\w+:)?id=")-?\d+"/, `$1${n}"`)
+  let out = xml.replace(/^(<(?:\w+:)?comment\b[^>]*?\s(?:\w+:)?id\s*=\s*)(["'])-?\d+\2/, `$1$2${n}$2`)
   if (!had) {
     let at = -1
     const re = /<w:p(?=[\s>/])/g
@@ -464,7 +483,7 @@ export function docxCommentFiles(store: DocxComments, num: (id: string) => numbe
     } else {
       const ids = c.text.split('\n').map((_, k) => paraIdOf(c.id, k))
       paraOf.set(c.id, ids[ids.length - 1])
-      comments += commentXml(c, n, ids)
+      comments += commentXml(c, n, ids, dateOf(c, o))
     }
   }
   const decl = (keys: (keyof typeof NS)[]) => keys.map((k) => ` xmlns:${k}="${NS[k]}"`).join('')

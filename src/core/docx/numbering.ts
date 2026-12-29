@@ -1,5 +1,5 @@
 import type { Theme } from '../theme'
-import { kid, kids, num, type XEl } from '../xml'
+import { kid, kids, num, onOff, type XEl } from '../xml'
 import { readPPr, readRPr } from './styles'
 import type { ParaStyle, RunStyle } from './types'
 import { dict } from '../dict'
@@ -12,6 +12,8 @@ export interface Level {
   rs: RunStyle
   isLgl: boolean
   suff: string
+  /** the number ends at, or is centred on, the number position (w:lvlJc); none: it starts there */
+  jc?: 'right' | 'center'
   restart?: number
   /** the paragraph style whose paragraphs are items of this level (the numbered headings) */
   style?: string
@@ -29,6 +31,8 @@ const BULLETS: Record<string, string> = dict({
   '\uF06E': '■', '\uF071': '□', '\uF072': '❑', '\uF075': '◆', '\uF0E8': '➔', '\uF0F0': '⇨', '\uF0AE': '→',
   '\uF02D': '–', '\u00B7': '•', '\uF0BE': '—', '\uF06F': '○', '\uF09F': '•', '\uF0FE': '☑', o: '◦',
 })
+
+const JC: Record<string, 'right' | 'center'> = dict({ right: 'right', end: 'right', center: 'center' })
 
 // a start value comes straight from the file (up to 2^31): past these the marker is plain decimal, as markers beyond
 // what the format can sensibly spell would be megabytes of text
@@ -211,6 +215,8 @@ export class Numbering {
   private abstracts = new Map<string, Record<number, Level>>()
   private nums = new Map<string, NumInstance>()
   private counters = new Map<string, number[]>()
+  /** the levels of lists that began at the start they set themselves (`numId:ilvl`): they do once, and count on from there */
+  private begun = new Set<string>()
   /** abstract list → the one it takes its levels from (numStyleLink → styleLink) */
   private linked = new Map<string, string>()
 
@@ -226,8 +232,9 @@ export class Numbering {
           text: kid(l, 'lvlText')?.a.val ?? '',
           ps: readPPr(kid(l, 'pPr')).ps,
           rs: readRPr(kid(l, 'rPr'), theme),
-          isLgl: !!kid(l, 'isLgl'),
+          isLgl: !!onOff(kid(l, 'isLgl')),
           suff: kid(l, 'suff')?.a.val ?? 'tab',
+          jc: JC[kid(l, 'lvlJc')?.a.val ?? ''],
           restart: num(kid(l, 'lvlRestart')?.a.val),
           style: kid(l, 'pStyle')?.a.val,
         }
@@ -262,15 +269,17 @@ export class Numbering {
 
   reset() {
     this.counters.clear()
+    this.begun.clear()
   }
 
   /** the counters as they stand, to be put back (`recount`) before the same paragraphs are numbered a second time */
-  counted(): Map<string, number[]> {
-    return new Map([...this.counters].map(([k, v]) => [k, v.slice()]))
+  counted(): { counters: Map<string, number[]>; begun: Set<string> } {
+    return { counters: new Map([...this.counters].map(([k, v]) => [k, v.slice()])), begun: new Set(this.begun) }
   }
 
-  recount(kept: Map<string, number[]>) {
-    this.counters = new Map([...kept].map(([k, v]) => [k, v.slice()]))
+  recount(kept: ReturnType<Numbering['counted']>) {
+    this.counters = new Map([...kept.counters].map(([k, v]) => [k, v.slice()]))
+    this.begun = new Set(kept.begun)
   }
 
   /**
@@ -312,22 +321,30 @@ export class Numbering {
     const inst = this.nums.get(numId)
     const level = this.level(numId, ilvl)
     if (!inst || !level) return undefined
-    const hasOverride = Object.keys(inst.starts).length > 0
-    const key = hasOverride ? 'n' + numId : 'a' + (this.linked.get(inst.abstractId) ?? inst.abstractId)
+    // (the lists of one definition count together, those that set a start of their own too)
+    const key = this.linked.get(inst.abstractId) ?? inst.abstractId
     let c = this.counters.get(key)
     if (!c) {
       c = []
       this.counters.set(key, c)
     }
     const startOf = (l: number) => inst.starts[l] ?? this.level(numId, l)?.start ?? 1
-    c[ilvl] = c[ilvl] === undefined ? startOf(ilvl) : c[ilvl] + 1
+    const begins = (l: number) => {
+      const at = `${numId}:${l}`
+      return inst.starts[l] !== undefined && !this.begun.has(at) && !!this.begun.add(at)
+    }
+    c[ilvl] = begins(ilvl) || c[ilvl] === undefined ? startOf(ilvl) : c[ilvl] + 1
     // the deeper levels count again from their start, unless theirs says after which level (lvlRestart: 0 never, n
     // after level n or one above it); it was read and not used
     for (let d = ilvl + 1; d < 9; d++) {
       const after = this.level(numId, d)?.restart
       if (after === undefined || ilvl < after) c[d] = undefined as unknown as number
     }
-    for (let d = 0; d < ilvl; d++) if (c[d] === undefined) c[d] = startOf(d)
+    for (let d = 0; d < ilvl; d++) {
+      if (c[d] !== undefined) continue
+      begins(d)
+      c[d] = startOf(d)
+    }
     if (level.fmt === 'bullet') {
       const t = level.text
       return { text: BULLETS[t] ?? (t || '•'), level, n: c[ilvl], fmt: level.fmt }

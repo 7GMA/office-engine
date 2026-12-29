@@ -1,5 +1,7 @@
 /** What the reader builds: stories of paragraph content, group states, fields, shapes, sections. */
 import type { Part } from '../../ooxml'
+import { AutoNumbers, type NoteProps } from '../word'
+import type { ArtShape } from '../art/word'
 import type { Image } from './pictures'
 import type { Chp, Pap } from './props'
 import type { TableLevel } from './tables'
@@ -20,7 +22,12 @@ export class Story {
   pn: { key?: string; num?: number } = {}
   /** paragraphs ended so far */
   paras = 0
-  note?: { end: boolean }
+  /** the numbers Word counts itself (AUTONUM, SEQ) */
+  numbers = new AutoNumbers()
+  /** a note: `auto` it numbers its own mark (\chftn), `first` its first text */
+  note?: { end: boolean; auto?: boolean; first?: string }
+  /** a comment: takes its \atnref, \atndate and \atnparent */
+  atn?: (word: 'atnref' | 'atndate' | 'atnparent', value: string) => void
   constructor(
     /** the part its relationships (pictures, links) belong to */
     public part: Part,
@@ -42,12 +49,16 @@ export interface State {
   acc?: TextAcc
   /** D_UPR: the destination \ud goes back to */
   ret?: number
-  /** pictures read here belong to this shape (`\sv` of `pib`) */
+  /** pictures read here belong to this shape (`\sv` of `pib`, or of `fillBlip`) */
   pictTo?: Shape
+  /** inside `\picprop`: where its `\sp` properties go */
+  picProps?: Map<string, string>
   shppict?: boolean
   /** inside \nesttableprops */
   nest?: boolean
   onEnd?: (s: State) => void
+  /** opened without a group of its own: the group around ends with it */
+  within?: boolean
 }
 
 export interface Field {
@@ -56,6 +67,10 @@ export interface Field {
   outer?: TextAcc
   kind?: 'link' | 'page'
   result: boolean
+  /** the formatting of its result */
+  rch?: Chp
+  /** `\formfield`: what kind of form field, its value and the default one, the items of a list */
+  form?: { type?: number; res?: number; def?: number; items: string[] }
   story?: Story
   mark: number
   para: number
@@ -74,17 +89,33 @@ export interface Shape {
   z: number
   props: Map<string, string>
   img?: Image
+  /** the picture of a picture fill */
+  fillImg?: Image
   txt?: string
   /** something of it was shown (a picture or text box of a grouped shape) */
   shown?: boolean
   group: boolean
   /** where it is shown */
   story?: Story
+  /** the group it is in */
+  parent?: Shape
+  /** of a `\do` drawing object: its `\dp…` words and the points of its line */
+  dp?: { words: Map<string, number>; points: number[] }
+  /** of a group in the line: the graphics of its shapes */
+  children?: string[]
+  /** the description of a shape whose shapes or group read it: made once for all of them */
+  art?: ArtShape
+  /** whether it shows (see `shows`), once worked out */
+  show?: boolean
+  /** where it stands (null: not said), once worked out */
+  box?: { l: number; t: number; r: number; b: number } | null
 }
 
 export type HfKind = 'header' | 'headerl' | 'headerr' | 'headerf' | 'footer' | 'footerl' | 'footerr' | 'footerf'
 
 export interface Sect {
+  ftn?: NoteProps
+  aftn?: NoteProps
   pgW?: number
   pgH?: number
   ml?: number
@@ -97,6 +128,8 @@ export interface Sect {
   fy?: number
   cols?: number
   colsx?: number
+  /** widths of columns of their own (`\colno`, `\colw`, `\colsr`), and the space to the right of each */
+  colw?: { w?: number; space?: number }[]
   lineBetween?: boolean
   titlePg?: boolean
   brk?: string
@@ -104,6 +137,7 @@ export interface Sect {
   pgnStart?: number
   pgnFmt?: string
   vAlign?: string
+  textFlow?: number
   hf: Partial<Record<HfKind, { xml: string; part: Part }>>
 }
 
@@ -119,4 +153,14 @@ export interface DocSetup {
   facing: boolean
   mirror: boolean
   deftab: number
+  trackRevisions?: boolean
+  hyphenate?: boolean
+  /** what the document is protected against (`\formprot`, `\annotprot`, `\revprot`; `\protlevel`) */
+  protect?: 'forms' | 'comments' | 'trackedChanges'
+  protectLevel?: number
+  enforced?: boolean
+  /** the page's colour (hex) */
+  background?: string
+  ftn?: NoteProps
+  aftn?: NoteProps
 }

@@ -1,4 +1,5 @@
 /** PPTX collaboration operations. Slides are addressed by part path (indexes move), shapes by element id. */
+import type { TextSize } from '../core/pptx/fit'
 import type { PParaSpec, ShapeOp } from '../core/pptx/types'
 
 export type PSlideOp =
@@ -34,12 +35,13 @@ export type POp =
    * Whole text of shape `sid`, or of its table cell `cell` (last writer wins per shape). `paras`: the edit as the view
    * made it, with references into the templates of the copy it was made in (they mean nothing elsewhere). `xml`: the
    * paragraphs it gives there (`a:p` elements), which is what is shared and what every copy writes. None (`[]`): the
-   * edit did nothing where it was made (its shape was gone), and does nothing anywhere.
+   * edit did nothing where it was made (its shape was gone), and does nothing anywhere. `size`: what the text takes as
+   * laid out where it was typed, which a shape that grows to its text gets in every copy (from revision 24).
    */
-  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[] }
+  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[]; size?: TextSize }
   /** shape edits; an inserted picture refers to its image by `key`, and by the part that holds it (`media`) */
   | { t: 'shapes'; id: string; slide: string; ops: (ShapeOp & { key?: string; media?: string })[] }
-  | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string }
+  | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
   | { t: 'slides'; id: string; op: PSlideOp }
   /**
    * Puts the slide touched by op `target` back to its state before (`prev`) / after (`next`) it. `rec`: what `target`

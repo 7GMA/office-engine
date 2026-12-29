@@ -3,6 +3,7 @@ import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
 import { crc32, rebuildZip, type PartData } from './zipwrite'
 import { decodeXml, kids, parseXml, utf8Declaration, type XEl } from './xml'
+import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
 
 export type DocKind = 'docx' | 'xlsx' | 'pptx'
@@ -85,6 +86,12 @@ export function relsPathFor(part: string): string {
   const f = part.slice(d.length ? d.length + 1 : 0)
   return (d ? d + '/' : '') + '_rels/' + f + '.rels'
 }
+
+/**
+ * A part's text as a save writes it: declared as UTF-8, and with every namespace declared that is used in it. A file
+ * declares what it used itself, and what was put into it may use more (`r:` of a new link or picture).
+ */
+const written = (path: string, text: string) => utf8Declaration(/\.xml$/i.test(path) ? declareNamespaces(text) : text)
 
 /** a key compared without case (part names, extensions are; relationship ids compare the same either way here) */
 const keyOf = (k: string) => k.toLowerCase()
@@ -211,7 +218,7 @@ export class OpcPackage {
       }
       const d = ch.data
       // (as the save writes it: text with its declaration, in UTF-8)
-      const bytes = typeof d === 'string' ? new TextEncoder().encode(utf8Declaration(d)) : d instanceof Uint8Array ? d : new Uint8Array(await new Response(d()).arrayBuffer())
+      const bytes = typeof d === 'string' ? new TextEncoder().encode(written(p, d)) : d instanceof Uint8Array ? d : new Uint8Array(await new Response(d()).arrayBuffer())
       out.set(p, `${crc32(bytes).toString(16)}.${bytes.length}`)
     }
     return out
@@ -232,8 +239,13 @@ export class OpcPackage {
     return [...out.values()]
   }
 
-  /** Current text of a part (edited version if any). */
+  /** Current text of a part (edited version if any); an XML part in the form the writers rely on (`plainXml`). */
   async text(path: string): Promise<string> {
+    const s = await this.asWritten(path)
+    return /\.(xml|rels)$/i.test(path) ? plainXml(s) : s
+  }
+
+  private async asWritten(path: string): Promise<string> {
     const ch = this.changes.get(normalize(path))
     if (ch) {
       if (ch.data === null) throw new Error(`Missing part: ${path}`)
@@ -245,9 +257,9 @@ export class OpcPackage {
   }
 
   /** Decompressed stream of the current version of a part (edited parts included). */
-  async stream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
+  async stream(path: string, onRaw?: (consumed: number, total: number) => void, limit?: number): Promise<ReadableStream<Uint8Array>> {
     const ch = this.changes.get(normalize(path))
-    if (!ch) return this.zip.stream(path, onRaw)
+    if (!ch) return this.zip.stream(path, onRaw, limit)
     if (ch.data === null) throw new Error(`Missing part: ${path}`)
     if (typeof ch.data === 'function') return ch.data()
     const bytes = typeof ch.data === 'string' ? new TextEncoder().encode(ch.data) : ch.data
@@ -257,6 +269,11 @@ export class OpcPackage {
         c.close()
       },
     })
+  }
+
+  /** `stream` of an XML part that is going to be changed as text: UTF-8, in the form the writers rely on */
+  async plainStream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
+    return plainStream(await this.stream(path, onRaw))
   }
 
   /** what a part was set to in this session (null: deleted); undefined when it is as read */
@@ -274,10 +291,10 @@ export class OpcPackage {
 
   /**
    * Refuses a main part that is not XML: a tool that wrote something else there leaves a blank document, and the
-   * garbage would be saved back as the document.
+   * garbage would be saved back as the document. Refuses one announced larger than `limit` too, before anything is shown.
    */
-  async assertXml(path: string): Promise<void> {
-    const reader = (await this.stream(path)).getReader()
+  async assertXml(path: string, limit?: number): Promise<void> {
+    const reader = (await this.stream(path, undefined, limit)).getReader()
     const first = await reader.read()
     await reader.cancel().catch(() => {})
     const b = first.value ?? new Uint8Array(0)
@@ -304,7 +321,7 @@ export class OpcPackage {
     type = (await this.flavor())?.mime ?? type
     await this.ensureContentTypes()
     const m = new Map<string, PartData | null>()
-    for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? utf8Declaration(data) : data)
+    for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)
     return rebuildZip(this.zip, m, type)
   }
 
@@ -316,24 +333,57 @@ export class OpcPackage {
    * adding a link, a picture) write the same part.
    */
   async addRel(part: string, type: string, target: string, external = false): Promise<string> {
+    return (await this.addRels(part, type, [target], external)).get(target)!
+  }
+
+  /**
+   * `addRel` for many targets of one type: the relationships part is read and written once. Returns the id of each.
+   * `own`: one the part has is taken only when its id is made from what it is, never one of the file: copies of which
+   * one was opened from a save that dropped an unused relationship of the file then give a link the same id.
+   */
+  async addRels(part: string, type: string, targets: Iterable<string>, external = false, own = false): Promise<Map<string, string>> {
+    const out = new Map<string, string>()
     const rp = relsPathFor(part)
-    const nodes = this.has(rp)
-      ? parseRaw(await this.text(rp))
-      : parseRaw('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>')
-    const root = rootEl(nodes)!
-    const to = external ? target : relativeTarget(dirOf(part), target)
-    const rels = kidsOf(root, 'Relationship')
-    const same = rels.find((r) => getAttr(r, 'Type') === type && getAttr(r, 'Target') === to && (getAttr(r, 'TargetMode') === 'External') === external)
-    if (same) return getAttr(same, 'Id')!
-    const ids = new Set(rels.map((r) => getAttr(r, 'Id')))
-    let id = relId(type, to, external, 0)
-    // (another relationship with this id: never met, 64 bits; the next id made from it)
-    for (let k = 1; ids.has(id); k++) id = relId(type, to, external, k)
-    root.c.push(el('Relationship', external ? { Id: id, Type: type, Target: to, TargetMode: 'External' } : { Id: id, Type: type, Target: to }))
-    root.self = false
-    settleOrder(root, 'Relationship', (r) => getAttr(r, 'Id') ?? '', await this.originalKeys(rp, 'Relationship', 'Id'), 'after', this.ownOrder ? 'made' : undefined)
-    this.setPart(rp, serialize(nodes))
-    return id
+    let nodes: RChild[] | undefined
+    let root: RNode | undefined
+    let rels: RNode[] = []
+    const ids = new Set<string | undefined>()
+    const have = new Map<string, string>()
+    let added = false
+    for (const target of targets) {
+      if (!nodes) {
+        nodes = this.has(rp)
+          ? parseRaw(await this.text(rp))
+          : parseRaw('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>')
+        root = rootEl(nodes)!
+        rels = kidsOf(root, 'Relationship')
+        for (const r of rels) {
+          ids.add(getAttr(r, 'Id'))
+          if (getAttr(r, 'Type') !== type || (getAttr(r, 'TargetMode') === 'External') !== external) continue
+          const to = getAttr(r, 'Target') ?? ''
+          const id = getAttr(r, 'Id')!
+          if (!have.has(to) && (!own || madeId(id))) have.set(to, id)
+        }
+      }
+      const to = external ? target : relativeTarget(dirOf(part), target)
+      let id = have.get(to)
+      if (id === undefined) {
+        id = relId(type, to, external, 0)
+        // (another relationship with this id: never met, 64 bits; the next id made from it)
+        for (let k = 1; ids.has(id); k++) id = relId(type, to, external, k)
+        root!.c.push(el('Relationship', external ? { Id: id, Type: type, Target: to, TargetMode: 'External' } : { Id: id, Type: type, Target: to }))
+        ids.add(id)
+        have.set(to, id)
+        added = true
+      }
+      out.set(target, id)
+    }
+    if (added) {
+      root!.self = false
+      settleOrder(root!, 'Relationship', (r) => getAttr(r, 'Id') ?? '', await this.originalKeys(rp, 'Relationship', 'Id'), 'after', this.ownOrder ? 'made' : undefined)
+      this.setPart(rp, serialize(nodes!))
+    }
+    return out
   }
 
   /**

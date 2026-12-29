@@ -54,15 +54,23 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * file-menu / open / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
- * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at).
+ * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
+ * changes the room does not have yet are not kept on the device).
  * Properties: `file` (File/Blob/ArrayBuffer) for local data; `icons` (map or resolver, as DocViewer's `icons`);
  * `fonts` (as DocViewer's `fonts`, bytes too; over the attribute); `strings` (texts replacing the optional enclosing table or English).
  * `controller` (ViewerController) for state and commands; `headless` displays the document alone; `pdfjs` (as
  * DocViewer's `pdfjs`: the module, a function importing it, `{ module, assets }`; over the attribute).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
   private viewer?: MountedViewer
+  private mountedIn?: Document
+  // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
+  private readonly scrolled = new WeakMap<Element, [number, number]>()
+  private readonly onScroll = (e: Event) => {
+    const el = e.target as Element
+    this.scrolled.set(el, [el.scrollTop, el.scrollLeft])
+  }
   private _file?: Blob | ArrayBuffer
   private _icons?: Icons
   private _strings?: StringsOverride
@@ -115,19 +123,51 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   connectedCallback() {
-    if (this.viewer) return
+    this.upgradeProperties()
+    if (this.viewer) {
+      if (this.mountedIn === this.ownerDocument) return this.restoreScroll()
+      // another document: the viewer's listeners and selection belong to the old one
+      this.unmount()
+    }
+    this.mountedIn = this.ownerDocument
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
     const host = document.createElement('div')
     host.style.cssText = 'width:100%;height:100%'
     shadow.innerHTML = '<style>:host{display:block;height:480px;position:relative}</style>'
     shadow.appendChild(host)
     this.viewer = mount(host, this.props())
+    shadow.addEventListener('scroll', this.onScroll, true) // added once: the same function again is ignored
   }
 
   disconnectedCallback() {
+    // a move disconnects and connects again at once: tear down only what is still out of the document
+    queueMicrotask(() => {
+      if (!this.isConnected) this.unmount()
+    })
+  }
+
+  private restoreScroll() {
+    for (const el of this.shadowRoot!.querySelectorAll('*')) {
+      const at = this.scrolled.get(el)
+      if (at) [el.scrollTop, el.scrollLeft] = at
+    }
+  }
+
+  private unmount() {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
+  }
+
+  /** a property set before the element was defined is an own property that hides the accessor: hand it over */
+  private upgradeProperties() {
+    const self = this as unknown as Record<string, unknown>
+    for (const name of ['file', 'icons', 'strings', 'fonts', 'pdfjs']) {
+      if (!Object.prototype.hasOwnProperty.call(this, name)) continue
+      const value = self[name]
+      delete self[name]
+      self[name] = value
+    }
   }
 
   attributeChangedCallback() {
@@ -164,6 +204,7 @@ export class OfficeViewerElement extends ElementBase {
               room: this.getAttribute('room')!,
               base: Number(this.getAttribute('base')) || 0,
               user: { name: this.getAttribute('user') || 'Guest' },
+              keepUnsent: this.getAttribute('keep-unsent') !== 'false',
             }
           : undefined,
       comments:

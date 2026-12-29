@@ -57,6 +57,8 @@ export interface CellProvider {
    * down), read and kept once for all of them (optional): at least the rows asked for.
    */
   running?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): Cells | undefined
+  /** the formula asks for the values of a range a function of it did not get to (optional) */
+  ask?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): void
   /** used extent of a sheet, to clip whole-row/column ranges (optional) */
   bounds?(sheet: string | undefined): { rows: number; cols: number }
   /** sheet exists? (unknown sheet -> #REF!) optional */
@@ -69,9 +71,20 @@ export interface CellProvider {
   formula?(sheet: string | undefined, r: number, c: number): string | undefined
   /**
    * A defined name: what it stands for, parsed. `sheet` is where the formula using it is (a name local to that sheet
-   * comes before one of the workbook); a name written `Sheet!Name` is asked with that sheet and `local`.
+   * comes before one of the workbook); a name written `Sheet!Name` is asked with that sheet and `local`. `r`, `c`: the
+   * formula's cell, which the relative parts of the definition move with.
    */
-  name?(name: string, sheet: string | undefined, local?: boolean): Ast | undefined
+  name?(name: string, sheet: string | undefined, local?: boolean, r?: number, c?: number): Ast | undefined
+  /**
+   * Whether a name the engine finds no definition of for a formula on `sheet` may still have one: declared but not
+   * read, or lost or never read by the program that wrote the file (macros, a converted file).
+   */
+  elsewhere?(name: string, sheet?: string): boolean
+  /**
+   * Whether the values of these cells of a sheet of another workbook (`[1]Sheet1`) are known: the file keeps those of
+   * its last reading. `value`, `read` and `bounds` then give them.
+   */
+  external?(sheet: string, r0: number, c0: number, r1: number, c1: number): boolean
   /** a table by its name; without a name, the table holding the cell (structured references `[@Col]`) */
   table?(name: string | undefined, sheet: string | undefined, r: number, c: number): TableInfo | undefined
   /** whether a row is hidden (SUBTOTAL, AGGREGATE); `filtered`: by a filter, not by hand */
@@ -106,6 +119,8 @@ export interface TableInfo {
   look?: { name: string; firstColumn: boolean; lastColumn: boolean; rowStripes: boolean; columnStripes: boolean }
   /** the part that describes it */
   part?: string
+  /** its rows and columns come from a query or from XML */
+  bound?: boolean
 }
 
 /** a row or a column of the values of a pivot table: the members it is of (one per field, outermost first; none for the grand total) */
@@ -156,15 +171,19 @@ export interface EvalContext {
   r: number
   c: number
   /**
-   * A function the engine does not have, or a defined name, stops the evaluation with an `UnsupportedFormula` thrown
-   * (the caller keeps the value it has), where it otherwise evaluates to #NAME? (which IFERROR and the like take
-   * for an error of the data, and hide).
+   * A function the engine does not have, or a name whose answer may be had elsewhere (`CellProvider.elsewhere`), stops
+   * the evaluation with an `UnsupportedFormula` thrown (the caller keeps the value it has), where it otherwise evaluates
+   * to #NAME?. A `_xludf.` function and a name the workbook does not have are #NAME? either way, as in Excel.
    */
   strict?: boolean
+  /** the formula's text: that it writes a function as `_xludf.` the parsed formula does not say */
+  written?: string
+  /** set by the evaluation: the codes of the errors it gave for what it does not have or know */
+  missed?: Set<string>
   /**
    * A formula of a file that is not marked as an array formula: Excel reads it in its older way, where a range that
    * meets a place for one value gives the one of the formula's own row or column, and an array its first, except
-   * inside a sum of arrays (SUMPRODUCT, SUMXMY2…). Honored by IFS, SWITCH, LOOKUP, INDEX and OFFSET.
+   * in an argument that works on arrays by itself (SUMPRODUCT, the arrays LOOKUP searches…).
    */
   legacy?: boolean
 }
@@ -185,6 +204,12 @@ export const MAX_ROW = 1048575
  */
 export const MAX_REF_ROW = 268435455
 export const MAX_COL = 16383
+
+/**
+ * Whether a range is whole columns (`A:A`, which `A1:A1048576` is too, as in Excel), and so runs on to the end of a
+ * sheet read from a text file longer than Excel's. A range that merely ends at or past row 1,048,576 is not.
+ */
+export const wholeColumns = (g: { r0: number; r1: number }): boolean => g.r0 === 0 && g.r1 === MAX_ROW
 
 export const ERR = {
   DIV0: new FormulaError('#DIV/0!'),

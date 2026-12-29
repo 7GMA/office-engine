@@ -16,7 +16,7 @@ import { cleanAddress, cleanAlt } from '../core/docx/away'
 import { isBlockId } from '../core/docx/spec'
 import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { CallsOf, Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
 import { blocksOverParas, blocksOverText, goesInto, movedIn, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
@@ -24,7 +24,7 @@ import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
-import { normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
+import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
@@ -69,7 +69,7 @@ export type DocxOp =
    * others are only told of it, see `arrived`
    */
   | { t: 'none'; pids: number[] }
-  | { t: 'image'; key: string; bytes: Uint8Array; ext: string }
+  | { t: 'image'; key: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
   | { t: 'link'; key: string; url: string }
   | { t: 'call'; method: string; args: unknown[] }
   | CommentOp
@@ -105,8 +105,26 @@ type Step =
 /** the steps of an op, undone in reverse order */
 type Undo = Step[] | null
 
-/** worker methods that only read */
-const READS = new Set<keyof Methods>(['open', 'part', 'docx.start', 'docx.convert', 'save', 'dirty'])
+/**
+ * What each call of a document is to a room. `read`: it changes nothing and is answered here. `mirrored`: its change to
+ * the model is what is sent (`DocxEditor.onCommit`), not the call. `resource`: it becomes an op of its own. `call`: the
+ * call itself is the op (see `SHARED_CALLS`). A method without an entry does not compile: a read taken for an edit is
+ * refused while the room connects, and then sent to everybody and written into its history.
+ */
+const DOCX_CALLS = {
+  'docx.start': 'read',
+  'docx.convert': 'read',
+  'docx.notes': 'read',
+  'docx.edit': 'mirrored',
+  'docx.table': 'mirrored',
+  'docx.image': 'resource',
+  'docx.link': 'resource',
+  'docx.style': 'call',
+  'docx.styleSet': 'call',
+  'docx.page': 'call',
+  'docx.hf': 'call',
+} as const satisfies Record<CallsOf<'docx'>, 'read' | 'mirrored' | 'resource' | 'call'>
+type SharedCall = { [K in keyof typeof DOCX_CALLS]: (typeof DOCX_CALLS)[K] extends 'call' ? K : never }[keyof typeof DOCX_CALLS]
 
 // ---------------------------------------------------------------- ops as received
 //
@@ -139,7 +157,7 @@ function hfSet(x: unknown): boolean {
 }
 
 /** the worker calls a `call` op may name, each with the check of its arguments (the worker checks their values) */
-const SHARED_CALLS: Record<string, (args: unknown[]) => boolean> = dict({
+const SHARED_CALLS: Record<string, (args: unknown[]) => boolean> = dict<Record<SharedCall, (args: unknown[]) => boolean>>({
   'docx.style': (a) => a.length === 1 && CANON_STYLES.includes(a[0]),
   'docx.styleSet': (a) => a.length === 2 && text(a[0], 255) && only(a[1], LOOK_KEYS) && Object.values(a[1]).every(scalar),
   'docx.page': (a) => a.length === 1 && only(a[0], PAGE_KEYS) && Object.values(a[0]).every((v) => typeof v === 'number' && Number.isFinite(v)),
@@ -177,7 +195,7 @@ function checkOp(op: DocxOp): void {
   if (op.t === 'call') {
     if (!isSharedCall(op.method, op.args)) throw bad()
   } else if (op.t === 'image') {
-    if (!text(op.key, 200) || !(op.bytes instanceof Uint8Array) || typeof op.ext !== 'string' || !IMAGE_EXT.test(op.ext)) throw bad()
+    if (!text(op.key, 200) || !(op.bytes instanceof Uint8Array) || typeof op.ext !== 'string' || !IMAGE_EXT.test(op.ext) || (op.svg !== undefined && !(op.svg instanceof Uint8Array))) throw bad()
   } else if (op.t === 'link') {
     if (!text(op.key, 200) || !text(op.url, 8192)) throw bad()
   } else if ((op.t === 'paras' || op.t === 'blocks') && !hasIds(op.next)) throw bad()
@@ -259,6 +277,44 @@ function editedAt(before: Paragraph, next: Paragraph, keep?: [head: number, tail
   const [at, del, n] = cut
   const ins = sliceRuns(next.runs as RRun[], at, at + n) as Inline[]
   return diffRuns(spliceRuns(before.runs, at, del, ins), next.runs) ? d : { at, del, ins }
+}
+
+/**
+ * The field marks (and instructions) of `before` that the edit `d` leaves where they were, though its one range is over
+ * them: an edit made at the same time is not to take them for deleted and put in anew, which would give a field two of one
+ */
+function keptMarks(before: Inline[], d: { at: number; del: number; ins: Inline[] }): Kept[] {
+  if (!d.del || !d.ins.length) return []
+  const marks = fieldUnits(before as RRun[])
+  if (!marks.size) return []
+  const out: Kept[] = []
+  /** where each shape of the new text stands, and how many of those places are behind the last one kept */
+  const put = new Map<string, { at: number[]; next: number }>()
+  let o = 0
+  for (const r of d.ins) {
+    if (r.t === 'shape') {
+      const key = atomKey(r)
+      let places = put.get(key)
+      if (!places) put.set(key, (places = { at: [], next: 0 }))
+      places.at.push(o)
+    }
+    o += plen([r as RRun])
+  }
+  let from = 0
+  let to = 0
+  for (const r of sliceRuns(before as RRun[], d.at, d.at + d.del) as Inline[]) {
+    const places = marks.has(d.at + from) ? put.get(atomKey(r)) : undefined
+    while (places && places.next < places.at.length && places.at[places.next] < to) places.next++
+    const at = places?.at[places.next]
+    if (at !== undefined) {
+      const last = out[out.length - 1]
+      if (last && last[0] + last[2] === from && last[1] + last[2] === at) last[2]++
+      else out.push([from, at, 1])
+      to = at + 1
+    }
+    from += plen([r as RRun])
+  }
+  return out
 }
 
 export function spliceRuns(runs: Inline[], at: number, del: number, ins: Inline[]): Inline[] {
@@ -464,6 +520,8 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
   !!a.pb === !!b.pb &&
   // (the page break before a part: a tracked change on it, accepted or rejected, changes nothing else)
   JSON.stringify(a.br ?? null) === JSON.stringify(b.br ?? null) &&
+  // (and a change of the paragraph mark: an operation says it with the paragraphs, not as a change of their text)
+  JSON.stringify(a.end ?? null) === JSON.stringify(b.end ?? null) &&
   JSON.stringify(a.pd ?? null) === JSON.stringify(b.pd ?? null) &&
   JSON.stringify(a.ps) === JSON.stringify(b.ps) &&
   JSON.stringify(a.orig ?? null) === JSON.stringify(b.orig ?? null)
@@ -526,6 +584,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!ed || !this.site) return
     const base = 2_000_000_000 + this.site * 10_000_000
     if (ed.nextPid < base || ed.nextPid >= base + 10_000_000) ed.nextPid = base
+    // (changes taken up from a page before hold the ids it gave: after a restart the hub may give its site again)
+    for (const pid of pidsOf(this.host!.st.blocks)) if (pid >= ed.nextPid && pid < base + 10_000_000) ed.nextPid = pid + 1
   }
 
   dispose() {
@@ -538,7 +598,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   captures(method: keyof Methods): boolean {
     if (method === 'comments.set') return true
     // paragraph / table writes mirror model changes (captured by DocxEditor.onCommit)
-    return !this.suppress && !READS.has(method) && method !== 'docx.edit' && method !== 'docx.table' && method.startsWith('docx.')
+    const is = (DOCX_CALLS as Partial<Record<keyof Methods, string>>)[method]
+    return !this.suppress && (is === 'resource' || is === 'call')
   }
 
   /** client.call interceptor: package resources and document-level calls become ops */
@@ -549,7 +610,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         return this.submit({ t: 'comment', cid: args[0] as string, c: args[1] as CommentOp['c'] })
       case 'docx.image': {
         const bytes = new Uint8Array((args[0] as ArrayBuffer).slice(0))
-        return this.submit({ t: 'image', key: this.key(), bytes, ext: args[1] as string })
+        const svg = args[2] ? new Uint8Array((args[2] as ArrayBuffer).slice(0)) : undefined
+        return this.submit({ t: 'image', key: this.key(), bytes, ext: args[1] as string, ...(svg ? { svg } : {}) })
       }
       case 'docx.link':
         return this.submit({ t: 'link', key: this.key(), url: args[0] as string })
@@ -713,7 +775,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   private async fetchRes(op: DocxOp) {
     checkOp(op)
     if (op.t === 'image' && !this.res.has(op.key)) {
-      const r = await this.client.direct('docx.image', op.bytes.slice().buffer as ArrayBuffer, op.ext)
+      const r = await this.client.direct('docx.image', op.bytes.slice().buffer as ArrayBuffer, op.ext, op.svg?.slice().buffer as ArrayBuffer | undefined)
       this.res.set(op.key, r)
       this.resKey.set(r.rid, op.key)
     } else if (op.t === 'link' && !this.res.has(op.key)) {
@@ -737,7 +799,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         const d = editedAt(b[0], n[0], c.keep)
         if (!d) return
         const look = !c.over && runsText(d.ins as RRun[]) === runsText(sliceRuns(b[0].runs as RRun[], d.at, d.at + d.del))
-        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}), ...(look ? { look } : {}) }, [{ t: 'paras', before: b, next: n }])
+        const kept = keptMarks(b[0].runs, d)
+        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}), ...(look ? { look } : {}), ...(kept.length ? { kept } : {}) }, [{ t: 'paras', before: b, next: n }])
         return
       }
       const said = replacedBy(b, n, c)
@@ -866,6 +929,11 @@ export class DocxCollab implements Adapter<DocxOp> {
     // made after all, whichever blocks are named)
     if (pending.some((o) => o.t === 'blocks' && o.before.length > 1) && remote.some((o) => (o.t === 'blocks' || o.t === 'paras') && o.before.length)) return true
     return remote.some((o) => this.touched(o).some((k) => mine.has(k)))
+  }
+
+  /** a style made for a paragraph: the caller sets the paragraph's once it is answered */
+  transient(op: DocxOp): boolean {
+    return op.t === 'call' && op.method === 'docx.style'
   }
 
   pessimistic(op: DocxOp): boolean {

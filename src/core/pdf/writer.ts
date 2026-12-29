@@ -10,6 +10,7 @@ import { decodeGif, decodePng, jpegInfo, sniffImage, type Pixels } from '../draw
 import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
+import { isHidden } from '../font/text'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StdFont, Stop } from '../draw/types'
 
 export interface PdfOptions {
@@ -282,9 +283,10 @@ class PdfWriter {
         let use = this.fonts.get(font)
         if (!use) this.fonts.set(font, (use = { name: `F${this.fonts.size + this.std.size + 1}`, glyphs: new Map() }))
         // the first glyph of a cluster stands for its characters (several for a ligature), the others for none
-        const texts = glyphTexts(it)
-        it.glyphs.forEach((g, i) => {
-          if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i])
+        const { glyphs, texts } = seen(it)
+        glyphs.forEach((g, i) => {
+          // (a soft hyphen that is drawn is the glyph of the hyphen: it stands for that one in the rest of the text)
+          if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i] === '\u00ad' ? '-' : texts[i])
         })
       }
     }
@@ -587,9 +589,10 @@ class PdfWriter {
     ctx.ops.push(`${{ butt: 0, round: 1, square: 2 }[stroke.cap ?? 'butt']} J`, `${{ miter: 0, round: 1, bevel: 2 }[stroke.join ?? 'miter']} j`, ops + (together ? (evenodd ? ' B*' : ' B') : ' S'), 'Q')
   }
 
-  private text(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
-    if (!it.glyphs.length || it.fill.a <= 0) return
-    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it), ctx)
+  private text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+    const { texts, ...it } = seen(item)
+    if (!it.glyphs.length || (it.fill.a <= 0 && !it.outline && !it.paint)) return
+    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it, texts), ctx)
     if (typeof it.font === 'string') return this.stdText(it as StdText, ctx)
     const use = this.fonts.get(it.font)!
     const ref = this.fontRef(use.name)
@@ -598,8 +601,7 @@ class PdfWriter {
     const k = it.size / font.unitsPerEm
     // a glyph stands for one text in the whole file: where this text has it stand for another (a ligature of the font
     // and the one character U+FB01), the text is given as it is
-    const texts = glyphTexts(it)
-    const actual = it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
+    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
     if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
     this.glyphText(it, ctx, use.name, (g) => (use.sub!.glyphs.get(g) ?? 0).toString(16).padStart(4, '0'), (g) => font.advanceOf(g) * k)
     if (actual) ctx.ops.push('EMC')
@@ -616,11 +618,32 @@ class PdfWriter {
   /** the glyphs as one TJ, each moved from where the font's width puts it to where the layout did */
   private glyphText(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number) {
     const ops = ctx.ops
-    ops.push('q')
-    if (it.fill.a < 1) this.alpha(ctx, it.fill.a, it.fill.a)
-    ops.push(`${rgb(it.fill)} rg`)
     const syn = it.synthetic
-    if (syn?.bold) ops.push(`${rgb(it.fill)} RG`, `${n(it.size * 0.03)} w`, '2 Tr')
+    const line = it.outline
+    if (it.paint) {
+      // the gradient painted through the glyphs as a clip
+      ops.push('q')
+      this.glyphs(it, ctx, font, code, width, 7)
+      ops.push(`/${this.shading(ctx, it.paint)} sh`, 'Q')
+      if (!line) return
+    }
+    ops.push('q')
+    const filled = !it.paint && it.fill.a > 0
+    const alpha = filled ? it.fill.a : (line?.color.a ?? it.fill.a)
+    if (alpha < 1) this.alpha(ctx, alpha, alpha)
+    if (filled) ops.push(`${rgb(it.fill)} rg`)
+    // (an outline over the fill; else a bold the file has no font for is the fill's color drawn along the edges)
+    if (line) ops.push(`${rgb(line.color)} RG`, `${n(line.width)} w`, '1 j')
+    else if (syn?.bold) ops.push(`${rgb(it.fill)} RG`, `${n(it.size * 0.03)} w`)
+    this.glyphs(it, ctx, font, code, width, line ? (filled ? 2 : 1) : syn?.bold ? 2 : 0)
+    ops.push('Q')
+  }
+
+  /** the text object of `it`, in the rendering mode `mode` (0 filled, 1 stroked, 2 both, 7 a clip) */
+  private glyphs(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number, mode: number) {
+    const ops = ctx.ops
+    const syn = it.synthetic
+    if (mode) ops.push(`${mode} Tr`)
     const skew = syn?.italic ? 0.21 : 0
     ops.push('BT', `/${font} ${n(it.size)} Tf`)
     const placed = it.dx?.some((v) => v) || it.dy?.some((v) => v)
@@ -646,7 +669,7 @@ class PdfWriter {
       if (run) tj += `<${run}>`
       ops.push(`[${tj}] TJ`)
     }
-    ops.push('ET', 'Q')
+    ops.push('ET')
   }
 
   private async image(it: Extract<DrawItem, { t: 'image' }>, ctx: Ctx) {
@@ -716,15 +739,26 @@ interface Ctx {
   res: Set<string>
 }
 
+/**
+ * A text without the glyphs of characters that are not drawn (direction marks, joiners…), and the characters each other
+ * glyph stands for. Such a glyph is a space of no width: a reader would give a space in the middle of a word for it.
+ */
+function seen(it: Extract<DrawItem, { t: 'text' }>): Extract<DrawItem, { t: 'text' }> & { texts: string[] } {
+  const texts = glyphTexts(it)
+  const hidden = it.clusters.map((c, i) => !it.advances[i] && isHidden(it.text.codePointAt(c) ?? 0))
+  if (!hidden.includes(true)) return { ...it, texts }
+  const kept = <T>(list: T[]) => list.filter((_, i) => !hidden[i])
+  return { ...it, glyphs: kept(it.glyphs), advances: kept(it.advances), clusters: kept(it.clusters), ...(it.dx ? { dx: kept(it.dx) } : {}), ...(it.dy ? { dy: kept(it.dy) } : {}), texts: kept(texts) }
+}
+
 /** text of a font that may not be embedded, set in Helvetica: each cluster's characters where its glyphs were */
-function asStd(it: Extract<DrawItem, { t: 'text' }>): StdText {
+function asStd(it: Extract<DrawItem, { t: 'text' }>, texts: string[]): StdText {
   const font = it.font as Font
   const std = font.weight >= 600 ? (font.italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : font.italic ? 'Helvetica-Oblique' : 'Helvetica'
   const bold = isBold(std)
   const glyphs: number[] = []
   const advances: number[] = []
   const clusters: number[] = []
-  const texts = glyphTexts(it)
   // each cluster as wide as its glyphs together
   const widths = new Map<number, number>()
   it.clusters.forEach((c, k) => widths.set(c, (widths.get(c) ?? 0) + it.advances[k]))

@@ -21,6 +21,28 @@ export interface RRun {
   tc?: object
   /** source run properties beyond the style (DOCX): runs that differ in it stay apart */
   rp?: string
+  /** the run of the file it stands where it stands, when that is not `src` (DOCX, see `Stands` of core/docx/types) */
+  in?: unknown
+  sd?: boolean
+  /** an object's size: one of none shows nothing */
+  w?: number
+  h?: number
+  /** the marks of a field the run has: `b` begin, `s` separate, `e` end (DOCX) */
+  fc?: string
+}
+
+/** the run of the file `r` stands where it stands: what a content control goes by */
+export const standsAt = (r: RRun | undefined): unknown => r?.in ?? (r?.sd ? r.src : undefined)
+
+const sameSource = (a: unknown, b: unknown) => a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => x === b[i]))
+
+/** `run` standing where the run of the file `at` does (none: where it did) */
+export function standing<R extends RRun>(run: R, at: unknown): R {
+  if (at === undefined || run.t !== 'text') return run
+  const out = { ...run }
+  if (sameSource(at, out.src)) delete out.in
+  else out.in = at
+  return out
 }
 
 export interface Pos {
@@ -46,7 +68,7 @@ export function runsText(runs: RRun[]): string {
 export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
 
 const sameText = (a: RRun, b: RRun) =>
-  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && a.mk === b.mk
+  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && a.mk === b.mk && sameSource(a.in, b.in)
 
 /**
  * Comment threads text inserted at `o` joins: those covering both the character before and the one after (typing at
@@ -165,6 +187,82 @@ export function rebaseRuns<R extends RRun>(cur: R[], from: R[], to: R[]): { runs
   return { runs: normalize([...left, ...sliceRuns(to, mine.at, mine.at + mine.ins), ...right]), at: at + mine.ins }
 }
 
+/** what takes no room and shows nothing: a field's mark, its instruction, markup only carried along (DOCX) */
+const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
+
+/** how many fields inside one another a caret is moved out of */
+const MAX_NESTED = 64
+
+/** the run with the mark `open` of the field that `close` ends, looked for from run `i` on in the direction `d` (-1: none) */
+function matchMark(runs: RRun[], i: number, d: 1 | -1, open: string, close: string): number {
+  for (let depth = 0; i >= 0 && i < runs.length; i += d) {
+    const fc = runs[i].fc ?? ''
+    for (const c of d > 0 ? fc : [...fc].reverse()) {
+      if (c === open) depth++
+      else if (c === close && !depth--) return i
+    }
+  }
+  return -1
+}
+
+/**
+ * The fields of `was` that make a link of their result, gone from `now` (the same paragraph, edited) where none of that
+ * result is in that link any more: their marks and instructions are the runs to take out, by index in `now`.
+ */
+export function deadFields(was: RRun[], now: RRun[]): Set<number> {
+  const out = new Set<number>()
+  const linked = (runs: RRun[], from: number, to: number) => runs.slice(from + 1, to).some((r) => r.lk?.startsWith('f:'))
+  was.forEach((mark, s) => {
+    if (!mark.fc?.endsWith('s')) return
+    const e = matchMark(was, s + 1, 1, 'b', 'e')
+    const at = now.indexOf(mark)
+    if (e < 0 || at < 0 || !linked(was, s, e)) return
+    const end = now.indexOf(was[e])
+    const begin = matchMark(now, at - 1, -1, 'e', 'b')
+    if (end < 0 || begin < 0 || linked(now, at, end)) return
+    // (the instruction is between the two marks: nothing of it shows)
+    for (let k = begin; k <= at; k++) if (quiet(now[k])) out.add(k)
+    out.add(end)
+  })
+  return out
+}
+
+/**
+ * Where text put in at caret `o` goes, so that it is no part of a field: the marks of a field take no room, so the start
+ * of its result and the place before it are one point on the page, as are its end and the place after it. Typed there it
+ * stands before the field, or after it (in the result it would be lost when the field is updated). Only a field whose
+ * result is between its marks in `runs`; a caret between two characters of a result stays.
+ */
+export function outOfField(runs: RRun[], o: number): number {
+  let j = 0
+  let pos = 0
+  while (j < runs.length && pos < o) pos += rlen(runs[j++])
+  if (pos !== o) return o
+  const match = (i: number, d: 1 | -1, open: string, close: string) => matchMark(runs, i, d, open, close)
+  // (each step moves out of one field more, and each looks through the field: no file nests them deeper than a few, so a
+  // hostile one does not make a key cost the square of its size)
+  for (let step = 0; ; step++) {
+    // at the start of a result: the marks before the caret, back to the one that opens the field
+    let k = j - 1
+    while (k >= 0 && quiet(runs[k]) && !/[se]/.test(runs[k].fc ?? '')) k--
+    if (step < MAX_NESTED && k >= 0 && quiet(runs[k]) && runs[k].fc?.endsWith('s') && match(j, 1, 'b', 'e') >= 0) {
+      const begin = runs[k].fc!.includes('b') ? k : match(k - 1, -1, 'e', 'b')
+      if (begin >= 0) {
+        j = begin
+        continue
+      }
+    }
+    // at its end
+    k = j
+    while (k < runs.length && quiet(runs[k]) && !runs[k].fc) k++
+    if (step < MAX_NESTED && k < runs.length && quiet(runs[k]) && runs[k].fc!.startsWith('e') && match(j - 1, -1, 'e', 'b') >= 0) {
+      j = k + 1
+      continue
+    }
+    return runs.slice(0, j).reduce((n, r) => n + rlen(r), 0)
+  }
+}
+
 /** Text run whose style applies at offset o (left affinity). */
 export function runAt<R extends RRun>(runs: R[], o: number): R | undefined {
   const [l, r] = splitRuns(runs, o)
@@ -266,17 +364,21 @@ export function linkOver(runs: RRun[], from: number, to?: number): string | unde
   return linkOf(l[l.length - 1]) === link || (to !== undefined && linkOf(splitRuns(runs, to)[1][0]) === link) ? link : undefined
 }
 
-export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>, within?: string): R[] {
+/**
+ * `look`: the run whose look it takes, when it is not one there (see `lookAt`). `held`: the run of the file the text
+ * stands where it stands, when it is put in place of what stood there
+ */
+export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>, within?: string, look?: Partial<R>, held?: unknown): R[] {
   if (!text) return runs
   const [l, r] = splitRuns(runs, o)
-  const base = lookAt(runs, o, within) ?? fallback
+  const base = look ?? lookAt(runs, o, within) ?? fallback
   let run = { t: 'text', ...(base ?? {}), ...(style ?? {}), text } as R
   // the look of the neighbouring run, not its tracked change: tracking marks new text itself
   if (!style?.tc) delete run.tc
   if (style?.s && base?.s) run.s = { ...base.s, ...style.s }
   if (style?.d || base?.d) run.d = { ...(base?.d ?? {}), ...(style?.d ?? {}) }
   if (run.d && !Object.keys(run.d).length) delete run.d
-  run = withMarks(run, marksAt(runs, o))
+  run = standing(withMarks(run, marksAt(runs, o)), held)
   return normalize([...l, run, ...r])
 }
 
@@ -300,9 +402,106 @@ export function placeAfter(base: string, cur: string, at: number, del: number): 
   return theirs.at >= at + del ? at : undefined
 }
 
+/** a field as its marks say: the runs that open it, end its instruction and close it, by index (-1: not among the runs looked at) */
+interface FieldSpan {
+  from: number
+  sep: number
+  to: number
+}
+
+/**
+ * For each of `runs` that is a part of a field's machinery (a mark, or the instruction: none of it is seen, and a field
+ * cannot do without it), the fields it is a part of. Of nested fields the marks and instruction of one inside another's
+ * instruction are the outer one's: they are what it is told to do.
+ */
+function fieldParts(runs: RRun[]): (FieldSpan[] | undefined)[] {
+  /** the fields open here; `hid`: the outermost one whose instruction this is, its own or one around it */
+  const stack: { span: FieldSpan; hid?: FieldSpan }[] = []
+  /** a field that begins before these runs */
+  const before: FieldSpan = { from: -1, sep: -1, to: -1 }
+  return runs.map((r, i) => {
+    if (!quiet(r)) return undefined
+    const hid = stack[stack.length - 1]?.hid
+    const mine: FieldSpan[] = hid ? [hid] : []
+    for (const c of r.fc ?? '') {
+      const top = stack[stack.length - 1]
+      if (c === 'b') {
+        const span: FieldSpan = { from: i, sep: -1, to: -1 }
+        stack.push({ span, hid: top?.hid ?? span })
+        mine.push(top?.hid ?? span)
+      } else if (c === 's') {
+        // (its instruction is over)
+        if (top) {
+          top.hid = stack[stack.length - 2]?.hid
+          top.span.sep = i
+        }
+        mine.push(top ? (top.hid ?? top.span) : before)
+      } else {
+        stack.pop()
+        if (top) top.span.to = i
+        mine.push(top ? (stack[stack.length - 1]?.hid ?? top.span) : before)
+      }
+    }
+    return mine.length ? mine : undefined
+  })
+}
+
+/** the fields that begin among `runs`, outer ones before those inside them, by the offsets of their marks (-1: none) */
+function fieldOffsets(runs: RRun[]): FieldSpan[] {
+  const at: number[] = []
+  let o = 0
+  for (const r of runs) {
+    at.push(o)
+    o += rlen(r)
+  }
+  const spans = new Set<FieldSpan>()
+  for (const mine of fieldParts(runs)) for (const f of mine ?? []) if (f.from >= 0) spans.add(f)
+  const off = (i: number) => (i < 0 ? -1 : at[i])
+  return [...spans].sort((a, b) => a.from - b.from).map((f) => ({ from: off(f.from), sep: off(f.sep), to: off(f.to) }))
+}
+
+/**
+ * Where what is put in at caret `o` goes, so that it is not part of a field's instruction, where it would not be seen
+ * and would change what the field does: before the field. `split`: it ends the paragraph there (Enter, a page break),
+ * which a field is not cut by: it goes before the field, or after it.
+ */
+export function outOfInstruction(runs: RRun[], o: number, split = false): number {
+  for (const f of fieldOffsets(runs)) {
+    const hidden = f.sep >= 0 ? f.sep : f.to
+    if (o > f.from && (hidden < 0 || o <= hidden)) return f.from
+    if (split && f.sep >= 0 && o > f.sep && f.to >= 0 && o <= f.to) return o === f.sep + 1 ? f.from : f.to + 1
+  }
+  return o
+}
+
+/** the offsets of `runs` at which a field's mark or instruction stands: what one key goes past, to what is seen */
+export function fieldUnits(runs: RRun[]): Set<number> {
+  const parts = fieldParts(runs)
+  const out = new Set<number>()
+  let o = 0
+  runs.forEach((r, i) => {
+    if (parts[i]) out.add(o)
+    o += rlen(r)
+  })
+  return out
+}
+
+/**
+ * What of [a, b) of `runs` stays when that range is deleted: the marks and instruction of every field it holds only a
+ * part of, so that no field is left without one of them (a field it holds whole goes whole). And what `also` says.
+ */
+export function staying<R extends RRun>(runs: R[], a: number, b: number, also?: (r: R) => boolean): R[] {
+  const [l, rest] = splitRuns(runs, a)
+  const [mid, r] = splitRuns(rest, b - a)
+  const parts = fieldParts([...l, ...mid, ...r])
+  const whole = (f: FieldSpan) => f.from >= l.length && f.to >= 0 && f.to < l.length + mid.length
+  return mid.filter((x, k) => also?.(x) || (parts[l.length + k] !== undefined && !parts[l.length + k]!.every(whole)))
+}
+
+/** `runs` without [a, b): what every deletion goes through (cut, typing over a selection, a key) */
 export function deleteRange<R extends RRun>(runs: R[], a: number, b: number): R[] {
   if (b <= a) return runs
-  return normalize([...splitRuns(runs, a)[0], ...splitRuns(runs, b)[1]])
+  return normalize([...splitRuns(runs, a)[0], ...staying(runs, a, b), ...splitRuns(runs, b)[1]])
 }
 
 /** runs [a, b) join (`on`) or leave comment thread `id` */
@@ -310,7 +509,6 @@ export function markRange<R extends RRun>(runs: R[], a: number, b: number, id: s
   const [l, rest] = splitRuns(runs, a)
   const [mid, r] = splitRuns(rest, b - a)
   const marked = mid.map((x) => {
-    if (x.t !== 'text' && x.t !== 'img') return x
     const has = !!x.cm?.includes(id)
     if (has === on) return x
     return withMarks(x, on ? [...(x.cm ?? []), id] : x.cm!.filter((c) => c !== id))
@@ -318,11 +516,37 @@ export function markRange<R extends RRun>(runs: R[], a: number, b: number, id: s
   return normalize([...l, ...marked, ...r])
 }
 
-export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object): R[] {
+/**
+ * The properties of a format that `run` does not take; undefined: it takes none (a picture, a box). A page number, the
+ * result of a field, a note's mark, a symbol and an equation are formatted as text is, but: a symbol keeps its font,
+ * which its character depends on; an equation its math font, its letters italic or not by its own rules, and its places;
+ * a note's mark stays raised.
+ */
+export function untaken(run: RRun): readonly string[] | undefined {
+  if (run.t === 'text' || run.t === 'field') return []
+  if (run.t !== 'ref') return undefined
+  const { sym, note, eq, math } = run as RRun & { sym?: object; note?: unknown; eq?: boolean; math?: object }
+  return eq || math ? ['font', 'i', 'va'] : sym ? ['font'] : note ? ['va'] : []
+}
+
+/** the runs of [a, b) become what `fn` makes of each */
+export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r: R) => R): R[] {
   const [l, rest] = splitRuns(runs, a)
   const [mid, r] = splitRuns(rest, b - a)
-  const fmt = mid.map((x) => (x.t === 'text' ? { ...x, s: { ...(x.s ?? {}), ...s }, d: { ...(x.d ?? {}), ...d } } : x))
-  return normalize([...l, ...fmt, ...r])
+  return normalize([...l, ...mid.map(fn), ...r])
+}
+
+/** `run` with a format on it: `s` how it looks, `d` what is written */
+export const formatted = <R extends RRun>(run: R, s: object, d: object): R => ({ ...run, s: { ...(run.s ?? {}), ...s }, d: { ...(run.d ?? {}), ...d } })
+
+/** `fit`: what is written on a run in place of `d`, where that depends on the run */
+export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object): R[] {
+  return mapRange(runs, a, b, (x) => {
+    const not = untaken(x)
+    if (!not) return x
+    const taken = (o: object) => Object.fromEntries(Object.entries(o).filter(([k]) => !not.includes(k)))
+    return formatted(x, taken(s), taken(fit ? fit(x, d) : d))
+  })
 }
 
 /** Previous grapheme boundary (surrogate pairs + combining marks). */

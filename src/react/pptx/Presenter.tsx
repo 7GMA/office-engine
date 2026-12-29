@@ -16,11 +16,32 @@ const WHEEL_GAP_MS = 200
 /** how far a finger goes to be a swipe */
 const SWIPE_PX = 40
 
+/** what next and previous go through: the slides not hidden (all of them, when every one is) */
+function shownOrder(meta: PresentationMeta): number[] {
+  const visible = meta.slides.filter((s) => !s.hidden).map((s) => s.index)
+  return visible.length ? visible : meta.slides.map((s) => s.index)
+}
+
+/**
+ * The slide a link leads to from slide `at`: `name` or the slide `jump` of what `data-act` says (`was`: the one seen
+ * before). Undefined where there is none to go to, also for "end show". In the show and in the view alike.
+ */
+export function linkedSlide(meta: PresentationMeta, name: string | undefined, jump: number, at: number, was: number): number | undefined {
+  const order = shownOrder(meta)
+  if (name === 'next') return order.find((i) => i > at)
+  if (name === 'previous') return [...order].reverse().find((i) => i < at)
+  if (name === 'first') return order[0]
+  if (name === 'last') return order[order.length - 1]
+  if (name === 'lastviewed') return was
+  return name === undefined && Number.isInteger(jump) && jump >= 0 && jump < meta.count ? jump : undefined
+}
+
+/** (slides by their part, not their number: a number is another slide's once one before it is deleted in a room) */
 interface Show {
-  /** the slide on the screen (its index) */
-  at: number
+  /** the slide on the screen */
+  path: string
   /** the one shown before it */
-  was: number
+  was: string
   /** after the last slide: the end screen */
   end: boolean
   blank: 'black' | 'white' | null
@@ -34,15 +55,23 @@ interface Show {
 export function Presenter({ client, meta, start, onClose }: { client: DocumentClient; meta: PresentationMeta; start: number; onClose: (slide: number) => void }) {
   const str = useStrings()
   const ref = useRef<HTMLDivElement>(null)
-  const visible = meta.slides.filter((s) => !s.hidden).map((s) => s.index)
   // what next and previous go through. A hidden slide is shown only where it is asked for: by its number or by a link
-  const order = visible.length ? visible : meta.slides.map((s) => s.index)
+  const order = shownOrder(meta)
   const [show, setShow] = useState<Show>(() => {
-    const at = order.find((i) => i >= start) ?? order[0]
-    return { at, was: at, end: false, blank: null }
+    // (hidden, and none shown after it, as the spare slides at the end of a deck: that slide, which was asked for)
+    const path = meta.slides[order.find((i) => i >= start) ?? start]?.path ?? ''
+    return { path, was: path, end: false, blank: null }
   })
-  // (the slide list may change under a show, in a shared session)
-  const at = Math.min(show.at, meta.count - 1)
+  // The slide list may change under a show, in a shared session: the show stays with its slide. When that one is deleted
+  // it goes on with the one that took its place.
+  const found = meta.slides.findIndex((s) => s.path === show.path)
+  const stood = useRef(0)
+  const at = found >= 0 ? found : (order.find((i) => i >= stood.current) ?? order[order.length - 1])
+  const path = meta.slides[at].path
+  useEffect(() => {
+    stood.current = at
+    if (found < 0) setShow((s) => ({ ...s, path }))
+  }, [found, at, path])
   const pos = order.indexOf(at)
   const [vw, setVw] = useState({ w: window.innerWidth, h: window.innerHeight })
   const [awake, setAwake] = useState(false)
@@ -97,7 +126,8 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   const forget = () => (typed.current = '')
   const goTo = (i: number) => {
     forget()
-    setShow((s) => ({ at: i, was: i === s.at ? s.was : s.at, end: false, blank: null }))
+    const to = meta.slides[i].path
+    setShow((s) => ({ path: to, was: to === s.path ? s.was : s.path, end: false, blank: null }))
   }
   const next = () => {
     forget()
@@ -122,11 +152,11 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   const act = (name: ShowJump | undefined, jump: number) => {
     if (name === 'next') next()
     else if (name === 'previous') previous()
-    else if (name === 'first') goTo(order[0])
-    else if (name === 'last') goTo(order[order.length - 1])
-    else if (name === 'lastviewed') goTo(show.was)
     else if (name === 'end') close()
-    else if (Number.isInteger(jump) && jump >= 0 && jump < meta.count) goTo(jump)
+    else {
+      const to = linkedSlide(meta, name, jump, at, meta.slides.findIndex((s) => s.path === show.was))
+      if (to !== undefined && to >= 0) goTo(to)
+    }
   }
 
   const onClick = (e: React.MouseEvent) => {
@@ -281,7 +311,7 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
     >
       {!show.end && (
         <div style={{ width: meta.w * scale, height: meta.h * scale }}>
-          <SlideSlot key={at} client={client} index={at} meta={meta} scale={scale} live />
+          <SlideSlot key={path} client={client} index={at} meta={meta} scale={scale} live />
         </div>
       )}
       {show.end && <div className="de-present-end">{str.pptx.endOfShow}</div>}

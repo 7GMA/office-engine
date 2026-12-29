@@ -7,6 +7,7 @@ import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
+import { sheetName } from './names'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
@@ -78,9 +79,31 @@ function colName(c: number): string {
 
 const NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/
 
+/** the digits of a number as written: those of its mantissa, without the zeros at either end */
+function significant(t: string): string {
+  const d = t.replace(/[eE].*$/, '').replace(/\D/g, '')
+  let a = 0
+  let b = d.length
+  while (a < b && d[a] === '0') a++
+  while (b > a && d[b - 1] === '0') b--
+  return d.slice(a, b)
+}
+
 /**
- * What a delimited text field holds: a number (not a code like "007", nor one of more than 15 digits), a boolean, or
- * text (null). `decimalComma`: "12,5" is a number. Cheap for the common case: text allocates nothing.
+ * Whether number `x` keeps what the field `t` (of more than 15 digits) says. A whole number written out is a code (a
+ * card number, an id). With a point or an exponent: up to 15 significant digits, or the digits the double itself is
+ * written with (the 16 or 17 that programs write for one).
+ */
+function held(t: string, x: number): boolean {
+  // (also written with `.00`: a card number a program took for an amount)
+  if (!/[.eE]/.test(t) || /^[-+]?\d{16,}\.0*$/.test(t)) return false
+  const own = significant(t)
+  return own.length <= 15 || (own.length <= 17 && (own === significant(String(x)) || own === significant(x.toPrecision(own.length))))
+}
+
+/**
+ * What a delimited text field holds: a number (not a code like "007", nor one with more digits than a number keeps),
+ * a boolean, or text (null). `decimalComma`: "12,5" is a number. Cheap for the common case: text allocates nothing.
  */
 export function fieldValue(v: string, decimalComma = false): number | boolean | null {
   let t = v
@@ -90,7 +113,7 @@ export function fieldValue(v: string, decimalComma = false): number | boolean | 
   const c0 = t.charCodeAt(0)
   // a digit, a sign or a decimal point first: a number, or text that looks like one
   if ((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46 || (decimalComma && c0 === 44)) {
-    if (decimalComma && /^[-+]?\d*,\d+$/.test(t)) t = t.replace(',', '.')
+    if (decimalComma && /^[-+]?\d*,\d+(?:[eE][-+]?\d+)?$/.test(t)) t = t.replace(',', '.')
     if (!NUMBER.test(t) || /^[-+]?0\d/.test(t)) return null
     let digits = 0
     for (let i = 0; i < t.length; i++) {
@@ -98,9 +121,8 @@ export function fieldValue(v: string, decimalComma = false): number | boolean | 
       if (c >= 48 && c <= 57) digits++
     }
     // (1e999 is a number of no cell: "Infinity" written into the workbook, which Excel calls damaged)
-    if (digits > 15) return null
     const x = Number(t)
-    return Number.isFinite(x) ? x : null
+    return Number.isFinite(x) && (digits <= 15 || held(t, x)) ? x : null
   }
   if ((n === 4 || n === 5) && (c0 === 116 || c0 === 84 || c0 === 102 || c0 === 70)) {
     const l = t.toLowerCase()
@@ -126,7 +148,7 @@ export interface ImportSheet {
 }
 
 function uniqueSheetName(raw: string, used: Set<string>, fallback: string): string {
-  const base = raw.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || fallback
+  const base = sheetName(raw) || fallback
   let name = base
   for (let k = 2; used.has(name.toLowerCase()); k++) {
     const suffix = ` (${k})`
@@ -157,7 +179,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
       let cells = ''
       row.forEach((v, c) => {
         cells += cellXml(colName(c) + (r + 1), v, decimalComma)
-        const len = Math.max(...v.split('\n').map((l) => l.length))
+        const len = v.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
         if (len > (widths[c] ?? 0)) widths[c] = len
       })
       if (cells) data += `<row r="${r + 1}">${cells}</row>`
@@ -194,8 +216,8 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
  * Builds a one-sheet workbook from rows of text.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
  */
-export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma = false): Promise<Blob> {
-  return sheetsToXlsx([{ name: sheetName, rows }], decimalComma)
+export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false): Promise<Blob> {
+  return sheetsToXlsx([{ name, rows }], decimalComma)
 }
 
 // ---------------------------------------------------------------- text / Markdown → DOCX
@@ -216,6 +238,7 @@ export interface ImportRun {
 
 /** a PNG / JPEG / GIF / BMP / WebP picture, in the line of text */
 export interface ImportPicture {
+  /** its bytes: pictures of one array (the same object: equal bytes are not looked for) share a part of the document */
   data: Uint8Array
   /** its file extension: 'png', 'jpeg', 'gif', 'bmp', 'webp' */
   ext: string
@@ -253,6 +276,8 @@ export interface ImportImage {
 
 export interface ImportPara {
   runs: ImportRun[]
+  /** the look of its line where it holds no text */
+  mark?: RunSet
   /** heading level 1-6 */
   heading?: number
   list?: 'bullet' | 'number'
@@ -262,7 +287,7 @@ export interface ImportPara {
   start?: number
   /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
   listId?: object
-  align?: 'left' | 'center' | 'right'
+  align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
   /** how deep in list items a paragraph that is no item itself is (a second paragraph or a code block of one) */
@@ -300,8 +325,11 @@ const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(H
 function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string {
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
+  // (said to be off too: in a heading, whose style has them, a run of a web page may be neither)
   if (set.b) x += '<w:b/>'
+  else if (set.b === false) x += '<w:b w:val="0"/>'
   if (set.i) x += '<w:i/>'
+  else if (set.i === false) x += '<w:i w:val="0"/>'
   if (set.strike) x += '<w:strike/>'
   const color = officeHex(set.color)
   if (color) x += `<w:color w:val="${color}"/>`
@@ -311,7 +339,7 @@ function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string
   if (set.u && set.u !== 'none') x += `<w:u w:val="${set.u}"/>`
   const fill = hl ? undefined : officeHex(set.hl)
   if (fill) x += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`
-  if (set.va) x += `<w:vertAlign w:val="${set.va === 'sup' ? 'superscript' : 'subscript'}"/>`
+  if (set.va) x += `<w:vertAlign w:val="${set.va === 'sup' ? 'superscript' : set.va === 'sub' ? 'subscript' : 'baseline'}"/>`
   if (mk) x += `<oe:mdMark v="${escAttr(mk)}"/>`
   if (away) x += mdPicXml(away)
   return x ? `<w:rPr>${x}</w:rPr>` : ''
@@ -339,20 +367,32 @@ function runXml(r: ImportRun): string {
 /** what the style of a heading of this level (1-6) gives all its text: what a run of it need not say */
 export const headingLook = (level: number) => ({ b: level >= 1 && level <= 4, i: level >= 5 })
 
+/** what a heading of level `n` looks like without anything said of its text */
+export const headingRun = (n: number) => ({ ...headingLook(n), sz: [20, 16, 14, 12, 11, 11][n - 1], color: n <= 2 ? '1F3864' : '2F5496' })
+
 function headingStyles(): string {
-  const sizes = [20, 16, 14, 12, 11, 11]
   let x = ''
-  sizes.forEach((sz, k) => {
+  ;[1, 2, 3, 4, 5, 6].map((n) => headingRun(n).sz).forEach((sz, k) => {
     const n = k + 1
     x +=
       `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/>` +
       `<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="${n <= 2 ? 360 : 240}" w:after="${n <= 2 ? 120 : 80}"/><w:outlineLvl w:val="${k}"/></w:pPr>` +
-      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${n <= 2 ? '1F3864' : '2F5496'}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
+      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
   })
   return x
 }
 
-function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[]): string {
+/** a list of the text: the level of its first item and what that counts from; `more`: the other levels it has items at */
+interface ListNum {
+  kind: 'bullet' | 'number'
+  start?: number
+  level?: number
+  more?: number[]
+  /** it goes on after another list counted there: with a definition of its own, as the lists of one count together */
+  own?: boolean
+}
+
+function numberingXml(nums: ListNum[]): string {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const BULLETS = ['•', '◦', '▪']
   const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman']
@@ -366,10 +406,13 @@ function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number; level?:
   let x = `${XML}<w:numbering xmlns:w="${W}">`
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('bullet')}</w:abstractNum>`
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  let own = 1
+  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  own = 1
   // one instance per list, numbered lists restart at 1
-  nums.forEach(({ kind, start, level }, k) => {
-    x += `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : 1}"/>`
-    if (kind === 'number') x += `<w:lvlOverride w:ilvl="${level ?? 0}"><w:startOverride w:val="${start ?? 1}"/></w:lvlOverride>`
+  nums.forEach(({ kind, start, level = 0, more = [], own: apart }, k) => {
+    x += `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : apart ? ++own : 1}"/>`
+    if (kind === 'number') for (const l of [level, ...more].sort()) x += `<w:lvlOverride w:ilvl="${l}"><w:startOverride w:val="${l === level ? (start ?? 1) : 1}"/></w:lvlOverride>`
     x += '</w:num>'
   })
   return x + '</w:numbering>'
@@ -421,7 +464,15 @@ class BodyWriter {
   readonly links: string[] = []
   /** pictures (diagrams as SVG text, pictures as bytes): their part names and data */
   readonly media: { name: string; data: string | Uint8Array }[] = []
-  readonly nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[] = []
+  /** the pictures that have a part, and its number: one used many times is written once */
+  private readonly parts = new Map<Uint8Array, number>()
+  /** the drawings written: each has an id of its own, also two of one picture */
+  private drawings = 0
+  readonly nums: ListNum[] = []
+  /** the numbered list that counted last at each level, and when; when each list did */
+  private countedAt: { num: number; turn: number }[] = []
+  private turns = new Map<number, number>()
+  private turn = 0
   /** the number (w:numId) of each list that says which items are its own */
   private readonly listNums = new Map<object, number>()
   /** code paragraph styles by language: their ids */
@@ -445,6 +496,19 @@ class BodyWriter {
     return id
   }
 
+  /** told of each `<w:p>` written, in order: the paragraph it is of, null for one the layout of a table needs */
+  onPara?: (p: ImportPara | null) => void
+
+  /** an item of the numbered list `num` at `level` (see `ListNum`) */
+  private counts(num: number, level: number) {
+    const n = this.nums[num - 1]
+    const last = this.turns.get(num)
+    if (level !== (n.level ?? 0) && !n.more?.includes(level)) (n.more ??= []).push(level)
+    if (last !== undefined && this.countedAt.some((x, l) => l <= level && x.num !== num && x.turn > last)) n.own = true
+    this.turns.set(num, ++this.turn)
+    this.countedAt[level] = { num, turn: this.turn }
+  }
+
   /** paragraphs and tables; `width`: the px they are laid out in (a table cell's) */
   blocks(paras: ImportPara[], width = this.areaW): string {
     let prevList: 'bullet' | 'number' | undefined
@@ -455,13 +519,17 @@ class BodyWriter {
       if (p.table) {
         // (a table of no rows is none: Word refuses one; two tables in a row are kept apart, or Word makes them one)
         if (!p.table.rows.length) continue
-        if (table) body += '<w:p><w:pPr><w:spacing w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>'
+        if (table) {
+          this.onPara?.(null)
+          body += '<w:p><w:pPr><w:spacing w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>'
+        }
         body += this.table(p.table, width)
         prevList = undefined
         table = true
         continue
       }
       table = false
+      this.onPara?.(p)
       let pPr = ''
       const list = this.rels ? p.list : undefined
       if (p.code !== undefined) pPr += `<w:pStyle w:val="${this.codeId(p.code)}"/>`
@@ -477,6 +545,7 @@ class BodyWriter {
           if (own) this.listNums.set(own, num)
         }
         prevNum = num
+        if (list === 'number') this.counts(num, level)
         pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list
@@ -488,11 +557,12 @@ class BodyWriter {
       // (a quote's text stands a step to the right of what is around it; an item's own indent comes from its list)
       const step = list ? 0 : (p.indent ?? 0) * 720 + (p.quote ?? 0) * 360
       if (step) pPr += `<w:ind w:left="${step}"/>`
-      if (p.align) pPr += `<w:jc w:val="${p.align}"/>`
+      if (p.align) pPr += `<w:jc w:val="${p.align === 'justify' ? 'both' : p.align}"/>`
+      if (p.mark) pPr += rPrXml(p.mark)
       let runs = ''
       if (p.image && this.rels) {
         this.media.push({ name: `diagram${this.media.length + 1}.svg`, data: p.image.svg })
-        runs += drawingXml(p.image, `rIdM${this.media.length}`, this.media.length, width, this.areaH)
+        runs += drawingXml(p.image, `rIdM${this.media.length}`, ++this.drawings, width, this.areaH)
       }
       for (let i = 0; i < p.runs.length; ) {
         const href = this.rels ? p.runs[i].href : undefined
@@ -522,10 +592,12 @@ class BodyWriter {
     const pic = r.picture
     if (!pic) return runXml(r)
     if (!this.rels || !PICTURE_TYPES[pic.ext] || !(pic.w > 0) || !(pic.h > 0)) return ''
-    const n = this.media.length + 1
-    const name = `image${n}.${pic.ext}`
-    this.media.push({ name, data: pic.data })
-    return drawingXml(pic, `rIdM${n}`, n, width, this.areaH, 'Picture', name)
+    let n = this.parts.get(pic.data)
+    if (n === undefined) {
+      n = this.media.push({ name: `image${this.media.length + 1}.${pic.ext}`, data: pic.data })
+      this.parts.set(pic.data, n)
+    }
+    return drawingXml(pic, `rIdM${n}`, ++this.drawings, width, this.areaH, 'Picture', this.media[n - 1].name)
   }
 
   /** a table filling `width` px: its cells laid out on a grid (spans merge grid cells) */
@@ -575,23 +647,39 @@ class BodyWriter {
         const w = grid.slice(col, col + span).reduce((a, b) => a + b, 0)
         let tcPr = `<w:tcW w:w="${w}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}`
         // a cell of a row above, spanning down: its continuation
-        if (!cell) x += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`
-        else {
+        if (!cell) {
+          this.onPara?.(null)
+          x += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`
+        } else {
           if ((cell.rowSpan ?? 1) > 1 && r + 1 < placed.length) tcPr += '<w:vMerge w:val="restart"/>'
           const fill = officeHex(cell.fill)
           if (fill) tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`
           const inner = this.blocks(cell.paras, Math.max(16, w / TW_PX - 14))
           // a cell ends with a paragraph
+          if (!inner.endsWith('</w:p>')) this.onPara?.(null)
           x += `<w:tc><w:tcPr>${tcPr}</w:tcPr>${inner.endsWith('</w:p>') ? inner : inner + '<w:p/>'}</w:tc>`
         }
         end = col + span
       }
       // a short row: empty cells to the grid's end
+      for (let col = end; col < cols; col++) this.onPara?.(null)
       for (let col = end; col < cols; col++) x += `<w:tc><w:tcPr><w:tcW w:w="${grid[col]}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`
       x += '</w:tr>'
     })
     return x + '</w:tbl>'
   }
+}
+
+/**
+ * The paragraphs of the document `parasToDocx` builds, in order (the order their ids count in): which of `paras` each
+ * is of, null for one of no paragraph of the source.
+ */
+export function paragraphOrder(paras: ImportPara[]): (ImportPara | null)[] {
+  const out: (ImportPara | null)[] = []
+  const writer = new BodyWriter(624, 840, false)
+  writer.onPara = (p) => out.push(p)
+  writer.blocks(paras)
+  return out
 }
 
 /**

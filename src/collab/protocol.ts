@@ -54,8 +54,108 @@
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
  * - 16: a row or a column inserted takes the formats and the height or width of the one above it or to its left
+ * - 17: a link of a document to a place in it (`#name`) is written as `w:anchor`, not as an address outside; a relative
+ *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
+ * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
+ *   converts the upload itself)
+ * - 24: the text of a shape that grows to it carries the size it takes (`size`), and the shape gets it
+ * - 25: a table grows by an operation of its own (`sheet` op `table`), made where a cell was typed beside it; taking a
+ *   growth back gives up only what it took, and keeps a column a formula names
+ * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
+ *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
+ *   converts the upload itself)
+ * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
+ * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 30: a text of several lines gives its row no height under what the largest font of the row needs
+ * - 31: a circular reference is iterated (`calcPr iterate`, from zero in a room) or shows 0, where it was `#REF!`; what
+ *   is in one follows from the references the formulas ask for, a spill's cells being its formula's: a circle through one
+ *   shows 0 and is never iterated; a sheet added, duplicated, moved or renamed computes what reads sheets by their order
+ *   again, and a duplicated one all its formulas
+ * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
+ *   those cells out of them, where it left them and put its own beside them
+ * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
+ * - 34: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
+ *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
+ * - 35: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ *   than before
+ * - 36: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
+ *   and embedded objects that were dropped), so an operation made against the old reading may not fit the new one; an
+ *   edit of a VML picture is written, and a replaced picture loses the old one's cut
+ * - 37: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
+ *   of the language it was made in)
+ * - 38: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
+ *   the view as not scrolled
+ * - 39: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
+ *   copy reads the upload itself)
+ * - 40: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
+ *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
+ * - 41: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
+ *   chosen in another column
+ * - 42: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
+ *   itself)
+ * - 43: footnotes and endnotes are counted again after an edit (each copy counts them itself)
+ * - 44: in a sheet longer than Excel's (a large text file) a whole column that is cleared, filled, sorted or
+ *   formatted runs to the last row, and the rows a filter hid there are named; a format of whole columns of a sheet
+ *   read by pages is that of all their rows; a range in a formula that ends past row 1,048,576 ends there, not with
+ *   the sheet; rows inserted or deleted there move the merges, row heights, filter and references past that row with
+ *   the rest; what a revert says of rows past it is taken, and follows rows
+ *   inserted and deleted meanwhile; in the state of a spreadsheet a cell a dynamic array filled
+ *   counts as the empty one it is elsewhere, and a format of whole columns makes the column's format before its cells'
+ * - 45: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
+ * - 46: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
+ *   and a file converted has more definitions for the lists that count apart
+ * - 47: what a cell holds goes with it: a copied cell carries its rich text, picture, link and one-cell array mark, a
+ *   paste or a fill replaces those of the target, and empties what the empty end of the copied block is pasted on
+ *   (`size`); a sort takes pictures and runs with their rows; a cleared cell loses its link, and an address typed over
+ *   a linked cell becomes the link
+ * - 48: a paragraph of a document keeps the tracked change of its mark (Enter and joins with Track changes on), which is
+ *   written and put together with other changes
+ * - 49: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
+ *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
+ *   `HTML_REV`
+ * - 50: a date typed into a cell with a number format gives the cell the date's format; a replacement carries the signs
+ *   its maker sees numbers with (`opts.shown`) and matches and replaces in them
+ * - 51: formulas compute other values from the same operations: one of a file without an array mark takes one value of a
+ *   range where one value goes, inside functions too; the relative parts of a defined name move with the cell that uses
+ *   it; references to other workbooks read the values the file keeps; a `_xludf.` function and a name the workbook
+ *   does not have are errors IFERROR catches, in every formula; the fits and add-in functions take arrays in a
+ *   formula without the mark; a table column with brackets in its name is read; rows hidden or shown by hand compute
+ *   SUBTOTAL and AGGREGATE again
+ * - 52: in a document, a format goes on symbols, note marks, equations and fields too; Automatic color, No highlight
+ *   and superscript or subscript turned off are written as such; a right-to-left paragraph saves left and right as the other of start and end; an indent or space
+ *   that is set takes the place of one given in characters, lines or as automatic
+ * - 53: a slide's shape that grows to its text is sized by its text rectangle (`size` is what the text takes without
+ *   the rectangle's margins), and one flipped vertically keeps the side
+ *   its text begins at, which is the other one
+ * - 54: a picture inserted as SVG comes with its raster, and both are written (`svg` of an image operation)
+ * - 55: deleting all data rows of a table leaves the first of them, empty; a duplicated sheet has copies of its tables,
+ *   comments, drawings and pivot tables
+ * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
+ *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
+ *   duplicate of a placeholder without a place of its own gets one
+ * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
+ * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
+ *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
+ * - 59: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
+ * - 60: a whole column stays one when rows are inserted or deleted in it meanwhile
+ * - 61: a fill counts the numbered texts of a mixed block on; a change of what a cell asks of its row takes away a
+ *   height the file gave without saying it was set by hand; two lines typed in a cell write no row height; a paint format
+ *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
+ * - 62: a link of a sheet whose relationship names a place in the workbook (`#Other!A1`) follows the changes of sheets,
+ *   rows and columns as one with that `location`
+ * - 63: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
+ * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
+ *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
+ *   changed with the field
+ * - 65: in a document, a size, an alternative text or a new picture of a group or a drawing canvas goes to what is the
+ *   drawing's own, and its members keep theirs
+ * - 66: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
+ *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
+ *   presentation has its time in UTC
+ * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
  */
-export const OPS_REV = 16
+export const OPS_REV = 67
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -63,8 +163,12 @@ export const OPS_REV = 16
  */
 export const MARKDOWN_REV = 10
 
+/** the same for the document an HTML file opens as */
+export const HTML_REV = 49
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string } | undefined): number => (info?.imported === 'markdown' ? MARKDOWN_REV : 0)
+export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
@@ -125,7 +229,11 @@ export interface Snapshot<Op = unknown> {
    * keep (see `docxInit`). `[]` is a snapshot of that kind too, at which nothing changed.
    */
   init?: Op[]
-  /** with `init`: the fingerprint (`Adapter.digest`) of the file they apply to, as a copy holds it once opened */
+  /**
+   * The fingerprint (`Adapter.digest`) of the room's base file, as a copy holds it once opened: with `init`, that of the
+   * file it applies to. A client says by it whether changes it made before the first batch are of this room (see
+   * `UnsentHead.file`).
+   */
   origin?: string
   /** the highest revision among the batches it holds (`Batch.rev`; none: 0): a client of a lower one cannot join the room */
   rev?: number
@@ -209,3 +317,8 @@ export type HubMsg =
   | { t: 'error'; message: string }
 
 export const PEER_COLORS = ['#1a73e8', '#e8710a', '#188038', '#d93025', '#9334e6', '#c5221f', '#007b83', '#b06000', '#3f51b5', '#e52592']
+
+/** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
+export const TOO_OLD = 'Operation is too old to merge; reopen the document'
+export const MALFORMED = 'Malformed message'
+export const REFUSED_OPS: readonly string[] = [TOO_OLD, MALFORMED]

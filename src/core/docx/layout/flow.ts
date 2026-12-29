@@ -7,9 +7,10 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { HF_OF, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { placeFloat } from './place'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
-import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type PBox, type Sink, type Stack, type TBox } from './blocks'
+import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
 import { blocksKey, breakPara, measurePara, mixedDirections, PX, sameWidths, type FloatObj, type Room } from './para'
@@ -47,7 +48,10 @@ interface Placed {
 }
 
 interface PageState extends PageNumbering {
+  /** the setup of the section whose text is being placed (a continuous one's from where it starts) */
   setup: PageSetup
+  /** the setup of the section the page began in: its header, footer and borders stand by it */
+  began: PageSetup
   /** the page's index in the document */
   index: number
   /** body bounds (px) */
@@ -59,8 +63,13 @@ interface PageState extends PageNumbering {
   /** the lowest the text reached in each column */
   used: number[]
   floats: Placed[]
-  notes: NoteRef[]
+  /** the footnotes at its foot, a long one in part: each at the text column it was put under */
+  notes: { part: Part; x: number; w: number }[]
   notesH: number
+  /** notes of the pages before go on on it: they take room from the text, and nothing is forced past them */
+  carried: boolean
+  /** a note goes on on the next page: no more text goes on this one */
+  full: boolean
   body: DrawItem[]
   back: DrawItem[]
   front: DrawItem[]
@@ -80,6 +89,9 @@ interface PageState extends PageNumbering {
   hfKeys: [string, string]
 }
 
+/** nothing, "keep with next", "keep lines together", widow and orphan control: the first gives way first */
+type Tie = 0 | 1 | 2 | 3
+
 interface Unit {
   col: number
   y: number
@@ -88,6 +100,8 @@ interface Unit {
   items: [number, number]
   anchors: [number, number]
   outline: [number, number]
+  /** what keeps it in one column with the unit before it, if anything */
+  tie: Tie
 }
 
 /** what a pass found: what the next pass shows in NUMPAGES, SECTIONPAGES, PAGEREF */
@@ -245,6 +259,8 @@ class Flow {
       }
     }
     await this.endnotes()
+    // (the rest of a long footnote, after the last of the text)
+    while (this.carry.length) await this.newPage(this.curSec())
     this.holdPage(this.page)
     const sectionPages: number[] = this.sections.map(() => 0)
     // (a page is one of each section whose text is on it)
@@ -312,10 +328,10 @@ class Flow {
     // (the page left is done: what it holds is counted now, not when the pages are written)
     if (this.pages.length) this.holdPage(this.page)
     const section = this.sections[sec]
-    const setup = section.page
     const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
+    const setup = sidesOf(section.page, no.number)
     const page: PageState = {
-      ...no, setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0,
+      ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0, carried: false, full: false,
       body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
     }
     // the body starts below the header and ends above the footer when they reach past the margins
@@ -334,6 +350,7 @@ class Flow {
     this.frames(page, page.top)
     this.pages.push(page)
     this.page = page
+    if (!blank) this.carryNotes()
     return page
   }
 
@@ -363,48 +380,62 @@ class Flow {
     page.secs.add(this.curSec())
   }
 
+  /** the paragraph placed last keeps with what comes after it */
+  private keptNext = false
+
   /** draws something `fn` places in the column (its height), kept as a unit when the page has text columns */
-  private placed(fn: () => number): number {
+  private placed(fn: () => number, lines: Tie = 0): number {
     const page = this.page
+    const tie = lines || (this.keptNext ? 1 : 0)
+    this.keptNext = false
     const at = [page.body.length, page.anchors.length, page.outline.length]
     const y = page.y
     const h = fn()
-    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length] })
+    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length], tie })
     return h
   }
 
   /**
    * The columns of a section that a continuous break ends are balanced, as Word balances them: what the section put
-   * on the page is spread over its columns, as short as they can be.
+   * on the page is spread over its columns, as short as they can be. Lines that stay together at the end of a page do
+   * so here (widow control, keep lines together, keep with next), as long as the columns then end above the page's foot.
    */
   private balance(page: PageState) {
     const n = page.frames.length
     const units = page.units.slice(page.region).filter((u) => u.h > 0 || u.items[1] > u.items[0])
+    this.keptNext = false
     if (n < 2 || units.length < 2) return
     const top = page.frames[0].top
-    const fits = (t: number) => {
-      let col = 0
-      let y = 0
-      for (const u of units) {
-        if (y > 0 && y + u.h > t + 0.01) (col++, (y = 0))
-        if (col >= n) return false
-        y += u.h
+    /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
+    let runs: number[] = []
+    let hi = 0
+    for (const least of [1, 2, 3, 4]) {
+      runs = units.map((u) => u.h)
+      for (let i = units.length - 1; i > 0; i--) if (units[i].tie >= least) (runs[i - 1] += runs[i]), (runs[i] = 0)
+      const fits = (t: number) => {
+        let col = 0
+        let y = 0
+        for (const h of runs) {
+          if (y > 0 && y + h > t + 0.01) (col++, (y = 0))
+          if (col >= n) return false
+          y += h
+        }
+        return true
       }
-      return true
-    }
-    let lo = Math.max(...units.map((u) => u.h))
-    let hi = units.reduce((a, u) => a + u.h, 0)
-    if (!fits(hi)) return
-    for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
-      const mid = (lo + hi) / 2
-      if (fits(mid)) hi = mid
-      else lo = mid
+      let lo = runs.reduce((a, h) => Math.max(a, h), 0)
+      hi = units.reduce((a, u) => a + u.h, 0)
+      for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
+        const mid = (lo + hi) / 2
+        if (fits(mid)) hi = mid
+        else lo = mid
+      }
+      if (top + hi <= page.bottom - page.notesH + 0.5) break
     }
     let col = 0
     let y = 0
     let bottom = top
-    for (const u of units) {
-      if (y > 0 && y + u.h > hi + 0.01) (col++, (y = 0))
+    for (const [i, u] of units.entries()) {
+      if (y > 0 && runs[i] && y + runs[i] > hi + 0.01) (col++, (y = 0))
       const dx = page.frames[col].x - page.frames[u.col].x
       const dy = top + y - u.y
       if (dx || dy) {
@@ -431,11 +462,11 @@ class Flow {
       this.balance(page)
       const top = Math.max(page.y, ...page.used)
       // (no room left under it: the section starts on the next page)
-      if (top > page.bottom - page.notesH - 1) {
+      if (page.full || top > page.bottom - page.notesH - 1) {
         await this.newPage(s)
         return
       }
-      page.setup = { ...sec.page, mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
+      page.setup = { ...sidesOf(sec.page, page.number), mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
       this.frames(page, top)
       this.sectionOf.set(page, s)
       return
@@ -483,7 +514,7 @@ class Flow {
 
   /** the bottom of the text in the column: above the page's footnotes */
   private get bottom(): number {
-    return this.page.bottom - this.page.notesH
+    return this.page.full ? this.page.y : this.page.bottom - this.page.notesH
   }
 
   /** the room in the column below y */
@@ -496,38 +527,22 @@ class Flow {
    * column a continuous section begins lower down, it goes on in the next column or page instead)
    */
   private get atTop(): boolean {
-    return this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01
+    return !this.page.carried && !this.page.full && this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01
   }
 
   // ---- floats -------------------------------------------------------------------
 
   /** where a float stands on the page: the frames its position is from */
-  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState): Placed {
+  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
-    const s = page.setup
-    const W = s.w * PX
-    const H = s.h * PX
-    const ml = s.ml * PX
-    const mr = s.mr * PX
-    const mt = s.mt * PX
-    const mb = s.mb * PX
-    const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: [0, ml], outsideMargin: [W - mr, mr] } as Record<string, [number, number]>
-    const v = { page: [0, H], margin: [mt, H - mt - mb], paragraph: [paraTop, 0], line: [paraTop, 0], text: [paraTop, 0], topMargin: [0, mt], bottomMargin: [H - mb, mb], insideMargin: [0, mt], outsideMargin: [H - mb, mb] } as Record<string, [number, number]>
-    const [hx, hw] = h[fl.hRel] ?? h.column
-    const [vy, vh] = v[fl.vRel] ?? v.paragraph
-    const al = (a: string | undefined, start: number, size: number, w: number, off: number) =>
-      a === 'center' ? start + (size - w) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - w : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-    let x = al(fl.hAlign, hx, hw, fo.w, fl.x * PX)
-    let y = al(fl.vAlign, vy, vh, fo.h, fl.y * PX)
-    // (a float of a paragraph stays on its page)
-    if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + fo.h > H) y = Math.max(0, H - fo.h)
-    if (x + fo.w > W && fl.hRel !== 'page') x = Math.max(0, W - fo.w)
+    // (facing pages: the inside of an even one is on its right)
+    const { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
   private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true): Placed {
-    const box = this.floatBox(fo, colX, colW, paraTop, page)
+    const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
@@ -611,6 +626,11 @@ class Flow {
   private async placeParas(blocks: Block[], i: number): Promise<number> {
     const p = blocks[i] as Paragraph
     if (p.pb && this.page.content) await this.newPage(this.curSec())
+    // the mark left behind a page break takes no line of the new page (a number of its own would be drawn there)
+    if (markOnly(p)) {
+      for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
+      return i
+    }
     let k = 0
     let pb: PBox | null = null
     /** takes the paragraph's floats off the page it leaves */
@@ -619,6 +639,12 @@ class Flow {
       if (guard > LIMIT_PAGES) throw new Error('A paragraph could not be placed on the pages')
       const page = this.page
       const frame = this.frame
+      // (a note that goes on has the rest of the page)
+      if (page.full) {
+        if (k === 0 && guard) unplace()
+        await this.advance()
+        continue
+      }
       const top = page.y
       // a paragraph going on on a page of another number shows it there: laid out again with the page's fields (its
       // lines kept where they break the same)
@@ -627,7 +653,7 @@ class Flow {
       if (k > 0 && pb && hasFields(p) && this.spend(p.runs.length + pb.m.segs.length + (mixedDirections(p) ? textLength(p) : 0))) {
         // (the lines placed stay; the rest is drawn with the page's values: where they break as before, the lines are
         // kept, else broken again from where the page broke, while the work stays bounded)
-        const m = await measurePara(this.env, p, this.fields(page, this.curSec()))
+        const m = await measurePara(this.env, p, this.fields(page, this.curSec()), frame.w - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
         const was: PBox = pb
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {
@@ -715,15 +741,18 @@ class Flow {
       let j = k
       let notesH = 0
       const notes: NoteRef[] = []
+      /** the lines end where a note that goes on takes the rest of the page */
+      let noted = false
       for (let x = k; x < n; x++) {
         const extra = await this.notesHeight(box.lines[x].notes, notes)
         const h = partH(box, k, x + 1, false)
-        if (page.y + h > page.bottom - page.notesH - notesH - extra + 0.01) break
-        notesH += extra
+        if (page.y + h > page.bottom - page.notesH - notesH - extra.h + 0.01) break
+        notesH += extra.h
         notes.push(...box.lines[x].notes)
         j = x + 1
+        if ((noted = !!extra.last)) break
       }
-      if (j < n && box.m.p.ps.widowControl !== false && j > k) {
+      if (j < n && !noted && box.m.p.ps.widowControl !== false && j > k) {
         // widow / orphan control: not the first line alone at the foot of a page, nor the last alone at the top of the next
         if (k === 0 && j === 1) j = k
         else if (n - j === 1) {
@@ -741,14 +770,21 @@ class Flow {
         // at the top of a page: what does not fit goes on it anyway (the keep rules give way first)
         j = k
         for (let x = k; x < n && partH(box, k, x + 1, false) <= this.room + 0.01; x++) j = x + 1
+        // (but no line goes on a page that has no room for its note: the note would be on the next one)
+        while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + partH(box, k, j, false))) j--
         if (j === k) j = k + 1
       }
-      for (const r of box.lines.slice(k, j).flatMap((l) => l.notes)) await this.addNote(r)
+      // (where the text ends, the space below the paragraph left out: its notes may stand in it)
+      const end = page.y + partH(box, k, j, false)
       // (in text columns line by line: columns are balanced by their lines)
-      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false))
+      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0)
       else page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
+      for (const r of box.lines.slice(k, j).flatMap((l) => l.notes)) await this.addNote(r, end)
       this.mark(page)
-      if (j === n) break
+      if (j === n) {
+        this.keptNext = !!p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)
+        break
+      }
       k = j
       await this.advance()
     }
@@ -784,26 +820,103 @@ class Flow {
     return this.env.size * PX * 1.15
   }
 
-  /** what footnotes `refs` add to the page's foot (with the separator when they are its first) */
-  private async notesHeight(refs: NoteRef[], pending: NoteRef[]): Promise<number> {
-    let h = 0
-    for (const r of refs) {
-      if (r[0] !== 'foot') continue
-      const st = await this.noteStack(r)
-      if (!st) continue
-      if (!this.page.notes.length && !pending.length && h === 0) h += this.sepH
-      h += st.h
-    }
-    return h
+  /**
+   * What footnotes `refs` add to the page's foot (with the separator when they are its first). Notes that no page
+   * holds below a line of text ask for the room of their first line only: they start under it and go on on the next
+   * pages (`last`: no more text goes on this page)
+   */
+  private async notesHeight(refs: NoteRef[], pending: NoteRef[]): Promise<{ h: number; last?: boolean }> {
+    for (const r of refs) if (r[0] === 'foot') await this.noteStack(r)
+    return this.notesRoom(refs, pending.length > 0)
   }
 
-  private async addNote(r: NoteRef) {
+  /** the room the notes of a table's lines take, line by line (their stacks laid out before) */
+  private tableNotes: NoteCost = (notes, more) => {
+    const lines = new Map<number, NoteRef[]>()
+    for (const n of notes) {
+      const at = lines.get(n.y)
+      if (at) at.push(n.ref)
+      else lines.set(n.y, [n.ref])
+    }
+    let h = 0
+    let last = false
+    for (const refs of lines.values()) {
+      const one = this.notesRoom(refs, more || h > 0)
+      h += one.h
+      last ||= !!one.last
+    }
+    return { h, last }
+  }
+
+  /** `notesHeight` of one line's notes, laid out already; `more`: others go before them on the page */
+  private notesRoom(refs: NoteRef[], more: boolean): { h: number; last?: boolean } {
+    let h = 0
+    let first: Stack | undefined
+    for (const r of refs) {
+      if (r[0] !== 'foot') continue
+      const st = this.noteStacks.get(r.join(':'))
+      if (!st) continue
+      first ??= st
+      h += st.h
+    }
+    // (below a note that goes on already they wait their turn)
+    if (!first || this.carry.length) return { h: 0 }
+    const sep = !this.page.notes.length && !more ? this.sepH : 0
+    if (h + this.sepH * 2 <= this.page.bottom - this.page.top) return { h: h + sep }
+    return { h: first.take(undefined, 0, { force: true }).h + sep, last: true }
+  }
+
+  /** whether notes (laid out already) stand whole below `end` on this page, as `putNote` puts them */
+  private notesFit(refs: NoteRef[], end: number): boolean {
+    const { h, last } = this.notesRoom(refs, false)
+    // (one that no page holds starts here anyway)
+    return !h || !!last || end + h <= this.page.bottom - this.page.notesH + this.sepH / 2 + 0.01
+  }
+
+  /** the notes (and where in them) that the pages before had no room for */
+  private carry: { st: Stack; from?: Cursor }[] = []
+
+  /** puts what of a note goes above `end` at the foot of the page, the rest waits for the next one */
+  private putNote(note: { st: Stack; from?: Cursor }, end: number, force = false) {
+    const page = this.page
+    const sep = page.notes.length ? 0 : this.sepH
+    const room = page.bottom - page.notesH - sep - end
+    let part = note.st.take(note.from, room, { force })
+    // (the upper half of the separator's room is blank: a note that needs no more than that stays on the page)
+    if (part.next !== undefined) {
+      const squeezed = note.st.take(note.from, room + this.sepH / 2, { force })
+      if (squeezed.next === undefined) part = squeezed
+    }
+    if (!part.none) {
+      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w })
+      page.notesH += sep + part.h
+    }
+    if (part.next !== undefined) {
+      this.carry.push({ st: note.st, from: part.next })
+      page.full = true
+    }
+  }
+
+  /** the notes that wait, at the foot of a new page */
+  private carryNotes() {
+    const waiting = this.carry
+    this.carry = []
+    this.page.carried = waiting.length > 0
+    for (const note of waiting) {
+      if (this.carry.length) this.carry.push(note)
+      else this.putNote(note, this.page.top, !this.page.notes.length)
+    }
+    // (they fill the page: its text starts on the next)
+    this.page.full = this.carry.length > 0
+  }
+
+  /** a note called by a line placed: at the foot of the page, under `end`, where the text reaches */
+  private async addNote(r: NoteRef, end = this.page.y) {
     if (r[0] !== 'foot') return
     const st = await this.noteStack(r)
     if (!st) return
-    if (!this.page.notes.length) this.page.notesH += this.sepH
-    this.page.notes.push(r)
-    this.page.notesH += st.h
+    if (this.carry.length) this.carry.push({ st })
+    else this.putNote({ st }, end)
   }
 
   /** endnotes after the body, below a separator */
@@ -864,14 +977,16 @@ class Flow {
     return tb
   }
 
+  /** the table rows whose notes are laid out */
+  private notesLaid = new WeakSet<object>()
+
   private async placeTable(t: Table) {
     let tb = await this.tableBox(t)
     const n = tb.rows.length
-    let ri = 0
-    /** how far into row `ri` the part placed so far reaches (a row cut by a page end) */
-    let off = 0
+    /** where the rows placed so far end (a row cut by a page end) */
+    let at: TableAt | undefined
     let continued = false
-    for (let guard = 0; ri < n; guard++) {
+    for (let guard = 0; n > 0; guard++) {
       if (guard > LIMIT_PAGES + n) throw new Error('A table could not be placed on the pages')
       tb = await this.tableBox(t)
       const headH = tb.headH
@@ -880,165 +995,44 @@ class Flow {
       const sink = this.sinkOf(page)
       // the header rows again at the top of each page the table goes on on (when they leave room for a row)
       let headed = false
-      if (continued && tb.head && ri >= tb.head && headH < (this.bottom - frame.top) / 2 && this.atTop) {
+      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && headH < (this.bottom - frame.top) / 2 && this.atTop) {
         page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, sink), headH))
         headed = true
       }
       // (a page holding only the repeated header rows is a page the table starts on: what does not fit goes on it)
       const top = page.y
-      const atTop = () => headed && this.page === page && this.page.y <= top + 0.01
-      continued = false
-      if (off > 0) {
-        // the rest of a row cut at the end of the page before
-        const cut = await this.partCut(tb, ri, off)
-        const to = cut > off ? cut : (this.atTop || atTop()) ? tb.rows[ri].h : off
-        if (to > off) {
-          page.y += this.placed(() => (tb.drawPart(ri, off, to, frame.x, page.y, sink), to - off))
-          await this.rowNotes(tb, ri, off, to)
-          this.mark(page)
-        }
-        if (to >= tb.rows[ri].h - 0.01) {
-          ri++
-          off = 0
-        } else {
-          off = to
-          continued = true
-          await this.advance()
-        }
-        continue
+      const atTop = this.atTop || (headed && page.y <= top + 0.01)
+      // (the notes of its cells laid out, so that the rows can be tried with them)
+      // (the rows this page can reach, and those that reach down to them: no more, so as not to walk the table again
+      // for each of its pages)
+      for (let r = at?.ri ?? 0, h = 0; r < n && h <= this.room; h += tb.rows[r].h - (r === at?.ri ? at.used : 0), r++) {
+        if (this.notesLaid.has(tb.rows[r])) continue
+        for (const c of tb.rows[r].cells) for (const x of c.content.notes) if (x.ref[0] === 'foot') await this.noteStack(x.ref)
+        this.notesLaid.add(tb.rows[r])
       }
-      // the rows that fit whole
-      let j = ri
-      let h = 0
-      let notesH = 0
-      const pending: NoteRef[] = []
-      while (j < n) {
-        const refs = tb.rows[j].cells.flatMap((c) => c.content.notes.map((x) => x.ref))
-        const extra = refs.length ? await this.notesHeight(refs, pending) : 0
-        if (page.y + h + tb.rows[j].h > this.bottom - notesH - extra + 0.01) break
-        notesH += extra
-        pending.push(...refs)
-        h += tb.rows[j].h
-        j++
-      }
+      const part = tb.take(at, this.room, { force: atTop }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
-      if (j > ri && j <= tb.head && j < n && !(this.atTop || atTop())) j = ri
-      if (j > ri) {
-        if (page.frames.length > 1) for (let r = ri; r < j; r++) page.y += this.placed(() => (tb.draw(r, r + 1, frame.x, page.y, sink), tb.rows[r].h))
-        else (tb.draw(ri, j, frame.x, page.y, sink), (page.y += h))
-        // (the footnotes the rows call, at the foot of this page)
-        for (let r = ri; r < j; r++) await this.rowNotes(tb, r)
+      const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0)
+      if (!part.none && !headOnly) {
+        // (in text columns, row by row for the balancing; the rows of a merged cell together)
+        if (page.frames.length > 1)
+          for (const [a, b] of part.joined) page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+        else page.y += this.placed(() => (part.draw(frame.x, page.y, sink), part.h))
+        // (the footnotes the lines call, at the foot of this page)
+        for (const x of part.notes) await this.addNote(x.ref)
         this.mark(page)
-        ri = j
-        if (ri < n) {
-          // the next row cut where Word cuts it: between two of its lines, at the foot of the page
-          const row = tb.rows[ri]
-          const cut = row.cantSplit ? 0 : await this.partCut(tb, ri, 0)
-          if (cut > 0 && !(ri < tb.head)) {
-            page.y += this.placed(() => (tb.drawPart(ri, 0, cut, frame.x, page.y, sink), cut))
-            await this.rowNotes(tb, ri, 0, cut)
-            off = cut
-          }
-          continued = true
-          await this.advance()
-        }
-        continue
-      }
-      // no whole row fits: cut this one, or go to the next page
-      const row = tb.rows[ri]
-      // (a header row is cut only on a page it starts: lower down it goes on the next page, with the rows after it)
-      const cut = row.cantSplit || (ri < tb.head && !(this.atTop || atTop())) ? 0 : await this.partCut(tb, ri, 0)
-      if (cut > 0) {
-        page.y += this.placed(() => (tb.drawPart(ri, 0, cut, frame.x, page.y, sink), cut))
-        await this.rowNotes(tb, ri, 0, cut)
-        off = cut
-        this.mark(page)
+        at = part.next
+        if (!at) return
         continued = true
-        await this.advance()
-        continue
-      }
-      if (!(this.atTop || atTop())) {
-        continued = ri > 0
-        await this.advance()
-        continue
-      }
-      // a row taller than the page that cannot be cut: on the page anyway, cut by its end
-      page.y += this.placed(() => (tb.draw(ri, ri + 1, frame.x, page.y, sink), row.h))
-      await this.rowNotes(tb, ri)
-      this.mark(page)
-      ri++
-      if (ri < n) {
-        continued = true
-        await this.advance()
-      }
+      } else continued = !!at
+      await this.advance()
     }
-  }
-
-  /** a row's footnotes in the order of their lines, with their heights summed (worked out once a row) */
-  private rowNoteList = new WeakMap<object, { y: number[]; refs: NoteRef[]; sum: number[] }>()
-
-  private async notesOfRow(tb: TBox, ri: number): Promise<{ y: number[]; refs: NoteRef[]; sum: number[] }> {
-    const row = tb.rows[ri]
-    let v = this.rowNoteList.get(row)
-    if (v) return v
-    const all: { y: number; ref: NoteRef }[] = []
-    for (const c of row.cells) for (const n of c.content.notes) all.push({ y: c.pad[0] + n.y, ref: n.ref })
-    all.sort((a, b) => a.y - b.y)
-    const sum = [0]
-    for (const n of all) sum.push(sum[sum.length - 1] + (n.ref[0] === 'foot' ? ((await this.noteStack(n.ref))?.h ?? 0) : 0))
-    this.rowNoteList.set(row, (v = { y: all.map((n) => n.y), refs: all.map((n) => n.ref), sum }))
-    return v
-  }
-
-  /** the index of the first of a sorted list at or past `v` */
-  private static at(list: number[], v: number): number {
-    let lo = 0
-    let hi = list.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (list[mid] >= v) hi = mid
-      else lo = mid + 1
-    }
-    return lo
-  }
-
-  /** the footnotes the lines [a, b) of a row call: at the foot of this page */
-  private async rowNotes(tb: TBox, ri: number, a = 0, b = Infinity) {
-    const n = await this.notesOfRow(tb, ri)
-    for (let k = Flow.at(n.y, a); k < n.y.length && n.y[k] < b; k++) await this.addNote(n.refs[k])
-  }
-
-  /**
-   * Where the part of row `ri` from `a` ends on this page: the whole rest when it fits with the footnotes it calls,
-   * else the last cut whose part and footnotes fit (0: none)
-   */
-  private async partCut(tb: TBox, ri: number, a: number): Promise<number> {
-    const row = tb.rows[ri]
-    const n = await this.notesOfRow(tb, ri)
-    const from = Flow.at(n.y, a)
-    /** the footnotes the lines [a, b) call, with the separator when they are the page's first */
-    const notesTo = (b: number) => {
-      const h = n.sum[Flow.at(n.y, b)] - n.sum[from]
-      return h > 0 && !this.page.notes.length ? h + this.sepH : h
-    }
-    const room = this.room
-    if (row.h - a + notesTo(row.h) <= room + 0.01) return row.h
-    // the highest cut past `a` whose part and footnotes fit: by halving, as both only grow with the cut
-    const legal = tb.legal(ri)
-    let lo = Flow.at(legal, a + 0.001)
-    let hi = Flow.at(legal, a + room + 0.02)
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (legal[mid] - a + notesTo(legal[mid]) <= room + 0.01) lo = mid + 1
-      else hi = mid
-    }
-    return lo > Flow.at(legal, a + 0.001) ? legal[lo - 1] : 0
   }
 
   // ---- finishing a page -----------------------------------------------------------
 
   private async finish(p: PageState): Promise<Page> {
-    const s = p.setup
+    const s = p.began
     const W = s.w * PX
     const H = s.h * PX
     const items: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, W, H), fill: { t: 'color', color: { r: 255, g: 255, b: 255, a: 1 } } }]
@@ -1064,7 +1058,7 @@ class Flow {
       anchor: () => {},
       heading: () => {},
       float: (fo, x, y) => {
-        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, p)
+        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
         const out: DrawItem[] = []
         fo.draw(box.x, box.y, out)
         for (const it of out) (box.fl.behind || box.fl.wrap === 'none' ? hfBack : hfItems).push(it)
@@ -1083,17 +1077,15 @@ class Flow {
     // footnotes at the foot of the text, below a separator
     const notes: DrawItem[] = []
     if (p.notes.length) {
-      const x = p.frames[0].x
+      const { x, w } = p.notes[0]
       let y = p.bottom - p.notesH
       const sy = y + this.sepH / 2
-      notes.push({ t: 'path', d: [{ k: 'M', x, y: sy }, { k: 'L', x: x + Math.min(144 * PX, p.frames[0].w / 3), y: sy }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.75 } })
+      notes.push({ t: 'path', d: [{ k: 'M', x, y: sy }, { k: 'L', x: x + Math.min(144 * PX, w / 3), y: sy }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.75 } })
       y += this.sepH
       const sink: Sink = { items: notes, back: hfBack, anchor: () => {}, heading: () => {}, float: () => {} }
-      for (const r of p.notes) {
-        const st = await this.noteStack(r)
-        if (!st) continue
-        st.draw(x, y, sink)
-        y += st.h
+      for (const n of p.notes) {
+        n.part.draw(n.x, y, sink)
+        y += n.part.h
       }
     }
     // the text between the margins of a section that centers it (or puts it at the bottom)

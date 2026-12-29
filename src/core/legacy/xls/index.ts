@@ -8,6 +8,7 @@
  */
 import type { Cfb } from '../cfb'
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { addDocProps, type DocProps } from '../props'
 import { escAttr } from '../../raw'
 import { colName } from '../../xlsx/workbook'
 import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
@@ -88,7 +89,10 @@ class XlsBook {
 
   private dv: DataView
 
-  constructor(private data: Uint8Array) {
+  constructor(
+    private data: Uint8Array,
+    private props?: DocProps,
+  ) {
     this.dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
   }
 
@@ -405,6 +409,7 @@ class XlsBook {
     })
 
     const pack = xlsxPack(outs.length)
+    addDocProps(pack, this.props)
     // VML shape ids come in blocks of 1024, each block used once in the workbook
     let block = 1
     let chartCount = 0
@@ -448,6 +453,7 @@ class XlsBook {
 
     const first = Math.min(this.firstTab, active)
     return packXlsx({
+      converted: true,
       pack,
       sheets: packSheets,
       stylesXml: styles.xml(),
@@ -570,7 +576,10 @@ export function xlsStream(cfb: Cfb): Uint8Array {
   return stream
 }
 
-/** Converts a BIFF5 / BIFF8 workbook stream (the records, as some programs write them without a compound file) to an XLSX file. */
-export function biffToXlsx(stream: Uint8Array): Promise<Blob> {
-  return new XlsBook(stream).convert()
+/**
+ * Converts a BIFF5 / BIFF8 workbook stream (the records, as some programs write them without a compound file) to an
+ * XLSX file. `props`: what the compound file says of the workbook.
+ */
+export function biffToXlsx(stream: Uint8Array, props?: DocProps): Promise<Blob> {
+  return new XlsBook(stream, props).convert()
 }

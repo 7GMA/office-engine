@@ -64,7 +64,7 @@ export type SlideCmd = 'add' | 'duplicate' | 'delete' | 'up' | 'down' | 'hide'
 export function PptxToolbar(props: {
   editor: PptxEditor
   /** selected shape (not editing its text) */
-  shape: { canText: boolean; canTurn: boolean; anchor?: 't' | 'ctr' | 'b' } | null
+  shape: { canFill: boolean; canLine: boolean; canText: boolean; canTurn: boolean; anchor?: 't' | 'ctr' | 'b' } | null
   /** anchor of the text box being edited */
   textAnchor?: 't' | 'ctr' | 'b'
   canUndo: boolean
@@ -123,7 +123,7 @@ export function PptxToolbar(props: {
         <>
           <Select title={t.edit.font} width={112} menuWidth={200} value={font} placeholder={t.edit.font} options={fontOptions(font)} onChange={(v) => editor.setFont(v)} />
           <Sep />
-          <SizeBox value={sz} onChange={(v) => editor.setSize(v)} />
+          <SizeBox value={sz} onChange={(v) => editor.setSize(v)} onStep={(d) => editor.stepSize(d)} />
           <Sep />
           <Btn icon="bold" title={kb(t.edit.bold, shortcut('mod+b'))} active={st?.b} onClick={() => editor.toggle('b')} />
           <Btn icon="italic" title={kb(t.edit.italic, shortcut('mod+i'))} active={st?.i} onClick={() => editor.toggle('i')} />
@@ -157,10 +157,10 @@ export function PptxToolbar(props: {
         </>
       ) : props.shape ? (
         <>
-          <ColorBtn icon="fill" title={t.pptx.fillColor} onPick={props.onFill} noneLabel={t.pptx.transparent} />
-          <ColorBtn icon="borders" title={t.pptx.borderColor} onPick={(c) => props.onLine({ color: c })} noneLabel={t.pptx.transparent} />
-          <Dropdown title={t.pptx.borderWeight} icon="lineWeight" label={null} menuWidth={120} options={LINE_W.map((w) => ({ value: w, label: t.pptx.points(formatNumber(t, w)) }))} onChange={(w) => props.onLine({ w })} />
-          <Dropdown title={t.pptx.borderDash} icon="lineStyle" label={null} menuWidth={170} options={DASHES.map((x) => ({ ...x, label: t.pptx.dashes[x.value] }))} onChange={(dash) => props.onLine({ dash })} />
+          <ColorBtn icon="fill" title={t.pptx.fillColor} disabled={!props.shape.canFill} onPick={props.onFill} noneLabel={t.pptx.transparent} />
+          <ColorBtn icon="borders" title={t.pptx.borderColor} disabled={!props.shape.canLine} onPick={(c) => props.onLine({ color: c })} noneLabel={t.pptx.transparent} />
+          <Dropdown title={t.pptx.borderWeight} disabled={!props.shape.canLine} icon="lineWeight" label={null} menuWidth={120} options={LINE_W.map((w) => ({ value: w, label: t.pptx.points(formatNumber(t, w)) }))} onChange={(w) => props.onLine({ w })} />
+          <Dropdown title={t.pptx.borderDash} disabled={!props.shape.canLine} icon="lineStyle" label={null} menuWidth={170} options={DASHES.map((x) => ({ ...x, label: t.pptx.dashes[x.value] }))} onChange={(dash) => props.onLine({ dash })} />
           <Sep />
           <Menu
             title={t.pptx.arrange}

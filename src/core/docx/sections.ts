@@ -3,7 +3,7 @@
  * (`layout/flow.ts`) and those of the view (`react/docx`).
  */
 import { formatNumber } from './numbering'
-import type { Block, DocxMeta, PageSetup, SectExtra } from './types'
+import type { Block, DocxMeta, PageSetup, SectExtra, Paragraph } from './types'
 
 export interface Section {
   /** the section's blocks end before this one: the break that ends it, else the end of the document */
@@ -43,6 +43,22 @@ export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' |
 
 /** a continuous section goes on on the page only when its paper is the same */
 export const samePaper = (a: PageSetup, b: PageSetup) => a.w === b.w && a.h === b.h
+
+/**
+ * The setup of page `number` with the margins its text is set in: the gutter is part of the margin on its side, and on
+ * an even page of a document with facing pages left and right are exchanged. The text is as wide on every page.
+ */
+export function sidesOf(page: PageSetup, number = 1): PageSetup {
+  if (!page.gutter && !page.mirror) return page
+  const top = page.gutterAt === 'top'
+  // (a gutter that leaves no room for text counts as far as it does)
+  const room = top ? page.h - page.mt - page.mb : page.w - page.ml - page.mr
+  const g = Math.max(0, Math.min(page.gutter ?? 0, room - 72))
+  const inner = page.ml + (page.gutterAt ? 0 : g)
+  const outer = page.mr + (page.gutterAt === 'right' ? g : 0)
+  const turned = page.mirror && number % 2 === 0
+  return { ...page, gutter: undefined, mt: page.mt + (top ? g : 0), ml: turned ? outer : inner, mr: turned ? inner : outer }
+}
 
 /** the header and footer a page shows: its section's first, even or default ones */
 export type HFPageKind = 'first' | 'even' | 'default'
@@ -110,3 +126,9 @@ export function pageNumber(n: number, fmt: string): string {
 
 /** a NUMPAGES field that counts its section's pages only (SECTIONPAGES is one whose instruction says so) */
 export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.test(instr ?? '')
+
+/**
+ * The paragraph is nothing but the mark left behind a page break of the body, which takes no line of the new page: in
+ * the view and in the PDF alike, from what it holds now (not the half without the break that a split of it makes)
+ */
+export const markOnly = (p: Paragraph): boolean => !!p.mark && !!p.pb && !p.runs.length && !p.marker

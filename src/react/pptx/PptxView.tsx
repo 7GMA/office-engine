@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Box, PresentationMeta, ShapeKind, ShapeOp, SlideModel, SlideOp } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, useSize } from '../common/hooks'
+import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, useScrollNow, useSize } from '../common/hooks'
 import { useDropPictures, useFileOps, useViewer, useSelectAll } from '../common/Slots'
 import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
+import { officePicture } from '../edit/picture'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel } from '../edit/input'
@@ -14,9 +15,10 @@ import { plen } from '../edit/rich'
 import { PptxEditor } from './PptxEditor'
 import { PptxToolbar, type AlignTo, type Arrange, type Rotate, type SlideCmd } from './PptxToolbar'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
-import { Presenter } from './Presenter'
+import { linkedSlide, Presenter } from './Presenter'
 import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
+import { takes } from '../../core/pptx/targets'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
@@ -168,6 +170,12 @@ function Selection({ box, scale, onHandle }: { box: Box; scale: number; onHandle
   )
 }
 
+/** the platform's command key with a click (on a Mac Ctrl+click opens the menu) */
+const commandClick = (e: React.MouseEvent) => (isApple() ? e.metaKey : e.ctrlKey || e.metaKey)
+
+/** Ctrl+M: a new slide. (⌘M minimizes the window on a Mac: there it is on Ctrl+M too, as in PowerPoint) */
+const newSlideKey = (e: KeyboardEvent | React.KeyboardEvent) => (isApple() ? e.metaKey || e.ctrlKey : cmd(e)) && !e.altKey && !e.shiftKey && keyOf(e) === 'm'
+
 export interface PptxViewProps {
   client: DocumentClient
   onStatus?: (s: string) => void
@@ -178,6 +186,25 @@ export interface PptxViewProps {
 const PAD = 24
 const GAP = 24
 const THUMB_W = 188
+
+/** where the slide in view stood: its top, from the top of a view of height `viewH`, for slides `pitch` apart */
+interface Kept {
+  pitch: number
+  viewH: number
+  slide: number
+  top: number
+  /** it was picked: it may stand anywhere in the view, not only where the slide in view is read */
+  pinned: boolean
+}
+
+/** the scroll position that keeps the slide in view where it is, now that the slides are `pitch` apart */
+function keptScroll(was: Kept, pitch: number, slideH: number, viewH: number): number {
+  // (of a slide that begins above the view, the part scrolled past stays the same part)
+  const top = was.top < 0 ? (was.top * pitch) / was.pitch : was.top
+  // in the view, and where it goes on being the slide in view when the reader scrolls on from there
+  const [lo, hi] = was.pinned ? [1 - slideH, viewH - 1] : [Math.min(0, viewH / 3 - pitch + 1), Math.max(0, Math.min(viewH / 3, was.slide ? pitch : viewH) - 1)]
+  return PAD + was.slide * pitch - Math.max(lo, Math.min(top, hi))
+}
 
 export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = true }: PptxViewProps) {
   const viewer = useViewer()
@@ -216,7 +243,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   })
   const [rootRef, rootSize] = useSize<HTMLDivElement>()
   const [scrollRef, size] = useSize<HTMLDivElement>()
-  const scroll = useScroll(scrollRef)
+  const [scrolled, readScroll] = useScrollNow(scrollRef)
   const thumbRef = useRef<HTMLDivElement>(null)
   const thumbScroll = useScroll(thumbRef)
   const [zoom, setZoom] = useState<Zoom>(initialZoom)
@@ -225,7 +252,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const caretAt = useRef<{ x: number; y: number } | null>(null)
   const textRoot = useRef<HTMLDivElement | null>(null)
   const slidesRef = useRef<HTMLDivElement>(null)
-  const [selected, setSelected] = useState<{ slide: number; top: number } | null>(null)
+  const [selection, setSelected] = useState<{ slide: number; top: number } | null>(null)
   const [drag, setDrag] = useState<{ slide: number; top: number; mode: DragMode; sx: number; sy: number; box: Box; cur: Box; moved: boolean; sid?: number; cell?: [number, number]; px: number; py: number } | null>(null)
   const [slidesVer, setSlidesVer] = useState(0)
   const [presenting, setPresenting] = useState<number | null>(null)
@@ -250,16 +277,43 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const totalH = PAD * 2 + meta.count * pitch - GAP
   const totalW = Math.max(size.w, slideW + PAD * 2)
   const left = Math.max(PAD, (totalW - slideW) / 2)
+  // The slides or the view have another size (the zoom, the window, a panel beside them): the slide in view stays the one
+  // in view, where the same scroll position could be another. Worked out in the render that has the new size, so that
+  // nothing is done for the slide that would be there otherwise.
+  const kept = useRef<Kept | null>(null)
+  const from = kept.current && size.h > 0 && (kept.current.pitch !== pitch || kept.current.viewH !== size.h) && kept.current.slide < meta.count ? kept.current : null
+  const rescaled = !!from && from.pitch !== pitch
+  const scroll = rescaled ? { x: scrolled.x, y: Math.max(0, Math.min(keptScroll(from, pitch, slideH, size.h), totalH - size.h)) } : scrolled
   const first = Math.max(0, Math.floor((scroll.y - PAD) / pitch) - 1)
   const last = Math.min(meta.count - 1, Math.floor((scroll.y + size.h) / pitch) + 1)
+  const topOf = (i: number) => PAD + i * pitch - scroll.y
+  const shows = (i: number) => i >= 0 && topOf(i) < size.h && topOf(i) + slideH > 0
   // Two slides can be in view at once. Once the user picks one, follow its part through reorders.
   const [activePath, setActivePath] = useState<string>()
-  const active = useMemo(() => (activePath ? meta.slides.findIndex((s) => s.path === activePath) : -1), [activePath, meta.slides])
-  const visible = Math.min(meta.count - 1, Math.max(0, Math.floor((scroll.y + size.h / 3 - PAD) / pitch)))
-  const picked = selected?.slide ?? active
-  const pickedTop = PAD + picked * pitch
-  const inView = picked >= 0 && pickedTop < scroll.y + size.h && pickedTop + slideH > scroll.y
-  const current = viewer.editable && inView ? picked : visible
+  // the slide gone to, or kept through another size, while the view stands where that put it (near the end of the deck
+  // it cannot be scrolled to the top)
+  const [stood, setStood] = useState<{ path: string; y: number }>()
+  const indexOf = (path: string | undefined) => (path ? meta.slides.findIndex((s) => s.path === path) : -1)
+  const active = useMemo(() => indexOf(activePath), [activePath, meta.slides]) // eslint-disable-line react-hooks/exhaustive-deps
+  const picked = selection?.slide ?? active
+  const pinned = viewer.editable && shows(picked) ? picked : stood && Math.abs(stood.y - scroll.y) < 2 ? indexOf(stood.path) : -1
+  // else the one a third down the view, or the first that is there whole: where many fit in the view, the third is past it
+  const whole = Math.max(0, Math.ceil((scroll.y - PAD) / pitch))
+  const third = Math.floor((scroll.y + size.h / 3 - PAD) / pitch)
+  const visible = Math.min(meta.count - 1, Math.max(0, topOf(whole) + slideH <= size.h ? Math.min(third, whole) : third))
+  const current = from ? from.slide : shows(pinned) ? pinned : visible
+  // (what is done to the selected shape is done where the user looks: scrolled away, it is not selected)
+  const selected = selection && shows(selection.slide) ? selection : null
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (from && el) {
+      // (only then: a view that grows while it is scrolled, as on a phone, is not held back)
+      if (rescaled) el.scrollTop = scroll.y
+      setStood({ path: meta.slides[from.slide].path, y: el.scrollTop })
+      readScroll()
+    }
+    if (size.h > 0) kept.current = { pitch, viewH: size.h, slide: current, top: topOf(current), pinned: shows(pinned) }
+  })
 
   // thumbnails
   const tScale = (THUMB_W - 46) / meta.w
@@ -277,6 +331,23 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [current, tPitch, tH])
 
   // ---- editing ----
+  // Undo or Redo pressed in a text that has nothing of its own for it: the text is left and the presentation's history
+  // goes on, when there is something in it from before the text. (One press after the other, as they were made)
+  const past = useRef<Promise<unknown>>(Promise.resolve())
+  const pastText = async (redo: boolean) => {
+    if (editor.active) {
+      await editor.flush().catch(() => undefined)
+      if (editor.active) {
+        const wrote = editor.wrote
+        const h = await client.call('pptx.history')
+        const behind = redo ? h.redo : wrote ? await editor.behind() : h.undo
+        // (typed on meanwhile: that is what Undo is for now)
+        if (editor.typed || !behind) return
+        stopEditing()
+      }
+    }
+    await undoShapes(redo)
+  }
   useEffect(() => {
     editor.onChange = bump
     // (what is typed is written a moment later: until then it counts as being typed, the room has not heard of it)
@@ -284,8 +355,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       viewer.setTyping(true)
       viewer.setDirty(true)
     }
-    editor.onWritten = () => viewer.setTyping(false)
+    editor.onWritten = () => {
+      viewer.setTyping(false)
+      // (also what was taken out of the history, see `pptx.forget`)
+      syncHist()
+    }
     editor.onCellMove = (d) => moveCell(d)
+    editor.onPast = (redo) => void (past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)))
+    editor.shape = (slide, sid) => cacheFor(client).models.get(slide)?.els.find((e): e is Extract<typeof e, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
     editor.onCommitted = (slide, m) => {
       putSlide(client, slide, m)
       syncHist()
@@ -293,6 +370,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     editor.shortcut = (e) => {
       if (cmd(e) && keyOf(e) === 's') {
         void viewer.save()
+        return true
+      }
+      if (newSlideKey(e)) {
+        // after the slide of the text, which is written first: Undo takes the slide back, then the text
+        const path = meta.slides[editor.slide]?.path
+        stopEditing()
+        void editor
+          .flush()
+          .catch(() => undefined)
+          .then(() => slideCmd('add', Math.max(0, indexOf(path))))
         return true
       }
       if (e.key === 'Escape') {
@@ -314,8 +401,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // Ctrl/⌘+A: the text being edited, otherwise the rendered slides' text (not the viewer around them)
   useSelectAll(() => {
-    const root = editor.active ? textRoot.current : slidesRef.current
-    if (root) getSel(root)?.selectAllChildren(root)
+    const root = slidesRef.current
+    if (editor.active) editor.input.selectAll()
+    else if (root) getSel(root)?.selectAllChildren(root)
   })
 
   const stopEditing = () => {
@@ -339,11 +427,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   useEffect(() => registerHost(client, 'pptx', { endEditing: () => stopRef.current(), flushText: () => editor.flush() }), [client, editor])
   // (the comments controller, for what changes the list of slides to tell it)
   const cmRef = useRef<CommentsCtl | null>(null)
-  // the slide whose text is being typed, by its part: where it is after the slide list changed in a room
-  const editPath = useRef<string | undefined>(undefined)
-  editPath.current = editor.active ? meta.slides[editor.slide]?.path : undefined
   const pitchRef = useRef(pitch)
   pitchRef.current = pitch
+  // Others changed the slides. A room tells of it once what was typed here is on again (`Adapter.taskDone`): the box
+  // of an open text takes its new text at once.
   useEffect(
     () =>
       client.on('collab:pptx', (r) => {
@@ -351,19 +438,31 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           // the text being typed stays with its slide (a collaborator added or moved slides): it is not ended, and the
           // slide keeps its place on the screen. Only when its slide is gone does the editing end.
           const was = editor.slide
-          const to = editor.active && editPath.current ? meta.slides.findIndex((s) => s.path === editPath.current) : -1
+          const part = editor.part
+          const to = editor.active && part ? meta.slides.findIndex((s) => s.path === part) : -1
           // drafts on a slide that is gone are told now, before another slide can take its part's name
           cmRef.current?.changed()
           resetSlides(client)
           setSelected(null)
+          // (what was begun on a slide by its number: that number may be another slide's now)
+          setCtxMenu(null)
+          setDrag(null)
           if (editor.active && to < 0) stopRef.current()
           else if (editor.active) {
             editor.moveSlide(to)
             const el = scrollRef.current
             if (el && to !== was) el.scrollTop += (to - was) * pitchRef.current
+            // (asked for at once: nothing of a later change is in the answer)
+            void client
+              .call('pptx.slide', to)
+              .then((m) => editor.part === part && editor.incoming(m))
+              .catch((e) => console.error('[office-engine]', e))
           }
           setSlidesVer((v) => v + 1)
-        } else if (r.slide !== undefined && r.model) putSlide(client, r.slide, r.model)
+        } else if (r.slide !== undefined && r.model) {
+          putSlide(client, r.slide, r.model)
+          if (editor.active && meta.slides[r.slide]?.path === editor.part) editor.incoming(r.model)
+        }
         // (a change of the slide list by anyone empties what can be undone in a room)
         syncHist()
       }),
@@ -426,7 +525,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const el = modelOf(index)?.els.find((e) => (cell ? e.t === 'table' : e.t === 'shape') && 'sid' in e && e.sid === sid)
     const text = el?.t === 'table' ? (cell ? el.rows[cell[0]]?.cells[cell[1]]?.text : undefined) : el?.t === 'shape' ? el.text : undefined
     if (!el || !text) return
-    editor.begin(index, sid, text, cell)
+    editor.begin(index, sid, text, cell, el.box)
     caretAt.current = { x, y }
     bump()
   }
@@ -459,6 +558,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (!viewer.editable || e.button !== 0) return
     const t = e.target as HTMLElement
     if (editor.active && textRoot.current?.contains(t)) return
+    // (with the command key a link is followed, not edited: see `followLink`)
+    if (commandClick(e) && t.closest('[data-act]')) return e.preventDefault()
     const topEl = t.closest('[data-top]') as HTMLElement | null
     const top = topEl ? Number(topEl.dataset.top) : NaN
     activateSlide(index)
@@ -473,16 +574,68 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     setDrag({ slide: index, top, mode: 'move', sx: e.clientX, sy: e.clientY, box, cur: box, moved: false, sid: sidEl ? Number(sidEl.dataset.sid) : undefined, cell: cellAt?.length === 2 ? [cellAt[0], cellAt[1]] : undefined, px: e.clientX, py: e.clientY })
   }
 
+  /** how high the text of each row of table `top` is with the table `width` px wide: what no resize makes a row lower than */
+  const rowFloors = (slide: number, top: number, width: number): number[] | undefined => {
+    const el = modelOf(slide)?.els.find((e) => e.top === top)
+    const table = slidesRef.current?.querySelector<HTMLTableElement>(`[data-slide="${slide + 1}"] .de-el[data-top="${top}"] > table.de-stbl`)
+    const total = el?.t === 'table' ? el.cols.reduce((a, b) => a + b, 0) : 0
+    if (el?.t !== 'table' || !table || !total) return undefined
+    // (a copy of the table at the new width, its rows as low as their text lets them be: measured and gone at once)
+    const copy = table.cloneNode(true) as HTMLTableElement
+    Object.assign(copy.style, { visibility: 'hidden', position: 'absolute', left: '0', top: '0', width: `${width}px` })
+    copy.querySelectorAll<HTMLElement>(':scope > colgroup > col').forEach((c, i) => (c.style.width = `${(el.cols[i] * width) / total}px`))
+    copy.querySelectorAll('td').forEach((td) => (td.style.height = '0'))
+    table.parentElement!.appendChild(copy)
+    const out = Array.from(copy.rows, (tr, i) => {
+      // (an empty cell draws nothing: it is as high as the line that would be typed in it)
+      const empty = el.rows[i].cells.map((c) => (!c.hidden && c.rowSpan === 1 && c.text?.empty ? (c.text.paras[0]?.endSz ?? 18) * 1.6 + c.text.ins[1] + c.text.ins[3] : 0))
+      return Math.max(tr.offsetHeight, ...empty)
+    })
+    copy.remove()
+    return out
+  }
+
+  // the slide a link was last followed from: what "last viewed" goes back to
+  const linkedFrom = useRef<string>(undefined)
+  /**
+   * A click on a link of slide `index` does in the view what it does in the show: a plain click where the slides are
+   * read, with Ctrl/⌘ where they are edited. (A link on text to an address is the browser's own.)
+   */
+  const followLink = (index: number, e: React.MouseEvent) => {
+    const t = e.target as HTMLElement
+    const hit = t.closest<HTMLElement>('[data-act]')
+    if (!hit || t.closest('a[href]') || (viewer.editable && !commandClick(e))) return
+    // (a drag that selected text is no click on the link)
+    if (!viewer.editable && getSel(e.currentTarget)?.isCollapsed === false) return
+    const { show, jump, href } = hit.dataset
+    if (href) return void window.open(href, '_blank', 'noopener,noreferrer')
+    const to = linkedSlide(meta, show, jump === undefined ? -1 : Number(jump), index, indexOf(linkedFrom.current))
+    if (to === undefined || to < 0) return
+    linkedFrom.current = meta.slides[index]?.path
+    go(to)
+  }
+  /** says where a link to a slide leads, once the pointer is on it */
+  const nameLink = (index: number, e: React.MouseEvent) => {
+    const hit = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')
+    if (!hit || hit.dataset.href) return
+    const { show, jump } = hit.dataset
+    const to = linkedSlide(meta, show, jump === undefined ? -1 : Number(jump), index, indexOf(linkedFrom.current))
+    if (to === undefined || to < 0) hit.removeAttribute('title')
+    else hit.title = str.pptx.slideNumber(meta.firstNumber + to, str.locale)
+  }
+
   const runShapes = async (slide: number, ops: ShapeOp[], selectNew = false) => {
+    const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
     try {
       const m = await client.call('pptx.shapes', slide, ops)
       putSlide(client, slide, m)
       viewer.setDirty(true)
       syncHist()
       if (selectNew) {
-        const tops = m.els.map((x) => x.top ?? -1)
+        // (the one that was not there: the number of a new shape may be any)
+        const made = m.els.filter((x) => x.top !== undefined && !were.has(x.top)).at(-1)
         setActivePath(meta.slides[slide]?.path)
-        setSelected({ slide, top: Math.max(...tops) })
+        setSelected(made ? { slide, top: made.top! } : null)
       }
       return m
     } catch (err) {
@@ -501,15 +654,28 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const up = () => {
       const d = drag
       setDrag(null)
-      if (d.moved) void runShapes(d.slide, [{ op: 'xfrm', top: d.top, box: d.cur }])
+      if (d.moved) {
+        const rows = d.mode === 'move' ? undefined : rowFloors(d.slide, d.top, d.cur.w)
+        void runShapes(d.slide, [{ op: 'xfrm', top: d.top, box: d.cur, ...(rows ? { rows } : {}) }])
+      }
       // a click on text edits it (Esc then selects the whole shape, like PowerPoint)
       else if (d.mode === 'move' && d.sid !== undefined) beginText(d.slide, d.sid, d.px, d.py, d.cell)
     }
+    // Escape puts the shape back (with Shift too, which keeps the proportions of a resize). In capture and no further:
+    // it is not also the key that lets the selection go, ends a text or closes a dialog the viewer is in
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      setDrag(null)
+    }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up, { once: true })
+    window.addEventListener('keydown', key, true)
     return () => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('keydown', key, true)
     }
   })
 
@@ -517,7 +683,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const editableNow = useLatest(viewer.editable)
   /** `dropped`: a picture given as it is, and where on the slide its middle goes (else one is picked, in the middle) */
   const insert = async (kind: ShapeKind, at?: number, dropped?: { file: File; to?: { x: number; y: number } }) => {
-    const slide = at ?? selected?.slide ?? current
+    let slide = at ?? selected?.slide ?? current
+    // (a picture is picked and read meanwhile: the slide is told by its part, wherever it is by then)
+    const path = meta.slides[slide]?.path
     const w = kind === 'text' ? meta.w * 0.4 : kind === 'line' ? meta.w * 0.25 : meta.w * 0.2
     const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 1 : meta.w * 0.2
     let box: Box = { x: (meta.w - w) / 2, y: (meta.h - h) / 2, w, h }
@@ -525,7 +693,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (kind === 'image') {
       const f = dropped?.file ?? (await pickFiles('image/*', false))[0]
       if (!f || !editableNow.current) return
-      rid = await client.call('pptx.image', slide, await f.arrayBuffer(), (f.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg'))
+      const picture = await officePicture(f, client.info)
+      if (!editableNow.current || (slide = indexOf(path)) < 0) return
+      rid = await client.call('pptx.image', slide, picture.bytes, picture.ext, picture.svg)
       const dims = await new Promise<{ w: number; h: number }>((res) => {
         const img = new Image()
         const url = URL.createObjectURL(f)
@@ -541,6 +711,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       const x = to ? Math.max(0, Math.min(to.x - bw / 2, meta.w - bw)) : (meta.w - bw) / 2
       const y = to ? Math.max(0, Math.min(to.y - bh / 2, meta.h - bh)) : (meta.h - bh) / 2
       box = { x, y, w: bw, h: bh }
+      if ((slide = indexOf(path)) < 0) return
     }
     const m = await runShapes(slide, [{ op: 'insert', kind, box, rid, text: kind === 'text' ? 'Text' : undefined }], true)
     // the new shape is selected: arrow keys, Delete, ⌘D act on it right away
@@ -548,7 +719,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (m && kind === 'text') {
       const el = m.els[m.els.length - 1]
       if (el?.t === 'shape' && el.sid !== undefined && el.text) {
-        editor.begin(slide, el.sid, el.text)
+        editor.begin(slide, el.sid, el.text, undefined, el.box)
         // the keyboard goes into the new box, its sample text selected: what is typed next replaces it
         const k = editor.paras.length - 1
         editor.pendingSel = { a: { pa: '0', o: 0 }, f: { pa: String(k), o: plen(editor.paras[k].runs) } }
@@ -566,7 +737,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const slide = frame ? Number(frame.dataset.slide) - 1 : current
     const r = frame?.getBoundingClientRect()
     stopEditing()
-    for (const [i, file] of files.entries()) await insert('image', slide, { file, to: r && { x: (at.x - r.left) / scale + i * 16, y: (at.y - r.top) / scale + i * 16 } })
+    const path = meta.slides[slide]?.path
+    for (const [i, file] of files.entries()) if (indexOf(path) >= 0) await insert('image', indexOf(path), { file, to: r && { x: (at.x - r.left) / scale + i * 16, y: (at.y - r.top) / scale + i * 16 } })
   }
   useDropPictures(viewer.editable ? dropPictures : undefined)
   useEffect(() => {
@@ -576,6 +748,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const slideAction = async (op: SlideOp, goTo?: number) => {
     stopEditing()
     setSelected(null)
+    // text typed a moment ago is written first: it is the older edit, and is written by the number its slide has now.
+    // Refused, it waits to be sent again: until it is written or given up the slides keep their numbers.
+    try {
+      await editor.flush()
+    } catch (err) {
+      console.error('[office-engine] slides not changed: text not written', err)
+      return
+    }
     const next = await client.call('pptx.slides', op)
     Object.assign(meta, next)
     cmRef.current?.changed()
@@ -583,9 +763,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     viewer.setDirty(true)
     // the slide list changes go through the same undo as shape edits
     syncHist()
+    goNext.current = goTo
     setSlidesVer((v) => v + 1)
-    if (goTo !== undefined) requestAnimationFrame(() => go(goTo))
   }
+  // (once the new list is drawn: before, the view cannot be scrolled to a slide added at the end)
+  const goNext = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    const to = goNext.current
+    goNext.current = undefined
+    if (to !== undefined) go(to)
+  }, [slidesVer]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const undoShapes = async (redo: boolean) => {
     // text typed a moment ago is written first: it is the newest edit
@@ -603,8 +790,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     }
     putSlide(client, r.index, r.model)
     viewer.setDirty(true)
+    // the selection stays while its slide and its shape do: the arrow keys go on moving it
+    const was = selRef.current
+    const keep = !r.meta && was?.slide === r.index && r.model.els.some((e) => e.top === was.top) ? was : null
+    if (keep && shows(r.index)) return
     setSelected(null)
     go(r.index)
+    if (keep) setSelected(keep)
   }
 
   const slideCmd = (kind: SlideCmd, i = current) => {
@@ -620,8 +812,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // menus act on the shape that was right-clicked even before React re-renders
   const selRef = useRef(selected)
   selRef.current = selected
-  /** whether the selected element can be turned and flipped: a table, a chart or a diagram cannot */
-  const turns = (sel: { slide: number; top: number } | null) => !!sel && !modelOf(sel.slide)?.frames?.includes(sel.top)
+  /** what the commands can do with the selected element */
+  const can = (sel: { slide: number; top: number }) => takes(modelOf(sel.slide), sel.top)
   const shapeCmd = {
     arrange: (to: Arrange) => {
       const selected = selRef.current
@@ -640,7 +832,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       const selected = selRef.current
       const model = selected ? modelOf(selected.slide) : undefined
       const box = selected && boxOf(model, selected.top)
-      if (!selected || !box || model?.frames?.includes(selected.top)) return
+      if (!selected || !box || !can(selected).turn) return
       // a group's flips are its own (its frame has them), a single element's are in its box: not those of what a group holds
       const own = model?.groups?.[selected.top] ?? elOf(selected)?.box
       const b: Box = { ...box, flipH: own?.flipH, flipV: own?.flipV }
@@ -672,14 +864,21 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     },
     anchor: (a: 't' | 'ctr' | 'b') => {
       if (editor.active && editor.body) {
+        if (a === editor.body.anchor) return
         editor.body = { ...editor.body, anchor: a }
-        void runShapes(editor.slide, [{ op: 'anchor', sid: editor.sid, anchor: a }])
+        const [slide, sid, cell] = [editor.slide, editor.sid, editor.cell]
+        const part = editor.part
+        editor.apart(() => {
+          const at = part ? meta.slides.findIndex((s) => s.path === part) : slide
+          return at < 0 ? undefined : runShapes(at, [{ op: 'anchor', sid, anchor: a, ...(cell ? { cell } : {}) }])
+        })
         bump()
         return
       }
       const selected = selRef.current
-      const el = elOf(selected)
-      if (selected && el?.t === 'shape' && el.sid !== undefined) void runShapes(selected.slide, [{ op: 'anchor', sid: el.sid, anchor: a }])
+      // (of a group every text box it holds, in one step)
+      const sids = selected ? can(selected).texts : []
+      if (selected && sids.length) void runShapes(selected.slide, sids.map((sid) => ({ op: 'anchor', sid, anchor: a })))
     },
   }
 
@@ -691,7 +890,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     { label: str.pptx.forward, hint: shortcut('mod+↑'), run: () => shapeCmd.arrange('forward') },
     { label: str.pptx.backward, hint: shortcut('mod+↓'), run: () => shapeCmd.arrange('backward') },
     { label: str.pptx.back, icon: 'back', hint: shortcut('mod+shift+↓'), run: () => shapeCmd.arrange('back') },
-    ...(turns(selRef.current)
+    ...(selRef.current && can(selRef.current).turn
       ? ([
           { label: str.pptx.cw, icon: 'rotate', sep: true, run: () => shapeCmd.rotate('cw') },
           { label: str.pptx.ccw, icon: 'rotateCcw', run: () => shapeCmd.rotate('ccw') },
@@ -736,7 +935,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const index = Math.max(0, Math.min(meta.count - 1, i))
     if (viewer.editable) activateSlide(index)
     const el = scrollRef.current
-    if (el) el.scrollTop = PAD + index * pitch - Math.max(0, (size.h - slideH) / 2)
+    if (!el) return
+    el.scrollTop = PAD + index * pitch - Math.max(0, (size.h - slideH) / 2)
+    setStood({ path: meta.slides[index].path, y: el.scrollTop })
+    // (another size set in the same moment keeps this slide, not the one before)
+    if (kept.current) kept.current = { ...kept.current, slide: index, top: PAD + index * pitch - el.scrollTop, pinned: true }
   }
 
   // ---- controller: zoom, slide, the slides as the outline, undo, slideshow ----
@@ -938,14 +1141,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       void viewer.save()
       return
     }
-    const mod = e.metaKey || e.ctrlKey
     if (viewer.editable && command && (k === 'z' || k === 'y')) {
       e.preventDefault()
       void undoShapes(k === 'y' || e.shiftKey)
       return
     }
-    // (⌘M minimizes the window on a Mac: there a new slide is on Ctrl+M too, as in PowerPoint)
-    if (viewer.editable && (isApple() ? mod : command) && !e.altKey && k === 'm') {
+    if (viewer.editable && newSlideKey(e)) {
       e.preventDefault()
       slideCmd('add')
       return
@@ -978,6 +1179,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     slots.push(
       <div key={`${slidesVer}:${i}`} data-drop={viewer.editable || undefined} className={viewer.editable ? 'de-slide-frame de-slide-editable' : 'de-slide-frame'} style={{ top: PAD + i * pitch, left }} data-slide={i + 1}
         onMouseDown={(e) => onSlideMouseDown(i, e)}
+        onClick={(e) => followLink(i, e)}
+        onMouseOver={(e) => nameLink(i, e)}
         onContextMenu={(e) => {
           if (!viewer.editable) return
           const t = e.target as HTMLElement
@@ -1081,9 +1284,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             shape={
               selected && !editor.active
                 ? (() => {
-                    const el = elOf(selected)
-                    const sh = el?.t === 'shape' ? el : undefined
-                    return { canText: sh?.sid !== undefined, anchor: sh?.text?.anchor, canTurn: turns(selected) }
+                    const { fill, line, turn, texts } = can(selected)
+                    const first = modelOf(selected.slide)?.els.find((e) => e.t === 'shape' && e.sid === texts[0])
+                    return { canFill: fill, canLine: line, canText: texts.length > 0, anchor: first?.t === 'shape' ? first.text?.anchor : undefined, canTurn: turn }
                   })()
                 : null
             }

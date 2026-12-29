@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { isTextEntry, useIsoLayoutEffect } from '../common/hooks'
+import { cmd, keyOf } from '../common/keys'
 import { Btn } from '../edit/Toolbar'
 import { useStrings } from '../strings'
 
@@ -20,24 +22,51 @@ export function FindBar(props: {
   onNav: (d: 1 | -1) => void
   onClose: () => void
   onReplace: (text: string, all: boolean) => void
+  /** Ctrl/⌘+Z and its opposite after a replace: the document's, not a field's own */
+  onUndo: (redo: boolean) => void
   placeholder?: string
   /** extra controls (match case…) under the search row */
   options?: ReactNode
   /** open with the replace row visible */
   replace?: boolean
-  /** a new value puts the keyboard in the field again (Ctrl/⌘+F with the bar open) */
+  /** a new value puts the keyboard in the field again (Ctrl/⌘+F with the bar open); 0: the bar is put back, unasked */
   tick?: number
 }) {
   const ref = useRef<HTMLInputElement>(null)
+  /** nothing was typed in the bar since the last replace */
+  const replaced = useRef(false)
   const t = useStrings()
   const [rep, setRep] = useState('')
   const [showRep, setShowRep] = useState(!!props.replace)
   useEffect(() => {
+    if (props.tick === 0) return
     ref.current?.focus()
     ref.current?.select()
   }, [props.tick])
+  // a button that has the keyboard and nothing left to do is disabled, and its keys would go nowhere: to the field
+  useIsoLayoutEffect(() => {
+    const bar = ref.current?.closest('.de-find')
+    if (bar?.querySelector('button:disabled:focus')) ref.current?.focus()
+  }, [props.count])
+  const replace = (all: boolean) => {
+    replaced.current = true
+    props.onReplace(rep, all)
+  }
   return (
-    <div className="de-find" role="search" onKeyDown={(e) => e.key === 'Escape' && props.onClose()}>
+    <div
+      className="de-find"
+      role="search"
+      onInput={(e) => {
+        if (isTextEntry(e.target)) replaced.current = false
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') return props.onClose()
+        const k = keyOf(e)
+        if (!props.editable || !replaced.current || !cmd(e) || e.altKey || (k !== 'z' && k !== 'y')) return
+        e.preventDefault()
+        props.onUndo(k === 'y' || e.shiftKey)
+      }}
+    >
       <div className="de-find-row">
         <input
           ref={ref}
@@ -52,7 +81,7 @@ export function FindBar(props: {
             }
           }}
         />
-        <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : '0 / 0') : ''}</span>
+        <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : props.more ? '0+' : '0 / 0') : ''}</span>
         <Btn icon="up" title={t.find.prev} onClick={() => props.onNav(-1)} disabled={!props.count} />
         <Btn icon="down" title={t.find.next} onClick={() => props.onNav(1)} disabled={!props.count} />
         {props.editable && <Btn icon="replace" title={t.find.replace} active={showRep} onClick={() => setShowRep((v) => !v)} />}
@@ -62,10 +91,10 @@ export function FindBar(props: {
       {props.editable && showRep && (
         <div className="de-find-row">
           <input value={rep} placeholder={t.find.replaceWith} aria-label={t.find.replaceWith} onChange={(e) => setRep(e.target.value)} />
-          <button type="button" className="de-btn" disabled={!props.count} onClick={() => props.onReplace(rep, false)}>
+          <button type="button" className="de-btn" disabled={!props.count} onClick={() => replace(false)}>
             {t.find.replace}
           </button>
-          <button type="button" className="de-btn" disabled={!props.count} onClick={() => props.onReplace(rep, true)}>
+          <button type="button" className="de-btn" disabled={!props.count && !props.more} onClick={() => replace(true)}>
             {t.find.replaceAll}
           </button>
         </div>

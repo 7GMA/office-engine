@@ -421,10 +421,10 @@ describe('xlsx: formulas that were not computed', () => {
     expect(await o.shown(0, 1, 0)).toBe('101')
     expect(await o.shown(0, 700, 0)).toBe('800')
     expect(await o.shown(0, N - 1, 0)).toBe(String(100 + N - 1))
-    // a circular reference longer than the stack is deep: an error, not a hang
+    // a circular reference longer than the stack is deep: 0, not a hang
     await o.set(0, 'A1', `=A${N}`)
-    expect(await o.shown(0, N - 1, 0)).toBe('#REF!')
-    expect(await o.shown(0, 0, 0)).toBe('#REF!')
+    expect(await o.shown(0, N - 1, 0)).toBe('0')
+    expect(await o.shown(0, 0, 0)).toBe('0')
     await o.set(0, 'A1', '1')
     expect(await o.shown(0, N - 1, 0)).toBe(String(N))
   }, 30000)
@@ -631,14 +631,14 @@ describe('xlsx: arrays where a function takes one value (P1-006)', () => {
 describe('xlsx: one decimal more or less', () => {
   test('General starts at the displayed precision of the active cell', async () => {
     const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
-    const { fitNumber } = await import('../src/react/xlsx/fit')
+    const { fitNumber } = await import('../src/core/xlsx/fit')
     const value = 1234.5678
     const shown = formatValue(value, 'General').text
     const more = decimals('General', 1, shown)
     expect(formatValue(value, more).text).toBe('1234.56780')
     expect(formatValue(value, decimals(more, 1, shown)).text).toBe('1234.567800')
     expect(formatValue(value, decimals('General', -1, shown)).text).toBe('1234.568')
-    const narrow = fitNumber(shown, 35, 10)
+    const narrow = fitNumber(shown, 35, 35, (s) => s.length * 4.8, true).text
     expect(narrow).toBe('1234.57')
     expect(decimals('General', -1, narrow)).toBe('0.0')
     expect(decimals('General', 1, '-0.12')).toBe('0.000')
@@ -654,6 +654,19 @@ describe('xlsx: one decimal more or less', () => {
     expect(decimals('General', 1)).toBe('0.0')
     // (a date became 0.0: the cell showed its serial number)
     for (const f of ['yyyy-mm-dd', 'h:mm', '[h]:mm:ss', 'm/d/yyyy h:mm']) expect([f, decimals(f, 1), decimals(f, -1)]).toEqual([f, f, f])
+  })
+
+  test('a 0 in brackets, in quotes or after a backslash is no decimal place', async () => {
+    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    // (`[$€-407]` became `[$€-40.07]`)
+    expect(decimals('[$€-407] #,##0.00', 1)).toBe('[$€-407] #,##0.000')
+    expect(decimals('[$€-407] #,##0.00', -1)).toBe('[$€-407] #,##0.0')
+    expect(decimals('[$£-809]#,##0', 1)).toBe('[$£-809]#,##0.0')
+    expect(decimals('[Color10]#,##0.00', 1)).toBe('[Color10]#,##0.000')
+    expect(decimals('[>=100]0.0;0.00', 1)).toBe('[>=100]0.00;0.000')
+    expect(decimals('"Q0" 0.00', 1)).toBe('"Q0" 0.000')
+    expect(decimals('\\00.0', 1)).toBe('\\00.00')
+    expect(decimals('0.00;"0"', 1)).toBe('0.000;"0"')
   })
 })
 
@@ -773,8 +786,8 @@ describe('xlsx: sorting a selection (N1-008, P2-035)', () => {
     expect(await o.engine.call('xlsx.region', [0, { r0: 0, c0: 0, r1: 1_048_575, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 5, c1: 1 }, header: true })
     expect(await o.engine.call('xlsx.region', [0, { r0: 1, c0: 3, r1: 1, c1: 3 }])).toEqual({ range: { r0: 0, c0: 3, r1: 3, c1: 3 }, header: true })
     await o.load(1)
-    // text over text, nothing bold: no telling a header
-    expect(await o.engine.call('xlsx.region', [1, { r0: 1, c0: 0, r1: 1, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 2, c1: 1 }, header: false })
+    // text over text, nothing bold: no telling a header (the view asks: #616)
+    expect(await o.engine.call('xlsx.region', [1, { r0: 1, c0: 0, r1: 1, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 2, c1: 1 }, header: false, unsure: ['x', 'y'] })
     // sorted as the view asks: the rows under the header, whole
     await o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 1, c0: 0, r1: 3, c1: 1 }, col: 0 }])
     expect([await o.shown(0, 0, 0), await o.shown(0, 1, 0), await o.shown(0, 1, 1), await o.shown(0, 3, 0), await o.shown(0, 3, 1), await o.shown(0, 1, 3)]).toEqual(['Name', 'a', '3', 'c', '1', '9'])

@@ -189,6 +189,17 @@ describe('text laid out', () => {
     expect(out.height).toBeCloseTo(60)
   })
 
+  test('a line break that ends a paragraph leaves an empty line, as high as an empty paragraph', async () => {
+    const run = (text: string, br?: boolean) => ({ text, style: style({}), ...(br ? { br } : {}) })
+    const height = async (...runs: ParaSpec['runs']) => (await layoutParagraphs(book(), [{ ...para(''), runs, emptySize: 20 }], 50)).height
+    expect(await height(run('ab'))).toBeCloseTo(12)
+    expect(await height(run('ab'), run('', true))).toBeCloseTo(12 + 24)
+    expect(await height(run('ab'), run('', true), run('', true))).toBeCloseTo(12 + 24 + 24)
+    expect(await height(run('ab'), run('', true), run('ab'))).toBeCloseTo(24)
+    expect(await height(run('', true))).toBeCloseTo(24 + 24)
+    expect(await height()).toBeCloseTo(24)
+  })
+
   test('aligned, justified, with a hanging bullet', async () => {
     const center = await layoutParagraphs(book(), [para('ab', { align: 'center' })], 100)
     expect(texts(center.items)[0].x).toBe(40)
@@ -441,6 +452,15 @@ describe('review: hostile input, copied text, licenses', () => {
   const para = (runs: { text: string; style: RunStyle }[]): ParaSpec => ({ runs, align: 'left', marL: 0, indent: 0, before: 0, after: 0, emptySize: 10 })
   const texts = (items: DrawItem[]) => items.filter((i): i is Extract<DrawItem, { t: 'text' }> => i.t === 'text')
   const contents = (objects: Map<number, { dict: string; stream?: Uint8Array }>) => [...objects.values()].map((o) => (o.stream && !o.dict.includes('/Length1') && !o.dict.includes('/Subtype/') ? latin1(o.stream) : '')).join('\n')
+
+  test('text runs with looks of their own never make a picture refused: past their limit a text takes one look', async () => {
+    const runs = '<tspan fill="#ff0000">a</tspan>'.repeat(1000)
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><text id="t">${runs}</text></defs>${'<use href="#t"/>'.repeat(110)}</svg>`
+    const flat = (items: DrawItem[]): DrawItem[] => items.flatMap((i) => (i.t === 'group' ? flat(i.items) : [i]))
+    const drawn = texts(flat(await svgItems(svg, book()))).length
+    // a hundred texts set run by run, the ten past the limit each as one
+    expect(drawn).toBe(100 * 1000 + 10)
+  }, 20_000)
 
   test('an SVG whose uses repeat uses is refused, not multiplied; a use of itself is drawn once', async () => {
     let svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><defs><rect id="a0" width="1" height="1"/>'

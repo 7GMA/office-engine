@@ -21,12 +21,13 @@ import { EMPTY_COLS } from './condfmt'
 import { readSheetDrawings, type SheetDrawing } from './drawings'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
-import { formatGeneral } from './numfmt'
+import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted } from './fit'
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
-import { cellAsks, cellFit, fittedHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
+import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
-import { acrossEnd, centersAcross, crossedColumns, mayRunOver, mergedSpans, occupied, stopsOf, textRoom, textStart, type Span } from './textrun'
+import { acrossEnd, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, spreadPitch, stopsOf, textRoom, textStart, type Span } from './textrun'
+import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
 import { colName, type SheetData, type XlsxWorkbook } from './workbook'
@@ -177,6 +178,8 @@ class SizeAxis {
   }
 }
 
+export { MergeIndex }
+
 /** the merged cell over a cell, asked for in rows going down: the merges are sorted once and those a row has are kept */
 class MergeSweep {
   private next = 0
@@ -197,50 +200,6 @@ class MergeSweep {
     }
     this.active.length = k
     return found
-  }
-}
-
-/**
- * The merged cells of a sheet by the rows they cover, built once: a page asks for those over its rows and looks at no
- * others. The merges sorted by their first row, and over them a tree of the greatest last row of each part: a part
- * that reaches no row asked for is skipped whole.
- */
-export class MergeIndex {
-  private sorted: { m: Merge; at: number }[]
-  private last: Int32Array
-  private size = 1
-
-  constructor(merges: Merge[]) {
-    this.sorted = merges.map((m, at) => ({ m, at })).sort((a, b) => a.m.r0 - b.m.r0)
-    while (this.size < this.sorted.length) this.size *= 2
-    this.last = new Int32Array(2 * this.size).fill(-1)
-    this.sorted.forEach((e, i) => (this.last[this.size + i] = e.m.r1))
-    for (let i = this.size - 1; i >= 1; i--) this.last[i] = Math.max(this.last[2 * i], this.last[2 * i + 1])
-  }
-
-  /** the merges with a row in [a, b], in the order the sheet lists them */
-  over(a: number, b: number): Merge[] {
-    // (those that start after b are the end of the sorted list)
-    let lo = 0
-    let hi = this.sorted.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (this.sorted[mid].m.r0 <= b) lo = mid + 1
-      else hi = mid
-    }
-    const found: { m: Merge; at: number }[] = []
-    const walk = (node: number, from: number, to: number) => {
-      if (from >= lo || this.last[node] < a) return
-      if (to - from === 1) {
-        found.push(this.sorted[from])
-        return
-      }
-      const half = (from + to) >> 1
-      walk(2 * node, from, half)
-      walk(2 * node + 1, half, to)
-    }
-    if (lo > 0) walk(1, 0, this.size)
-    return found.sort((x, y) => x.at - y.at).map((e) => e.m)
   }
 }
 
@@ -380,6 +339,10 @@ export class SheetDrawer {
   /** the bars and icons of conditional formats, by cell; and the formats made for the looks, by what they are made of */
   private looks = new Map<number, CondLook>()
   private lookStyles = new Map<string, number>()
+  /** the number format of each of `styles` */
+  private formats: (string | undefined)[]
+  /** the widths of the characters of numbers, by font */
+  private charWidths = new Map<string, Map<string, number>>()
   private heights = new Map<string, number>()
   private merges: Merge[]
   private mergeIdx?: MergeIndex
@@ -415,6 +378,7 @@ export class SheetDrawer {
     private opts: SheetDrawOptions,
   ) {
     this.styles = wb.styles.xfs.map((x) => x.css)
+    this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)
     this.rowAxis = new SizeAxis(d.defaultRowH)
@@ -437,7 +401,6 @@ export class SheetDrawer {
         next[c] = c + 1
       }
     }
-    for (const [r, px] of d.autoRowH) this.rowAxis.set(r, px)
     for (const [r, a] of d.rowAttrs) {
       if (a.hidden) this.rowAxis.set(r, 0)
       else if (a.ht !== undefined) this.rowAxis.set(r, Math.round((a.ht * 4) / 3))
@@ -538,9 +501,13 @@ export class SheetDrawer {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
         const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
-        const key = `${si}|${JSON.stringify(look.css ?? {})}`
+        const key = `${si}|${look.text === undefined ? '' : 'text'}|${JSON.stringify(look.css ?? {})}`
         let style = this.lookStyles.get(key)
-        if (style === undefined) this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+        if (style === undefined) {
+          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+          // (what a rule writes is in a number format of the rule's)
+          this.formats[style] = look.text === undefined ? this.formats[si] : '0'
+        }
         const shown = look.hide ? '' : (look.text ?? text)
         cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, held, look.text === undefined ? fill : look.fill])
         if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
@@ -593,29 +560,33 @@ export class SheetDrawer {
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
+        let font = 0
         for (const c of row.cells) {
+          const size = this.styles[c[2]]?.fontSize
+          if (size !== undefined) font = Math.max(font, fontRowHeight(fontPx(size, this.basePx), this.basePx))
           if (c[1] !== '' || this.shows(c[2])) add(row.r, c[0])
           if (c[1] !== '') {
             tail = c
             if (cellFit(this.styles[c[2]], c[3], c[1])) (fit ??= []).push(c)
           }
         }
-        if (fit) await this.fitRow(row.r, fit, turned)
+        if (fit || font) await this.fitRow(row.r, font, fit ?? [], turned)
         // (text not shown, in a hidden row or column, runs over nothing)
         if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail, stops: stopsOf(row.cells, tail[0]) })
-        // (and a text centred across the empty cells past the last one needs them)
+        // (and a text centred across, or repeated over, the empty cells past the last one needs them)
         if (this.rowAxis.size(row.r) > 0) {
           // (found once a row, at its first such cell: a row may be thousands of them)
           let of: { stops: number[]; merged: Span[]; at: Map<number, CellOut> } | undefined
           for (const cell of row.cells) {
             const css = this.styles[cell[2]]
-            if (!cell[1] || !centersAcross(css, cell[3])) continue
+            const repeated = isFill(css) && mayRunOver(css, cell[3])
+            if (!cell[1] || !(repeated || centersAcross(css, cell[3]))) continue
             of ??= { stops: stopsOf(row.cells), merged: mergedSpans(this.mergesOver(row.r, row.r)), at: new Map(row.cells.map((x) => [x[0], x])) }
             const { at, stops, merged } = of
             const room = textRoom(cell[0], stops, merged)
             if (!room) continue
-            const end = acrossEnd(cell[0], room.right, (c) => this.styles[at.get(c)?.[2] ?? this.colStyles.get(c) ?? 0])
-            if (end > c1 && (await this.width(shownText(cell[1], css), this.runStyle(css, cell[4]))) + 2 * PAD_X > this.colAxis.size(cell[0])) c1 = end
+            const end = acrossEnd(cell[0], room.right, (c) => this.styles[at.get(c)?.[2] ?? this.colStyles.get(c) ?? 0], repeated ? 'fillText' : 'centerAcross')
+            if (end > c1 && (repeated || (await this.width(shownText(cell[1], css), this.runStyle(css, cell[4]))) + 2 * PAD_X > this.colAxis.size(cell[0]))) c1 = end
           }
         }
       }
@@ -648,11 +619,10 @@ export class SheetDrawer {
     return r1 < 0 ? undefined : { r0, c0, r1, c1 }
   }
 
-  /** a row that says no height grows to show its turned and wrapped text, as the grid does (see `rowfit.ts`) */
-  private async fitRow(r: number, cells: CellOut[], merged: MergeSweep): Promise<void> {
-    const base = this.rowAxis.size(r)
+  /** a row that says no height grows for its fonts (they need `need` px) and to show its turned and wrapped text, as the grid does (see `rowfit.ts`) */
+  private async fitRow(r: number, need: number, cells: CellOut[], merged: MergeSweep): Promise<void> {
+    const base = this.d.defaultRowH
     if (!base || rowKeepsHeight(this.d.rowAttrs.get(r))) return
-    let need = 0
     for (const cell of cells) {
       const css = this.styles[cell[2]] ?? {}
       const fit = cellFit(css, cell[3], cell[1])!
@@ -1141,7 +1111,7 @@ export class SheetDrawer {
       if (!written || !/HYPERLINK\s*\(/i.test(written)) return
       const formula = formulaAt(this.d, k)
       if (!formula) return
-      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined)
+      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined, true)
       if (link?.from === 'formula') linkOver(link, x1.r0, x1.c0, x1.r1, x1.c1)
     }
     if (this.links.size) {
@@ -1243,7 +1213,9 @@ export class SheetDrawer {
           return cols.filter((cc) => cc > c).map((cc) => [X(cc), X(cc + 1)])
         }
         // centred across the selection: over this cell and the empty ones after it set the same way
-        const span = centersAcross(css, cell[3]) ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)]) + 1) - X(c) : undefined
+        // (and one repeated over them: "Fill")
+        const across = centersAcross(css, cell[3]) ? 'centerAcross' : isFill(css) && mayRunOver(css, cell[3]) ? 'fillText' : undefined
+        const span = across ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)], across) + 1) - X(c) : undefined
         // (text beside an icon stays in the room the icon leaves)
         const inset = own ? this.inset(key(r, c)) : 0
         const { items, reach } = await this.cellText(cell, css, X(c) + inset, y, w - inset, h, inset ? null : { x0: X(left), x1: X(right + 1) }, covers, span)
@@ -1400,22 +1372,28 @@ export class SheetDrawer {
     return textLine(this.opts.fonts, text, style, { onMissing: (f) => this.missing(f) }).then((t) => t.width)
   }
 
-  /**
-   * As the grid: a General number gives up decimals to fit its column, then goes scientific, and shows ### when not
-   * even that fits; a number of another format cannot change and shows ###.
-   */
-  private async fitNumber(text: string, room: number, style: RunStyle): Promise<string> {
-    const fits = async (s: string) => (await this.width(s, style)) <= room + 1e-6
-    if (await fits(text)) return text
-    const hashes = async () => '#'.repeat(Math.max(1, Math.floor(room / Math.max(0.1, await this.width('#', style)) + 1e-9)))
-    if (!/^-?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?$/i.test(text)) return hashes()
-    const v = Number(text)
-    for (let n = Math.min(text.length - 1, 21); n >= 1; n--) {
-      const s = formatGeneral(v, n)
-      if (s[0] === '#') break
-      if (await fits(s)) return s
-    }
-    return hashes()
+  /** the width of a number: the sum of its characters', each measured once in a font (they are not kerned) */
+  private async numberWidth(text: string, style: RunStyle): Promise<(s: string) => number> {
+    const font = `${style.font}|${style.size}|${style.bold ? 'b' : ''}${style.italic ? 'i' : ''}`
+    let table = this.charWidths.get(font)
+    if (!table) this.charWidths.set(font, (table = new Map()))
+    for (const ch of new Set(`${text}0123456789.-+E#`)) if (!table.has(ch)) table.set(ch, await this.width(ch, style))
+    return (s) => [...s].reduce((w, ch) => w + table.get(ch)!, 0)
+  }
+
+  /** a number as its cell shows it, by the rule of the grid (`fit.ts`); a turned one has the height of its row */
+  private async fitted(cell: CellOut, css: CellCss, w: number, h: number): Promise<Fitted> {
+    const [, raw, si, , color] = cell
+    const rot = Number(css.textRotate ?? 0)
+    const style = this.runStyle(css, color)
+    const line = style.size * LINE
+    const room = numberRoom(w - indentOf(css), h, rot, line, tiltsOut(css))
+    const general = isGeneral(this.formats[si])
+    if (rot === 255) return fitNumber(raw, room, room, (s) => s.length * line, general)
+    const size = await this.numberWidth(raw, style)
+    if (rot) return fitNumber(raw, room, room, size, general)
+    const base = this.runStyle({}, undefined)
+    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'))
   }
 
   /**
@@ -1430,13 +1408,15 @@ export class SheetDrawer {
     const padL = css.paddingLeft !== undefined ? fontPx(css.paddingLeft, PAD_X) : PAD_X
     const padR = css.paddingRight !== undefined ? fontPx(css.paddingRight, PAD_X) : PAD_X
     const inner = this.innerWidth(css, w)
-    const text = kind === 1 && raw ? await this.fitNumber(raw, w - 2 * PAD_X, style) : raw
+    // (a number shrunk to its cell is shown whole)
+    const { text, squeeze = 1 } = kind === 1 && raw && (css.textRotate || !css.shrinkToFit) ? await this.fitted(cell, css, w, h) : { text: raw }
     const align = (css.textAlign as string | undefined) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
     const valign = css.alignItems === 'flex-start' ? 'top' : css.alignItems === 'center' ? 'center' : 'bottom'
     const wrap = css.whiteSpace === 'pre-wrap'
     const rot = Number(css.textRotate ?? 0)
     const onMissing = (f: string) => this.missing(f)
-    const lineAlign: ParaSpec['align'] = align === 'right' ? 'right' : align === 'center' ? 'center' : align === 'justify' && wrap ? 'justify' : 'left'
+    // (a distributed text of one word is centred)
+    const lineAlign: ParaSpec['align'] = align === 'right' ? 'right' : align === 'center' || (css.distributed && !/\s/.test(text)) ? 'center' : align === 'justify' && wrap ? 'justify' : 'left'
     const paras = (factor: number, a: ParaSpec['align'], stacked = false) => this.paragraphs(cell, css, text, factor, a, wrap, stacked)
     const clipped = (items: DrawItem[], cx0: number, cx1: number): DrawItem => ({ t: 'group', clip: rectPath(cx0, y, Math.max(0, cx1 - cx0), h), items })
     const top = (height: number) => (valign === 'top' ? 0 : valign === 'center' ? (h - PAD_B - height) / 2 : h - PAD_B - height)
@@ -1496,21 +1476,47 @@ export class SheetDrawer {
       if (end) items.push(await part(end, inner - (await this.width(end, style))))
       return { items: [clipped(items, x, x + w)] }
     }
-    if (wrap) {
-      const laid = await layoutParagraphs(this.opts.fonts, paras(1, lineAlign), inner, { wrap: true, onMissing })
+    if (wrap && squeeze === 1) {
+      const specs = paras(1, lineAlign)
+      if (css.distributed) for (const p of specs) p.distribute = true
+      const laid = await layoutParagraphs(this.opts.fonts, specs, inner, { wrap: true, onMissing })
+      const lines = laid.lines!
+      // (vertical Justify and Distributed: the lines go over the whole height of the cell, as the grid does)
+      const pitch = css.valignSpread && lines.length ? spreadPitch(h - PAD_B, lines[0].bottom - lines[0].top, lines.length) : undefined
+      if (pitch !== undefined) {
+        const items = lines.map((l, i): DrawItem => ({ t: 'group', transform: translate(x + padL, y + i * (pitch - (l.bottom - l.top))), items: laid.items.slice(l.start, l.end) }))
+        return { items: [clipped(items, x, x + w)] }
+      }
       return { items: [clipped([{ t: 'group', transform: translate(x + padL, y + top(laid.height)), items: laid.items }], x, x + w)] }
     }
     // one line, not wrapped: as wide as its text, placed in the cell as aligned
     let factor = 1
     let laid = await layoutParagraphs(this.opts.fonts, paras(1, 'left'), 1e6, { wrap: false, onMissing })
+    // ("Fill": the text again and again, over the cell or the empty ones set the same way, and never past them)
+    if (isFill(css) && squeeze === 1) {
+      const room = (span ?? w) - padL - padR
+      const once = paras(1, 'left')
+      // (a copy is as wide as the text with the spaces that end it, as the views measure it: a line's width leaves those
+      // out, so two copies are laid out and the first taken off)
+      const two = once.map((p) => ({ ...p, runs: [...p.runs, ...p.runs] }))
+      const unit = (await layoutParagraphs(this.opts.fonts, two, 1e6, { wrap: false, onMissing })).width - laid.width
+      const times = fillTimes(unit, room)
+      if (times > 1) {
+        for (const p of once) p.runs = Array.from({ length: times }, () => p.runs).flat()
+        laid = await layoutParagraphs(this.opts.fonts, once, 1e6, { wrap: false, onMissing })
+      }
+      const placed: DrawItem = { t: 'group', transform: translate(x + padL, y + top(laid.height)), items: laid.items }
+      const end = x + Math.max(w, span ?? w)
+      return { items: [clipped([placed], x, end)], reach: end > x + w ? [x + padL, Math.min(end, x + padL + laid.width)] : undefined }
+    }
     const shrunk = !!css.shrinkToFit && laid.width > inner && inner > 0
     if (shrunk) {
       factor = Math.max(0.2, inner / laid.width)
       laid = await layoutParagraphs(this.opts.fonts, paras(factor, 'left'), 1e6, { wrap: false, onMissing })
     }
-    const tw = laid.width
+    const tw = laid.width * squeeze
     const lx = textStart(span !== undefined ? 'center' : align, span ?? w, tw, padL, padR)
-    const placed: DrawItem = { t: 'group', transform: translate(x + lx, y + top(laid.height)), items: laid.items }
+    const placed: DrawItem = { t: 'group', transform: [squeeze, 0, 0, 1, x + lx, y + top(laid.height)], items: laid.items }
     // text wider than its cell runs over the empty cells beside it (not a number, which shows ### instead)
     if ((tw > inner + 0.5 || (span ?? w) > w) && run && kind !== 1 && !shrunk) return { items: [clipped([placed], run.x0, run.x1)], reach: [Math.max(run.x0, x + lx), Math.min(run.x1, x + lx + tw)] }
     return { items: [clipped([placed], x, x + w)] }

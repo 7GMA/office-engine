@@ -1,13 +1,16 @@
 import type { CSSProperties, ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
+import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
 import type { Printable } from '../file/print'
 import { edgeBorder, facingBorder, lineOf, type BorderLine, type Side } from '../../core/xlsx/borders'
 import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
-import { fitNumber, fontPx } from './fit'
-import { fontOf } from './measure'
+import { fitCell, fontPx } from './fit'
+import { indentOf } from '../../core/xlsx/fit'
+import { fontOf, lineWidth, wrapHeights } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
+import { acrossEnd, fills, fillTimes, mayRunOver, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { type Strings } from '../strings/en'
@@ -22,6 +25,8 @@ export interface SheetLayout {
   colStyles?: [number, number, number][]
   gridLines: boolean
   done: boolean
+  /** why the sheet did not load completely */
+  error?: string
 }
 
 const CHUNK = 2000
@@ -32,12 +37,12 @@ const TABLE_ROWS = 100
 const PORTRAIT_W = 700
 const LANDSCAPE_W = 960
 
-async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<{ data: Map<number, CellOut[]>; looks: Looks; rowStyles: Map<number, number> }> {
+async function sheetRows(client: DocumentClient, sheet: () => number, rows: number, signs?: ShownSigns): Promise<{ data: Map<number, CellOut[]>; looks: Looks; rowStyles: Map<number, number> }> {
   const out = new Map<number, CellOut[]>()
   const looks: Looks = new Map()
   const rowStyles = new Map<number, number>()
   for (let r0 = 0; r0 < rows; r0 += CHUNK) {
-    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true)
+    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true, signs)
     for (const row of b.rows) {
       out.set(row.r, row.cells)
       if (row.cf) looks.set(row.r, row.cf)
@@ -153,9 +158,13 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
 /** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
-export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
+export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
-  const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
+  // (the rows that did not arrive would be gone from the file made, without a word)
+  if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
+  const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
+  // (rows out of view above frozen ones are printed all the same)
+  l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
   let lastC = -1
   for (const [r, cells] of data) {
@@ -199,7 +208,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   }
 
   const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
-  const basePx = fontPx(meta.baseFont.fontSize, 14.67)
+  const base = meta.baseFont as Record<string, string>
+  const basePx = fontPx(base.fontSize, 14.67)
   const tables: ReactNode[][] = []
   let trs: ReactNode[] = []
   let inMerge = 0
@@ -223,16 +233,18 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit: _shrink, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
-      const text = look?.hide ? '' : kind === 1 && raw ? fitNumber(raw, w - 6 - taken, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: 0, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
+      const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
       let content: ReactNode = text
-      if (fill && !look?.hide && text === raw && (text || fill[1].trim()))
+      if (fitted?.squeeze) content = <span style={{ whiteSpace: 'pre', ...(shrinkToFit ? { fontSize: `${fitted.squeeze}em` } : { display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }) }}>{text}</span>
+      if (fill && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
           <span className="de-spread">
             <span>{text.slice(0, fill[0])}</span>
@@ -243,7 +255,32 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      const spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      // "Fill": the text again and again, over its cell or the empty ones after it set the same way
+      if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
+        let end = c
+        if (!m && !taken && mayRunOver(own, kind)) {
+          let last = c
+          while (last < lastC && !cells.get(last + 1)?.[1] && !cells.get(last + 1)?.[6] && !covered.has(key(r, last + 1)) && !anchors.has(key(r, last + 1))) last++
+          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? rowStyles.get(r) ?? l.colStyles?.find(([min, max]) => min <= cc && cc <= max)?.[2] ?? 0], 'fillText')
+        }
+        const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
+        const times = fillTimes(lineWidth(text, own, base, basePx), room)
+        spill = end > c
+        if (times > 1) content = text.repeat(times)
+      }
+      // "Distributed": every line to both edges, a lone word in the middle
+      const lone = !!distributed && !/\s/.test(text)
+      if (distributed) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
+      // vertical Justify and Distributed: wrapped lines over the whole height, as in the grid
+      if (text && valignSpread && whiteSpace) {
+        const line = fontPx(own.fontSize, basePx) * 1.2
+        const [high] = wrapHeights([{ text, css: own, width: w - taken - indentOf(rest) - 6 }], base, basePx)
+        const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
+        const pitch = spreadPitch(tall - 1, line, Math.round((high - 1) / line))
+        if (pitch !== undefined) content = <span style={{ display: 'block', lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }}>{content}</span>
+      }
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)

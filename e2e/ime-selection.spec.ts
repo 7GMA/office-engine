@@ -106,7 +106,7 @@ const CASES: Case[] = [
   { name: 'two paragraphs', body: THREE, a: ['0', 2], f: ['1', 3], want: ['Alđond line', 'Third part'] },
   { name: 'three paragraphs', body: THREE, a: ['0', 2], f: ['2', 3], want: ['Alđrd part'] },
   { name: 'three paragraphs, selected backwards', body: THREE, a: ['2', 3], f: ['0', 2], want: ['Alđrd part'] },
-  { name: 'from the start of a paragraph to the start of the next', body: THREE, a: ['0', 0], f: ['1', 0], want: ['đSecond line', 'Third part'] },
+  { name: 'from the start of a paragraph to the start of the next', body: THREE, a: ['0', 0], f: ['1', 0], want: ['đ', 'Second line', 'Third part'] },
   { name: 'from an empty paragraph', body: para('') + THREE, a: ['0', 0], f: ['2', 3], want: ['đond line', 'Third part'] },
   { name: 'within one paragraph, across a bold run', body: `<w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r>${BOLD}<w:r><w:t>rest</w:t></w:r></w:p>`, a: ['0', 3], f: ['0', 13], want: ['plađst'] },
   { name: 'across a table', body: TABLE, a: ['0', 6], f: ['2', 5], want: ['Befoređ table'], twoSteps: true },
@@ -175,7 +175,8 @@ describe('composing over a selection (#446)', () => {
     const v = await open(body)
     await v.page.evaluate(() => (document.querySelector('.de-scroll')!.scrollTop = 1e6))
     await v.page.locator('.de-pages [data-pa="1499"]').click()
-    // (the page the caret was on is drawn until the view draws again without it)
+    // (the page the caret was on is drawn until the view draws again without it: the click is read a frame later)
+    await v.page.waitForTimeout(150)
     await v.page.evaluate(() => (document.querySelector('.de-scroll')!.scrollTop -= 1500))
     await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-pa="0"]'))
     await v.page.keyboard.press('ControlOrMeta+a')
@@ -404,6 +405,200 @@ describe('composing over a selection (#446)', () => {
     expect(byIme.undone).toEqual(byKey.undone)
     expect(byIme.undone).toEqual(['Alpha beta', 'Second line'])
     expect(byIme.box).toEqual(['Alđond line'])
+  })
+})
+
+/** Telex or kana, letter by letter: from the second one on the browser selects what is composed and writes over it */
+async function composeWord(v: Viewer) {
+  const cdp = await v.ctx.newCDPSession(v.page)
+  for (const text of ['n', 'ne', 'nex']) {
+    await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await v.page.waitForTimeout(60)
+  }
+  await cdp.send('Input.insertText', { text: 'next' })
+  await v.page.waitForTimeout(200)
+}
+
+/** what the paragraphs on screen show, without the character that holds an empty line open */
+const lines = async (v: Viewer, root = '.de-pages') => (await shown(v, root)).map((t) => t.replaceAll('\u200b', ''))
+
+describe('composing at the start of a paragraph, after one that ends in a line break (#603)', () => {
+  const BROKEN = '<w:p><w:r><w:t>Alpha</w:t></w:r><w:r><w:br/></w:r></w:p>'
+  const intact = async (v: Viewer) => {
+    expect(v.errors).toEqual([])
+    expect(await v.page.locator('.de-pages').count()).toBe(1)
+  }
+
+  test('the text goes to the paragraph of the caret, and one Undo takes it back', async () => {
+    const v = await open(BROKEN + para('Beta'))
+    await select(v, ['1', 0], ['1', 0])
+    await composeWord(v)
+    await intact(v)
+    expect(await lines(v)).toEqual(['Alpha\n', 'nextBeta'])
+    expect(await saved(v)).toEqual(['Alpha\n', 'nextBeta'])
+    await undo(v)
+    expect(await saved(v)).toEqual(['Alpha\n', 'Beta'])
+  })
+
+  test('Shift+Enter at the end of a paragraph, then Enter; also at the end of the line itself', async () => {
+    const v = await open(para('Alpha') + para('Beta'))
+    await select(v, ['0', 5], ['0', 5])
+    await v.page.keyboard.press('Shift+Enter')
+    await v.page.waitForTimeout(100)
+    await composeWord(v)
+    expect(await lines(v)).toEqual(['Alpha\nnext', 'Beta'])
+    await v.page.keyboard.press('Shift+Enter')
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForTimeout(100)
+    await composeWord(v)
+    await intact(v)
+    expect(await saved(v)).toEqual(['Alpha\nnext\n', 'next', 'Beta'])
+  })
+
+  test('in the next table cell, and after a cell', async () => {
+    const v = await open(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc>${BROKEN}</w:tc></w:tr></w:tbl>`.replace('<w:p/>', BROKEN) + para('Beta'))
+    await select(v, ['0.0.1.0', 0], ['0.0.1.0', 0])
+    await composeWord(v)
+    await select(v, ['1', 0], ['1', 0])
+    await composeWord(v)
+    await intact(v)
+    expect(await saved(v)).toEqual(['Alpha\n', 'nextAlpha\n', 'nextBeta'])
+  })
+
+  test('in the part a page break leaves of the same paragraph', async () => {
+    const rows = Array.from({ length: 70 }, (_, i) => `Line ${i}`)
+    const v = await open(`<w:p>${rows.map((t) => `<w:r><w:t>${t}</w:t></w:r><w:r><w:br/></w:r>`).join('')}</w:p>` + para('Beta'))
+    await v.page.waitForFunction(() => /of 2 ·/.test(document.querySelector('.de-bar .de-status')?.textContent ?? ''))
+    await v.page.evaluate(() => (document.querySelector('.de-scroll')!.scrollTop = document.querySelector<HTMLElement>('.de-page')!.offsetHeight - 200))
+    const part = v.page.locator('.de-pages [data-pa="0"][data-from]')
+    await part.waitFor()
+    const at = Number(await part.getAttribute('data-from'))
+    await part.evaluate((el) => {
+      document.querySelector<HTMLElement>('.de-pages')!.focus()
+      getSelection()!.collapse(document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!, 0)
+      el.scrollIntoView({ block: 'center' })
+    })
+    await v.page.waitForTimeout(200)
+    await composeWord(v)
+    await intact(v)
+    const text = rows.map((t) => `${t}\n`).join('')
+    expect(await saved(v)).toEqual([text.slice(0, at) + 'next' + text.slice(at), 'Beta'])
+  })
+
+  test('in the text of a slide', async () => {
+    const v = await viewer({ src: 'samples/sample.pptx', editable: true, onSave: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.pick('Insert', 'Text box')
+    await v.page.locator('.de-txt-edit').waitFor()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.keyboard.type('Alpha')
+    await v.page.keyboard.press('Shift+Enter')
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForTimeout(100)
+    const h = await v.page.locator('.de-txt-edit [data-pa]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))
+    expect(h[0] / h[1]).toBeCloseTo(2, 1)
+    await composeWord(v)
+    expect(v.errors).toEqual([])
+    expect(await lines(v, '.de-txt-edit')).toEqual(['Alpha\n', 'next'])
+  })
+})
+
+describe('the empty line after a line break that ends a paragraph', () => {
+  const BROKEN = '<w:p><w:r><w:t>Alpha</w:t></w:r><w:r><w:br/></w:r></w:p>'
+  const at = (v: Viewer) =>
+    v.page.evaluate(() => {
+      const s = getSelection()!
+      const p = (s.focusNode as Text).parentElement!.closest<HTMLElement>('[data-pa]')!
+      const r = document.createRange()
+      r.setStart(s.focusNode!, s.focusOffset)
+      const line = (r.getClientRects()[0].top - p.getBoundingClientRect().top) / parseFloat(getComputedStyle(p).fontSize)
+      return `${p.dataset.pa}:${line > 1 ? 'last' : 'first'}`
+    })
+
+  test('it is drawn, also below two breaks, and the caret stands in it', async () => {
+    const v = await open(para('Alpha') + BROKEN + BROKEN.replace('<w:br/>', '<w:br/><w:br/>') + para('Beta'))
+    const h = await v.page.locator('.de-pages [data-pa]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))
+    expect(h[1] / h[0]).toBeCloseTo(2, 1)
+    expect(h[2] / h[0]).toBeCloseTo(3, 1)
+    await select(v, ['0', 5], ['0', 5])
+    await v.page.keyboard.press('Shift+Enter')
+    await v.page.waitForTimeout(150)
+    expect(await at(v)).toBe('0:last')
+  })
+
+  test('each arrow moves the caret one place on, through this line and through an empty paragraph', async () => {
+    const v = await open(BROKEN + para('') + para('Beta'))
+    await select(v, ['0', 5], ['0', 5])
+    const press = async (key: string) => {
+      await v.page.keyboard.press(key)
+      await v.page.waitForTimeout(80)
+      return at(v)
+    }
+    expect([await press('ArrowRight'), await press('ArrowRight'), await press('ArrowRight')]).toEqual(['0:last', '1:first', '2:first'])
+    expect([await press('ArrowLeft'), await press('ArrowLeft'), await press('ArrowLeft')]).toEqual(['1:first', '0:last', '0:first'])
+  })
+
+  test('a selection grows by one place with each arrow, over the break, the empty line and into the next paragraph', async () => {
+    const v = await open(BROKEN + para('Beta'))
+    await select(v, ['0', 5], ['0', 5])
+    const taken: string[] = []
+    const press = async (key: string) => {
+      await v.page.keyboard.press(key)
+      await v.page.waitForTimeout(80)
+      taken.push(await v.page.evaluate(() => getSelection()!.toString().replaceAll('\u200b', '')))
+    }
+    for (let i = 0; i < 3; i++) await press('Shift+ArrowRight')
+    await v.page.keyboard.press('Delete')
+    await v.page.waitForTimeout(200)
+    expect(taken[2]).toContain('B')
+    expect(await saved(v)).toEqual(['Alphaeta'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a draw of the view does not take back an arrow press the editor has not read yet', async () => {
+    const v = await open(para('Alpha beta') + para('Second line'))
+    // the caret goes to another paragraph, which no draw of the view has seen yet
+    await v.selectText('Second line', 'start')
+    // the frame in which the editor reads where the caret went does not come before the view is drawn again
+    await v.page.evaluate(() => {
+      window.requestAnimationFrame = () => 1
+    })
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.evaluate(() => window.__setProps({ theme: 'dark' }))
+    await v.page.waitForTimeout(100)
+    expect(await v.page.evaluate(() => [getSelection()!.focusNode!.textContent, getSelection()!.focusOffset])).toEqual(['Second line', 1])
+    expect(v.errors).toEqual([])
+  })
+
+  test('the arrows go through colored code, whose last line is empty, letter by letter', async () => {
+    const v = await viewer({ editable: true }, { wait: false })
+    await v.page.evaluate(() => window.__setProps({ src: new Blob(['```js\nconst a = 1\n\n```\n\nBeta\n']), name: 'code.md' }))
+    await v.ready('docx')
+    const code = v.page.locator('.de-pages [data-pa]').first()
+    // (colored: the run is drawn in several pieces)
+    await code.locator('.de-tk-k').click()
+    const at = () =>
+      v.page.evaluate(() => {
+        const s = getSelection()!
+        const p = (s.focusNode as Text).parentElement!.closest<HTMLElement>('[data-pa]')!
+        const r = document.createRange()
+        r.selectNodeContents(p)
+        r.setEnd(s.focusNode!, s.focusOffset)
+        return `${p.dataset.pa}:${r.toString().replaceAll('\u200b', '').length}`
+      })
+    await v.page.keyboard.press('Home')
+    const from = Number((await at()).split(':')[1])
+    const went: string[] = []
+    for (let i = 0; i < 9; i++) {
+      await v.page.keyboard.press('ArrowRight')
+      await v.page.waitForTimeout(40)
+      went.push(await at())
+    }
+    expect(went).toEqual(Array.from({ length: 9 }, (_, i) => `0:${from + i + 1}`))
+    for (let i = 0; i < 9; i++) await v.page.keyboard.press('ArrowLeft')
+    await v.page.waitForTimeout(80)
+    expect(await at()).toBe(`0:${from}`)
+    expect(v.errors).toEqual([])
   })
 })
 

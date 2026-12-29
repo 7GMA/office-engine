@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { fileBase } from '../../core/names'
 import type { DocKind } from '../../core/opc'
 import type { FileKind } from '../../core/worker/protocol'
 import type { FileOps } from '../common/Slots'
@@ -40,6 +41,8 @@ export interface FileActionsOptions {
   ext?: string
   /** file name without extension */
   base: string
+  /** of a file saved in its own format (Markdown, HTML): the *Download as* entry of that format, which gives what Save writes */
+  source?: { action: string; ext: string; download: () => Promise<void> }
   /** New / Open (replace the document) */
   canOpen: boolean
   /** Import into the document (spreadsheets) */
@@ -56,8 +59,8 @@ export interface FileActionsOptions {
   office?: () => Promise<void>
   /** a picture file (SVG): downloads are the Word document, PDF and the picture itself */
   picture?: { label: string; ext: string; download: () => Promise<void> }
-  /** a mail message's attachments: each is saved from the menu */
-  attachments?: { name: string; size: string; download: () => Promise<void> }[]
+  /** a mail message's attachments: each is saved from the menu; `in`: those of an attached message, under its name */
+  attachments?: { name: string; size: string; in?: { message: number; path: string[] }; download: () => Promise<void> }[]
   rename?: () => void
   details?: () => void
   close?: () => void
@@ -69,6 +72,12 @@ export interface FileActions {
   options: DropOption<string>[]
   busy: boolean
   run: (action: string) => void
+}
+
+/** "Attachments", or for an attached message's: "Attachments › its subject" (of a long way down, its end) */
+function attachmentsHead(word: string, path: string[] = []): string {
+  const short = path.slice(-2).map((s) => (s.length > 40 ? `${s.slice(0, 39).replace(/[\ud800-\udbff]$/, '')}…` : s))
+  return [word, ...(path.length > 2 ? ['…'] : []), ...short].join(' › ')
 }
 
 /** actions that open a picker / dialog right away (no busy state) */
@@ -113,13 +122,21 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       ...(o.picture
         ? [{ value: 'picture', label: o.picture.label, icon: 'image', hint: o.picture.ext } as const]
         : [
-            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: '.html' } as const]),
-            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: f.ext }) as const),
+            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
+            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
           ]),
     ])
   }
   if (o.canDownload && kind && o.attachments?.length) {
-    section(o.attachments.map((a, i) => ({ value: `attachment:${i}`, label: a.name, icon: 'save', hint: a.size, ...(i ? {} : { head: t.file.attachments }) }) as DropOption<string>))
+    const all = o.attachments
+    section(
+      all.map((a, i) => {
+        // (a heading for the message's own, and one for those of each attached message)
+        const first = !i || a.in?.message !== all[i - 1].in?.message
+        const head = first ? { head: attachmentsHead(t.file.attachments, a.in?.path), sep: i > 0 } : {}
+        return { value: `attachment:${i}`, label: a.name, file: true, icon: 'save', hint: a.size, ...head } as DropOption<string>
+      }),
+    )
   }
   const tail: DropOption<string>[] = []
   if (kind && o.details) tail.push({ value: 'details', label: t.file.details, icon: 'info' })
@@ -162,7 +179,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       const [file] = await pickFiles('.csv,.tsv,.tab,.txt', false)
       if (!file || !opts.current.canImport) return
       if (!ops?.importText) throw new Error(t.common.stillLoading)
-      await ops.importText(file, file.name.replace(/\.[^.]+$/, '').slice(0, 31) || 'Imported')
+      await ops.importText(file, fileBase(file.name) || 'Imported')
       return
     }
     if (!c.kind || !c.canDownload) return
@@ -172,6 +189,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (action.startsWith('attachment:')) return c.attachments?.[Number(action.slice(11))]?.download()
     if (!ops) throw new Error(t.common.stillLoading)
     await ops.flush?.()
+    if (action === c.source?.action) return c.source.download()
     if (action.startsWith('text:')) {
       const f = TEXT_FORMATS[c.kind].find((x) => 'text:' + x.id === action)
       if (!f) return

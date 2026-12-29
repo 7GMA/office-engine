@@ -51,16 +51,24 @@ export function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, { 
 
 /** Scroll position of an element, batched to animation frames. Follows the element when it mounts after the first render. */
 export function useScroll(ref: React.RefObject<HTMLElement | null>): { x: number; y: number } {
+  return useScrollNow(ref)[0]
+}
+
+/** as `useScroll`, and a function that takes the position at once: after setting it, before the next paint */
+export function useScrollNow(ref: React.RefObject<HTMLElement | null>): [pos: { x: number; y: number }, read: () => void] {
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const [el, setEl] = useState<HTMLElement | null>(null)
   // a conditionally rendered panel (slide thumbnails) gets its element later than the first effect run
   useIsoLayoutEffect(() => {
     if (ref.current !== el) setEl(ref.current)
   })
+  const read = useCallback(() => {
+    const at = ref.current
+    if (at) setPos((p) => (p.x === at.scrollLeft && p.y === at.scrollTop ? p : { x: at.scrollLeft, y: at.scrollTop }))
+  }, [ref])
   useEffect(() => {
     if (!el) return
     let raf = 0
-    const read = () => setPos((p) => (p.x === el.scrollLeft && p.y === el.scrollTop ? p : { x: el.scrollLeft, y: el.scrollTop }))
     const on = () => {
       if (raf) return
       raf = requestAnimationFrame(() => {
@@ -74,8 +82,8 @@ export function useScroll(ref: React.RefObject<HTMLElement | null>): { x: number
       el.removeEventListener('scroll', on)
       cancelAnimationFrame(raf)
     }
-  }, [el])
-  return pos
+  }, [el, read])
+  return [pos, read]
 }
 
 /** Lazily resolves a package part to an object URL (null while loading / unsupported). */
@@ -137,16 +145,19 @@ export function isTextEntry(target: EventTarget | null): boolean {
 
 /**
  * Focuses `el` so keyboard shortcuts work without a click. The focus stays where it is when a control
- * outside the viewer has it (a host page form); the viewer's own chrome (or the page body) yields.
+ * outside the viewer has it (a host page form), and when a text field has it, the viewer's own too (the Code
+ * pane, the comment box): what is typed there goes on. The rest of the viewer's chrome (or the page body) yields.
  */
 export function claimFocus(el: HTMLElement | null): boolean {
   if (!el) return false
   const doc = el.ownerDocument
-  const active = doc.activeElement
   const rn = el.getRootNode()
+  // (in a shadow root the document's active element is its host: what has the focus is asked of the root)
+  const active = (rn as Document | ShadowRoot).activeElement ?? doc.activeElement
   const host = typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot ? rn.host : null
   const within = el.closest('.de-root') ?? el
   if (active && active !== doc.body && active !== host && !within.contains(active)) return false
+  if (active && !el.contains(active) && isTextEntry(active)) return false
   el.focus({ preventScroll: true })
   return true
 }

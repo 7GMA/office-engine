@@ -8,15 +8,18 @@
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
-import { decodeEntities, htmlToParas, htmlToSheets } from './html'
+import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
+import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
+import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
-import { describeBinary, unreadText } from './filetype'
+import { utf8Stats } from './encoding'
+import { describeBinary, isZip, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
-import { nextMatch, removeEnclosed } from './scan'
 import { dataPicture, importParas } from './htmlimport'
+import { endOfText, heldText } from './markdown/control'
 import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -41,10 +44,10 @@ export const PLAIN_EXT: Record<string, PlainFormat> = dict({
 
 /**
  * Names of the old Word / Excel files that are often something else: a web page or a table saved as .doc / .xls (accounting
- * software, "Save as Web Page"). Their bytes decide; the other package names are always read as packages, so an error
+ * software, "Save as Web Page"), plain text exported as .rtf. Their bytes decide; the other package names are always read as packages, so an error
  * page served for a missing .docx still fails.
  */
-const SNIFFED_EXT = new Set(['doc', 'xls', 'xlt'])
+const SNIFFED_EXT = new Set(['doc', 'rtf', 'xls', 'xlt'])
 
 const EXCEL_MIME = new Set([
   'application/vnd.ms-excel',
@@ -92,6 +95,9 @@ const MIME: Record<string, PlainFormat> = dict({
   'text/x-plantuml': 'plantuml',
 })
 
+/** plain formats saved back as themselves: Markdown and HTML built again from the document when it was edited, SVG and source files from their text */
+export const SAVES_SOURCE = new Set<PlainFormat>(['markdown', 'html', 'svg', 'code'])
+
 /** formats whose text is kept to be shown: next to the document (and edited there), or (code) as the view itself */
 export const HAS_SOURCE = new Set<PlainFormat>(['markdown', 'html', 'svg', 'mermaid', 'plantuml', 'graphviz', 'code'])
 
@@ -110,6 +116,24 @@ export const PLAIN_FILE: Record<PlainFormat, { ext: string; mime: string }> = {
   code: { ext: 'txt', mime: 'text/plain' },
 }
 
+/** extensions of a format besides those a file is opened by (told by its type): a file named so keeps its own */
+const ALSO_EXT: Record<string, PlainFormat> = dict({ mdown: 'markdown', mkd: 'markdown', mkdn: 'markdown', mdwn: 'markdown', xht: 'html', shtml: 'html' })
+
+/**
+ * The name of a file of `format` called `name`, as base and extension: the one place that says what such a file is
+ * called when saved. Its own extension where it is one of the format (`.markdown`, `.htm`, `.svgz`, `.md.gz`), else
+ * the usual one in place of what it has.
+ */
+export function fileNameAs(name: string, format: PlainFormat): { base: string; ext: string } {
+  const inner = unpackedName(name) ?? name
+  const own = extOf(inner)
+  if (PLAIN_EXT[own] === format || ALSO_EXT[own] === format) {
+    const base = inner.slice(0, -own.length - 1)
+    return { base, ext: name.slice(base.length) }
+  }
+  return { base: name.replace(/\.[^.]+$/, ''), ext: `.${PLAIN_FILE[format].ext}` }
+}
+
 /** what a plain format opens as */
 export const PLAIN_KIND: Record<PlainFormat, 'xlsx' | 'docx'> = {
   csv: 'xlsx',
@@ -124,49 +148,37 @@ export const PLAIN_KIND: Record<PlainFormat, 'xlsx' | 'docx'> = {
   code: 'docx',
 }
 
-export const extOf = (name?: string) => /\.([^./\\]+)$/.exec(name ?? '')?.[1].toLowerCase() ?? ''
+export { extOf, unpackedName }
 
-/** the name of the file inside a gzip-compressed one: x.svgz → x.svg, x.csv.gz → x.csv; null for other names */
-export function unpackedName(name = ''): string | null {
-  const ext = extOf(name)
-  return ext === 'svgz' ? name.slice(0, -1) : ext === 'gz' ? name.slice(0, -3) : null
-}
-
-/** gzip's magic bytes */
-export const isGzip = (b: Uint8Array) => b[0] === 0x1f && b[1] === 0x8b
-
-/**
- * A gzip-compressed source (.svgz, .csv.gz) unpacked whole into memory (native DecompressionStream); any other source
- * as it is. Past `limit` unpacked bytes it fails.
- */
+/** A gzip-compressed source (.svgz, .csv.gz) unpacked whole into memory; any other source as it is. Past `limit` unpacked bytes it fails. */
 export async function ungzipped(source: ByteSource, limit = Infinity): Promise<ByteSource> {
   if (!isGzip(await source.read(0, 2))) return source
-  const packed = new Blob([(await source.read(0, source.size)) as BlobPart])
-  let total = 0
-  const unpacked = packed
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-    .pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, ctrl) {
-          total += chunk.length
-          if (total > limit) ctrl.error(new Error(`The file is too large to open (over ${Math.round(limit / (1024 * 1024))} MB unpacked)`))
-          else ctrl.enqueue(chunk)
-        },
-      }),
-    )
-  return new BlobSource(await new Response(unpacked, source.type ? { headers: { 'content-type': source.type } } : undefined).blob(), source.name)
+  return new BlobSource(await gunzip(await source.read(0, source.size), limit, source.type), source.name)
 }
 
 /** false for a name that says Office / iWork package: no need to look at its bytes */
 export const mayBePlain = (name?: string) => !PACKAGE_EXT.has(extOf(name))
 
-/** no control characters a text file would not have (UTF-16 has a byte order mark) */
-function isText(b: Uint8Array): boolean {
+/**
+ * No control characters a text file would not have (UTF-16 has a byte order mark). `named`: its name or type says it is
+ * text, so some are allowed: the separators in a scanned barcode, the Ctrl+Z an old DOS program ends a file with. A NUL,
+ * or many of them, still say it is something else.
+ */
+function isText(b: Uint8Array, named = false): boolean {
   if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff)) return true
   if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return false // %PDF
-  for (const x of b) if (x < 9 || (x > 13 && x < 32 && x !== 27) || x === 0x7f) return false
-  return true
+  // (DOS programs fill up the last block of a file with it)
+  let end = b.length
+  while (named && end && b[end - 1] === 0x1a) end--
+  let odd = 0
+  for (let i = 0; i < end; i++) {
+    const x = b[i]
+    if (!(x < 9 || (x > 13 && x < 32 && x !== 27) || x === 0x7f)) continue
+    if (!named || !x) return false
+    odd++
+  }
+  // (one in five: a barcode of short fields. Compressed or encrypted bytes have one in ten, but are no UTF-8 either)
+  return odd < 3 || odd * (utf8Stats(b).bad > 3 ? 20 : 5) <= end
 }
 
 /** the text of a file, in the encoding `readText` reads it in */
@@ -250,12 +262,14 @@ function sniff(text: string, whole: boolean, other = false): PlainFormat {
  */
 export function plainFormat(name: string | undefined, type: string | undefined, head: Uint8Array, whole: boolean, language?: string): PlainFormat | null {
   // ZIP (a package, whatever its name says); OLE: legacy binary Office or encrypted, the ZIP reader says so
-  if ((head[0] === 0x50 && head[1] === 0x4b) || (head[0] === 0xd0 && head[1] === 0xcf)) return null
+  if (isZip(head) || (head[0] === 0xd0 && head[1] === 0xcf)) return null
   const ext = extOf(name)
   if (PACKAGE_EXT.has(ext)) {
     // .doc / .xls that is HTML, CSV, TSV, MHTML or plain text: read as what it is; XML 2003 and the like say what they are
     if (!SNIFFED_EXT.has(ext) || !head.length || isGzip(head) || !isText(head)) return null
     const text = decodeText(head, type)
+    // (RTF under one of these names is converted, not read as text)
+    if (/^\s*\{\\(u?rtf|pwd)/.test(text)) return null
     const unread = unreadText(text)
     if (unread) throw new Error(unread)
     return isMhtml(text) ? 'html' : sniff(text, whole)
@@ -269,7 +283,8 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (code && inner) return 'code'
     throw new Error(`${name ? `“${name}”` : 'The file'} is a gzip file: only gzip-compressed CSV / text / Markdown / HTML / SVG and diagram files open (.svgz, .csv.gz…)`)
   }
-  if (!isText(head)) {
+  const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
+  if (!isText(head, !!byExt || code || !!mime)) {
     if (byExt) {
       const what = describeBinary(head)
       throw new Error(`“${name}” is ${what ? `${what}, not a text file` : 'not a text file'}`)
@@ -277,7 +292,6 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     return null
   }
   if (byExt) return byExt
-  const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
   if (code && (!mime || mime === 'text') && !isExcelMime(type)) return 'code'
   if (!head.length) return null
   // a diagram or an SVG served as plain text
@@ -294,25 +308,18 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   return mime ?? sniff(new TextDecoder().decode(head), whole, saysOther(inner ?? name))
 }
 
-// (no levels, tables or pictures: a file is saved again as what the document shows, see plainmerge)
-const fromHtml = (html: string, dom = true): ImportPara[] => importParas(htmlToParas(html, dom))
-
-/** a diagram's pictures, or (when it cannot be drawn) why, and its source */
-function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
+/** a diagram's pictures, or (when it cannot be drawn) why, and its source; `undrawn` is told why */
+function diagramParas(lang: DiagramLang, src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
     return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: `${DIAGRAM_NAME[lang]} diagram` } }))
   } catch (e) {
-    const why = (e as Error).message || 'unknown error'
+    const why = `${DIAGRAM_NAME[lang]} diagram not drawn: ${(e as Error).message || 'unknown error'}`
+    undrawn?.(why)
     return [
-      { runs: [{ text: `${DIAGRAM_NAME[lang]} diagram not drawn: ${why}`, set: { i: true, color: '#9c2a2a' } }] },
+      { runs: [{ text: why, set: { i: true, color: '#9c2a2a' } }] },
       { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
-}
-
-/** Append without passing a whole document as function arguments (which can exceed the engine's argument limit). */
-function append<T>(target: T[], values: T[]) {
-  for (const value of values) target.push(value)
 }
 
 /** the runs of a unit of a Markdown file as the document's */
@@ -370,82 +377,56 @@ function markdownDocument({ units }: SourceUnits): ImportPara[] {
 
 /** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
 export function markdownParas(md: string): ImportPara[] {
-  return markdownDocument(unitsOfSource(md))
+  return markdownDocument(unitsOfSource(heldText(md).text))
 }
 
-/** diagram blocks of web pages: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */
-const BLOCK_OPEN = /<(pre|div)\b/gi
-const CODE_OPEN = /\s*<code\b/iy
-const CLASS_VALUE = /\bclass\s*=\s*["'](?=([^"']*)["'])/gi
 const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
 const LANGUAGE_CLASS = /\blang(?:uage)?-(?=[\w-])/gi
 
-/** the last `word` in the class of a start tag, with what follows it in that value */
-function classWord(tag: string, word: RegExp): { match: RegExpMatchArray; rest: string } | null {
-  let found: { match: RegExpMatchArray; rest: string } | null = null
-  for (const value of tag.matchAll(CLASS_VALUE)) for (const match of value[1].matchAll(word)) found = { match, rest: value[1].slice(match.index! + match[0].length) }
-  return found
+/** the last `word` in the element's class, with what follows it there */
+function classWord(el: LElement, word: RegExp): { match: RegExpMatchArray; rest: string } | null {
+  const value = el.getAttribute('class') ?? ''
+  const match = [...value.matchAll(word)].at(-1)
+  return match ? { match, rest: value.slice(match.index! + match[0].length) } : null
 }
 
-/**
- * The diagram blocks of a web page, in order. Read by hand, each start tag and each end once: as one pattern, the
- * end of the tag and the end of the block were looked for from every `<div` and `<pre`, to the end of a page that has
- * neither (the square of its length).
- */
-function* diagramBlocks(html: string): Generator<{ start: number; end: number; lang: string; body: string }> {
-  const ends = { div: nextMatch(html, /<\/div>/gi), pre: nextMatch(html, /<\/pre>/gi), code: nextMatch(html, /<\/code>\s*<\/pre>/gi) }
-  const open = new RegExp(BLOCK_OPEN)
-  // the ">" the last tag looked at of each name ran to: a later one before it holds less of the same tag
-  const seen = { div: -1, pre: -1 }
-  let gt = -1
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    const name = m[1].toLowerCase() as 'div' | 'pre'
-    if (gt < open.lastIndex) gt = html.indexOf('>', open.lastIndex)
-    if (gt < 0) return
-    if (seen[name] === gt) continue
-    seen[name] = gt
-    let lang = classWord(html.slice(m.index, gt + 1), DIAGRAM_CLASS)?.match[1]
-    let from = gt + 1
-    let close = lang ? ends[name](from) : null
-    if (!close && name === 'pre') {
-      CODE_OPEN.lastIndex = gt + 1
-      const code = CODE_OPEN.exec(html)
-      const codeGt = code ? html.indexOf('>', CODE_OPEN.lastIndex) : -1
-      if (codeGt < 0) continue
-      const found = classWord(html.slice(gt + 1, codeGt + 1), LANGUAGE_CLASS)
-      lang = found ? /^[\w-]+/.exec(found.rest)![0] : undefined
-      from = codeGt + 1
-      close = lang ? ends.code(from) : null
-    }
-    if (!close) continue
-    const end = close.index + close[0].length
-    yield { start: m.index, end, lang: lang!, body: html.slice(from, close.index) }
-    open.lastIndex = end
+/** the text of a diagram's source: its tags are not of it, and `<br>` ends a line */
+const diagramSource = (n: LNode): string => (n.nodeType === 3 ? (n as LText).textContent : (n as LElement).tagName === 'BR' ? '\n' : (n as LElement).childNodes.map(diagramSource).join(''))
+
+/** a diagram block of a web page: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */
+function diagramBlock(el: LElement): PastedPara[] | null {
+  if ((el.tagName !== 'PRE' && el.tagName !== 'DIV') || el.to === el.innerEnd) return null
+  let lang = classWord(el, DIAGRAM_CLASS)?.match[1]
+  if (!lang && el.tagName === 'PRE') {
+    const [code, ...others] = el.childNodes.filter((k) => k.nodeType !== 3 || !!(k as LText).textContent.trim())
+    if (others.length || code?.nodeType !== 1 || (code as LElement).tagName !== 'CODE') return null
+    const found = classWord(code as LElement, LANGUAGE_CLASS)
+    lang = found ? /^[\w-]+/.exec(found.rest)![0] : undefined
   }
+  const known = lang ? FENCE_LANG[lang.toLowerCase()] : undefined
+  return known ? diagramParas(known, diagramSource(el)).map((atom) => ({ runs: [], atom, el })) : null
 }
 
-/** HTML: the page's text, its diagram blocks as drawings */
-export function htmlParas(html: string, dom = true): ImportPara[] {
-  const out: ImportPara[] = []
-  let at = 0
-  for (const block of diagramBlocks(html)) {
-    const lang = FENCE_LANG[block.lang.toLowerCase()]
-    if (!lang) continue
-    append(out, fromHtml(html.slice(at, block.start), dom))
-    append(out, diagramParas(lang, decodeEntities(removeEnclosed(block.body.replace(/<br\s*\/?>/gi, '\n'), '<', '>', 1))))
-    at = block.end
-  }
-  append(out, fromHtml(html.slice(at), dom))
-  return out
+/** a web page read: its paragraphs, its diagram blocks as drawings; `from`: told where each run is read from */
+export function readPage(html: string, from?: Read['from']): { root: LElement; paras: PastedPara[] } {
+  const root = parseHtml(html, true)
+  return { root, paras: fileParas(root, { from, special: diagramBlock }) }
+}
+
+/** HTML: the page's text, its diagram blocks as drawings (no levels, tables or pictures) */
+export function htmlParas(html: string): ImportPara[] {
+  return importParas(readPage(html).paras)
 }
 
 /** an SVG file's picture, or (when it has no <svg> element) why, and its text */
-function svgParas(src: string): ImportPara[] {
+function svgParas(src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
     return [{ runs: [], align: 'center', image: svgImage(src) }]
   } catch (e) {
+    const why = `SVG picture not drawn: ${(e as Error).message}`
+    undrawn?.(why)
     return [
-      { runs: [{ text: `SVG picture not drawn: ${(e as Error).message}`, set: { i: true, color: '#9c2a2a' } }] },
+      { runs: [{ text: why, set: { i: true, color: '#9c2a2a' } }] },
       { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
@@ -459,34 +440,35 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
 
 /**
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
- * names the sheet, `language` is a source file's.
+ * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = ''): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
       const sep = format === 'tsv' ? '\t' : detectSeparator(text)
-      return rowsToXlsx(parseCsv(text, sep), (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1', sep === ';')
+      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';')
     }
     case 'text':
-      return parasToDocx(textToParas(text))
+      // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
+      return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
       return parasToDocx(markdownParas(text))
     case 'html':
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)
         if (sheets.length === 1 && !sheets[0].name) {
-          sheets[0] = { ...sheets[0], name: (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1' }
+          sheets[0] = { ...sheets[0], name: fileBase(name) || 'Sheet1' }
         }
         return sheetsToXlsx(sheets)
       }
       return parasToDocx(htmlParas(text))
     case 'svg':
-      return pictureDocx(svgParas(text))
+      return pictureDocx(svgParas(text, undrawn))
     case 'mermaid':
     case 'plantuml':
     case 'graphviz':
-      return pictureDocx(diagramParas(format, text))
+      return pictureDocx(diagramParas(format, text, undrawn))
     case 'code': {
       // one code paragraph (Download as Word); the code view shows the file's own text
       const code = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')

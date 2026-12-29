@@ -333,7 +333,7 @@ export class PptxCollabWorker {
       if (i < 0) return { res: {}, rec: null }
       let media = this.images.get(op.key)
       if (!media || !pres.pkg.has(media)) {
-        media = await addImagePart(pres, op.bytes, op.ext)
+        media = await addImagePart(pres, op.bytes, op.ext, op.svg)
         this.images.set(op.key, media)
       }
       return { res: { rid: await slideImageRel(pres, op.slide, media), media }, rec: null }
@@ -399,7 +399,7 @@ export class PptxCollabWorker {
         // as they are by every copy, this one too.
         const made = op.xml ? undefined : await pres.textXml(i, op.sid, op.paras ?? [], op.cell)
         if (made) carried = { xml: made.xml }
-        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map)
+        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map, false, op.size)
       } catch {
         // shape deleted by a collaborator (or paragraphs that are none): skipped everywhere alike
         return { res: {}, rec: null }

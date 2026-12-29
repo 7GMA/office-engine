@@ -13,6 +13,7 @@ import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
 import { wordDocx } from './comments-builder'
+import { bareDocx, para } from './docx-builder'
 import { idsTwice } from './collab-fuzz-docx'
 import { genParagraph } from '../src/core/docx/writer'
 import { paraSpec } from '../src/core/docx/spec'
@@ -1094,6 +1095,24 @@ describe('collab docx table formatting', () => {
 })
 
 describe('collab docx page setup', () => {
+  test('another paper size leaves a landscape section landscape in every copy and for a late joiner (#758)', async () => {
+    const hub = new CollabHub()
+    const src = await bareDocx(para('tall', '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>') + para('wide', '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>') + para('end'), { sectPr: '<w:pgSz w:w="11906" w:h="16838"/>' })
+    const a = await open(hub, 'Ann', () => 3, src)
+    const b = await open(hub, 'Bob', () => 5, src)
+    await settle([a.collab, b.collab])
+    const sizes = async (x: typeof a) => [...(await (await ZipArchive.open(new BlobSource(await x.client.call('save')))).text('word/document.xml')).matchAll(/<w:pgSz w:w="(\d+)" w:h="(\d+)"/g)].map((m) => `${m[1]}x${m[2]}`)
+    await a.editor.setPage({ w: 612, h: 792 })
+    await settle([a.collab, b.collab])
+    const c = await open(hub, 'Cid', () => 0, src)
+    await settle([a.collab, b.collab, c.collab])
+    for (const x of [a, b, c]) expect(await sizes(x)).toEqual(['12240x15840', '15840x12240', '12240x15840'])
+    a.editor.undo()
+    await settle([a.collab, b.collab, c.collab])
+    for (const x of [a, b, c]) expect(await sizes(x)).toEqual(['11906x16838', '16838x11906', '11906x16838'])
+    for (const x of [a, b, c]) x.client.destroy()
+  })
+
   test('a page setup change reaches the other editor, its file and a late joiner; undo goes back for everyone', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'Ann', () => 3)
@@ -1380,6 +1399,29 @@ describe('collab docx links', () => {
     await b.editor.setLink('example.com/two', sel)
     await settle([a.collab, b.collab])
     for (const x of [a, b]) expect(linkOf(x.st)).toMatchObject({ text: 'This', href: 'https://example.com/two', lk: linkOf(a.st).lk })
+    const [sa, sb] = await Promise.all([a.client.call('save'), b.client.call('save')])
+    expect(await savedDiff(sa, sb)).toBeUndefined()
+    for (const x of [a, b]) x.client.destroy()
+    for (const x of [a, b]) x.collab.close()
+  })
+})
+
+describe('collab docx links typed without a scheme', () => {
+  test('a mail address and a place in the document (#407): the same link in both copies, in the files too', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', () => 3)
+    const b = await open(hub, 'Bob', () => 5)
+    await settle([a.collab, b.collab])
+    const [p, bi] = editable(a.st).find(([x]) => runsText(x.runs as RRun[]).startsWith('This document shows'))!
+    const at = (o: number, f: number) => ({ a: { pa: String(bi), o }, f: { pa: String(bi), o: f } })
+    await Promise.all([a.editor.setLink('name@example.org', at(0, 4)), b.editor.setLink('#top', at(5, 13))])
+    await settle([a.collab, b.collab])
+    await a.editor.setLink('#top', at(14, 19))
+    await settle([a.collab, b.collab])
+    for (const x of [a, b]) {
+      const runs = (x.st.blocks.find((q) => q.t === 'p' && q.pid === p.pid) as Paragraph).runs
+      expect(runs.flatMap((r) => (r.t === 'text' && r.href ? [[r.text, r.href]] : [])).slice(0, 3)).toEqual([['This', 'mailto:name@example.org'], ['document', '#top'], ['shows', '#top']])
+    }
     const [sa, sb] = await Promise.all([a.client.call('save'), b.client.call('save')])
     expect(await savedDiff(sa, sb)).toBeUndefined()
     for (const x of [a, b]) x.client.destroy()

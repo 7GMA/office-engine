@@ -11,6 +11,8 @@ export interface TestFontOptions {
   advance?: number
   /** advance width of the space */
   space?: number
+  /** advance width of these characters, where it is another */
+  own?: Record<string, number>
 }
 
 const UPEM = 1000
@@ -60,7 +62,7 @@ function checksum(bytes: number[], from = 0, length = bytes.length): number {
 }
 
 /** the font's bytes */
-export function testFont({ family, advance = 2000, space = 500 }: TestFontOptions): Uint8Array<ArrayBuffer> {
+export function testFont({ family, advance = 2000, space = 500, own = {} }: TestFontOptions): Uint8Array<ArrayBuffer> {
   // glyph 0 .notdef (a box), 1 space (empty), then one box per printable character after the space
   const count = LAST - FIRST + 2
   const box = table((o) => {
@@ -106,7 +108,7 @@ export function testFont({ family, advance = 2000, space = 500 }: TestFontOption
   const hmtx = table((o) => {
     o.u16(advance).i16(50)
     o.u16(space).i16(0)
-    for (let i = 2; i < count; i++) o.u16(advance).i16(50)
+    for (let i = 2; i < count; i++) o.u16(own[String.fromCharCode(FIRST - 1 + i)] ?? advance).i16(50)
   })
   // format 4: the space and the printable characters as one segment (glyph = code - 0x1f), then the closing one
   const cmap = table((o) => {

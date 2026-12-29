@@ -2,16 +2,18 @@
  * The RTF interpreter: a stack of group states (destination, character and paragraph properties, `\uc`), control
  * words applied to it, and text flowing into stories (body, headers / footers, notes, text boxes) as WordprocessingML.
  */
+import type { DocProps } from '../props'
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { charsetCp, CP_SYMBOL, knownCp, trailsAscii } from './codepage'
+import { charsetCp, CP_SYMBOL, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
 import { Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
-import { Media, type Pict } from './pictures'
+import { Media, type Image, type Pict } from './pictures'
 import { pPrDiff, rPrDiff, type Border, type Chp, type Font, type Pap, type Pn, type Side, type Tables } from './props'
 import { RtfStyles, type StyleDef } from './styles'
+import { noteProps, SECTION_FLOW, type CommentOut } from '../word'
 import { newCell, newRow, TableLevel, tableXml, type CellDef, type RowDef } from './tables'
 import { D_COLOR, D_FONT, D_PICT, D_SHEET, D_STORY, D_STYLE, D_TEXT, D_UPR, RunBuf, runXml, TextAcc } from './text'
 import { WORDS } from './words'
@@ -26,7 +28,7 @@ export function psFamily(name: string): string {
 }
 
 /** an RTF date-time (DTTM: minutes, hours, day, month, year since 1900 in bit fields) as ISO 8601 */
-function dttm(v: number | undefined): string | undefined {
+export function dttm(v: number | undefined): string | undefined {
   if (!v) return undefined
   const min = v & 0x3f
   const hour = (v >>> 6) & 0x1f
@@ -61,6 +63,13 @@ export class RtfReader {
   readonly docPart = new Part('word/document.xml')
   readonly notePart = new Part('word/footnotes.xml')
   readonly endPart = new Part('word/endnotes.xml')
+  readonly atnPart = new Part('word/comments.xml')
+  /** the comments, in the order of their references */
+  readonly comments: CommentOut[] = []
+  /** `\atnid`, `\atnauthor`: of the comment that follows */
+  atnBy: { initials?: string; author?: string } = {}
+  /** `\atnref` → the comment's place in the list */
+  readonly atnRefs = new Map<string, number>()
   readonly body: Story
   readonly footnotes: string[] = []
   readonly endnotes: string[] = []
@@ -80,6 +89,7 @@ export class RtfReader {
   private runStory?: Story
   /** the tracked change the run belongs to (w:ins / w:del attributes) */
   private runRev = ''
+  private runSup = false
   /** the font of the run being read, by name (symbol fonts' text is mapped to Unicode) */
   private runFont: string | undefined
   /** authors of tracked changes (\revtbl) */
@@ -95,6 +105,7 @@ export class RtfReader {
   /** nothing but \* read since the last { */
   private fresh = false
   private cpCache = new Map<number, number>()
+  private fontNames?: Map<string, number>
   /** run / paragraph properties by what they are made of */
   private rPrCache = new Map<string, string>()
   private pPrCache = new Map<string, string>()
@@ -103,7 +114,9 @@ export class RtfReader {
   rowDefs: RowDef[] = [newRow(), newRow()]
   cell: CellDef = newCell()
   /** what border words apply to: a paragraph side, a row side, a cell side */
-  brdr?: { kind: 'p' | 'r' | 'c'; sides: Side[] }
+  brdr?: { kind: 'p' | 'r' | 'c' | 'ch'; sides: Side[] }
+  /** `\colno`: the column the width words are about */
+  colno = 0
   tabKind?: string
   tabLeader?: string
 
@@ -114,21 +127,34 @@ export class RtfReader {
   level?: Level
   ovr?: Override
   lfo = -1
+  /** `\listoverrideformat` / `\listoverridestartat` of the `\lfolevel` being read */
+  lfoFlag?: (word: 'listoverrideformat' | 'listoverridestartat') => void
   pn?: Pn
   style?: StyleDef
 
   fields: Field[] = []
+  /** when the file says it was last changed (else printed, else made) */
+  date?: { day?: string; time: string }
+  /** what `\info` and `\userprops` say of the document */
+  readonly props: DocProps = {}
   /** bookmarks: name → w:id, and those started but not ended */
   readonly marks = new Map<string, number>()
   readonly openMarks = new Set<number>()
-  /** run properties of the last \chftn of the body (the mark of the note that follows) */
-  ftnRPr?: string
+  /** the last \chftn of the text and its run properties: the note that follows is numbered */
+  chftn?: { rPr: string }
+  /** the last run of text written: a note's own mark stands before the note */
+  lastRun?: { item: Item; text: string; rPr: string; sup: boolean }
   pict?: Pict
   shapes: Shape[] = []
+  /** text watermarks written, and the parts that have their shape type */
+  watermarks = 0
+  readonly typedParts = new Set<object>()
   sn?: string
   sv?: string
   /** the last \shppict gave a picture: its \nonshppict is skipped */
   shppict: 'none' | 'ok' | 'fail' = 'none'
+  /** a metafile of `\shppict` not yet shown: `\nonshppict` follows */
+  held?: Image
   /** written by Apple's Cocoa text system (\cocoartf) */
   cocoa = false
   /** Cocoa attachment character after a \NeXTGraphic group */
@@ -136,6 +162,7 @@ export class RtfReader {
 
   constructor(bytes: Uint8Array) {
     this.lx = new Lexer(bytes)
+    this.lx.isLead = (c) => isLeadByte(this.cp(), c)
     this.styles = new RtfStyles(this.tables)
     this.styles.defChp = { f: 0, fs: 24 }
     this.num = new Numbering(this.tables)
@@ -151,6 +178,16 @@ export class RtfReader {
     this.rPrCache.clear()
     this.pPrCache.clear()
     this.lastCh = undefined
+    this.fontNames = undefined
+  }
+
+  /** the number of the font of this name */
+  fontNamed(name: string): number | undefined {
+    if (!this.fontNames) {
+      this.fontNames = new Map()
+      for (const [k, f] of this.tables.fonts) if (!this.fontNames.has(f.name)) this.fontNames.set(f.name, k)
+    }
+    return this.fontNames.get(name)
   }
 
   setAnsi(cp: number) {
@@ -201,9 +238,10 @@ export class RtfReader {
       this.finishBody(this.st)
       this.done = true
     }
-    this.stack.pop()
+    const s = this.stack.pop()!
     this.st = this.stack[this.stack.length - 1]
     this.dirty = true
+    if (s.within) this.close()
   }
 
   private open() {
@@ -214,13 +252,20 @@ export class RtfReader {
     }
     const s: State = {
       dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, story: p.story,
-      link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, shppict: p.shppict, nest: p.nest,
+      link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, picProps: p.picProps, shppict: p.shppict, nest: p.nest,
     }
     this.stack.push(s)
     this.st = s
     if (p.dest === D_SHEET) this.beginStyle(s)
     else if (p.dest === D_FONT) s.onEnd = () => this.fontCommit()
     else if (p.dest === D_UPR && !this.peekUd()) this.skip()
+  }
+
+  /** a state for a destination word that opens no group of its own: it ends with the group it stands in */
+  private openWithin() {
+    const s: State = { ...this.st, chOwn: false, ppOwn: false, onEnd: undefined, within: true }
+    this.stack.push(s)
+    this.st = s
   }
 
   private close() {
@@ -233,6 +278,7 @@ export class RtfReader {
     this.st = this.stack[this.stack.length - 1]
     this.dirty = true
     if (s.onEnd) s.onEnd(s)
+    if (s.within) this.close()
   }
 
   /** `{\*\ud` follows (the Unicode half of a \upr group) */
@@ -323,6 +369,8 @@ export class RtfReader {
     const h = WORDS.get(w)
     const fresh = this.fresh
     this.fresh = false
+    // the rest of a group with content of its own (a note, a header) is not given up to a destination word in its middle
+    if (!fresh && (h?.dest || (starred && !h?.star)) && this.st.onEnd && this.stack.length > 2 && this.stack.length < MAX_DEPTH) this.openWithin()
     if (h?.dest) {
       // a destination word in the document's own group that does not open a group of its own would take the rest of the document
       if (fresh || this.stack.length > 2) h.fn(this, p, has)
@@ -393,7 +441,7 @@ export class RtfReader {
       // a symbol font is named in the ordinary code page ("Symbol", not its glyphs' code points)
       return f.cpg ?? ((cp) => (cp === CP_SYMBOL ? this.ansi : cp))(charsetCp(f.charset, this.ansi))
     }
-    const f = s.dbch && s.ch.fEA !== undefined ? s.ch.fEA : (s.ch.f ?? this.styles.defChp.f)
+    const f = s.dbch && s.ch.fEA !== undefined ? s.ch.fEA : (s.ch.f ?? this.styles.unstated(s.pp.s, s.ch.cs).f)
     if (f === undefined) return this.ansi
     let cp = this.cpCache.get(f)
     if (cp === undefined) {
@@ -423,6 +471,7 @@ export class RtfReader {
       case D_STYLE: {
         const acc = st.acc
         if (!acc) return
+        acc.ch = st.ch
         const cp = this.cp()
         for (let k = s; k < e; k++) acc.byte(b[k], cp)
         return
@@ -457,6 +506,7 @@ export class RtfReader {
         return
       case D_TEXT:
       case D_STYLE:
+        if (st.acc) st.acc.ch = st.ch
         st.acc?.byte(v, this.cp())
         return
       case D_FONT:
@@ -476,6 +526,7 @@ export class RtfReader {
         return
       case D_TEXT:
       case D_STYLE:
+        if (st.acc) st.acc.ch = st.ch
         st.acc?.str(c)
         return
       case D_FONT:
@@ -504,6 +555,7 @@ export class RtfReader {
     this.font = undefined
     f.f.name = f.acc.text().split(';')[0].trim()
     if (this.cocoa) f.f.name = psFamily(f.f.name)
+    if (f.f.charset === undefined && f.f.cpg === undefined) Object.assign(f.f, namedAlphabet(f.f.name))
     if (!this.tables.fonts.has(f.idx)) this.tables.fonts.set(f.idx, f.f)
     this.cpCache.clear()
     this.invalidate()
@@ -546,7 +598,7 @@ export class RtfReader {
     let r = this.rPrCache.get(key)
     if (r === undefined) {
       const base = this.styles.runBase(s.pp.s, ch.cs)
-      let x = rPrDiff(this.tables, { ...this.styles.defChp, ...ch }, base)
+      let x = rPrDiff(this.tables, { ...this.styles.unstated(s.pp.s, ch.cs), ...ch }, base)
       const cid = this.styles.charId(ch.cs)
       if (cid) x = `<w:rStyle w:val="${cid}"/>` + x
       r = x ? `<w:rPr>${x}</w:rPr>` : ''
@@ -560,7 +612,7 @@ export class RtfReader {
   }
 
   /** 'i' / 'd' and the w:author / w:date attributes of a tracked change; '' for none */
-  private revOf(ch: Chp): string {
+  revOf(ch: Chp): string {
     if (!ch.del && !ch.ins) return ''
     const del = !!ch.del
     const a = this.revAuthors[(del ? ch.delA : ch.insA) ?? 0] || 'Unknown'
@@ -576,10 +628,11 @@ export class RtfReader {
     if (rPr !== this.runRPr || st.link !== this.runLink || st.story !== this.runStory || rev !== this.runRev) {
       this.flushRun()
       this.runRPr = rPr
-      this.runFont = this.tables.fonts.get(st.ch.f ?? this.styles.defChp.f ?? -1)?.name
+      this.runFont = this.tables.fonts.get(st.ch.f ?? this.styles.unstated(st.pp.s, st.ch.cs).f ?? -1)?.name
       this.runLink = st.link
       this.runStory = st.story
       this.runRev = rev
+      this.runSup = (st.ch.va ?? this.styles.runBase(st.pp.s, st.ch.cs).va) === 'superscript' || (st.ch.up ?? 0) > 0
     }
     this.dirty = false
   }
@@ -588,22 +641,33 @@ export class RtfReader {
     if (this.buf.empty) return
     const text = symbolToUnicode(this.buf.take(), this.runFont)
     const story = this.runStory ?? this.st.story
-    let xml = runXml(text, this.runRPr)
-    if (xml && this.runRev) {
-      const del = this.runRev.startsWith('d')
-      if (del) xml = xml.replace(/<w:t /g, '<w:delText ').replace(/<\/w:t>/g, '</w:delText>')
-      const tag = del ? 'del' : 'ins'
-      xml = `<w:${tag} w:id="${this.annId++}"${this.runRev.slice(1)}>${xml}</w:${tag}>`
-    }
-    if (xml) story.items.push({ xml, link: this.runLink })
+    const xml = this.tracked(runXml(text, this.runRPr), this.runRev)
+    if (!xml) return
+    const item: Item = { xml, link: this.runLink }
+    story.items.push(item)
+    if (story.note) story.note.first ??= text.trimStart() || undefined
+    this.lastRun = { item, text, rPr: this.runRPr, sup: this.runSup }
+  }
+
+  /** a run (or a field around one) inside the w:ins / w:del of the tracked change `rev` (see `revOf`) */
+  tracked(xml: string, rev: string): string {
+    if (!xml || !rev) return xml
+    const field = /^(<w:fldSimple [^>]*>)(.*)(<\/w:fldSimple>)$/s.exec(xml)
+    if (field) return field[1] + this.tracked(field[2], rev) + field[3]
+    if (!xml.startsWith('<w:r>')) return xml
+    const del = rev.startsWith('d')
+    // (the text of a text box keeps its own marks)
+    if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<w:t(?=[ >])/g, '<w:delText').replace(/<\/w:t>/g, '</w:delText>')
+    const tag = del ? 'del' : 'ins'
+    return `<w:${tag} w:id="${this.annId++}"${rev.slice(1)}>${xml}</w:${tag}>`
   }
 
   /** inline content (a break, a field, a picture) at the current position */
-  item(xml: string) {
+  item(xml: string, link = this.st.link) {
     const st = this.st
     if (st.dest !== D_STORY) return
     this.flushRun()
-    st.story.items.push({ xml, link: st.link })
+    st.story.items.push({ xml: this.tracked(xml, this.revOf(st.ch)), link })
   }
 
   depthOf(pp: Pap): number {
@@ -619,7 +683,9 @@ export class RtfReader {
   closeTables(story: Story, depth: number) {
     while (story.tbl.length > depth) {
       const lvl = story.tbl.pop()!
-      const x = tableXml(this.tables, lvl)
+      const d = this.doc
+      const s = this.sect
+      const x = tableXml(this.tables, lvl, Math.max(144, (s.pgW ?? d.pgW) - (s.ml ?? d.ml) - (s.mr ?? d.mr)))
       if (x) this.container(story, story.tbl.length).push(x)
     }
   }
@@ -647,27 +713,29 @@ export class RtfReader {
   /** ends the paragraph of `story` with properties `pp` / mark `ch`, in table depth `depth` (default: its own) */
   endPara(story: Story, pp: Pap, ch: Chp, depth = this.depthOf(pp), sectPr?: string) {
     this.flushRun()
+    this.chftn = undefined
     const items = story.items
     story.items = []
     const st = this.styles
     const base = st.paraBase(pp.s)
-    const full: Pap = { ...st.defPap, ...pp }
+    const full: Pap = { ...st.unstatedPap(pp.s), ...pp }
     let numPr = ''
     const ls = pp.ls
-    if (ls !== undefined && ls > 0 && this.num.has(ls)) {
+    if (ls !== undefined && ls >= 0 && this.num.has(ls)) {
       const ilvl = Math.max(0, Math.min(8, pp.ilvl ?? 0))
-      if (ls !== base.pp.ls || ilvl !== (base.pp.ilvl ?? 0)) numPr = `<w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${ls}"/></w:numPr>`
+      if (ls !== base.pp.ls || ilvl !== (base.pp.ilvl ?? 0)) numPr = `<w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${this.num.numId(ls)}"/></w:numPr>`
       story.pn = {}
     } else if (pp.pn && base.pp.ls === undefined) {
       // legacy numbering (also when \ls names a list the file does not define)
       const r = this.num.pn(pp.pn, story.pn)
       if (r) numPr = `<w:numPr><w:ilvl w:val="${r.ilvl}"/><w:numId w:val="${r.num}"/></w:numPr>`
     } else {
-      if (ls !== undefined && base.pp.ls !== undefined) numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr>'
+      // \pard clears the list and a paragraph repeats what its style has: without \ls it has no number, whatever its style says
+      if (base.pp.ls !== undefined && (ls !== undefined || !pp.pn)) numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr>'
       story.pn = {}
     }
     // a list paragraph without indents of its own takes its level's
-    if (numPr && pp.li === undefined && pp.fi === undefined) {
+    if (numPr && (ls !== undefined || pp.pn) && pp.li === undefined && pp.fi === undefined) {
       full.li = base.pp.li
       full.fi = base.pp.fi
     }
@@ -675,7 +743,7 @@ export class RtfReader {
     let pPr = key ? this.pPrCache.get(key) : undefined
     if (pPr === undefined) {
       const markBase = st.runBase(pp.s, undefined)
-      const mark = rPrDiff(this.tables, { ...st.defChp, ...ch, cs: undefined }, markBase)
+      const mark = rPrDiff(this.tables, { ...st.unstated(pp.s, undefined), ...ch, cs: undefined }, markBase)
       pPr = pPrDiff(this.tables, full, base.pp, { style: st.paraId(pp.s), numPr, rPr: mark, sectPr })
       if (key) {
         if (this.pPrCache.size > 20000) this.pPrCache.clear()
@@ -684,6 +752,16 @@ export class RtfReader {
     }
     const xml = `<w:p>${pPr}${this.content(story, items)}</w:p>`
     story.paras++
+    const level = full.outline ?? base.pp.outline
+    if (level !== undefined && level < 9) story.numbers.heading(level)
+    // a paragraph without \intbl between the cells of a row and its \row is in the cell that is open
+    const row = story.tbl[0]
+    if (row?.cells.length && !sectPr) {
+      if (depth === 0) {
+        row.loose ??= row.cur.length
+        depth = 1
+      } else row.loose = undefined
+    }
     this.closeTables(story, depth)
     while (story.tbl.length < depth) story.tbl.push(new TableLevel())
     this.container(story, depth).push(xml)
@@ -708,6 +786,7 @@ export class RtfReader {
     const lvl = story.tbl[depth - 1]
     lvl.cells.push(lvl.cur.join(''))
     lvl.cur = []
+    lvl.loose = undefined
   }
 
   /** \row / \nestrow */
@@ -721,11 +800,14 @@ export class RtfReader {
     this.closeTables(story, depth)
     while (story.tbl.length < depth) story.tbl.push(new TableLevel())
     const lvl = story.tbl[depth - 1]
+    const def = this.rowDefs[depth] ?? this.rowDefs[1]
     if (lvl.cur.length) {
-      lvl.cells.push(lvl.cur.join(''))
+      // (nothing but paragraphs without \intbl after the last cell the row has: they are that cell's)
+      if (lvl.loose === 0 && lvl.cells.length && lvl.cells.length >= def.cells.length) lvl.cells[lvl.cells.length - 1] += lvl.cur.join('')
+      else lvl.cells.push(lvl.cur.join(''))
       lvl.cur = []
     }
-    const def = this.rowDefs[depth] ?? this.rowDefs[1]
+    lvl.loose = undefined
     lvl.def = def
     if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells })
     lvl.cells = []
@@ -799,14 +881,25 @@ export class RtfReader {
     const mt = tw(s.mt ?? d.mt, -h, h)
     const mb = tw(s.mb ?? d.mb, -h, h)
     let x = `<w:sectPr>${refs}`
+    x += noteProps('footnotePr', { ...d.ftn, ...s.ftn }, 'decimal') + noteProps('endnotePr', { ...d.aftn, ...s.aftn }, 'lowerRoman')
     if (s.brk && s.brk !== 'nextPage') x += `<w:type w:val="${s.brk}"/>`
     x += `<w:pgSz w:w="${w}" w:h="${h}"${land ? ' w:orient="landscape"' : ''}/>`
     x += `<w:pgMar w:top="${mt}" w:right="${mr}" w:bottom="${mb}" w:left="${ml}" w:header="${tw(s.hy ?? 720, 0, h)}" w:footer="${tw(s.fy ?? 720, 0, h)}" w:gutter="${tw(s.gutter ?? d.gutter, 0, w)}"/>`
     const start = s.pgnRestart ? (s.pgnStart ?? 1) : undefined
     if (start !== undefined || s.pgnFmt) x += `<w:pgNumType${s.pgnFmt ? ` w:fmt="${s.pgnFmt}"` : ''}${start !== undefined ? ` w:start="${start}"` : ''}/>`
-    if (s.cols && s.cols > 1) x += `<w:cols w:num="${Math.min(45, s.cols)}" w:space="${tw(s.colsx ?? 720, 0, w)}"${s.lineBetween ? ' w:sep="1"' : ''}/>`
+    if (s.cols && s.cols > 1) {
+      const n = Math.min(45, s.cols)
+      const space = tw(s.colsx ?? 720, 0, w)
+      const own = Array.from({ length: n }, (_, k) => s.colw?.[k])
+      const sep = s.lineBetween ? ' w:sep="1"' : ''
+      if (own.every((c) => c?.w && c.w > 0))
+        x += `<w:cols w:num="${n}" w:equalWidth="0"${sep}>${own.map((c, k) => `<w:col w:w="${tw(c!.w!, 1, w)}"${k < n - 1 ? ` w:space="${tw(c!.space ?? s.colsx ?? 720, 0, w)}"` : ''}/>`).join('')}</w:cols>`
+      else x += `<w:cols w:num="${n}" w:space="${space}"${sep}/>`
+    }
     if (s.vAlign) x += `<w:vAlign w:val="${s.vAlign}"/>`
     if (s.titlePg) x += '<w:titlePg/>'
+    const flow = SECTION_FLOW[s.textFlow ?? 0]
+    if (flow) x += `<w:textDirection w:val="${flow}"/>`
     return x + '</w:sectPr>'
   }
 
@@ -814,6 +907,10 @@ export class RtfReader {
   border(): Border | undefined {
     const t = this.brdr
     if (!t) return undefined
+    if (t.kind === 'ch') {
+      const ch = this.chp()
+      return (ch.bdr = { ...ch.bdr })
+    }
     let target: Partial<Record<Side, Border>>
     if (t.kind === 'p') {
       const pp = this.pap()
@@ -828,7 +925,8 @@ export class RtfReader {
   setBorder(f: (b: Border) => void) {
     const t = this.brdr
     if (!t) return
-    this.border()
+    const own = this.border()!
+    if (t.kind === 'ch') return f(own)
     const target = t.kind === 'p' ? this.st.pp.brdr! : t.kind === 'r' ? this.row.brdr : this.cell.brdr
     for (const side of t.sides) f(target[side]!)
   }

@@ -113,6 +113,17 @@ describe('lookups and conditions over a range many formulas read', () => {
     }
   })
 
+  test('texts read as dates are kept apart for the formulas that read the day first and the month first', async () => {
+    // 40 texts, three times 5 December and five times 12 May 2026
+    const cells = [...Array.from({ length: 40 }, () => '05/12/2026'), 46361, 46361, 46361, 46154, 46154, 46154, 46154, 46154]
+    const first = ['COUNTIF($A$1:$A$48,46361)', 'SUMIF($A$1:$A$48,"05/12/2026",$B$1:$B$48)', 'COUNTIF($A$1:$A48,46361)']
+    const grid: CellSpec[][] = cells.map((v, i) => [v, 1, ...first.flatMap((f) => (i % 2 ? [f, `${f}+0*MONTH("25/12/2026")`] : [`${f}+0*MONTH("25/12/2026")`, f]).map((x) => ({ f: x })))])
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(grid) }], pr: '' }))
+    await o.engine.call('xlsx.set', [0, [{ r: 0, c: 1, input: '2' }, { r: 0, c: 0, input: "'5/12/2026" }]])
+    expectAsRead(o)
+    expect([2, 3, 4, 5].map((c) => value(o, 47, c))).toEqual([3, 43, 46, 44])
+  })
+
   test('a lookup of each of an array gives what it gives without what is shared', async () => {
     const formulas = [
       'LOOKUP(D1:D60,$A$1:$B$60)', 'LOOKUP(D1:D60,$A$1:$A$60,$B$1:$B$60)', 'MATCH(D1:D60,$A$1:$A$60,0)', 'MATCH(D1:D60,$A$1:$A$60,-1)',
@@ -224,11 +235,11 @@ describe('lookups and conditions over a range many formulas read', () => {
   })
 
   test('a lookup column in its own range and running totals over errors give the same after every edit', async () => {
-    // circular: what a cell reads of itself is #REF!, whatever was computed before
+    // circular: column C sums itself, so its cells show 0, whatever was computed before
     const grid: CellSpec[][] = Array.from({ length: 40 }, (_, i) => [i + 1, { f: `MATCH(A${i + 1},$A$1:$B$40,0)` }, { f: `SUM($C$1:C${i + 1})` }, { f: `SUM($A$1:A${i + 1})` }])
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(grid) }] }))
     await o.set(0, 'A1', '5')
-    expect(await o.shown(0, 39, 2)).toBe('#REF!')
+    expect(await o.shown(0, 39, 2)).toBe('0')
     expect(await o.shown(0, 39, 3)).toBe('824')
     await o.set(0, 'A38', '#DIV/0!')
     expect([await o.shown(0, 36, 3), await o.shown(0, 37, 3), await o.shown(0, 39, 3)]).toEqual(['707', '#DIV/0!', '#DIV/0!'])

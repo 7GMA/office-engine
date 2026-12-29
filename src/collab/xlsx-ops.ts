@@ -1,12 +1,23 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
 import { columnRenamer, renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
+import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
-import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
+import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
 import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
+
+/**
+ * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
+ * made them, so 300 of a site are never short; records are not kept by the order they were made *here*: that order
+ * differs between replicas (an op that commuted with a remote one was applied before it here and after it there), and
+ * with it which record a global limit drops, so a shared revert was applied by one replica and skipped by another.
+ * The ops of one site are applied in the order of their ids everywhere, so the last `MAX_RECS` of each are the same
+ * on every replica.
+ */
+export const MAX_RECS = 300
 
 export { shiftIdx, shiftSpan }
 
@@ -28,21 +39,34 @@ export type XOp = Operation & { renamed?: HeaderRename[]; did?: Did }
 /**
  * What a change of the sheet list or of rows / columns found where it was applied, and does not say itself: the name the
  * sheet went by (`to`: a rename, the one it has now; `order` and `tables`: a sheet deleted, the sheets' names before and
- * the tables it held). Written on the operation by every copy that applies it (see `changeOf`).
+ * the tables it held; `rows`: rows moved in a sheet longer than Excel's, its `rowLimit`). Written on the operation by
+ * every copy that applies it (see `changeOf`). `kept`: rows were deleted but for the first, which a table emptied
+ * keeps (see `XlsxEditResult.keptRow`).
  */
 export interface Did {
   name: string
   to?: string
   order?: string[]
   tables?: string[]
+  rows?: number
+  kept?: boolean
+}
+
+/** the rows / columns an insert or delete made come or go: where, and how many */
+export function shiftOf(op: Extract<XOp, { t: 'sheet' }>): { at: number; n: number } {
+  const o = op.op as { at: number; n: number }
+  return op.did?.kept === true ? { at: o.at + 1, n: o.n - 1 } : o
 }
 
 type Operation =
   /**
    * Each cell says what it was read as where it was typed (`CellInput.read`), and every replica applies that. `locale`
    * and `year` are what it was typed with: they decide nothing for a cell that carries its reading; a cell without one
-   * is read with `locale` as versions before did. `validate`, `around` (see `SetOptions`): to be checked here before it is shared, never sent */
-  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean }
+   * is read with `locale` as versions before did. `validate`, `around` (see `SetOptions`): to be checked here before it is shared, never sent.
+   * `ordered`: a part of a file imported. The copy that sends it applies it, as the others do, once the hub has ordered
+   * it: each part goes in a message of its own, and until then its cells follow the rows and columns others change.
+   */
+  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean; grow?: boolean; ordered?: true }
   /**
    * `patch.style`: a paint-format op names its format as content (see `XfSpec`); `patch.xf` is what versions before sent, an index of the sender's table.
    * `patch.skip` (as `skip` of `replace` and of a `clear`, `fill` or `paste`): the rows a filter hid where it was made, which every copy leaves as they are
@@ -96,7 +120,7 @@ export function shiftInsert(at: number, p: number, n: number): number {
 /** the rows left out, where they are after rows were inserted or deleted; the same list when none of them moved */
 function shiftSkip(skip: SkipRows, at: number, n: number): SkipRows {
   // (a peer sent something else in its place: the editor leaves it aside too)
-  if (!isRuns(skip)) return skip
+  if (!isRuns(skip, MAX_TEXT_ROWS)) return skip
   const out = skip.flatMap(([a, b]) => {
     const s = shiftSpan(a, b, at, n)
     return s ? [s] : []
@@ -166,6 +190,15 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const { hidden: _h, ...rest } = op
       return axis === 'row' ? { ...rest, col } : { ...op, col }
     }
+    case 'table': {
+      const down = op.down && (axis === 'row' ? shiftSpan(op.down[0], op.down[1], at, n) : op.down)
+      const right = op.right && (axis === 'col' ? shiftSpan(op.right[0], op.right[1], at, n) : op.right)
+      const rows = op.rows && (axis === 'row' ? shiftSpan(op.rows[0], op.rows[1], at, n) : op.rows)
+      const x = op.calc && shiftIdx(axis === 'row' ? op.calc.r : op.calc.c, at, n)
+      const calc = op.calc && x !== null ? { ...op.calc, [axis === 'row' ? 'r' : 'c']: x } : undefined
+      const { down: _d, right: _g, rows: _r, calc: _c, ...rest } = op
+      return down || right || rows || calc ? { ...rest, ...(down ? { down } : {}), ...(right ? { right } : {}), ...(rows ? { rows } : {}), ...(calc ? { calc } : {}) } : null
+    }
     case 'hideRows':
     case 'hideCols': {
       const s = span(op.a, op.b, op.op === 'hideRows' ? 'row' : 'col')
@@ -178,6 +211,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'rowHeight': {
       const s = span(op.r0, op.r1, 'row')
       return s ? { ...op, r0: s[0], r1: s[1] } : null
+    }
+    case 'rowHeights': {
+      const rows = op.rows.flatMap(([r0, r1, px]): [number, number, number][] => {
+        const s = span(r0, r1, 'row')
+        return s ? [[s[0], s[1], px]] : []
+      })
+      return rows.length ? { ...op, rows } : null
     }
     default:
       return op
@@ -204,17 +244,20 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     let changed = false
     const { r0, c0 } = op.op.range
     // (the rows its lines go to: around those a filter hid)
-    const to = isRuns(op.op.skip) && !op.op.moved && !op.op.kept ? rowsFrom(r0, op.op.cells.length, op.op.skip) : undefined
+    const to = isRuns(op.op.skip, MAX_TEXT_ROWS) && !op.op.moved && !op.op.kept ? rowsFrom(r0, op.op.cells.length, op.op.skip) : undefined
     const cells = op.op.cells.map((row, i) =>
       row.map((cell, j): ClipCell => {
-        if (!cell || cell[3] === undefined) return cell
-        const f = fn(cell[3], to?.[i] ?? r0 + i, c0 + j)
-        if (f === cell[3]) return cell
-        changed = true
-        return [cell[0], cell[1], cell[2], f]
+        const out = mappedClip(cell, (f) => fn(f, to?.[i] ?? r0 + i, c0 + j))
+        if (out !== cell) changed = true
+        return out
       }),
     )
     return changed ? { ...op, op: { ...op.op, cells } } : op
+  }
+  if (op.t === 'sheet' && op.op.op === 'table' && typeof op.op.calc?.f === 'string') {
+    const { r, c, f } = op.op.calc
+    const g = fn(f, r, c)
+    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g } } }
   }
   // the cells a list names
   if (op.t === 'sheet' && op.op.op === 'validate' && op.op.rule?.source !== undefined) {
@@ -275,7 +318,7 @@ function relocationOf(o: XOp): Relocation | undefined {
   if (o.t !== 'sheet') return undefined
   const op = o.op
   if (STRUCTURAL.has(op.op)) {
-    const p = op as { op: string; at: number; n: number }
+    const p = { op: op.op, ...shiftOf(o) }
     return { kind: 'shift', sheet: o.sheet, axis: p.op.endsWith('Rows') ? 'row' : 'col', at: p.at, n: p.op.startsWith('insert') ? p.n : -p.n }
   }
   if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
@@ -305,7 +348,7 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
     const cells = pasteCut(at, at.at, at.name)
     const { sheet, r0, c0 } = at.at
     // (the same op where nothing of it changed: nothing to apply again then)
-    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3]))) return o
+    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
     return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}) } } }
   }
   const { moved: _, ...plain } = op
@@ -343,9 +386,9 @@ export function changeOf(op: XOp): SheetChange | undefined {
   // (every copy writes it on the operation it applies; what a peer sent in its place is not that)
   if (!did || typeof did.name !== 'string') return undefined
   if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
-    const o = op.op as { op: string; at: number; n: number }
+    const o = { op: op.op.op, ...shiftOf(op) }
     if (!Number.isInteger(o.at) || !Number.isInteger(o.n)) return undefined
-    return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op) }
+    return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op), ...(did.rows === MAX_TEXT_ROWS ? { rows: MAX_TEXT_ROWS } : {}) }
   }
   if (op.t !== 'book') return undefined
   if (op.op.op === 'rename' && typeof did.to === 'string') return { kind: 'rename', path: op.op.path, name: did.name, to: did.to }
@@ -405,7 +448,7 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
     return op
   }
   if (prior.t !== 'sheet' || !STRUCTURAL.has(prior.op.op) || !('sheet' in op)) return op
-  const p = prior.op as { op: string; at: number; n: number }
+  const p = { op: prior.op.op, ...shiftOf(prior) }
   const axis = p.op.endsWith('Rows') ? 'row' : 'col'
   const n = p.op.startsWith('insert') ? p.n : -p.n
   if (op.sheet !== prior.sheet) {
@@ -422,7 +465,9 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
       const cells: CellInput[] = []
       for (const c of op.cells) {
         const x = shiftIdx(axis === 'row' ? c.r : c.c, p.at, n)
-        if (x !== null) cells.push(axis === 'row' ? { ...c, r: x } : { ...c, c: x })
+        // (pushed past the last column: dropped, as the insert drops what is there. Where the rows of the sheet end is
+        // known where the operation is applied: a cell past the last one is dropped there)
+        if (x !== null && x < (axis === 'row' ? MAX_TEXT_ROWS : MAX_COL)) cells.push(axis === 'row' ? { ...c, r: x } : { ...c, c: x })
       }
       return cells.length ? { ...op, cells } : null
     }
@@ -453,11 +498,10 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
 function cutRange(o: Extract<XOp, { t: 'sheet' }>): { sheet: string; range: Range; dr: number; dc: number } | undefined {
   const op = o.op
   if (op.op !== 'paste' || !op.moved || !op.from) return undefined
-  const h = op.cells.length
-  const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
-  if (!h || !w) return undefined
-  const { r0, c0 } = op.from
-  return { sheet: op.from.sheet, range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }, dr: op.range.r0 - r0, dc: op.range.c0 - c0 }
+  // (the cells carried: what is past them, `size` or not, was not taken)
+  const range = cutFrom(op)
+  if (range.r1 < range.r0 || range.c1 < range.c0) return undefined
+  return { sheet: op.from.sheet, range, dr: op.range.r0 - range.r0, dc: op.range.c0 - range.c0 }
 }
 
 /** where cell `at` went with the cells of the cut and paste `o` (undefined: it was not among them) */
@@ -487,7 +531,7 @@ function transformComment(op: Extract<XOp, { t: 'comment' }>, prior: XOp): XOp |
     return r === at.r ? op : { ...op, c: { ...op.c!, at: { ...at, r } } }
   }
   if (prior.t !== 'sheet' || !STRUCTURAL.has(prior.op.op) || prior.sheet !== at.sheet) return op
-  const p = prior.op as { op: string; at: number; n: number }
+  const p = { op: prior.op.op, ...shiftOf(prior) }
   const row = p.op.endsWith('Rows')
   const x = shiftIdx(row ? at.r : at.c, p.at, p.op.startsWith('insert') ? p.n : -p.n)
   if (x === null) return null
@@ -556,16 +600,20 @@ export function footprints(op: XOp): Foot[] {
       return [{ sheet: op.sheet, range: op.at ? { r0: op.at.r, c0: op.at.c, r1: op.at.r, c1: op.at.c } : ALL }]
     case 'sheet': {
       const o = op.op
+      // (it reads the cells beside its table, and whole columns of it)
+      if (o.op === 'table') return [{ sheet: op.sheet, range: ALL }]
       if (o.op === 'paste') {
         // the cells it writes are those it carries, wherever its `range` says (a host may give a corner only); a cut one
         // also clears nothing itself, but its source is part of it, and the formulas it rewrites are told apart in `conflictsX`
-        const h = o.cells.length
-        const w = Math.max(0, ...o.cells.map((row) => row.length))
+        // (with the empty cells past those it carries: what they are pasted on goes too)
+        const { h, w } = blockSize(o.cells, o.size, o.range.r0, o.range.c0, MAX_TEXT_ROWS)
         // (and past its rows where it goes around the ones a filter hid)
-        const last = isRuns(o.skip) && o.skip.length && h ? rowsFrom(o.range.r0, h, o.skip)[h - 1] : o.range.r0 + h - 1
+        const last = isRuns(o.skip, MAX_TEXT_ROWS) && o.skip.length && h ? lineRow(o.range.r0, h - 1, o.skip, MAX_TEXT_ROWS) : o.range.r0 + h - 1
         const dest: Range = { r0: o.range.r0, c0: o.range.c0, r1: Math.max(o.range.r1, last), c1: Math.max(o.range.c1, o.range.c0 + w - 1) }
         const out: Foot[] = [{ sheet: op.sheet, range: dest }]
-        if (o.moved && o.from) out.push({ sheet: o.from.sheet, range: { r0: o.from.r0, c0: o.from.c0, r1: o.from.r0 + Math.max(h, 1) - 1, c1: o.from.c0 + Math.max(w, 1) - 1 } })
+        // (the cells cleared where they were: those carried, see `cutFrom`)
+        const g = o.moved && o.from ? cutFrom(o) : undefined
+        if (g) out.push({ sheet: o.from.sheet, range: { ...g, r1: Math.max(g.r0, g.r1), c1: Math.max(g.c0, g.c1) } })
         return out
       }
       // (it reads its key column, which may lie outside the cells it moves)
@@ -576,6 +624,7 @@ export function footprints(op: XOp): Foot[] {
       if (o.op === 'hideCols') return [{ sheet: op.sheet, range: { ...ALL, c0: o.a, c1: o.b } }]
       if (o.op === 'colWidth') return [{ sheet: op.sheet, range: { ...ALL, c0: o.c0, c1: o.c1 } }]
       if (o.op === 'rowHeight') return [{ sheet: op.sheet, range: { ...ALL, r0: o.r0, r1: o.r1 } }]
+      if (o.op === 'rowHeights') return o.rows.map(([r0, r1]) => ({ sheet: op.sheet, range: { ...ALL, r0, r1 } }))
       return [{ sheet: op.sheet, range: ALL }]
     }
     default:
@@ -596,7 +645,7 @@ const cut = (o: XOp) => o.t === 'sheet' && o.op.op === 'paste' && !!o.op.moved
  * goes before or after, with another result (the formula typed while the cells were cut reads them where they were
  * or where they went).
  */
-const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort'))
+const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort' || o.op.op === 'table'))
 
 /** a comment set on a cell that a sort or a cut and paste of the pending / remote ops moves */
 const commentMoved = (o: XOp, p: XOp) => {
@@ -623,7 +672,7 @@ const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.
  * the rows hidden when it applies it, so a filter on the other side goes before or after it, the same for all.
  */
 const byFilter = (o: XOp) =>
-  o.t === 'fmt' ? !isRuns(o.patch.skip) : o.t === 'replace' ? !isRuns(o.skip) : o.t === 'sheet' && (o.op.op === 'fill' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip)
+  o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
 
 /** what changes which rows the filter hides */
 const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'sort')
@@ -665,7 +714,7 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if (pending.some((p) => remote.some((r) => commentMoved(r, p)))) return true
   // A header cell written is a column renamed: all that names it follows (formulas typed on the other side, on any
   // cell), and which of two columns typed alike keeps the name is the order they are applied in.
-  const headers = (o: XOp) => o.renamed !== undefined
+  const headers = (o: XOp) => o.renamed !== undefined || (o.t === 'sheet' && o.op.op === 'table')
   const names = (o: XOp) => headers(o) || formulas(o) || (o.t === 'sheet' && o.op.op === 'validate')
   // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
   const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'

@@ -23,6 +23,30 @@ export interface CellXtra {
   dt?: Record<string, string>
 }
 
+/** the extras by cell key, which knows where the data tables among them are: asked at every edit */
+export class XtraMap extends Map<number, CellXtra> {
+  // (no initializer: a map made from entries sets them before the fields are there)
+  declare tables?: Set<number>
+  override set(key: number, x: CellXtra): this {
+    if (x.dt) (this.tables ??= new Set()).add(key)
+    else this.tables?.delete(key)
+    return super.set(key, x)
+  }
+  override delete(key: number): boolean {
+    this.tables?.delete(key)
+    return super.delete(key)
+  }
+  override clear(): void {
+    this.tables?.clear()
+    super.clear()
+  }
+}
+
+/** the extras that are data tables, by cell key */
+export function* dataTables(map: Map<number, CellXtra>): Generator<[number, CellXtra]> {
+  for (const key of (map as XtraMap).tables ?? []) yield [key, map.get(key)!]
+}
+
 /** attributes of `<c>` kept with the value: the metadata record of a rich value, and whether the phonetic guides show */
 export const CELL_KEEP = ['vm', 'ph']
 /** attributes of `<f>` kept: always calculated (also arrays, and the formula that names a value in a macro sheet) */
@@ -48,8 +72,8 @@ export function isXml(raw: string, P: string): string {
 
 /**
  * `<f t="dataTable" …/>` of a cell, where the rows / columns that moved since the file was read (`shifts`) put it: the
- * cells of the table (`ref`) and its input cells (`r1`, `r2`) follow them. '' when one of them was deleted (what a
- * table has lost an input cell of is not a table: the cell keeps its value).
+ * cells of the table (`ref`) and its input cells (`r1`, `r2`) follow them. An input cell that was deleted is said so
+ * (`del1`, `del2`), as Excel does: the table is still one. '' when all of its cells were deleted.
  */
 export function dataTableXml(dt: Record<string, string>, shifts: Shift[], P: string): string {
   let attrs = ''
@@ -57,8 +81,9 @@ export function dataTableXml(dt: Record<string, string>, shifts: Shift[], P: str
     let value = v
     if (shifts.length && (k === 'ref' || k === 'r1' || k === 'r2')) {
       const moved = shiftSqref(v, shifts)
-      if (moved === null) return ''
-      value = moved
+      if (moved !== null) value = moved
+      else if (k === 'ref') return ''
+      else if (!(`del${k[1]}` in dt)) attrs += ` del${k[1]}="1"`
     }
     attrs += ` ${k}="${escAttr(value)}"`
   }

@@ -1,7 +1,8 @@
+import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
-import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TabLeader, TabStop } from './types'
+import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict } from '../dict'
 
 export const HIGHLIGHT: Record<string, string> = dict({
@@ -14,9 +15,22 @@ export const HIGHLIGHT: Record<string, string> = dict({
 export const hexColor = (v: string | undefined): string | undefined =>
   v && v !== 'auto' && /^[0-9a-fA-F]{6}$/.test(v) ? '#' + v.toLowerCase() : undefined
 
+/** the share of `w:color` in a shading pattern (0 to 1; `pct12`, `pct37`… have a half more); stripes and crosses: a quarter, as from a DOC file */
+function patternShare(val: string | undefined): number {
+  if (val === 'solid') return 1
+  const pct = /^pct(\d{1,3})$/.exec(val ?? '')?.[1]
+  if (pct) return Math.min(100, Number(pct) + (/^(?:12|37|62|87)$/.test(pct) ? 0.5 : 0)) / 100
+  return /^(?:thin)?(?:horz|vert|diag|reverseDiag)(?:Stripe|Cross)$/i.test(val ?? '') ? 0.25 : 0
+}
+
+/** the color a `w:shd` shows: its fill, or for a pattern the mix of its two colors (`auto`: black on white) */
 export function shading(el: XEl | undefined): string | undefined {
   if (!el) return undefined
-  return hexColor(el.a.fill) ?? (el.a.val === 'solid' ? hexColor(el.a.color) : undefined)
+  const fill = hexColor(el.a.fill)
+  const share = patternShare(el.a.val)
+  if (!share) return fill
+  const [back, fore] = [hexToRgb(fill ?? WHITE_INK), hexToRgb(hexColor(el.a.color) ?? BLACK_INK)]
+  return rgbToHex(back.map((c, i) => c + (fore[i] - c) * share) as RGB)
 }
 
 const BORDER_STYLE: Record<string, string> = dict({
@@ -46,9 +60,11 @@ export function fontName(rf: XEl, theme: Theme): string | undefined {
 
 const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
-/** a run says itself that its color is automatic: not that of its styles */
-export const autoColor = (rPr: XEl | undefined): boolean => kid(rPr, 'color')?.a.val === 'auto'
-
+/*
+ * "None" is a value: a color `auto`, a highlight `none`, a shading that shows nothing, a border `nil`, a letter spacing
+ * of 0 win over what a style says. Read, such a property is there with the value undefined, so that `merge` puts it over
+ * the style's; who uses the result sees no property. A property the element says nothing of has no key.
+ */
 export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
   const s: RunStyle = {}
   if (!rPr) return s
@@ -62,13 +78,13 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'smallCaps': s.smallCaps = onOff(c); break
       case 'vanish': s.vanish = onOff(c); break
       case 'u': s.u = c.a.val ?? 'single'; break
-      case 'color': { const col = hexColor(c.a.val); if (col) s.color = col; break }
+      case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
       case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }
-      case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h) s.hl = h; break }
-      case 'shd': { const h = shading(c); if (h) s.shd = h; break }
+      case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
+      case 'shd': s.shd = shading(c); break
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
-      case 'spacing': { const v = num(c.a.val); if (v) s.spacing = v / 20; break }
+      case 'spacing': { const v = num(c.a.val); if (v !== undefined) s.spacing = v ? v / 20 : undefined; break }
     }
   }
   return s
@@ -144,16 +160,17 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         }
         break
       }
-      case 'shd': { const h = shading(c); if (h) ps.shd = h; break }
+      case 'shd': ps.shd = shading(c); break
       case 'pBdr': {
         const t = border(kid(c, 'top'))
         const b = border(kid(c, 'bottom'))
         const l = border(kid(c, 'left') ?? kid(c, 'start'))
         const r = border(kid(c, 'right') ?? kid(c, 'end'))
-        if (t) ps.bTop = t
-        if (b) ps.bBottom = b
-        if (l) ps.bLeft = l
-        if (r) ps.bRight = r
+        // (null: the side is said to have none)
+        if (t !== undefined) ps.bTop = t ?? undefined
+        if (b !== undefined) ps.bBottom = b ?? undefined
+        if (l !== undefined) ps.bLeft = l ?? undefined
+        if (r !== undefined) ps.bRight = r ?? undefined
         break
       }
       case 'keepNext': ps.keepNext = onOff(c); break
@@ -168,6 +185,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
   }
   return out
 }
+
+/**
+ * In a right-to-left paragraph (w:bidi) `left` and `right` of w:jc are the start and the end of the line: the right and
+ * the left side. `align` as the other of the two says it (the model has the sides of the page, the file start and end).
+ */
+export const mirrored = <A extends ParaStyle['align']>(align: A, bidi: boolean | undefined): A =>
+  (bidi && align === 'left' ? 'right' : bidi && align === 'right' ? 'left' : align) as A
 
 export const merge = <T extends object>(...parts: (T | undefined)[]): T => Object.assign({}, ...parts.filter(Boolean)) as T
 
@@ -209,18 +233,75 @@ export interface ResolvedParaStyle {
   numPr?: NumPr
 }
 
+/** what a table style says of one part of a table (w:tblStylePr): of its text and its cells */
 export interface CondFormat {
+  ps: ParaStyle
   rs: RunStyle
-  shd?: string
+  region: TableRegion
 }
 
 export interface ResolvedTableStyle {
   ps: ParaStyle
   rs: RunStyle
-  borders: Record<string, Border | null | undefined>
-  cellMar: Partial<Record<'top' | 'left' | 'bottom' | 'right', number>>
-  shd?: string
+  /** of all of the table: its w:tblPr and w:tcPr, and what a `wholeTable` condition adds */
+  whole: TableRegion
+  /** rows and columns in a band */
+  band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
+}
+
+/** what of a table the editor's look needs: see `TableLook` */
+const LINE_SIDES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'] as const
+
+/** the lines of a w:tblBorders or w:tcBorders as CSS */
+function lines(el: XEl | undefined): TableRegion['borders'] | undefined {
+  const read = readTableBorders(el)
+  const out: NonNullable<TableRegion['borders']> = {}
+  for (const k of LINE_SIDES) if (read[k] !== undefined) out[k] = borderCss(read[k])
+  return Object.keys(out).length ? out : undefined
+}
+
+/** what a w:tcPr of a style says of a part's cells */
+function cellRegion(tcPr: XEl | undefined): TableRegion {
+  const out: TableRegion = {}
+  const shd = kid(tcPr, 'shd')
+  if (shd) out.shd = shading(shd) ?? null
+  const borders = lines(kid(tcPr, 'tcBorders'))
+  if (borders) out.borders = borders
+  const va = kid(tcPr, 'vAlign')?.a.val
+  if (va) out.vAlign = va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : 'top'
+  const mar = kid(tcPr, 'tcMar')
+  if (mar) out.mar = readMargins(mar)
+  return out
+}
+
+/** `over` on `under`: the lines and margins side by side */
+function regions(under: TableRegion, over: TableRegion): TableRegion {
+  const out = { ...under, ...over }
+  if (under.borders && over.borders) out.borders = { ...under.borders, ...over.borders }
+  if (under.mar && over.mar) out.mar = { ...under.mar, ...over.mar }
+  return out
+}
+
+const tableParts = new Set(['wholeTable', 'band1Vert', 'band2Vert', 'band1Horz', 'band2Horz', 'firstCol', 'lastCol', 'firstRow', 'lastRow', 'nwCell', 'neCell', 'swCell', 'seCell'])
+
+/** w:tblLook: its attributes, or the bit mask of older files */
+function readLook(el: XEl | undefined): TableLook['on'] {
+  const look = { firstRow: true, lastRow: false, firstCol: true, lastCol: false, hBand: true, vBand: false }
+  if (!el) return look
+  const hex = el.a.val
+  if (hex && /^[0-9a-fA-F]+$/.test(hex) && el.a.firstRow === undefined) {
+    const v = parseInt(hex, 16)
+    return {
+      firstRow: !!(v & 0x20), lastRow: !!(v & 0x40), firstCol: !!(v & 0x80), lastCol: !!(v & 0x100),
+      hBand: !(v & 0x200), vBand: !(v & 0x400),
+    }
+  }
+  const b = (k: string, d: boolean) => (el.a[k] === undefined ? d : el.a[k] === '1' || el.a[k] === 'true')
+  return {
+    firstRow: b('firstRow', true), lastRow: b('lastRow', false), firstCol: b('firstColumn', true),
+    lastCol: b('lastColumn', false), hBand: !b('noHBand', false), vBand: !b('noVBand', true),
+  }
 }
 
 const CANON_BY_NAME: Record<string, CanonStyle> = dict({
@@ -264,8 +345,8 @@ function readDef(s: XEl): StyleDef | undefined {
     isDefault: s.a.default === '1' || s.a.default === 'true',
     name: kid(s, 'name')?.a.val ?? id,
     next: kid(s, 'next')?.a.val,
-    quick: !!kid(s, 'qFormat'),
-    hidden: !!kid(s, 'semiHidden') || !!kid(s, 'hidden'),
+    quick: !!onOff(kid(s, 'qFormat')),
+    hidden: !!onOff(kid(s, 'semiHidden')) || !!onOff(kid(s, 'hidden')),
   }
 }
 
@@ -274,11 +355,13 @@ export class StyleSheet {
   private paraCache = new Map<string, ResolvedParaStyle>()
   private charCache = new Map<string, RunStyle>()
   private tblCache = new Map<string, ResolvedTableStyle>()
+  private layerCache = new Map<string, { ps: ParaStyle; rs: RunStyle }>()
   private codeCache = new Map<string, string | null>()
   defaultPara?: string
   defaultTable?: string
   docRs: RunStyle = {}
   docPs: ParaStyle = {}
+  private docPPr?: XEl
   /** the language of the text (`w:lang` of the default run properties) */
   lang?: string
 
@@ -287,7 +370,8 @@ export class StyleSheet {
     const dd = kid(root, 'docDefaults')
     this.docRs = readRPr(path(dd, 'rPrDefault', 'rPr'), theme)
     this.lang = path(dd, 'rPrDefault', 'rPr', 'lang')?.a.val
-    this.docPs = readPPr(path(dd, 'pPrDefault', 'pPr')).ps
+    this.docPPr = path(dd, 'pPrDefault', 'pPr')
+    this.docPs = readPPr(this.docPPr).ps
     for (const s of kids(root, 'style')) {
       const def = readDef(s)
       if (!def) continue
@@ -330,6 +414,19 @@ export class StyleSheet {
     const base = this.defs.get(id)?.basedOn
     const r = base && base !== id && this.defs.has(base) ? this.para(base) : undefined
     return { ps: merge(this.docPs, r?.ps), rs: merge(this.docRs, r?.rs) }
+  }
+
+  /**
+   * Of the attributes `names` of the paragraph property `prop` (`ind`, `spacing`), those in force in paragraph style `id`
+   * (undefined: none) by what it, the styles it is based on and the document defaults say.
+   */
+  says(id: string | undefined, prop: string, names: readonly string[]): string[] {
+    const on = new Map<string, boolean>()
+    for (const pPr of [this.docPPr, ...this.chain(id).map((d) => kid(d.el, 'pPr'))]) {
+      const a = kid(pPr, prop)?.a
+      for (const name of names) if (a?.[name] !== undefined) on.set(name, !/^(0|false|off)$/.test(a[name]))
+    }
+    return names.filter((name) => on.get(name))
   }
 
   /** paragraph style `id` and every paragraph style based on it, directly or not */
@@ -411,26 +508,60 @@ export class StyleSheet {
     let r = this.tblCache.get(key)
     if (r) return r
     // `cond` is keyed by a type the file names
-    r = { ps: {}, rs: {}, borders: {}, cellMar: {}, cond: dict({}) }
+    r = { ps: {}, rs: {}, whole: {}, band: [undefined, undefined], cond: dict({}) }
     for (const d of this.chain(key)) {
-      r.ps = merge(r.ps, readPPr(kid(d.el, 'pPr')).ps)
+      r.ps = mergePs(r.ps, readPPr(kid(d.el, 'pPr')).ps)
       r.rs = merge(r.rs, readRPr(kid(d.el, 'rPr'), this.theme))
       const tblPr = kid(d.el, 'tblPr')
-      Object.assign(r.borders, readTableBorders(kid(tblPr, 'tblBorders')))
-      Object.assign(r.cellMar, readMargins(kid(tblPr, 'tblCellMar')))
-      const shd = shading(path(d.el, 'tcPr', 'shd'))
-      if (shd) r.shd = shd
+      r.band = [num(kid(tblPr, 'tblStyleRowBandSize')?.a.val) ?? r.band[0], num(kid(tblPr, 'tblStyleColBandSize')?.a.val) ?? r.band[1]]
+      const borders = lines(kid(tblPr, 'tblBorders'))
+      const mar = kid(tblPr, 'tblCellMar')
+      r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
+      r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
         const type = c.a.type
-        if (!type) continue
-        const prev = r.cond[type] ?? { rs: {} }
-        r.cond[type] = {
-          rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)),
-          shd: shading(path(c, 'tcPr', 'shd')) ?? prev.shd,
-        }
+        if (!type || !tableParts.has(type)) continue
+        const prev = r.cond[type] ?? { ps: {}, rs: {}, region: {} }
+        let region = cellRegion(kid(c, 'tcPr'))
+        const t = kid(c, 'tblPr')
+        const edges = lines(kid(t, 'tblBorders'))
+        const margins = kid(t, 'tblCellMar')
+        region = regions({ ...(edges ? { borders: edges } : {}), ...(margins ? { mar: readMargins(margins) } : {}) }, region)
+        r.cond[type] = { ps: mergePs(prev.ps, readPPr(kid(c, 'pPr')).ps), rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)), region: regions(prev.region, region) }
       }
     }
     this.tblCache.set(key, r)
+    return r
+  }
+
+  /** the look of a table with the properties `tblPr` (see `dressTable`) */
+  tableLook(tblPr: XEl | undefined): TableLook {
+    const ts = this.table(kid(tblPr, 'tblStyle')?.a.val)
+    const style: TableLook['style'] = {}
+    const whole = regions(ts.whole, ts.cond.wholeTable?.region ?? {})
+    if (Object.keys(whole).length) style.wholeTable = whole
+    for (const [type, c] of Object.entries(ts.cond)) if (type !== 'wholeTable' && Object.keys(c.region).length) style[type] = c.region
+    const size = (name: string, n: number | undefined) => Math.max(1, Math.trunc(num(kid(tblPr, name)?.a.val) ?? n ?? 1) || 1)
+    const borders = lines(kid(tblPr, 'tblBorders'))
+    const mar = kid(tblPr, 'tblCellMar')
+    return {
+      style,
+      band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
+      on: readLook(kid(tblPr, 'tblLook')),
+      own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
+    }
+  }
+
+  /**
+   * What table style `id` gives the text of a cell that is in `parts` of the table (each over those before): under the
+   * paragraph's own style. The same object for the same look, so that who keeps it can tell a change by it.
+   */
+  tableLayer(id: string | undefined, parts: readonly string[]): { ps: ParaStyle; rs: RunStyle } {
+    const ts = this.table(id)
+    const said = ['wholeTable', ...parts].filter((p) => ts.cond[p] && (Object.keys(ts.cond[p].ps).length || Object.keys(ts.cond[p].rs).length))
+    const key = `${id ?? ''}\n${said.join()}`
+    let r = this.layerCache.get(key)
+    if (!r) this.layerCache.set(key, (r = { ps: mergePs(ts.ps, ...said.map((p) => ts.cond[p].ps)), rs: merge(ts.rs, ...said.map((p) => ts.cond[p].rs)) }))
     return r
   }
 }

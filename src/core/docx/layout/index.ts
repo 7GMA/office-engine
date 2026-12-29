@@ -5,17 +5,16 @@
  */
 import type { FontBook } from '../../font/book'
 import { imageLoader } from '../../draw/image'
-import { parseColor, parsePath, rectPath } from '../../draw/path'
+import { IDENTITY, multiply, parseColor, rectPath, rotate, translate } from '../../draw/path'
 import { elementItems, slideShare } from '../../pptx/draw'
-import { shapeParts } from '../../pptx/geometry'
-import { pathFill } from '../../pptx/paint'
 import { svgItems } from '../../draw/svg-in'
 import { textLine } from '../../draw/text'
 import { checkTimeZone, inTimeZone } from '../../draw/zone'
-import type { DrawItem, ImageData, Page, Rgba } from '../../draw/types'
+import type { DrawItem, ImageData, Matrix, Page, Rgba } from '../../draw/types'
 import { renderChart } from '../../xlsx/chart-svg'
 import type { DocxDocument } from '../parser'
-import type { Block, DiagramModel, DocxMeta, Inline } from '../types'
+import { framesOf, groupElement, grown, grownHeight, pictureElement } from '../shapes'
+import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
 import { over, type Env, type FieldValues } from './env'
 import { flow, type FlowInput } from './flow'
@@ -74,6 +73,8 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     fonts: opts.fonts,
     font: input.meta.font ?? '"Times New Roman", serif',
     size: input.meta.sz ?? 10,
+    decimal: input.meta.decimal,
+    breakShort: input.meta.breakShort,
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
     warn,
     authorColor: (author) => {
@@ -82,7 +83,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
       if (i === undefined) authors.set(k, (i = authors.size))
       return TRACK_COLORS[i % TRACK_COLORS.length]
     },
-    object: (x, f, behind) => drawObject(over(env, behind), x, image, diagram, f),
+    object: (x, f, behind, room) => drawObject(over(env, behind), x, image, diagram, f, room),
   }
   // a diagram is drawn as a slide draws it
   const share = slideShare()
@@ -95,16 +96,43 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
 
 type Obj = { w: number; h: number; draw(x: number, y: number, out: DrawItem[]): void }
 
-/** the room a text box keeps inside its edges: Word's default insets, left / right and top / bottom (px) */
-const INSET_X = 7.2 * PX
-const INSET_Y = 3.6 * PX
-
 /** a picture, chart, text box or WordArt as something drawn at a place */
-async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, image: (target: string) => Promise<ImageData | null>, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues): Promise<Obj | null> {
-  const w = Math.max(0, x.w * PX)
+async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, image: (target: string) => Promise<ImageData | null>, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues, room = 0): Promise<Obj | null> {
+  if (x.t === 'shape' && x.rule) {
+    const line = room * x.rule.share
+    const color = parseColor(x.rule.color)
+    return { w: line, h: x.h * PX, draw: (x0, y0, out) => void (color && out.push({ t: 'path', d: rectPath(x0, y0, line, x.h * PX), fill: { t: 'color', color } })) }
+  }
+  if (x.hidden && !(x.t === 'img' && x.beside)) return null
+  // (a text box whose width the file does not give takes the line's)
+  const w = Math.max(0, x.w * PX) || (x.t === 'box' ? room : 0)
   const h = Math.max(0, x.h * PX)
+  if (x.t === 'img' && x.beside) {
+    // (the other shapes of its `w:pict`, beside it)
+    const own = x.hidden ? null : await drawObject(env, { ...x, beside: undefined }, image, diagram, f, room)
+    const side = async (d: DiagramModel | undefined): Promise<Obj | null> => {
+      if (!d) return null
+      const items = await diagram(d)
+      return { w: d.box.w, h: d.box.h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
+    }
+    const all = [await side(x.beside.before), own, await side(x.beside.after)].filter((o): o is Obj => !!o)
+    const tall = Math.max(0, ...all.map((o) => o.h))
+    return {
+      w: all.reduce((n, o) => n + o.w, 0),
+      h: tall,
+      draw: (x0, y0, out) => {
+        let at = x0
+        for (const o of all) (o.draw(at, y0 + tall - o.h, out), (at += o.w))
+      },
+    }
+  }
   if (x.t === 'img') {
     if (!w || !h) return null
+    const whole = groupElement(x)
+    if (whole) {
+      const items = await diagram(whole)
+      return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
+    }
     const img = await image(x.target)
     if (!img) return { w, h, draw: () => {} }
     if (img.type === 'image/svg+xml') {
@@ -120,36 +148,19 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
       env.warn(`A picture of a format that is not drawn (${img.type.replace('image/', '').toUpperCase()}) is left out`)
       return { w, h, draw: () => {} }
     }
-    const crop = x.crop
+    // (what more than the bitmap is drawn is drawn as a slide draws it)
+    const pic = pictureElement(x)
+    if (pic) {
+      const items = await diagram({ t: 'diagram', box: { x: 0, y: 0, w, h }, w, h, els: [pic] })
+      return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
+    }
     return {
       w,
       h,
-      draw: (x0, y0, out) => {
-        if (!crop) return void out.push({ t: 'image', image: img, x: x0, y: y0, w, h })
-        // the part shown stretched over the box: the whole picture larger, clipped to the box
-        const [l, t, r, b] = crop
-        const fw = w / Math.max(0.01, 1 - l - r)
-        const fh = h / Math.max(0.01, 1 - t - b)
-        out.push({ t: 'group', clip: rectPath(x0, y0, w, h), items: [{ t: 'image', image: img, x: x0 - l * fw, y: y0 - t * fh, w: fw, h: fh }] })
-      },
+      draw: (x0, y0, out) => void out.push({ t: 'image', image: img, x: x0, y: y0, w, h }),
     }
   }
-  if (x.t === 'box') {
-    const content = await stack(over(env, x.fill), x.blocks, Math.max(1, w - 2 * INSET_X), f)
-    const bh = Math.max(h, content.h + 2 * INSET_Y)
-    const fill = x.fill ? parseColor(x.fill) : null
-    const border = /^([\d.]+)px\s+\w+\s+(#[0-9a-fA-F]{6})/.exec(x.border ?? '')
-    return {
-      w,
-      h: bh,
-      draw: (x0, y0, out) => {
-        if (fill) out.push({ t: 'path', d: rectPath(x0, y0, w, bh), fill: { t: 'color', color: fill } })
-        const sink: Sink = { items: out, back: out, anchor: () => {}, heading: () => {}, float: () => {} }
-        content.draw(x0 + INSET_X, y0 + INSET_Y, sink)
-        if (border) out.push({ t: 'path', d: rectPath(x0, y0, w, bh), stroke: { paint: { t: 'color', color: parseColor(border[2])! }, width: Number(border[1]) } })
-      },
-    }
-  }
+  if (x.t === 'box') return textBox(env, x, w, h, diagram, f)
   if (x.chart && w && h) {
     try {
       const items = await svgItems(renderChart(x.chart, Math.max(1, Math.round(w)), Math.max(1, Math.round(h))), env.fonts, { width: w, height: h, onMissing: (f) => env.missing(f) })
@@ -159,39 +170,71 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
       return { w, h, draw: () => {} }
     }
   }
-  if (x.diagram && w && h) {
+  // (a line has no height, or no width)
+  if (x.diagram && (w || h)) {
     const items = await diagram(x.diagram)
     return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
   }
   if (x.wm && w && h) return wordArt(env, x.wm, w, h)
-  if (x.geo && (w || h)) {
-    const g = x.geo
-    const fill = g.fill ? parseColor(g.fill) : null
-    const line = g.line ? parseColor(g.line) : null
-    if (!fill && !line) return { w, h, draw: () => {} }
-    const sx = g.flipH ? -1 : 1
-    const sy = g.flipV ? -1 : 1
-    // each path of the shape: in the shape's fill (lighter or darker, or none) and outlined or not, as it says
-    const items = shapeParts({ geom: g.prst, adj: g.adj }, w, h).map((p): DrawItem => {
-      const shade = fill && p.fill !== 'none' ? parseColor((pathFill({ t: 'solid', c: g.fill! }, p.fill) as { c: string }).c) : null
-      return { t: 'path', d: parsePath(p.d), rule: 'evenodd', ...(shade ? { fill: { t: 'color', color: shade } } : {}), ...(line && p.stroke !== false ? { stroke: { paint: { t: 'color', color: line }, width: Math.max(0.5, (g.lw ?? 0.75) * PX) } } : {}) }
-    })
-    return {
-      w,
-      h,
-      draw: (x0, y0, out) =>
-        void out.push({
-          t: 'group',
-          transform: [sx, 0, 0, sy, x0 + (g.flipH ? w : 0), y0 + (g.flipV ? h : 0)],
-          items,
-        }),
-    }
-  }
+  // a shape that draws nothing keeps its room
+  if (!x.label && (w || h)) return { w, h, draw: () => {} }
   if (x.label && w && h) {
     env.warn(`${x.label === 'Diagram' ? 'A diagram (SmartArt)' : `A ${x.label.toLowerCase()}`} is not drawn in a PDF: its place is left empty`)
     return { w, h, draw: () => {} }
   }
   return null
+}
+
+/**
+ * A text box: its shapes, and each text over its shape, within the shape's text rectangle and the text's insets, turned
+ * as the shape and its text are, and cut where the box keeps its size and the text does not fit
+ */
+async function textBox(env: Env, x: Extract<Inline, { t: 'box' }>, w: number, h: number, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues): Promise<Obj> {
+  let drawing = x.drawing
+  let height = h
+  let at = 0
+  const texts: { frame: TextFrame; content: Awaited<ReturnType<typeof stack>> }[] = []
+  for (let frame of framesOf(x.w ? x : { ...x, w: w * 0.75 })) {
+    const blocks = x.blocks.slice(at, (at += frame.n))
+    if (!frame.box.w) frame = { ...frame, box: { ...frame.box, w } }
+    const [l, t, r, b] = frame.margins
+    const [il, it, ir, ib] = frame.ins
+    const across = frame.vert ? frame.box.h - t - b - it - ib : frame.box.w - l - r - il - ir
+    const content = await stack(over(env, frame.fill, frame.color), blocks, Math.max(1, across), f)
+    if (frame.grow) {
+      const tall = grownHeight(drawing, frame, content.h + it + ib)
+      if (tall > height + 0.5 || !h) ({ drawing, frame, height } = grown(drawing, frame, Math.max(h, tall)))
+    }
+    texts.push({ frame, content })
+  }
+  const shapes = drawing ? await diagram(drawing) : []
+  return {
+    w,
+    h: height,
+    draw: (x0, y0, out) => {
+      const items: DrawItem[] = [...shapes]
+      for (const { frame, content } of texts) {
+        const [l, t, r, b] = frame.margins
+        const [il, it, ir, ib] = frame.ins
+        // the shape's text rectangle, and the text's own inside its insets
+        const area = { x: frame.box.x + l, y: frame.box.y + t, w: frame.box.w - l - r, h: frame.box.h - t - b }
+        const inner = { w: area.w - il - ir, h: area.h - it - ib }
+        // text that runs down is laid out in a box as wide as this one is high, then turned
+        const down = frame.vert ? inner.w : inner.h
+        const free = Math.max(0, down - content.h)
+        const inked: DrawItem[] = []
+        const sink: Sink = { items: inked, back: inked, anchor: () => {}, heading: () => {}, float: () => {} }
+        content.draw(0, frame.anchor === 'ctr' ? free / 2 : frame.anchor === 'b' ? free : 0, sink)
+        const turned: Matrix = !frame.vert ? IDENTITY : frame.vert === 'vert270' ? [0, -1, 1, 0, 0, inner.h] : [0, 1, -1, 0, inner.w, 0]
+        let text: DrawItem = { t: 'group', transform: multiply(turned, translate(area.x + il, area.y + it)), items: inked }
+        // (what does not fit is cut at the shape's text rectangle: a line may show in the bottom inset)
+        if (!frame.grow && content.h > down + 0.5) text = { t: 'group', clip: rectPath(area.x, area.y, area.w, area.h), items: [text] }
+        const turn = (frame.box.rot ?? 0) + (frame.box.flipV ? 180 : 0)
+        items.push(turn % 360 ? { t: 'group', transform: rotate(turn, frame.box.x + frame.box.w / 2, frame.box.y + frame.box.h / 2), items: [text] } : text)
+      }
+      out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items })
+    },
+  }
 }
 
 /** WordArt text (a watermark) stretched across its shape, turned and faded as it says */

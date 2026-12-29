@@ -2,7 +2,9 @@ import { useRef, useState } from 'react'
 import { cellFormat } from '../edit/format'
 import { isDateFormat } from '../../core/xlsx/numfmt'
 import type { BorderKind, FmtPatch } from '../../core/xlsx/types'
-import { EditorBar } from '../common/Slots'
+import { currencyFormat } from '../../core/number-input'
+import { useLocale } from '../common/locale'
+import { EditorBar, useViewer } from '../common/Slots'
 import { Btn, ColorBtn, Dropdown, fontOptions, Icon, Menu, Pop, PromptBox, Select, Sep, SizeBox, useDismiss, type DropOption, type IconName } from '../edit/Toolbar'
 import { useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
@@ -87,7 +89,8 @@ export function decimals(fmt: string, d: number, shown = ''): string {
   }
   const base = fmt === '@' ? '0' : fmt
   const one = (sec: string) => {
-    const m = /0(\.0*)?/.exec(sec)
+    // (not a `0` in brackets, in quotes or after a backslash: a language code, a condition, a text)
+    const m = [...sec.matchAll(/"[^"]*"|\[[^\]]*\]|\\.|0(\.0*)?/g)].find((x) => x[0][0] === '0')
     if (!m) return null
     const n = Math.max(0, (m[1] ? m[1].length - 1 : 0) + d)
     return sec.slice(0, m.index) + '0' + (n ? '.' + '0'.repeat(n) : '') + sec.slice(m.index + m[0].length)
@@ -177,6 +180,9 @@ export function XlsxToolbar(props: {
   const sz = look.size
   const font = look.font ?? ''
   const t = useStrings()
+  const { currency } = useViewer()
+  const locale = useLocale()
+  const money = (currency && currencyFormat(currency, locale)) || '"$"#,##0.00'
   const kb = (label: string, keys: string) => t.edit.keyed(label, keys)
   const borderTitle = (k: BorderKind) => (k === 'none' ? t.xlsx.clearBorders : t.format.borders[k])
   return (
@@ -185,7 +191,7 @@ export function XlsxToolbar(props: {
       <Btn icon="redo" title={kb(t.edit.redo, shortcut('mod+y'))} disabled={!props.canRedo} onClick={props.onRedo} />
       <Btn icon="paint" title={t.xlsx.paint} active={props.painter} onClick={props.onPaint} />
       <Sep />
-      <Btn icon="currency" title={t.xlsx.currency} onClick={() => f({ numFmt: '"$"#,##0.00' })} />
+      <Btn icon="currency" title={t.xlsx.currency} onClick={() => f({ numFmt: money })} />
       <Btn icon="percent" title={t.xlsx.percent} onClick={() => f({ numFmt: '0%' })} />
       <Btn icon="decLess" title={t.xlsx.decLess} onClick={() => f({ numFmt: decimals(props.format, -1, props.shownNumber()) })} />
       <Btn icon="decMore" title={t.xlsx.decMore} onClick={() => f({ numFmt: decimals(props.format, 1, props.shownNumber()) })} />

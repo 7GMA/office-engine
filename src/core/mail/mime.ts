@@ -457,8 +457,15 @@ function textOf(e: Entity, ct: { value: string; params: Record<string, string> }
   return text
 }
 
+const CALENDAR = /^(?:text\/calendar|application\/ics)$/
+
+/** a calendar file, by its type or name */
+export const isCalendar = (type: string, name: string) => /^(?:text\/(?:x-v)?calendar|application\/ics)\b/i.test(type) || /\.ics$/i.test(name)
+
 class Reader {
   readonly msg: MailMessage
+  /** the calendar forms of a `multipart/alternative`, kept beside the form shown */
+  private alternatives = new Set<MailAttachment>()
 
   constructor(top: Entity, private depth: number) {
     const date = header(top, 'date') ?? ''
@@ -476,6 +483,23 @@ class Reader {
       attachments: [],
     }
     this.entity(top, 0)
+    this.dropCopies()
+  }
+
+  /** a calendar kept from the alternatives that the message attaches as well (the same bytes) is listed once */
+  private dropCopies() {
+    if (!this.alternatives.size) return
+    const attached = new Map<string, MailAttachment>()
+    for (const a of this.msg.attachments) if (!this.alternatives.has(a) && isCalendar(a.type, a.name) && a.data) attached.set(binary(a.data), a)
+    this.msg.attachments = this.msg.attachments.filter((a) => {
+      if (!this.alternatives.has(a)) return true
+      const bytes = binary(a.data!)
+      const same = attached.get(bytes)
+      if (!same) return !!attached.set(bytes, a)
+      // (the one that stays is the invitation then)
+      same.invitation = true
+      return false
+    })
   }
 
   private get body(): MailBody[] {
@@ -513,13 +537,15 @@ class Reader {
     const data = partBytes(e)
     const cid = header(e, 'content-id')?.trim().replace(/^<|>$/g, '')
     const location = header(e, 'content-location')?.trim()
-    const a: MailAttachment = { name: fileName(name), type, data, ...(cid ? { cid } : {}), ...(location ? { location } : {}) }
+    const charset = CALENDAR.test(type) ? parseParams(header(e, 'content-type')).params.charset : undefined
+    const a: MailAttachment = { name: fileName(name), type, data, ...(cid ? { cid } : {}), ...(location ? { location } : {}), ...(charset ? { charset } : {}) }
     if (type === 'message/rfc822' || type === 'message/global') {
       const inner = parseEntity(type === 'message/global' ? decodeCharset(data, 'utf-8') : binary(data))
       if (depth < MAX_DEPTH && this.depth < MAX_DEPTH) a.message = new Reader(inner, this.depth + 1).msg
       if (!a.name) a.name = cleanName(a.message?.subject || 'message').replace(/[\\/:*?"<>|]+/g, '_') + '.eml'
     }
-    if (!a.name) a.name = defaultName(type, this.msg.attachments.length + 1)
+    // (an invitation's calendar mostly has no name: the one mail programs give it)
+    if (!a.name) a.name = CALENDAR.test(type) ? 'invite.ics' : defaultName(type, this.msg.attachments.length + 1)
     this.msg.attachments.push(a)
   }
 
@@ -534,7 +560,21 @@ class Reader {
       }
       let best = parts[0]
       for (const p of parts) if (score(p) >= score(best)) best = p
-      return this.entity(best, depth + 1)
+      const had = this.msg.attachments.length
+      this.entity(best, depth + 1)
+      // (a calendar with no other form of the text is the invitation all the same)
+      if (CALENDAR.test(parseParams(header(best, 'content-type')).value)) for (const a of this.msg.attachments.slice(had)) a.invitation = true
+      // (the calendar of an invitation is not another form of the text: it says when, and is the file a calendar takes)
+      for (const p of parts) {
+        if (p === best || !CALENDAR.test(parseParams(header(p, 'content-type')).value)) continue
+        const before = this.msg.attachments.length
+        this.related(p, depth + 1)
+        for (const a of this.msg.attachments.slice(before)) {
+          a.invitation = true
+          this.alternatives.add(a)
+        }
+      }
+      return
     }
     if (type === 'multipart/related') {
       // the root (named by `start`, else the first part) is shown, the others are what it shows

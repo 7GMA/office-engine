@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStrings } from '../strings'
 import { DefaultDialog, DefaultToast, focusElsewhere, useHostUI, type DialogAction } from '../ui'
 
@@ -72,12 +72,38 @@ export function PromptDialog({ spec, onClose }: { spec: PromptSpec; onClose: () 
   )
 }
 
-/** Yes / no question (no window.confirm: works in sandboxed / embedded pages). */
-export function ConfirmDialog(props: { title: string; message: ReactNode; ok: string; onOk: () => void; onClose: () => void }) {
+/** "Enter password", where a password dialog was closed without one: it takes the keyboard, unless the reader is typing in the host page */
+export function PasswordButton({ onClick }: { onClick: () => void }) {
+  const t = useStrings()
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (el && !focusElsewhere(el)) el.focus({ preventScroll: true })
+  }, [])
+  return (
+    <button ref={ref} type="button" className="de-btn" onClick={onClick}>
+      {t.password.enter}
+    </button>
+  )
+}
+
+/** Yes / no question, or one with two answers (`other`) (no window.confirm: works in sandboxed / embedded pages). */
+export function ConfirmDialog(props: { title: string; message: ReactNode; ok: string; onOk: () => void; onClose: () => void; other?: { label: string; run: () => void } }) {
   const t = useStrings()
   const Dialog = useHostUI().Dialog ?? DefaultDialog
   const actions: DialogAction[] = [
     { label: t.common.cancel, onClick: props.onClose },
+    ...(props.other
+      ? [
+          {
+            label: props.other.label,
+            onClick: () => {
+              props.onClose()
+              props.other!.run()
+            },
+          },
+        ]
+      : []),
     {
       label: props.ok,
       primary: true,
@@ -96,11 +122,11 @@ export function ConfirmDialog(props: { title: string; message: ReactNode; ok: st
 }
 
 /** Short-lived message at the bottom of the viewer. */
-export function Toast({ text, onDone }: { text: string; onDone: () => void }) {
+export function Toast({ text, onDone, ms = 3500 }: { text: string; onDone: () => void; ms?: number }) {
   const Shown = useHostUI().Toast ?? DefaultToast
   useEffect(() => {
-    const id = setTimeout(onDone, 3500)
+    const id = setTimeout(onDone, ms)
     return () => clearTimeout(id)
-  }, [text, onDone])
+  }, [text, onDone, ms])
   return <Shown text={text} />
 }

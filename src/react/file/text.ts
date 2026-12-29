@@ -1,9 +1,10 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
+import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
-import type { Block, Inline, Paragraph, RunStyle, Table, TableCell } from '../../core/docx/types'
+import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
@@ -11,12 +12,97 @@ import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
 import { gapsOf } from '../docx/tables'
+import { resolveMarks, wholeDeleted } from '../docx/track'
+import { headerFooters, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
 
-/** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source */
-const plain = (runs: Inline[]) =>
-  runs.map((r) => (r.t === 'text' || r.t === 'ref' ? (r.s.vanish || r.tc?.k === 'del' ? '' : r.t === 'ref' && r.math ? mathSource(r.math) : r.text) : r.t === 'img' && r.away !== undefined && r.tc?.k !== 'del' ? awayWords({ alt: r.alt, away: r.away }) : '')).join('')
+/**
+ * What a download of the whole document reads besides the body: the headers and footers of `meta` and the notes.
+ * (Not what is copied, nor what a Markdown or HTML file is saved as: those are the body.)
+ */
+export interface Around {
+  meta: DocxMeta | null
+  notes: Notes
+}
+
+/** the notes a download comes to a reference of, in that order, each with the label it is listed by */
+class Cited {
+  readonly list: { label: string; blocks: Block[] }[] = []
+  private labels = new Map<string, string>()
+  constructor(
+    private notes: Notes,
+    /** the label of the `n`th note of its kind cited, referred to as `r` */
+    private name: (kind: NoteRef[0], n: number, r: Inline & { t: 'ref' }) => string,
+  ) {}
+
+  private count = { foot: 0, end: 0 }
+
+  /** the label of the note `r` refers to; undefined: it refers to none that is there */
+  of(r: Inline): string | undefined {
+    if (r.t !== 'ref' || !r.note) return undefined
+    const [kind, id] = r.note
+    let label = this.labels.get(noteKey(r.note))
+    const blocks = this.notes[kind].get(id)
+    if (label === undefined && blocks) {
+      this.labels.set(noteKey(r.note), (label = this.name(kind, ++this.count[kind], r)))
+      this.list.push({ label, blocks })
+    }
+    return label
+  }
+}
+
+/** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source, a field its result */
+const plain = (runs: Inline[], cited?: Cited) =>
+  runs
+    .map((r) => {
+      if (r.t === 'field') return r.s.vanish || r.tc?.k === 'del' ? '' : (r.result ?? '')
+      if (r.t === 'img') return r.away !== undefined && r.tc?.k !== 'del' ? awayWords({ alt: r.alt, away: r.away }) : ''
+      if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish || r.tc?.k === 'del') return ''
+      if (r.t === 'ref' && r.math) return mathSource(r.math)
+      const note = cited?.of(r)
+      // (a note with a mark of its own: the mark is the text after its reference)
+      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? r.text : `[${note}]`
+    })
+    .join('')
+
+/** the runs of a header line without what stands between its tabs beside a page's number: "Report⇥⇥Page 3" is "Report" */
+function unpaged(runs: Inline[]): Inline[] {
+  if (!runs.some((r) => r.t === 'field')) return runs
+  const parts: Inline[][] = [[]]
+  for (const r of runs) {
+    if ((r.t !== 'text' && r.t !== 'ref') || !r.text.includes('\t')) parts[parts.length - 1].push(r)
+    else
+      r.text.split('\t').forEach((text, i) => {
+        if (i) parts.push([])
+        if (text) parts[parts.length - 1].push({ ...r, text })
+      })
+  }
+  const kept = parts.map((part) => (part.some((r) => r.t === 'field') ? part.filter((r) => r.t === 'box') : part)).filter((part) => part.length)
+  return kept.flatMap((part, i) => (i ? [{ t: 'text', text: '\t', s: {} } as Inline, ...part] : part))
+}
+
+/**
+ * A header or footer as it is written once. What stands with a page's number or their count goes, up to the next tab (its
+ * text boxes stay): what the file has for them is true of one page at most.
+ */
+const unnumbered = (blocks: Block[]): Block[] =>
+  blocks.map((b) => {
+    if (b.t === 'tbl') return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: unnumbered(c.blocks) })) })) }
+    if (b.t !== 'p') return b
+    const runs = unpaged(b.runs)
+    return { ...b, ...(runs === b.runs || runs.some((r) => r.t !== 'box') ? {} : { marker: undefined }), runs: runs.map((r) => (r.t === 'box' ? { ...r, blocks: unnumbered(r.blocks) } : r)) }
+  })
+
+/** the headers and the footers as `write` spells them, each text once however many parts have it, empty ones left out */
+function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) => string): { header: string[]; footer: string[] } {
+  const out = { header: new Set<string>(), footer: new Set<string>() }
+  for (const s of headerFooters(blocks, meta, true)) {
+    const text = write(unnumbered(s.blocks))
+    if (text.trim()) out[s.kind as 'header' | 'footer'].add(text)
+  }
+  return { header: [...out.header], footer: [...out.footer] }
+}
 
 /**
  * What a download reads of a document: the plain text, the Markdown and the web page are written from this one walk,
@@ -33,6 +119,28 @@ interface Cell {
   colSpan: number
   rowSpan: number
   items: Item[]
+  /** the cell of the document */
+  of: TableCell
+}
+
+/** `blocks` with the paragraphs a tracked deletion of their marks joins, as it reads accepted */
+function joined(blocks: Block[]): Block[] {
+  if (!blocks.some((b) => b.t === 'p' && b.end?.k === 'del')) return blocks
+  const out: Block[] = []
+  let run: Paragraph[] = []
+  const flush = () => {
+    out.push(...resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), (i) => wholeDeleted(run, i)))
+    run = []
+  }
+  for (const b of blocks) {
+    if (b.t === 'p') run.push(b)
+    else {
+      flush()
+      out.push(b)
+    }
+  }
+  flush()
+  return out
 }
 
 /**
@@ -42,9 +150,9 @@ interface Cell {
 function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
-  for (const b of blocks) {
+  for (const b of joined(blocks)) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true) })))
+      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
       if (rows.length) out.push({ t: 'tbl', rows })
     }
     if (b.t !== 'p') {
@@ -166,25 +274,47 @@ function tableGrid(rows: Cell[][], text: (cell: Cell) => string): string[][] {
 }
 
 /** a paragraph as a line of plain text, its list marker in front */
-const textLine = (p: Paragraph) => (p.marker?.text ? p.marker.text + (p.marker.tab ? '\t' : ' ') : '') + plain(p.runs)
+const textLine = (p: Paragraph, cited?: Cited) => (p.marker?.text ? p.marker.text + (p.marker.tab ? '\t' : ' ') : '') + plain(p.runs, cited)
 
 /** everything in a cell as one line, the cells of a table inside it in their order */
-const cellLine = (items: Item[]): string =>
+const cellLine = (items: Item[], cited?: Cited): string =>
   items
-    .flatMap((i) => (i.t === 'p' ? [textLine(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => cellLine(c.items))) : []))
+    .flatMap((i) => (i.t === 'p' ? [textLine(i.p, cited)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => cellLine(c.items, cited))) : []))
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
 
-/** Plain text: one line per paragraph, list markers kept, table cells separated by tabs. */
-export function docxToText(blocks: Block[]): string {
+function textLines(blocks: Block[], cited?: Cited): string[] {
   const out: string[] = []
   for (const i of walk(blocks)) {
-    if (i.t === 'p') out.push(textLine(i.p))
-    else if (i.t === 'code') out.push(...i.paras.map(textLine))
-    else for (const row of tableGrid(i.rows, (c) => cellLine(c.items))) out.push(row.join('\t'))
+    if (i.t === 'p') out.push(textLine(i.p, cited))
+    else if (i.t === 'code') out.push(...i.paras.map((p) => textLine(p, cited)))
+    else for (const row of tableGrid(i.rows, (c) => cellLine(c.items, cited))) out.push(row.join('\t'))
   }
-  return out.join('\n') + '\n'
+  return out
+}
+
+/** without the empty lines at its ends */
+const filledLines = (blocks: Block[]) => textLines(blocks).join('\n').replace(/^\s*\n|\n\s*$/g, '')
+
+/**
+ * Plain text: one line per paragraph, list markers kept, table cells separated by tabs. `around`: the headers before
+ * and the footers after it, then the notes under a rule, each by the mark its references have in the text.
+ */
+export function docxToText(blocks: Block[], around?: Around): string {
+  if (!around) return textLines(blocks).join('\n') + '\n'
+  /** an endnote whose mark a footnote has is told apart */
+  const used = new Set<string>()
+  const cited = new Cited(around.notes, (kind, _n, r) => {
+    let label = r.own || r.text
+    if (used.has(label)) label = (kind === 'end' ? 'e' : 'f') + label
+    used.add(label)
+    return label
+  })
+  const body = textLines(blocks, cited)
+  const { header, footer } = edges(blocks, around.meta, filledLines)
+  const notes = cited.list.map((n) => `[${n.label}] ${filledLines(n.blocks).trim()}`)
+  return [...(header.length ? [...header, ''] : []), ...body, ...(footer.length ? ['', ...footer] : []), ...(notes.length ? ['', '----------', ...notes] : [])].join('\n') + '\n'
 }
 
 // ---------------------------------------------------------------- DOCX → Markdown
@@ -256,12 +386,14 @@ function codeSpan(text: string): string {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures): Seg[] {
+function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited): Seg[] {
   const out: Seg[] = []
-  for (const r of runs) {
-    if (r.tc?.k === 'del') continue
+  /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
+  let mark: string | undefined
+  for (const r of groupPictures(runs)) {
+    if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden)) continue
     if (r.t === 'img' && r.away !== undefined) {
       // (an address no picture has goes out as words)
       out.push(refusedAddress(r.away) ? { t: 'raw', md: mdEsc(awayWords({ alt: r.alt, away: r.away })) } : { t: 'raw', md: `![${mdEsc(cleanAlt(r.alt ?? ''))}](${destination(r.away)})` })
@@ -271,7 +403,17 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
       if (images?.has(r.target)) out.push({ t: 'raw', md: `![${mdEsc(r.alt ?? '')}](${images.get(r.target)})` })
       continue
     }
-    if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish) continue
+    if ((r.t !== 'text' && r.t !== 'ref' && r.t !== 'field') || r.s.vanish) continue
+    const note = cited?.of(r)
+    if (note !== undefined) {
+      out.push({ t: 'raw', md: `[^${note}]`, note: true })
+      // (a note with a mark of its own: the mark is the text after its reference, which shows nothing itself)
+      if (r.t === 'ref') mark = r.own
+      continue
+    }
+    const own = mark
+    mark = undefined
+    if (own === '' && r.t === 'ref' && r.sym) continue
     // a TeX formula: as it was written
     if (r.t === 'ref' && r.math) {
       out.push({ t: 'raw', md: `\u0004${maths.push(mathSource(r.math)) - 1}\u0004` })
@@ -279,7 +421,10 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    const seg: Seg = { t: 'text', text: r.text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
+    let text = r.t === 'field' ? (r.result ?? '') : r.text
+    if (own && text.startsWith(own)) text = text.slice(own.length)
+    if (!text) continue
+    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.href === seg.href) last.text += seg.text
@@ -383,7 +528,11 @@ function mdSegs(segs: Seg[], before = ''): string {
   for (let k = 0; k < segs.length; k++) {
     const x = segs[k]
     if (x.t === 'raw') {
+      // (a `!` before a note's mark would read as a picture's; a `(` or `:` after it as a link's or a definition's)
+      if (x.note) out.escapeBang()
       out.add(x.md)
+      const next = segs[k + 1]
+      if (x.note && next?.t === 'text' && !next.href && /^[(:]/.test(next.text)) out.add('\\')
       continue
     }
     if (x.href) {
@@ -409,7 +558,7 @@ function mdSegs(segs: Seg[], before = ''): string {
 }
 
 /** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures) => mdSegs(segments(runs, heading, maths, images))
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited) => mdSegs(segments(runs, heading, maths, images, cited))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -437,24 +586,24 @@ function trimBreaks(s: string): string {
 }
 
 /** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], images?: Pictures): string {
+function mdCell(items: Item[], maths: string[], images?: Pictures, cited?: Cited): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
-    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images))
+    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images, cited))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images))) : []))
+    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images, cited))) : []))
     .filter(Boolean)
     .join(' ')
     .replace(/[\s\u0005]+/g, ' ')
     .trim()
 }
 
-function mdTable(rows: Cell[][], images?: Pictures): string {
+function mdTable(rows: Cell[][], images?: Pictures, cited?: Cited): string {
   const grid = tableGrid(rows, (c) => {
     const maths: string[] = []
-    const text = mdCell(c.items, maths, images)
+    const text = mdCell(c.items, maths, images, cited)
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
     // (a bar with a backslash of its own before it is escaped already)
@@ -482,12 +631,32 @@ const headingOf = (p: Paragraph) => (p.ps.outline !== undefined && p.ps.outline 
  *
  * `saved`: what is written is a chunk of a file, whose lists are numbered every number `1.`, any other marker a
  * bullet. (A `.md` file is saved by `saveMarkdown`, not by this.)
+ *
+ * `around`: the headers before and the footers after it, then the footnotes and endnotes (`[^1]`, `[^e1]`).
+ *
+ * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
  */
-export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false } = {}): string {
+export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+  if (!around) return markdown(blocks, images, saved)
+  const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
+  const body = markdown(blocks, images, saved, cited)
+  const write = (part: Block[]) => markdown(part, images, saved).trim()
+  const { header, footer } = edges(blocks, around.meta, write)
+  const notes = cited.list.map(({ label, blocks }) => {
+    const lines = write(blocks).split('\n')
+    // (what is a block of its own starts on its own line, indented like the lines after the first)
+    const block = /^(?:\s|[-*+] |\d+[.)] |\||```|#)/.test(lines[0])
+    const indented = lines.map((l, k) => (l && (k || block) ? `    ${l}` : l)).join('\n')
+    return `[^${label}]:${block ? '\n\n' : ' '}${indented}`
+  })
+  return [...header, body.trim(), ...footer, ...notes].filter(Boolean).join('\n\n') + '\n'
+}
+
+function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean, cited?: Cited): string {
   const out: string[] = []
   let prevList = false
-  /** the lists open at each depth: where their markers stand, and the number and delimiter of the last item */
-  let lists: ({ indent: number; width: number; n?: number; delim?: string } | undefined)[] = []
+  /** the lists open at each depth: where their markers stand, how many are around, and the number and delimiter of the last item */
+  let lists: ({ indent: number; width: number; nest: number; n?: number; delim?: string } | undefined)[] = []
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
   for (const i of walk(blocks)) {
@@ -496,7 +665,10 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
       if (prevList) out.push('')
       if (i.t === 'code') {
         out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
-      } else out.push(mdTable(i.rows, images), '')
+        // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
+        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (cited?.of(r) ?? [])))
+        if (refs.length) out.push(refs.map((n) => `[^${n}]`).join(' '), '')
+      } else out.push(mdTable(i.rows, images, cited), '')
       prevList = false
       lists = []
       continue
@@ -504,16 +676,23 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, images))
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, images, cited))
     const list = listItem(b)
     // a numbered heading stays a heading, its number in front as text
     if (list && !level) {
       const { depth } = list
+      if (!prevList) lists = []
+      // (the item above it is the nearest of a lower level: levels may be left out, and a list may start on any. With
+      // none it stands at the margin, as four spaces there are a code block)
+      const parent = lists.slice(0, depth).filter(Boolean).at(-1)
+      const nest = parent ? parent.nest + 1 : 0
+      const indent = parent ? parent.indent + Math.max(3, parent.width) : 0
       // Markdown numbers in digits only. Letters and roman numerals under a numbered list are how nested numbers are
       // shown anyway (and how a Markdown file opened here numbers them); any other marker is written as it reads
-      const usual = list.type === '1' || (list.delim === '.' && depth > 0 && list.type === (depth % 3 === 1 ? 'a' : depth % 3 === 2 ? 'i' : '1'))
+      const usual = list.type === '1' || (list.delim === '.' && nest > 0 && list.type === (nest % 3 === 1 ? 'a' : nest % 3 === 2 ? 'i' : '1'))
       const n = !saved && !list.bullet && usual ? list.n : undefined
-      const open = prevList ? lists[depth] : undefined
+      // (one of a deeper level that stands there is the same list to Markdown)
+      const open = lists.slice(depth).find((l) => l?.indent === indent)
       let delim: string = list.delim
       if (n !== undefined && open?.n !== undefined) {
         delim = open.delim!
@@ -526,12 +705,9 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
       const one = saved && /^[\da-zA-Z]{1,4}[.)]$/.test(list.label)
       const marker = one ? '1.' : n !== undefined ? `${n}${delim}` : '-'
       const label = !saved && n === undefined && !list.bullet ? `${mdEsc(list.label)} ` : ''
-      const parent = prevList ? lists[depth - 1] : undefined
-      const indent = parent ? parent.indent + Math.max(3, parent.width) : 3 * depth
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
-      if (!prevList) lists = []
       lists.length = depth
-      lists[depth] = { indent, width: marker.length + 1, n, delim }
+      lists[depth] = { indent, width: marker.length + 1, nest, n, delim }
       let item = mdLines(label + text, ' '.repeat(indent + marker.length + 1))
       // (`- --` is a rule, not an item of two dashes)
       if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
@@ -613,10 +789,10 @@ const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.
 function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false): string {
   let out = ''
   let i = 0
-  runs = merged(runs)
+  runs = merged(groupPictures(runs))
   while (i < runs.length) {
     const r = runs[i++]
-    if (r.tc?.k === 'del') continue
+    if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden && !clipboard)) continue
     // (not in the document: its words, linked where it is of the web, so that nothing is fetched by who opens this; on
     // the clipboard it says what it is, for a Markdown file it is pasted into)
     if (r.t === 'img' && r.away !== undefined) {
@@ -629,9 +805,12 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       continue
     }
     if (r.t === 'img') {
-      const url = images?.get(r.target)
-      if (!url) continue
-      const img = `<img src="${url}" alt="${hEsc(r.alt ?? '')}" width="${Math.round((r.w * 96) / 72)}" height="${Math.round((r.h * 96) / 72)}">`
+      // (on the clipboard of the editor, a picture of the document has its key, see docx/own-pictures.ts, and for
+      // other programs its `data:` address where the editor had one to give)
+      const { own, data } = clipboard ? (r as { own?: string; data?: string }) : {}
+      const url = own ? data : images?.get(r.target)
+      if (!url && !own) continue
+      const img = `<img${own ? ` data-oe-own="${hEsc(own)}"` : ''}${url ? ` src="${url}"` : ''} alt="${hEsc(r.alt ?? '')}" width="${Math.round((r.w * 96) / 72)}" height="${Math.round((r.h * 96) / 72)}">`
       out += safeHref(r.href) ? `<a href="${hEsc(r.href!)}">${img}</a>` : img
       continue
     }
@@ -640,6 +819,7 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       out += texMathml(r.math.tex, r.math.delim === '$$')
       continue
     }
+    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file)
     if (r.t !== 'text' && r.t !== 'ref') continue
     if (r.s.vanish) continue
     if (r.t === 'text' && safeHref(r.href)) {
@@ -658,6 +838,22 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
   return out
 }
 
+/**
+ * What is written after the text of a block: a line break that ends it is followed by an empty line in a document, in
+ * HTML only when another one follows.
+ */
+function lastLine(runs: Inline[]): string {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i]
+    if (r.tc?.k === 'del' || (r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || (r.t === 'text' && (r.s.vanish || !r.text))) continue
+    return r.t === 'text' && r.text.endsWith('\n') ? '<br>' : ''
+  }
+  return ''
+}
+
+/** an empty line: a paragraph with nothing in it but its mark (not one whose text is deleted or hidden, nor one that holds a break or a picture) */
+const blankLine = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' && !r.tc && !r.s.vanish && !r.text.trim())
+
 const HTML_CSS =
   'body{max-width:48em;margin:2em auto;padding:0 1em;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222}' +
   'table{border-collapse:collapse}td{border:1px solid #ccc;padding:4px 8px;vertical-align:top}img{max-width:100%;height:auto}' +
@@ -669,21 +865,20 @@ const HTML_CSS =
 /**
  * A web page of the document: headings (outline levels), paragraphs, nested lists, bold / italic / underline / strike,
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
- * tracked changes accepted. `lang`: the language the document says its text is in. `saved`: it is a `.html` file written
- * back, not a download (see HtmlForm).
+ * tracked changes accepted. `lang`: the language the document says its text is in.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; saved?: boolean } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string } = {}): string {
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images, opts.saved ? 'file' : 'page')}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
   )
 }
 
 /**
  * What the elements are for. A `page` (a download) says all the document shows. The `clipboard` is a page whose
- * markers written as text are marked, so that pasting does not take them for text (see htmlToParas). A `file` is a
- * `.html` file written back: it has what such a file has been written with so far and nothing more (no numbering of
- * its lists, no alignment, spacing or capitals the reader does not read back), so a save changes nothing by itself.
+ * markers written as text are marked, so that pasting does not take them for text (see htmlToParas). A `file` is what
+ * goes into a `.html` file written back (a table made in the editor): it has what the reader of such a file reads back
+ * and nothing more (no numbering of its lists, no alignment, spacing or capitals).
  */
 export type HtmlForm = 'page' | 'clipboard' | 'file'
 
@@ -709,7 +904,8 @@ const dirOf = (p: Paragraph, ctx: HtmlCtx) => (p.ps.bidi && ctx.as !== 'file' ? 
 
 // scattered text has no CSS keyword: justified, with its last line stretched
 const alignCss = (p: Paragraph, ctx: HtmlCtx) =>
-  p.ps.align === 'center' || p.ps.align === 'right' || (p.ps.align === 'justify' && ctx.as !== 'file')
+  // (left is said only where the direction written would put the text on the right)
+  p.ps.align === 'center' || p.ps.align === 'right' || (p.ps.align === 'justify' && ctx.as !== 'file') || (p.ps.align === 'left' && !!dirOf(p, ctx))
     ? `text-align:${p.ps.align}`
     : p.ps.align === 'distribute'
       ? 'text-align:justify;text-align-last:justify'
@@ -721,22 +917,38 @@ const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 const markerText = (label: string, ctx: HtmlCtx) => (ctx.as === 'clipboard' ? `<span style="mso-list:Ignore">${hEsc(label)} </span>` : `${hEsc(label)} `)
 
 function htmlCell(c: Cell, ctx: HtmlCtx): string {
-  const span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
+  let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
+  // (another program has no style sheet for them: the cell says its fill and its lines)
+  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
+  if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
+  /** the paragraphs that show something, and the empty lines between them */
+  const shown = (all: { p: Paragraph; h: string }[]) => {
+    const has = all.map((x) => !!x.h)
+    const [first, last] = [has.indexOf(true), has.lastIndexOf(true)]
+    return all.filter((x, i) => x.h || (i > first && i < last && blankLine(x.p)))
+  }
   // (a saved file's cell is its paragraphs as lines)
-  if (ctx.as === 'file') return `<td${span}>${paras.map((p) => htmlInline(p.runs, false, ctx.images, true).trim()).filter(Boolean).join('<br>')}</td>`
+  if (ctx.as === 'file') {
+    const all = shown(paras.map((p) => ({ p, h: htmlInline(p.runs, false, ctx.images, true).trim() })))
+    return `<td${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</td>`
+  }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
-  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })).filter((x) => x.h)
+  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
   const dir = same(dirOf)
-  const inner = texts.map(({ p, h }) => {
-    const own = `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`
-    return own ? `<div${own}>${h}</div>` : h
+  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`)
+  const inner = texts.map(({ p, h }, i) => {
+    // (its paragraphs stay apart when they are pasted)
+    if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h || '<br>'}${lastLine(p.runs)}</p>`
+    if (own[i]) return `<div${own[i]}>${h || '<br>'}${lastLine(p.runs)}</div>`
+    // (a line ends by itself at a <div> and at the end of the cell)
+    return h + (i < texts.length - 1 && !own[i + 1] ? '<br>' : h ? lastLine(p.runs) : '<br>')
   })
-  return `<td${span}${dir ?? ''}${styleAttr(align ?? '')}>${inner.join('<br>')}</td>`
+  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join('')}</td>`
 }
 
 /** an open list, an <li> open in it */
@@ -762,15 +974,25 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     pending = ''
     return a
   }
+  // empty lines wait for what comes after them: the last ones are not written (a cell must end in a paragraph, and has an
+  // empty one after a table in it)
+  let blanks = ''
+  const lines = () => {
+    if (blanks) out.push(blanks)
+    blanks = ''
+  }
   for (const i of items) {
     if (i.t !== 'p') {
       closeTo(0)
+      lines()
       if (pending) out.push(take())
       if (i.t === 'code') {
-        const code = i.paras.map((p) => codeText(p.runs)).join('\n')
+        let code = i.paras.map((p) => codeText(p.runs)).join('\n')
+        // (the line break before the end tag is not a line)
+        if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
-      } else out.push(`<table>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
+      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
     const b = i.p
@@ -779,7 +1001,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim()
+    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
@@ -789,6 +1011,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       const depth = list.depth + 1
       // a shallower item, or another kind of list at this depth: the deeper / other list ends
       closeTo(lists[depth - 1]?.key === key ? depth : depth - 1)
+      lines()
       let value = ''
       const open = (first: boolean) => {
         const type = !first || !list.type || list.type === '1' ? '' : ` type="${list.type}"`
@@ -805,19 +1028,24 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (list.n !== undefined && next !== undefined && next !== list.n) value = ` value="${list.n}"`
       }
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
-      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner}`)
+      // (an item without text has its line, or it would be left out when read again as the first or the last: on the
+      // clipboard that is right, it is where the selection ends)
+      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
       continue
     }
     closeTo(0)
     const label = level && list?.label ? markerText(list.label, ctx) : ''
     if (!inner && !label) {
       pending += at
+      if (blankLine(b)) blanks += `${blanks && '\n'}<p><br></p>`
       continue
     }
+    lines()
     const tag = level ? `h${level}` : 'p'
     out.push(`<${tag}${dirOf(b, ctx)}${styleAttr(alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
   }
   closeTo(0)
+  if (ctx.as === 'file') lines()
   if (pending) out.push(pending)
   return out.join('\n')
 }
@@ -833,8 +1061,8 @@ export async function pictureData(blocks: Block[], part: (target: string) => Pro
   const walk = (bs: Block[]) => {
     for (const b of bs) {
       if (b.t === 'p')
-        for (const r of b.runs) {
-          if (r.t === 'img') targets.add(r.target)
+        for (const r of groupPictures(b.runs)) {
+          if (r.t === 'img' && !r.hidden) targets.add(r.target)
           if (r.t === 'box') walk(r.blocks)
         }
       if (b.t === 'tbl') for (const row of b.rows) for (const c of row.cells) walk(c.blocks)

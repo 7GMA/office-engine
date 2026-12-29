@@ -27,7 +27,7 @@ import { OdtRecord } from './odt-record'
 import type { OdtStyles, RunCtx } from './odt-styles'
 import { type Block, type BlockHost, type Cont, type ListAt, type Num, ofFile, patched, writeFlow } from './odt-write-blocks'
 import { around, type Atom, atomKey, atomsOf, CannotSave, drawingId, drawingOf, imageXml, type InlineHost, type Link, redrawn, uncase, writeInline } from './odt-write-inline'
-import { attrsOf, markOf, type Patch, paraPatch, type Props, propsKey, propsOf, pts, sameProp, StyleWriter, textPatch } from './odt-write-styles'
+import { attrsOf, bidiOf, markOf, type Patch, paraPatch, type Props, propsKey, propsOf, pts, sameProp, StyleWriter, textPatch } from './odt-write-styles'
 import { gridOf, isMade, lookKey, type TableWriteHost, writeTable } from './odt-write-table'
 
 export { CannotSave } from './odt-write-inline'
@@ -334,7 +334,7 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
 
   private read(p: RNode, says: Sayer): Para {
     const pPr = kidOf(p, 'pPr')
-    const atoms = this.relinked(atomsOf(p).filter((a) => a.t !== 'comment' || a.at === 'ref' || !this.isPoint(a.num)))
+    const atoms = this.relinked(this.unmarked(atomsOf(p)).filter((a) => a.t !== 'comment' || a.at === 'ref' || !this.isPoint(a.num)))
     const props = propsOf(pPr)
     const mark = propsOf(kidOf(pPr, 'rPr'))
     const style = attrsOf(props.get('pStyle')).val ?? 'Normal'
@@ -343,6 +343,30 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     // (the look of a paragraph's mark says something where there is no text)
     const bare = atoms.some((a) => a.t !== 'point' && a.t !== 'bookmark') ? '' : propsKey(mark)
     return { atoms, props, mark, num: this.numOfPr(props), key: [style, propsKey(own), bare, ...keys].join('\n') }
+  }
+
+  /**
+   * A note's own mark, which stands after its reference in an edited paragraph: the note is written with it, it is no
+   * text. (In more than one piece where a part of it was given another look.)
+   */
+  private unmarked(atoms: Atom[]): Atom[] {
+    const out: Atom[] = []
+    let left = ''
+    for (const a of atoms) {
+      if (a.t === 'obj') {
+        const note = kidOf(a.node, 't') ? undefined : this.rec.nodes[a.id]
+        left = (note?.name === 'text:note' && child(note, 'text:note-citation')?.attrs['text:label']) || ''
+      } else if (a.t === 'text' && left) {
+        let n = 0
+        while (n < left.length && a.s[n] === left[n]) n++
+        // (the mark goes on in the next piece only where this one is all mark)
+        left = n === a.s.length ? left.slice(n) : ''
+        if (n < a.s.length) out.push(n ? { ...a, s: a.s.slice(n) } : a)
+        continue
+      } else if (a.t === 'field' || a.t === 'break') left = ''
+      out.push(a)
+    }
+    return out
   }
 
   /** page numbers in the link they are in: the editor does not tell it of them (none: what else was in it is not now) */
@@ -866,7 +890,9 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     const named = typeof parent === 'string' ? parent : parent === null ? undefined : srcStyle
     const rest = (p: Props): Props => new Map([...p].filter(([l]) => l !== 'ind'))
     const indents = this.indents(src, base, now, at, named)
-    const pp = { ...paraPatch(rest(was), rest(now.props), { listLeft: 0 }, this.lost), ...indents.pp }
+    const dirOf = (p: Props, style: string | undefined) => bidiOf(p) ?? this.styles.rtl(this.sty.chain('paragraph', style).find((s) => this.sty.common.has(s))?.attrs['style:name'] ?? style)
+    const dir = { listLeft: 0, rtl: { was: dirOf(was, srcStyle), now: dirOf(now.props, named) }, sides: this.styles.rtlPages }
+    const pp = { ...paraPatch(rest(was), rest(now.props), dir, this.lost), ...indents.pp }
     const own: Patch = {}
     const autos = this.sty.chain('paragraph', srcStyle)
     const auto = (a: string) => autos.some((s) => !this.sty.common.has(s) && s.attrs[a] !== undefined)
@@ -923,6 +949,7 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     let rc = this.runsOf(src)
     // (the style it has now may have another size)
     if (rc.rp.sz === undefined) rc = { ...rc, sz: this.styles.sizeUnder(named), x: undefined }
+    if (restyled) rc = { ...rc, on: this.styles.toggles(named), x: undefined }
     // (it may show words in another case than the one it had)
     const cased = autos.filter((s) => !this.sty.common.has(s)).map((s) => child(s, 'style:text-properties')?.attrs['fo:text-transform'])
     const transform = cased.find(Boolean) ?? this.sty.props('paragraph', named, 'style:text-properties')['fo:text-transform']
@@ -1021,7 +1048,11 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
       let name = link.anchor
       for (const [odf, word] of this.conv.bmNames) if (word === link.anchor) name = odf
       href = '#' + name
-    } else if (link.rid !== undefined) href = this.now.rels.get(link.rid)?.target
+    } else if (link.rid !== undefined) {
+      href = this.now.rels.get(link.rid)?.target
+      // (a relative one from inside the package, as the reader takes it)
+      if (href && !/^(?:[a-z][\w+.-]*:|[/#?])/i.test(href)) href = '../' + href
+    }
     return href === undefined ? undefined : `<text:a xlink:type="simple" xlink:href="${escAttr(href)}">`
   }
 
@@ -1166,7 +1197,8 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     if (start && a && a.text === b.text && a.author.name === b.author.name) return `${tag}${inner}</office:annotation>`
     const old = start && children(start).find((k) => k.name === 'text:p')
     const open = old?.attrs['text:style-name'] ? `<text:p text:style-name="${escAttr(old.attrs['text:style-name'])}">` : '<text:p>'
-    const date = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(b.time)?.[0]
+    // (the time its author's clock said, as OpenDocument has it: the w:date of the comment, not its moment)
+    const date = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(this.now.comments.orig.get(b.id)?.date ?? '')?.[0]
     const text = (s: string) => escText(s).replace(/\t/g, '<text:tab/>').replace(/^ | $| (?= )/g, '<text:s/>')
     return (
       `${tag}<dc:creator>${escText(b.author.name)}</dc:creator>${date ? `<dc:date>${date}</dc:date>` : ''}` +

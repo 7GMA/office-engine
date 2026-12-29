@@ -335,6 +335,8 @@ export const Sep = () => {
 export interface DropOption<T> {
   value: T
   label: string
+  /** the label is the name of a file: where it is too long the middle is left out, so that its extension shows */
+  file?: boolean
   /** secondary text on the right (example, shortcut) */
   hint?: string
   icon?: IconName
@@ -346,6 +348,24 @@ export interface DropOption<T> {
   /** group heading above this option */
   head?: string
 }
+
+/** the last characters of a file's name (each with its marks), and its extension */
+const NAME_END = /(?:\P{M}\p{M}*){6}(?:\.[^.\s]{1,8})?$/u
+
+/** a file's name on one line: what does not fit is left out before its end */
+function FileName({ name }: { name: string }) {
+  const end = NAME_END.exec(name)?.[0] ?? ''
+  if (name.length < 24 || end === name) return name
+  return (
+    <span className="de-dd-file" dir="auto">
+      <span>{name.slice(0, name.length - end.length)}</span>
+      <span>{end}</span>
+    </span>
+  )
+}
+
+/** whether part of an entry's text is left out */
+const cutShort = (entry: Element) => [...entry.querySelectorAll('.de-dd-text, .de-dd-file > span')].some((x) => x.scrollWidth > x.clientWidth)
 
 /** A dropdown through the host's `Select` where there is one. */
 export function Dropdown<T extends string | number>(props: SelectProps<T>) {
@@ -420,19 +440,28 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
   useLayoutEffect(() => {
     const el = listRef.current
     if (!open || !el) return
+    // the viewer clips its content: keep the list inside of it, and above its bottom edge (scrolls when longer)
+    const root = el.closest('.de-root')?.getBoundingClientRect()
+    const left = Math.max(0, root?.left ?? 0) + 8
+    const right = Math.min(document.documentElement.clientWidth, root?.right ?? Infinity) - 8
+    if (el.getBoundingClientRect().width > right - left) el.style.maxWidth = `${Math.max(120, right - left)}px`
     const r = el.getBoundingClientRect()
-    const vw = document.documentElement.clientWidth
-    if (r.right > vw - 8) setShift((s) => s - (r.right - vw + 8))
-    else if (r.left < 8) setShift((s) => s + (8 - r.left))
-    // the viewer clips its content: keep the list above its bottom edge (scrolls when longer)
-    const root = el.closest('.de-root')
-    const bottom = Math.min(document.documentElement.clientHeight, root ? root.getBoundingClientRect().bottom : Infinity)
+    // (from where it is drawn: the same however often React runs this)
+    if (r.right > right) setShift(shift - (r.right - right))
+    else if (r.left < left) setShift(shift + (left - r.left))
+    const bottom = Math.min(document.documentElement.clientHeight, root?.bottom ?? Infinity)
     const cssMax = parseFloat(getComputedStyle(el).maxHeight)
     const room = bottom - r.top - 8
     if (room > 0) el.style.maxHeight = `${Math.max(120, Math.min(Number.isFinite(cssMax) ? cssMax : room, room))}px`
   }, [open])
   useLayoutEffect(() => {
-    if (open) listRef.current?.querySelector(`[data-i="${hi}"]`)?.scrollIntoView({ block: 'nearest' })
+    const el = listRef.current
+    const at = open && el?.querySelector<HTMLElement>(`[data-i="${hi}"]`)
+    if (!el || !at) return
+    // (the list alone: `scrollIntoView` moves the viewer as well where the list goes over its edge)
+    const top = at.offsetTop
+    if (top < el.scrollTop) el.scrollTop = top
+    else if (top + at.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = top + at.offsetHeight - el.clientHeight
   }, [open, hi])
 
   const label = props.label !== undefined ? props.label : (current?.label ?? props.placeholder ?? '')
@@ -484,12 +513,13 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
                 aria-disabled={o.disabled || undefined}
                 className={'de-dd-opt' + (i === hi ? ' de-dd-hi' : '') + (o.disabled ? ' de-dd-dis' : '')}
                 onMouseMove={() => i !== hi && !o.disabled && setHi(i)}
+                onMouseEnter={(e) => (e.currentTarget.title = cutShort(e.currentTarget) ? o.label : '')}
                 onClick={() => pick(o)}
               >
                 {check && <span className="de-dd-check">{i === sel && <Icon name="check" size={16} />}</span>}
                 {o.icon && <Icon name={o.icon} />}
                 <span className="de-dd-text" style={o.style}>
-                  {o.label}
+                  {o.file ? <FileName name={o.label} /> : o.label}
                 </span>
                 {o.hint && <span className="de-dd-hint">{o.hint}</span>}
               </div>
@@ -535,7 +565,7 @@ export function sizeOf(text: string, locale?: string) {
 }
 
 /** Font size box: − [size] + with a list of common sizes (Google Docs style). */
-export function SizeBox(props: { value?: number; placeholder?: number; sizes?: number[]; onChange: (n: number) => void; title?: string; disabled?: boolean }) {
+export function SizeBox(props: { value?: number; placeholder?: number; sizes?: number[]; onChange: (n: number) => void; onStep?: (d: 1 | -1) => void; title?: string; disabled?: boolean }) {
   const sizes = props.sizes ?? SIZES
   const locale = useLocale()
   const [text, setText] = useState<string | null>(null)
@@ -575,7 +605,7 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
   const title = props.title ?? t.toolbar.fontSize
   return (
     <span ref={ref} className="de-size" onMouseDownCapture={onMouseDownCapture}>
-      <ToolButton title={t.toolbar.fontSizeDown} iconName="minus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => set(fontSize(Math.max(1, Math.ceil(base) - 1)))} />
+      <ToolButton title={t.toolbar.fontSizeDown} iconName="minus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => (props.onStep ? props.onStep(-1) : set(fontSize(Math.max(1, Math.ceil(base) - 1))))} />
       <input
         ref={inputRef}
         className="de-size-input"
@@ -613,7 +643,7 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
           setOpen(false)
         }}
       />
-      <ToolButton title={t.toolbar.fontSizeUp} iconName="plus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => set(fontSize(Math.floor(base) + 1))} />
+      <ToolButton title={t.toolbar.fontSizeUp} iconName="plus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => (props.onStep ? props.onStep(1) : set(fontSize(Math.floor(base) + 1)))} />
       {open && (
         <div className="de-dd-pop de-size-pop" role="listbox" aria-label={title} onMouseDown={keep}>
           {sizes.map((n) => (
@@ -782,7 +812,7 @@ const subscribeCustom = (f: () => void) => {
   }
 }
 
-export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: string[]; noneLabel?: string }) {
+export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: string[]; noneLabel?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLSpanElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
@@ -823,12 +853,12 @@ export function ColorBtn(props: { icon: IconName; title: string; value?: string;
   )
   return (
     <span ref={ref} className="de-tb-color" onMouseDownCapture={onMouseDownCapture}>
-      <ToolButton title={props.title} iconName={props.icon} expanded={open} onClick={() => setOpen((o) => !o)}>
+      <ToolButton title={props.title} iconName={props.icon} expanded={open} disabled={props.disabled} onClick={() => setOpen((o) => !o)}>
         <span className="de-tb-swatch" style={{ background: cssColor(props.value) ?? 'transparent' }} />
       </ToolButton>
       {/* kept mounted while the OS picker is open (the popover closes) */}
       <input ref={pickerRef} type="color" className="de-tb-native" tabIndex={-1} aria-hidden />
-      {open && (
+      {open && !props.disabled && (
         <PopBox onMouseDown={keep}>
           <button type="button" className="de-tb-none" onClick={() => (props.onPick(null), setOpen(false))}>
             {props.noneLabel ?? t.common.none}

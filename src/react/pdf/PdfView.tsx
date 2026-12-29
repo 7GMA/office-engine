@@ -4,18 +4,21 @@
  * read from the worker as pdf.js asks for them, so a large file on a server that serves ranges is not downloaded
  * whole before its first page shows. Only the pages near the view are drawn; the others are boxes of their size.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from 'pdfjs-dist'
+import { SourceError } from '../../core/source'
 import type { DocumentClient } from '../../core/worker/client'
-import { PromptDialog, type PromptSpec } from '../common/Dialog'
-import { useLatest, useScroll, useSize } from '../common/hooks'
+import { PasswordButton, PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
+import { isTextEntry, useLatest, useScroll, useSize } from '../common/hooks'
 import { useFileOps, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
 import { formatNumber, useStrings, type Strings } from '../strings'
+import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
 import { printPdf } from './print'
+import { Ranges, type Fault } from './ranges'
 import { selectable } from './select'
 import type { PdfJsSource } from './source'
 
@@ -31,6 +34,8 @@ const AHEAD = 1
 const CHUNK = 256 * 1024
 /** a new zoom is drawn once it has stopped changing for this long (ms): the pages are stretched until then */
 const REDRAW_MS = 150
+/** a page that is still not drawn this long after it came into the DOM says why, while parts do not come */
+const LATE_MS = 800
 
 interface Size {
   /** at 100 %, in points (times the page's user unit) */
@@ -43,6 +48,35 @@ interface Open {
   doc: PDFDocumentProxy
   /** the first page's size: every page's until its own is known */
   first: Size
+  ranges: Ranges
+  texts: PageTexts
+}
+
+/** why the file's parts are not coming, while some are given up */
+function useFault(ranges: Ranges | null): Fault | null {
+  const none = () => null
+  return useSyncExternalStore(ranges?.subscribe ?? (() => () => {}), ranges?.fault ?? none, none)
+}
+
+/** part of the file did not come: why, and a way to ask again */
+function Lost({ fault, ranges, say }: { fault: Fault; ranges: Ranges; say?: boolean }) {
+  const t = useStrings()
+  return (
+    <div className="de-error" role={say ? 'status' : undefined}>
+      <div>{t.pdf.fault[fault]}</div>
+      <button
+        type="button"
+        className="de-btn"
+        onClick={(e) => {
+          // (the button goes: the keyboard stays with the pages)
+          e.currentTarget.closest<HTMLElement>('.de-pdf')?.focus({ preventScroll: true })
+          ranges.retry()
+        }}
+      >
+        {t.pdf.retry}
+      </button>
+    </div>
+  )
 }
 
 /** a destination in the file: an explicit one (`[page, /XYZ, left, top, zoom]`) or a name that stands for one */
@@ -102,14 +136,6 @@ function linksOf(annotations: Record<string, unknown>[], page: PDFPageProxy): Li
   return out
 }
 
-/** the text of a page as lines */
-async function pageText(page: PDFPageProxy): Promise<string> {
-  const tc = await page.getTextContent()
-  let s = ''
-  for (const it of tc.items) if ('str' in it) s += it.str + (it.hasEOL ? '\n' : '')
-  return s.trimEnd()
-}
-
 export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfViewProps) {
   const t = useStrings()
   const [open, setOpen] = useState<Open | null>(null)
@@ -119,6 +145,29 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
   const pdfjsRef = useLatest(pdfjs)
   const hasPdfjs = !!pdfjs
   const tRef = useLatest(t)
+  const [ranges, setRanges] = useState<Ranges | null>(null)
+  const fault = useFault(ranges)
+  /** set when the password dialog was closed: what takes the password, pdf.js waiting for it still */
+  const [locked, setLocked] = useState<((password: string) => void) | null>(null)
+
+  /** `unasked`: the file needs it, not a press of the reader's (see `PromptSpec`) */
+  const askPassword = (update: (password: string) => void, wrong: boolean, unasked: boolean) => {
+    const tt = tRef.current
+    setPrompt({
+      title: wrong ? tt.pdf.wrongPassword : tt.pdf.password,
+      label: tt.pdf.passwordLabel,
+      ok: tt.pdf.unlock,
+      secret: true,
+      // (as for an Office file's: a focus outside the viewer is not taken away)
+      unasked,
+      onOk: (pw) => {
+        setLocked(null)
+        update(pw)
+      },
+      onCancel: () => setLocked(() => update),
+    })
+  }
+  const askRef = useLatest(askPassword)
 
   useEffect(() => {
     const src = pdfjsRef.current
@@ -130,21 +179,20 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
     let task: PDFDocumentLoadingTask | null = null
     let doc: PDFDocumentProxy | null = null
     setError(null)
+    // the file's parts, from the worker (which reads a URL by ranges, a Blob by slices)
+    const ranges = new Ranges((begin, end) => client.call('pdf.read', begin, end) as Promise<Uint8Array>)
+    setRanges(ranges)
+    const online = () => ranges.retry()
+    window.addEventListener('online', online)
     void (async () => {
       const lib = await loadPdfJs(src)
       if (!live) return
       const size = client.size
-      const head = (await client.call('pdf.read', 0, Math.min(size, CHUNK))) as Uint8Array
+      const head = await ranges.get(0, Math.min(size, CHUNK))
       if (!live) return
-      // the file's bytes as pdf.js asks for them, from the worker (which reads a URL by ranges, a Blob by slices)
+      // the file's bytes as pdf.js asks for them
       const range = new lib.PDFDataRangeTransport(size, head)
-      range.requestDataRange = (begin: number, end: number) => {
-        client.call('pdf.read', begin, end).then(
-          (bytes) => live && range.onDataRange(begin, bytes as Uint8Array),
-          // (pdf.js waits for the range: a closed document ends with its load)
-          () => {},
-        )
-      }
+      range.requestDataRange = (begin: number, end: number) => void ranges.get(begin, end).then((bytes) => live && range.onDataRange(begin, bytes))
       task = lib.getDocument({
         range,
         length: size,
@@ -154,39 +202,28 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
         ...pdfAssets(src),
       })
       task.onPassword = (update: (password: string) => void, reason: number) => {
-        if (!live) return
-        const tt = tRef.current
-        setPrompt({
-          title: reason === lib.PasswordResponses.INCORRECT_PASSWORD ? tt.pdf.wrongPassword : tt.pdf.password,
-          label: tt.pdf.passwordLabel,
-          ok: tt.pdf.unlock,
-          secret: true,
-          // (as for an Office file's: a focus outside the viewer is not taken away)
-          unasked: true,
-          onOk: (pw) => update(pw),
-          onCancel: () => {
-            if (!live) return
-            setError(tt.pdf.password)
-            void task?.destroy()
-          },
-        })
+        if (live) askRef.current(update, reason === lib.PasswordResponses.INCORRECT_PASSWORD, true)
       }
       doc = await task.promise
       if (!live) return
       const vp = (await doc.getPage(1)).getViewport({ scale: 1 })
       if (!live) return
-      setOpen({ lib, doc, first: { w: vp.width, h: vp.height } })
+      setOpen({ lib, doc, first: { w: vp.width, h: vp.height }, ranges, texts: new PageTexts(doc) })
     })().catch((e) => {
       if (live) setError(failure(e, tRef.current))
     })
     return () => {
       live = false
+      ranges.close()
+      window.removeEventListener('online', online)
       setOpen(null)
+      setRanges(null)
+      setLocked(null)
       setPrompt(null)
       // (ends the document's reading and frees what its pages hold)
       void (task ?? doc)?.destroy()
     }
-  }, [client, hasPdfjs, pdfjsRef, tRef])
+  }, [client, hasPdfjs, pdfjsRef, tRef, askRef])
 
   if (error)
     return (
@@ -200,7 +237,17 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
   if (!open)
     return (
       <div className="de-center">
-        <div className="de-spinner" />
+        {locked && !prompt ? (
+          <div className="de-error" role="alert">
+            <strong>{t.pdf.notShown}</strong>
+            <div>{t.pdf.password}</div>
+            <PasswordButton onClick={() => askPassword(locked, false, false)} />
+          </div>
+        ) : fault && ranges ? (
+          <Lost fault={fault} ranges={ranges} say />
+        ) : (
+          <div className="de-spinner" />
+        )}
         {prompt && <PromptDialog spec={prompt} onClose={() => setPrompt(null)} />}
       </div>
     )
@@ -211,12 +258,19 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   const t = useStrings()
   const viewer = useViewer()
   const { ctl, headless } = viewer
-  const { doc, lib, first } = open
+  const { doc, lib, first, ranges, texts } = open
+  const fault = useFault(ranges)
   const count = doc.numPages
   const [zoom, setZoom] = useState<Zoom>(initialZoom)
   const [scrollRef, size] = useSize<HTMLDivElement>()
   const scroll = useScroll(scrollRef)
   const pagesRef = useRef<HTMLDivElement>(null)
+
+  // ---- pages whose part did not come: said once for all of them ----
+  /** pages drawn before: what they need is here, and they are only drawn anew */
+  const drawnBefore = useRef(new Set<number>())
+  const [waiting, setWaiting] = useState(0)
+  const onWaiting = useCallback((by: number) => setWaiting((n) => n + by), [])
 
   // ---- page sizes: the first page's for every page until a page's own is read ----
   const sizes = useRef<(Size | undefined)[]>([])
@@ -268,12 +322,17 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   const to = pageAt(scroll.y + size.h * (1 + AHEAD))
 
   // ---- the place in view, kept when the layout changes (zoom, a page's own size) ----
-  const anchor = useRef<{ index: number; frac: number } | null>(null)
+  /** `end`: the end of the file, at the bottom of the view */
+  const anchor = useRef<{ index: number; frac: number; end?: boolean } | null>(null)
+  /** where the view was put last. It stays the place meant until the reader scrolls away from it: a page's size read meanwhile moves what is around it, not the view */
+  const put = useRef(-1)
   const layoutRef = useLatest({ layout, pageAt, s })
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const on = () => {
+      if (Math.abs(el.scrollTop - put.current) < 1.5) return
+      put.current = -1
       const { layout, pageAt, s } = layoutRef.current
       const i = pageAt(el.scrollTop)
       const h = (sizes.current[i] ?? first).h * s + GAP
@@ -287,7 +346,8 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
     const a = anchor.current
     if (!el || !a) return
     const h = sizeOf(a.index).h * s + GAP
-    el.scrollTop = layout.tops[a.index] + a.frac * h
+    el.scrollTop = a.end ? el.scrollHeight : layout.tops[a.index] + a.frac * h
+    if (put.current >= 0) put.current = el.scrollTop
   }, [layout]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- going to a page, a place in the file ----
@@ -308,25 +368,47 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       if (!el || !count) return
       const k = Math.max(0, Math.min(count - 1, i))
       el.scrollTop = layout.tops[k] - PAD + y
+      // (said at once: a page's size read just now would put the old place back before the scroll is heard of)
+      anchor.current = { index: k, frac: (y - PAD) / ((sizes.current[k] ?? first).h * s + GAP) }
+      put.current = el.scrollTop
     },
-    [scrollRef, count, layout],
+    [scrollRef, count, layout, first, s],
   )
+  /** End and Home: a scroll of the browser's own goes to the end known when the key is pressed, and stops at the first page size read on its way */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const el = scrollRef.current
+    const to = e.key === 'End' || (e.metaKey && e.key === 'ArrowDown') ? 'end' : e.key === 'Home' || (e.metaKey && e.key === 'ArrowUp') ? 'start' : null
+    // (with Shift they are of the text selected)
+    if (!el || !to || e.shiftKey || e.altKey || e.defaultPrevented || isTextEntry(e.target)) return
+    e.preventDefault()
+    if (to === 'start') return goPage(0)
+    el.scrollTop = el.scrollHeight
+    anchor.current = { index: count - 1, frac: 0, end: true }
+    put.current = el.scrollTop
+  }
   const goDest = useCallback(
     async (d: Dest | null | undefined) => {
+      // (a place in a part that did not come is waited for: the click asks for it again)
+      ranges.nudge()
       const at = await destPage(d).catch(() => null)
       if (!at) return
       const { index, dest } = at
-      // /XYZ left top zoom: the top of the place, else the top of the page
+      // /XYZ left top zoom: the place, else the top of the page. How far down it is, a page turned on its side (/Rotate
+      // 90 or 270) has from `left`: without that one it is gone to its top
       const kind = (dest[1] as { name?: string } | undefined)?.name
+      const left = kind === 'XYZ' || kind === 'FitV' || kind === 'FitBV' ? dest[2] : null
       const top = kind === 'XYZ' ? dest[3] : kind === 'FitH' || kind === 'FitBH' ? dest[2] : null
       let y = 0
-      if (typeof top === 'number') {
+      if (typeof top === 'number' || typeof left === 'number') {
         const page = await doc.getPage(index + 1)
-        y = Math.max(0, page.getViewport({ scale: layoutRef.current.s }).convertToViewportPoint(0, top)[1] - 8)
+        const own = page.getViewport({ scale: 1 })
+        // (its size, which the place in view is kept by, may not have been read yet)
+        onSize(index, own.width, own.height)
+        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.s - 8)
       }
       goPage(index, y)
     },
-    [doc, destPage, goPage, layoutRef],
+    [doc, ranges, destPage, goPage, onSize, layoutRef],
   )
   const runAction = useCallback(
     (action: string) => {
@@ -406,13 +488,14 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       live = false
     }
   }, [doc])
+  /** an error of the file's parts in the reader's words */
+  const inWords = (e: unknown): never => {
+    throw e instanceof SourceError ? new Error(t.pdf.fault[e.fault]) : e
+  }
   useFileOps({
-    print: async () => printPdf((await client.call('save')) as Blob),
-    text: async () => {
-      const parts: string[] = []
-      for (let i = 1; i <= count; i++) parts.push(await pageText(await doc.getPage(i)))
-      return parts.join('\n\n') + '\n'
-    },
+    // (the whole file, read apart from pdf.js: all of it or an error, never a print with pages left blank)
+    print: async () => printPdf((await client.call('save').catch(inWords)) as Blob),
+    text: async () => (await ranges.guard(() => texts.range(0, count)).catch(inWords)).join(BETWEEN_PAGES) + '\n',
     stats: () => {
       const str = (k: string) => (typeof info?.[k] === 'string' && (info[k] as string).trim()) || ''
       const rows: [string, string][] = []
@@ -428,19 +511,88 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       return rows
     },
   })
+
+  // ---- Ctrl/⌘+A and Ctrl/⌘+C: the text of pages that are not in the DOM (see `copy.ts`) ----
+  /** the pages the two ends of a selection are in: they stay in the DOM, and so the selection does */
+  const [held, setHeld] = useState<number[]>([])
+  const [said, setSaid] = useState<{ text: string; ms?: number } | null>(null)
+  const unsay = useCallback(() => setSaid(null), [])
   useSelectAll(() => {
     const el = pagesRef.current
     const sel = el?.ownerDocument.getSelection()
-    if (!el || !sel) return
-    const range = el.ownerDocument.createRange()
-    range.selectNodeContents(el)
-    sel.removeAllRanges()
-    sel.addRange(range)
+    const first = el?.firstElementChild?.firstChild
+    const last = el?.lastElementChild?.firstChild
+    if (!sel || !first || !last) return
+    // from the node before all pages to the one after: whatever pages come into the DOM are between them
+    // (not addRange: WebKit ignores one of nodes in a shadow root)
+    sel.setBaseAndExtent(first, 0, last, 1)
+    // read ahead, so that the copy has it at once (a part that does not come is told of when copied)
+    void texts.range(0, count).catch(() => {})
   })
+  const copy = (e: ClipboardEvent) => {
+    const el = pagesRef.current
+    // (a copy of a field's own text, of a host's own handler)
+    if (!el || e.defaultPrevented || !e.clipboardData || isTextEntry(e.composedPath()[0] ?? null)) return
+    const range = selectedRange(el)
+    if (!range || range.collapsed) return
+    const what = selectionCopy(el, range, count)
+    if (!what) return
+    e.preventDefault()
+    const known: string[] = []
+    for (let i = what.from; i < what.to; i++) {
+      const s = texts.known(i)
+      if (s === undefined) break
+      known.push(s)
+    }
+    if (known.length === what.to - what.from) return e.clipboardData.setData('text/plain', what.join(known))
+    // not all read yet: the clipboard is given a text to come, where the browser takes one
+    const text = ranges.guard(() => texts.range(what.from, what.to)).then(what.join)
+    const failed = (x: unknown) => setSaid({ text: `${x instanceof SourceError ? t.pdf.fault[x.fault] : (x as Error).message} ${t.pdf.notCopied}` })
+    const again = () => text.then(() => setSaid({ text: t.pdf.copyAgain }), failed)
+    const clipboard = el.ownerDocument.defaultView?.navigator.clipboard
+    if (!clipboard?.write || typeof ClipboardItem === 'undefined') {
+      setSaid({ text: t.pdf.stillReading })
+      return void again()
+    }
+    setSaid({ text: t.pdf.copying, ms: 60_000 })
+    try {
+      const item = new ClipboardItem({ 'text/plain': text.then((s) => new Blob([s], { type: 'text/plain' })) })
+      void clipboard.write([item]).then(() => setSaid({ text: t.pdf.copied }), again)
+    } catch {
+      void again()
+    }
+  }
+  const copyRef = useLatest(copy)
+  useEffect(() => {
+    const el = pagesRef.current
+    const document = el?.ownerDocument
+    if (!el || !document) return
+    const onCopy = (e: ClipboardEvent) => copyRef.current(e)
+    const onSelection = () => {
+      const range = selectedRange(el)
+      const ends: number[] = []
+      if (range && !range.collapsed)
+        for (const end of [false, true]) {
+          const p = endPage(el, end ? range.endContainer : range.startContainer, end ? range.endOffset : range.startOffset, end)
+          if (p) ends.push(Number(p.box.dataset.page) - 1)
+        }
+      setHeld((was) => (was.join() === ends.join() ? was : ends))
+    }
+    document.addEventListener('copy', onCopy)
+    document.addEventListener('selectionchange', onSelection)
+    return () => {
+      document.removeEventListener('copy', onCopy)
+      document.removeEventListener('selectionchange', onSelection)
+    }
+  }, [copyRef])
 
+  const shown = new Set(held)
+  if (size.h > 0) for (let i = from; i <= to && i < count; i++) shown.add(i)
+  // (in the file's order, which a selection across them follows)
+  const mounted = [...shown].sort((a, b) => a - b)
   const pages: React.ReactNode[] = []
   if (size.h > 0)
-    for (let i = from; i <= to && i < count; i++) {
+    for (const i of mounted) {
       const sz = sizeOf(i)
       const w = sz.w * s
       pages.push(
@@ -449,6 +601,10 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
           doc={doc}
           lib={lib}
           index={i}
+          ranges={ranges}
+          fault={fault}
+          drawnBefore={drawnBefore.current}
+          onWaiting={onWaiting}
           s={s}
           top={layout.tops[i]}
           left={Math.max(PAD, (contentW - w) / 2)}
@@ -463,13 +619,24 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} style={{ outline: 'none' }} data-testid="de-pdf">
+      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
+          {/* before and after all pages, what "select all" ends in (see `copy.ts`): not seen, not said, moving nothing */}
+          <span className="de-pdf-edge" aria-hidden="true">
+            {'\u00a0'}
+          </span>
           {pages}
+          <span className="de-pdf-edge" aria-hidden="true">
+            {'\u00a0'}
+          </span>
         </div>
+      </div>
+      <div className="de-pdf-said" role="status">
+        {waiting > 0 && fault ? t.pdf.fault[fault] : ''}
       </div>
       {!headless && <ZoomControl zoom={zoom} effective={z} onChange={setZoom} />}
       <Status text={count ? t.pdf.status(current + 1, count, t.locale) : ''} onStatus={onStatus} />
+      {said && <Toast text={said.text} ms={said.ms} onDone={unsay} />}
     </div>
   )
 }
@@ -478,6 +645,11 @@ interface PdfPageProps {
   doc: PDFDocumentProxy
   lib: PdfJs
   index: number
+  ranges: Ranges
+  fault: Fault | null
+  drawnBefore: Set<number>
+  /** the page starts (1) or stops (-1) saying that it waits */
+  onWaiting: (by: number) => void
   /** CSS pixels per point */
   s: number
   top: number
@@ -489,12 +661,31 @@ interface PdfPageProps {
   onAction: (a: string) => void
 }
 
-function PdfPage({ doc, lib, index, s, top, left, size, label, onSize, onDest, onAction }: PdfPageProps) {
+function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, top, left, size, label, onSize, onDest, onAction }: PdfPageProps) {
   const boxRef = useRef<HTMLDivElement>(null)
   const textRef = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState<PDFPageProxy | null>(null)
   const [links, setLinks] = useState<Link[]>([])
   const drawn = useRef(false)
+  /** a picture of the page is shown: while none is, a part of the file that did not come is said on the page */
+  const [painted, setPainted] = useState(false)
+  // (a page just come into the DOM is given the time to draw what is here before it is said to wait)
+  const [late, setLate] = useState(false)
+  useEffect(() => {
+    if (drawnBefore.has(index)) return
+    const timer = setTimeout(() => setLate(true), LATE_MS)
+    return () => clearTimeout(timer)
+  }, [drawnBefore, index])
+  const lost = late && !painted ? fault : null
+  const isLost = !!lost
+  useEffect(() => {
+    if (!isLost) return
+    onWaiting(1)
+    return () => onWaiting(-1)
+  }, [isLost, onWaiting])
+
+  // a page scrolled to asks again for what was given up
+  useEffect(() => ranges.nudge(), [ranges])
 
   useEffect(() => {
     let live = true
@@ -546,6 +737,8 @@ function PdfPage({ doc, lib, index, s, top, left, size, label, onSize, onDest, o
             box.prepend(c)
             canvas = null
             drawn.current = true
+            drawnBefore.add(index)
+            setPainted(true)
           },
           () => {},
         )
@@ -558,7 +751,7 @@ function PdfPage({ doc, lib, index, s, top, left, size, label, onSize, onDest, o
       // a canvas never shown gives its memory back at once
       if (canvas) canvas.width = canvas.height = 0
     }
-  }, [page, s])
+  }, [page, s, drawnBefore, index])
   // (the shown canvas goes with the page; its pixels are freed at once, as some browsers keep them a while)
   useEffect(
     () => () => {
@@ -607,6 +800,11 @@ function PdfPage({ doc, lib, index, s, top, left, size, label, onSize, onDest, o
       style={{ top, left, width: size.w * s, height: size.h * s, ['--scale-factor' as string]: s, ['--user-unit' as string]: page?.userUnit ?? 1 }}
     >
       <div ref={textRef} className="textLayer" />
+      {lost && (
+        <div className="de-pdf-lost">
+          <Lost fault={lost} ranges={ranges} />
+        </div>
+      )}
       {links.length > 0 && (
         <div className="de-pdf-links">
           {links.map((l, i) => (

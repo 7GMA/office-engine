@@ -153,6 +153,25 @@ describe('coercion & comparison', () => {
     checks([
       ['"3"+1', 4],
       ['"abc"+1', E('#VALUE!')],
+      // a text larger than any number (an item code `1e999`): the last + or - of a formula is no 0 for it
+      ['"1e400"+0', E('#NUM!')],
+      ['"1e400"-1', E('#NUM!')],
+      ['1+"1e999"', E('#NUM!')],
+      ['"-1e400"+0', E('#NUM!')],
+      ['"1e400"-"1e400"', E('#NUM!')],
+      ['"1e400"*1', E('#NUM!')],
+      ['1/"1e400"', E('#NUM!')],
+      ['-"1e400"', E('#NUM!')],
+      ['"1e400"%', E('#NUM!')],
+      ['SUM("1e400",1)', E('#NUM!')],
+      ['MAX("1e400",1)', E('#NUM!')],
+      ['VALUE("1e400")', E('#NUM!')],
+      ['"1e300"+0', 1e300],
+      ['1e308+1e308', E('#NUM!')],
+      ['-1e308-1e308', E('#NUM!')],
+      ['1e300-1e300', 0],
+      ['"1e400"&""', '1e400'],
+      ['0.1+0.2-0.3', 0],
       ['TRUE+TRUE', 2],
       ['C4+1', 1],
       ['C4&"x"', 'x'],
@@ -479,6 +498,20 @@ describe('text', () => {
       ['TEXTJOIN("-",TRUE,"a","",C4,"b")', 'a-b'],
       ['TEXTJOIN(",",FALSE,A1:A3)', '10,20,30'],
       ['TEXTJOIN(",",FALSE,"a",C4,"b")', 'a,,b'],
+      // several delimiters are used in turn, from the first again after the last
+      ['TEXTJOIN({"-","+"},TRUE,"a","b","c","d")', 'a-b+c-d'],
+      ['TEXTJOIN({",",",",";"},TRUE,1,2,3,4,5,6)', '1,2,3;4,5,6'],
+      ['TEXTJOIN({"-";"+"},TRUE,A1:A3)', '10-20+30'],
+      ['TEXTJOIN(B1:B2,TRUE,1,2,3)', '1apple2Banana3'],
+      ['TEXTJOIN((B1,B3),TRUE,1,2,3)', '1apple2cherry3'],
+      // (an empty text left out takes no delimiter; an empty cell is an empty delimiter)
+      ['TEXTJOIN({"-","+"},TRUE,"a","","b","c")', 'a-b+c'],
+      ['TEXTJOIN({"-","+"},FALSE,"a","","b","c")', 'a-+b-c'],
+      ['TEXTJOIN(C3:C5,TRUE,"a","b","c","d")', 'aTRUEbc3d'],
+      ['TEXTJOIN({"-",""},TRUE,"a","b","c")', 'a-bc'],
+      ['TEXTJOIN(C4,TRUE,"a","b")', 'ab'],
+      ['TEXTJOIN({"-","+"},TRUE,"a")', 'a'],
+      ['TEXTJOIN(IF({1,0},"-",1/0),TRUE,"a","b")', E('#DIV/0!')],
       ['LEFT("hello",2)', 'he'],
       ['LEFT("hello")', 'h'],
       ['LEFT("hello",-1)', E('#VALUE!')],
@@ -695,6 +728,21 @@ describe('lookup & reference', () => {
       ['SUM(XLOOKUP(3,E1:E5,A1:B5))', 20],
       ['XLOOKUP(1,E1:E5,A1:A3)', E('#VALUE!')],
     ]))
+
+  test('an empty lookup value is 0 in VLOOKUP, HLOOKUP and MATCH: it finds no empty cell', () => {
+    const provider = makeProvider({ Sheet1: { A1: 'P1', B1: 10, B2: 999, A3: 'P3', B3: 30, C1: 'x', E1: 'x', C2: 1, D2: 2, E2: 3, G1: 0, G3: 0, H3: 'zero' } })
+    const value = (f: string) => evaluateFormula(f, { provider, r: 9, c: 9 })
+    // (A2, D1 and Z1 are empty)
+    expect(value('VLOOKUP(Z1,A1:B3,2,FALSE)')).toEqual(E('#N/A'))
+    expect(value('IFERROR(VLOOKUP(Z1,A1:B3,2,FALSE),0)')).toBe(0)
+    expect(value('HLOOKUP(Z1,C1:E2,2,FALSE)')).toEqual(E('#N/A'))
+    expect(value('MATCH(Z1,A1:A3,0)')).toEqual(E('#N/A'))
+    expect(value('VLOOKUP(Z1,G2:H3,2,FALSE)')).toBe('zero')
+    expect(value('MATCH(Z1,G2:G3,0)')).toBe(2)
+    // these two do look for an empty cell
+    expect(value('XLOOKUP(Z1,A1:A3,B1:B3)')).toBe(999)
+    expect(value('XMATCH(Z1,A1:A3)')).toBe(2)
+  })
 
   test('INDEX / MATCH / LOOKUP', () =>
     checks([

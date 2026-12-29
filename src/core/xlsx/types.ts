@@ -1,5 +1,5 @@
 import type { ColumnRename } from './formula/transform'
-import type { Fill } from './numfmt'
+import type { Fill, ShownSigns } from './numfmt'
 
 export interface SheetInfo {
   name: string
@@ -36,6 +36,11 @@ export interface ColInfo {
   w: number
   /** width before hiding (px) */
   prevW?: number
+  /**
+   * `w` is a guess for this text, the longest of the column of an imported text file: a view makes the column wide
+   * enough for it in the font it draws with. Not written to a file; gone once a width is set.
+   */
+  fit?: string
   /** attributes of the <col> the model does not edit (style, outlineLevel, collapsed, bestFit, phonetic), kept as read */
   x?: Record<string, string>
 }
@@ -49,7 +54,20 @@ export interface RowAttrs {
    */
   auto?: boolean
   hidden?: boolean
+  /** hidden by a criterion of the sheet's filter that is not set here, whatever its other columns let through */
+  kept?: boolean
   x?: Record<string, string>
+}
+
+/** the table around a selection (`xlsx.region`) */
+export interface Region {
+  range: Range
+  /** its first row is a header */
+  header: boolean
+  /** no telling: what the first row shows, all of it words over words */
+  unsure?: string[]
+  /** the header rows of tables among its columns */
+  headerRows?: number[]
 }
 
 export interface Merge {
@@ -57,6 +75,28 @@ export interface Merge {
   c0: number
   r1: number
   c1: number
+}
+
+/**
+ * The frozen panes of a sheet: `rows` and `cols`, counted from its first ones. `top` and `left`: the first of them that
+ * show, where a file froze a sheet scrolled down or to the right (none: from the sheet's start). The rows above and the
+ * columns before are out of view until the panes are unfrozen.
+ */
+export interface FrozenPanes {
+  rows: number
+  cols: number
+  top?: number
+  left?: number
+}
+
+/** the last data cell (r, c) of a table, and its first column: Tab there adds a row and goes to its first cell */
+export interface TableEnd {
+  table: string
+  r: number
+  c: number
+  c0: number
+  /** a totals row is under it */
+  totals?: boolean
 }
 
 export interface SheetProgress {
@@ -71,7 +111,7 @@ export interface SheetProgress {
   colInfo?: ColInfo[]
   defaultColW?: number
   defaultRowH?: number
-  frozen?: { rows: number; cols: number }
+  frozen?: FrozenPanes
   gridLines?: boolean
   /** only when done */
   merges?: Merge[]
@@ -79,12 +119,20 @@ export interface SheetProgress {
   filter?: SheetFilter | null
   /** only when done: the cells of the filters of the tables on the sheet (their first rows are the header rows) */
   tableFilters?: Merge[]
+  /** only when done: where Tab adds a row to a table of the sheet */
+  tableEnds?: TableEnd[]
   error?: string
+  /** the sheet's rows are read from its file by pages as they are shown (a text file too large to be held in memory) */
+  paged?: boolean
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
   /** the sheet has conditional formats, read now that it is all in: cached rows are read again */
   restyled?: boolean
 }
+
+/** whether a sheet can be taken as a whole: still being read, read from its file by pages as it is shown, or all there */
+export type SheetExtent = 'loading' | 'paged' | 'whole'
+export const extentOf = (done: boolean, paged: unknown): SheetExtent => (!done ? 'loading' : paged ? 'paged' : 'whole')
 
 /** the filter of a sheet: its cells (the first row is the header row) and the columns that have a criterion */
 export interface SheetFilter {
@@ -96,6 +144,8 @@ export interface SheetFilter {
 export interface FilterValues {
   /** the distinct values of the column as shown, in order (numbers and dates by value, then texts), '' (blank cells) last */
   values: string[]
+  /** `values` as a reader of other signs is shown them (`xlsx.filterValues`' `shown`), one for one; absent: the same */
+  labels?: string[]
   /** the values whose rows are shown; null: the column has no criterion of values (every value is) */
   shown: string[] | null
   /** the column has more distinct values than the list holds */
@@ -264,6 +314,11 @@ export interface CellInput {
   /** raw user input ('' clears; '=…' formula) */
   input: string
   /**
+   * The number to write as it is, in place of reading `input` (today's date by Ctrl+;): no format of the cell and no
+   * locale has a say in it. A cell formatted as Text holds `input`.
+   */
+  value?: number
+  /**
    * The number format a formula takes from the cells it reads, typed into a cell of the General format ("=A1" shows as
    * A1 does, "=A1+30" as the date A1 is), as it was resolved where it was typed ('' : none). Collaboration carries it:
    * the cells read may have other formats by the time others apply the input (a concurrent sort moved them). Left out:
@@ -304,6 +359,16 @@ export interface SetOptions {
    * the call fails with the message for it (as a `paste` sheet operation does).
    */
   around?: boolean
+  /**
+   * The inputs are what a person entered: a table beside them takes them in, and a formula typed into an empty column
+   * of one fills it, as Excel does (a step of Undo of its own). A `paste` sheet operation says it by its own `grow`.
+   */
+  grow?: boolean
+  /**
+   * The entry was finished with `Tab` in the last cell of the table of this name: once it is written (not when it is
+   * refused), the table gets a new row, as `xlsx.addRow` gives it, and the result says which (`addedRow`).
+   */
+  addRow?: string
 }
 
 export type BorderKind = 'all' | 'outer' | 'inner' | 'none' | 'top' | 'bottom' | 'left' | 'right'
@@ -330,6 +395,22 @@ export interface FmtPatch {
   clear?: boolean
   /** apply this exact style index (paint format) */
   xf?: number
+  /** apply the formats of a block of cells, repeated over the range (paint format; see `xlsx.formats`) */
+  block?: FmtBlock
+}
+
+/**
+ * The formats of a block of cells (`xlsx.formats`), to be given to other cells (`FmtPatch.block`): `xfs[i][j]` is the
+ * style index of the block's i-th row shown and j-th column. Over a larger range the block is repeated.
+ */
+export interface FmtBlock {
+  xfs: number[][]
+  /** the block is of whole columns: the format each column has of its own, which its rows past `xfs` show */
+  cols?: number[]
+  /** the block is of whole rows: the format each row has of its own, which its columns past `xfs[i]` show */
+  rows?: number[]
+  /** the formats as content, by style index: what an operation sent to a room carries (an index is one workbook's) */
+  styles?: Record<number, XfSpec>
 }
 
 export interface Range {
@@ -347,14 +428,24 @@ export interface RangeStats {
   numericCount: number
   /** the sum of the numbers in the range */
   sum: number
+  /** cells that hold an error: the sum and the average are of the others, and are not to be taken for the range's */
+  errors?: number
+  /**
+   * The sum and the average as a cell of the range shows a number: in the format of the active cell (`xlsx.stats` `at`)
+   * when it holds one, else of the first one that does. Left out where that format is General, or writes nothing.
+   */
+  sumText?: string
+  averageText?: string
+  /** the format (a style) of the first number counted, for `xlsx.figures` */
+  format?: number
   /** the range is too long to be read whole (a sheet read by pages): the figures are those of its first rows */
   partial?: true
 }
 
 /** a change of where cells are (sheets by their part path) */
 export type Relocation =
-  /** rows or columns inserted (`n` > 0) or deleted (`n` < 0) at `at` */
-  | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number }
+  /** rows or columns inserted (`n` > 0) or deleted (`n` < 0) at `at`; `rows`: the sheet's `rowLimit`, where it is not Excel's */
+  | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   /** the rows of `range` in another order */
   | { kind: 'sort'; sheet: string; range: Range }
   /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to` */
@@ -365,7 +456,18 @@ export type Relocation =
 /** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
+/** what a copy of a sheet is made without */
+export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
+
 export interface XlsxEditResult {
+  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides) */
+  replaced?: { cells: number; left: number }
+  /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
+  rowRefused?: boolean
+  /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */
+  addedRow?: number
+  /** rows were deleted that took all the data rows of a table: the first of them stayed, empty, and one less went */
+  keptRow?: boolean
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
@@ -376,18 +478,37 @@ export interface XlsxEditResult {
   rebased?: boolean
   /** in a room: someone else's edit */
   remote?: boolean
+  /** in a room: a part of a file imported here. It fills a sheet of its own: a pending cut stays, but for cells it writes */
+  imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
-  /** undo and redo: `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for the cells that changed */
+  /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
   styles?: { index: number; css: CellCss; format: string }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
+  /** a sheet was duplicated (`bookOp`): what of the original the copy does not have */
+  notCopied?: NotCopied[]
   /** sheet list changed */
   sheets?: SheetInfo[]
+  /** the path of the sheet added (`bookOp` add, `xlsx.import`) */
+  added?: string
   /** sheets whose formula values changed (cached rows are stale) */
   recalc?: number[]
+  /**
+   * the action made a value of a circular reference (formulas that read their own results) 0, or entered a formula
+   * that is in one, in a workbook without iterative calculation: cells of the circle, which show 0 until it is broken
+   * (8 at most)
+   */
+  circular?: { sheet: number; r: number; c: number }[]
+  /**
+   * in a room, the action changed what an iterated circle reads that holds the time or a random number: cells of it,
+   * which keep their values, as no two copies would compute it alike (8 at most)
+   */
+  uncomputed?: { sheet: number; r: number; c: number }[]
+  /** what-if data tables (by their first cell) that the action changed an input of: their results are not computed here */
+  staleTables?: { sheet: number; r: number; c: number }[]
   /** the sheet reaches further than before (a formula filled cells past its last row / column): its rows and columns now */
   grown?: { rows: number; cols: number }
   /**
@@ -425,7 +546,30 @@ export interface XfSpec {
 }
 
 /** a copied cell: kind of value (as the workbook holds it: number, text, boolean, error…), value, format, formula (no "=") */
-export type ClipCell = [type: number, value: number | string, style: number, formula?: string, dynamic?: boolean] | null
+export type ClipCell = [type: number, value: number | string, style: number, formula?: string | null, dynamic?: boolean | null, held?: ClipHeld] | null
+
+/** what a copied cell holds besides its value, format and formula (see `cellholds.ts`) */
+export interface ClipHeld {
+  /** the shared string that is its text, when the text has runs (rich text) */
+  sst?: number
+  /** attributes of `<c>` that go with the value: a picture placed in the cell */
+  c?: string
+  /** the content of its `<is>`: the runs of an inline string */
+  is?: string
+  /** attributes of its `<f>` the model does not have */
+  f?: string
+  /** its formula is an array formula of the one cell */
+  array?: true
+  link?: LinkHeld
+}
+
+/** a link of a cell as content: the address outside the file, the place in it, the text of its tip */
+export interface LinkHeld {
+  to?: string
+  at?: string
+  tip?: string
+  show?: string
+}
 
 /** cells copied from a sheet (`xlsx.copy`): what the `paste` sheet operation writes, and what goes to the clipboard */
 export interface XlsxClip {
@@ -438,6 +582,11 @@ export interface XlsxClip {
   cells: ClipCell[][]
   /** where rows the filter hides were left out of `range`: the row of the sheet each row of `cells` is (`from.rows` of a paste) */
   rows?: number[]
+  /**
+   * [rows, columns] of the block copied, when it is larger than `cells`: what was selected ends in empty cells (`size` of
+   * a paste). Of whole columns or rows, to the last row or column of the sheet.
+   */
+  size?: [number, number]
 }
 
 /**
@@ -459,26 +608,39 @@ export type SheetOp =
    */
   | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
+  /**
+   * The heights an edit's rows are given where none follows by itself (Wrap text on merged cells), each `[r0, r1, px]`.
+   * `joins`: as of `widen`, the step of that edit, which they become part of. A row whose height was set since keeps it; in a
+   * room, of a height set by hand and one of these made at the same time, the later one in the room's order counts.
+   */
+  | { op: 'rowHeights'; rows: [number, number, number][]; joins?: number | string }
   | { op: 'freeze'; rows: number; cols: number }
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
-   * of numbers and dates, text that ends in a number counted up) instead of repeating them; the part of `range`
-   * inside `src` is left as it is. `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per
-   * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
-   * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * of numbers and dates, dates whole months apart by months, names of days and months, quarters, ordinals, text that
+   * ends in a number counted up) instead of repeating them; the part of `range` inside `src` is left as it is.
+   * `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per column (row) as Excel does: two or
+   * more numbers or dates continue, one number is copied, one date, name, quarter, ordinal or text with a number goes
+   * on, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * `names`: lists of names that go on beside the English days and months, the first after the last (see `seriesNames`):
+   * said with the fill, so that every copy of a room knows them.
    * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
    * Undo goes back to) starts after it.
    */
   /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
-  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }
+  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
   | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
-   * they were copied; `moved`: they were cut (and cleared there): references to them follow them here.
+   * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
    */
   /**
+   * `size`: [rows, columns] of the block, when it is larger than `cells`: the cells past them are empty, and empty
+   * what they are pasted on.
+   * `clears`: the cells cut are still where they were: they are cleared there with the paste, one step of undo (in a room
+   * the clear is an operation of its own, sent before the paste).
    * `styles`: the formats of the cells as content, by the style index they have in `cells` (a style index is the table of
    * the workbook they were copied in: in a room, a collaborator's numbers its entries otherwise); without it, the
    * indexes are this workbook's
@@ -486,7 +648,7 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
@@ -513,6 +675,14 @@ export type SheetOp =
    * where someone typed in one of them at the same moment.
    */
   | { op: 'filterBy'; col: number; shown: string[] | null; hidden?: [number, number][] }
+  /**
+   * A table grows: it takes in the rows `down` (from, to) under it and the columns `right` of it, those that touch it
+   * where it is applied; the rows it gets get the formats of the row above and the formulas of its calculated columns,
+   * as do the data rows `rows` (from, to). `calc`:
+   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells. Made where a cell was typed
+   * (`SetOptions.grow`, `grow` of a `paste`), and applied as it says everywhere.
+   */
+  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string } }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }
@@ -528,6 +698,8 @@ export interface FindOptions {
   whole?: boolean
   /** search formula text instead of values */
   formulas?: boolean
+  /** the signs the reader sees numbers with (`shownSigns`): matched, and replaced in, as shown with them */
+  shown?: ShownSigns
 }
 
 export interface FindMatch {
@@ -535,6 +707,35 @@ export interface FindMatch {
   c: number
   /** text the match was found in (value or formula) */
   text: string
+}
+
+/** which of the matches of a search are asked for */
+export interface FindPart {
+  /** rows before this one are not searched: they were, while the sheet was still being read */
+  r0?: number
+  /** the first match returned, counted from 0 among those found */
+  from?: number
+  /** the most matches returned */
+  limit?: number
+  /**
+   * search for about this long (ms), at least a block of rows, and say how far (`FindResult.rows`): the rest is asked
+   * for from there. A search that is no longer wanted is simply not asked on, and edits and scrolling get between.
+   */
+  ms?: number
+  /** stop when the matches asked for are found: `total` is not of all of them then */
+  first?: boolean
+}
+
+export interface FindResult {
+  /** the matches from `from` on, as many as are returned at once */
+  matches: FindMatch[]
+  from: number
+  /** how many there are in the rows searched */
+  total: number
+  /** the rows searched: all those before this one */
+  rows: number
+  /** false while rows are left: not searched yet (`FindPart.ms`), or still being read */
+  done: boolean
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
@@ -550,7 +751,12 @@ export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be ch
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
 /** why an edit that cannot go around the rows a filter hides is refused (see `filtered.ts`) */
 export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter, or unhide the rows) first.'
+/** why an edit that would part a link over more cells than a link is split into is refused (see `MAX_SPLIT`) */
+export const LINK_PART = 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.'
 export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.'
 export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.'
+/** why a sheet cannot be duplicated: memory has no room for its rows twice (or has not even all of them once), or an Excel sheet has none for them */
+export const COPY_LARGE = 'This sheet is too large to be duplicated: there is not enough memory for its rows twice.'
+export const COPY_LONG = 'This sheet has more rows than an Excel sheet can hold, so it cannot be duplicated.'
 /** why rows / columns inserted in a room are not taken out again by an undo */
 export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'

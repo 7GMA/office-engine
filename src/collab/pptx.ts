@@ -5,14 +5,29 @@
  */
 import type { PresentationMeta, ShapeOp, SlideOp } from '../core/pptx/types'
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { CallsOf, Methods } from '../core/worker/protocol'
 import { getHost, onLocal } from './hosts'
 import { conflictsP, newShapeId, transformP, type POp, type PSlideOp } from './pptx-ops'
 import type { PptxCollabResult } from './pptx-worker'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
-const CAPTURED = new Set<keyof Methods>(['pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.history'])
+/** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
+const CALLS: Record<CallsOf<'pptx'>, 'read' | 'op'> = {
+  'pptx.slide': 'read',
+  'pptx.titles': 'read',
+  'pptx.setText': 'op',
+  'pptx.shapes': 'op',
+  'pptx.slides': 'op',
+  'pptx.image': 'op',
+  'pptx.undo': 'op',
+  'pptx.history': 'op',
+  'pptx.entered': 'op',
+  'pptx.stamp': 'op',
+  'pptx.forget': 'op',
+  'pptx.svg': 'read',
+}
+const CAPTURED = new Set<keyof Methods>([...(Object.keys(CALLS) as CallsOf<'pptx'>[]).filter((m) => CALLS[m] === 'op')])
 
 export interface PptxPresence {
   k: 'pptx'
@@ -41,6 +56,24 @@ export class PptxCollab implements Adapter<POp> {
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
   private redoStack: string[] = []
+  /** what was written of the text being edited, since it was entered or a step set apart: the ids, and which text */
+  private since: string[] = []
+  private text = ''
+  /** when others last wrote a text (slide + shape), or took something back on a slide: by a counter of their writes */
+  private others = new Map<string, number>()
+  private clock = 0
+  /** what the views are still to be told (`note`, `taskDone`): slides by their part, as their numbers can change */
+  private news?: { meta?: PptxCollabResult; slides: Map<string, PptxCollabResult> }
+  /**
+   * The slide list as it is now, where `client.info.pptx` does not say it yet. That one is what the views and their
+   * commands number slides by, so it changes when they are told: a number given in between still names its slide.
+   */
+  private list?: PresentationMeta
+  /**
+   * The steps of typing that was all undone again (see `pptx.forget`), by id: Undo passes them over. `kept`: someone
+   * else wrote that text meanwhile, so that what was typed over is only brought back by them.
+   */
+  private undone = new Map<string, { text: string; stamp: number; kept?: boolean }>()
   /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
   private done = 0
   /** this client's image relationships (slide path + id: an id names a relationship of one slide) → image key and part */
@@ -63,6 +96,16 @@ export class PptxCollab implements Adapter<POp> {
     return this.client.info.pptx as PresentationMeta
   }
 
+  private get slides() {
+    return (this.list ?? this.meta).slides
+  }
+
+  private show() {
+    if (this.list) Object.assign(this.meta, this.list)
+    this.list = undefined
+  }
+
+  /** the part of the slide the views call number `i` */
   private path(i: number): string {
     return this.meta.slides[i]?.path ?? ''
   }
@@ -81,8 +124,13 @@ export class PptxCollab implements Adapter<POp> {
     switch (method) {
       case 'comments.set':
         return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })
-      case 'pptx.setText':
-        return this.local({ t: 'text', id: this.id(), slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3] }).then((r) => (r as PptxCollabResult).model)
+      case 'pptx.setText': {
+        if (a[4]) this.since = []
+        const id = this.id()
+        this.since.push(id)
+        this.text = `${this.path(a[0])}\n${a[1]}`
+        return this.local({ t: 'text', id, slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3], ...(a[5] ? { size: a[5] } : {}) }).then((r) => (r as PptxCollabResult).model)
+      }
       case 'pptx.shapes': {
         // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
         const slide = this.path(a[0])
@@ -97,7 +145,8 @@ export class PptxCollab implements Adapter<POp> {
         const key = `${this.id()}`
         const bytes = new Uint8Array((a[1] as ArrayBuffer).slice(0))
         const slide = this.path(a[0])
-        return this.submit({ t: 'image', id: key, key, slide, bytes, ext: a[2] }).then((r) => {
+        const svg = a[3] ? new Uint8Array((a[3] as ArrayBuffer).slice(0)) : undefined
+        return this.submit({ t: 'image', id: key, key, slide, bytes, ext: a[2], ...(svg ? { svg } : {}) }).then((r) => {
           const { rid, media } = r as PptxCollabResult
           if (rid) this.ridKey.set(`${slide}\n${rid}`, { key, media })
           return rid
@@ -107,12 +156,31 @@ export class PptxCollab implements Adapter<POp> {
         // (something new done: what was undone before it is not made again)
         this.done++
         this.redoStack = []
-        return this.submit({ t: 'slides', id: this.id(), op: this.pslide(a[0]) }).then((r) => (r as PptxCollabResult | null)?.meta ?? this.meta)
+        return this.submit({ t: 'slides', id: this.id(), op: this.pslide(a[0]) }).then((r) => {
+          // (its caller goes on knowing the new list)
+          this.show()
+          return (r as PptxCollabResult | null)?.meta ?? this.meta
+        })
       case 'pptx.undo':
         return this.history(a[0] ? this.redoStack : this.undoStack, a[0] ? this.undoStack : this.redoStack, a[0] ? 'next' : 'prev')
       // (in a room the edits to take back are this participant's own, kept here)
       case 'pptx.history':
-        return Promise.resolve({ undo: this.undoStack.length, redo: this.redoStack.length })
+        return Promise.resolve({ undo: this.undoStack.filter((id) => !this.passed(id)).length, redo: this.redoStack.length })
+      case 'pptx.stamp':
+        return Promise.resolve(this.clock)
+      // the steps behind the text's own; none while another wrote that text, as its own are then not to be passed over
+      case 'pptx.entered':
+        return Promise.resolve(this.wroteSince(this.text, a[0] ?? 0) ? 0 : this.undoStack.filter((id) => !this.since.includes(id) && !this.passed(id)).length)
+      // (the others hold the text as it was entered again: only this participant's steps are passed over, those of
+      // this entry, and none when another wrote the text since: what was typed over of theirs is brought back by these)
+      case 'pptx.forget': {
+        const stamp: number = a[0] ?? 0
+        // (one record for all of them: they are passed over together, or none is)
+        const entry = { text: this.text, stamp, kept: this.wroteSince(this.text, stamp) }
+        for (const id of this.since) this.undone.set(id, entry)
+        this.since = []
+        return Promise.resolve(null)
+      }
     }
     return undefined
   }
@@ -132,6 +200,16 @@ export class PptxCollab implements Adapter<POp> {
     }
   }
 
+  private passed(id: string): boolean {
+    const u = this.undone.get(id)
+    return !!u && !u.kept
+  }
+
+  /** whether another wrote the text `text` (slide path, newline, shape id) after `stamp`, or took back on its slide */
+  private wroteSince(text: string, stamp: number): boolean {
+    return [text, text.split('\n')[0]].some((k) => (this.others.get(k) ?? 0) > stamp)
+  }
+
   private local(op: POp): Promise<unknown> {
     this.done++
     this.undoStack.push(op.id)
@@ -141,7 +219,8 @@ export class PptxCollab implements Adapter<POp> {
   }
 
   private async history(from: string[], to: string[], which: 'prev' | 'next'): Promise<unknown> {
-    const target = from.pop()
+    let target = from.pop()
+    while (target && from === this.undoStack && this.passed(target)) target = from.pop()
     if (!target) return null
     to.push(target)
     const op: POp = { t: 'revert', id: this.id(), target, which, follows: true }
@@ -177,13 +256,13 @@ export class PptxCollab implements Adapter<POp> {
     return op.t === 'shapes' || op.t === 'slides'
   }
 
-  async prepare(ops: POp[]) {
+  prepare(ops: POp[]) {
     // slide indexes are about to move: the text being typed is written with the current ones first, also what waits
     // behind an edit on its way. The text stays in editing: the view moves it with its slide (`collab:pptx`).
     if (!ops.some((o) => o.t === 'slides')) return
     const host = getHost<PptxHost>(this.client, 'pptx')
-    if (host?.flushText) await host.flushText()
-    else host?.endEditing()
+    if (host?.flushText) return host.flushText()
+    host?.endEditing()
   }
 
   async apply(op: POp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
@@ -194,7 +273,7 @@ export class PptxCollab implements Adapter<POp> {
       // a thread on a slide that is gone, a reply to a thread that is gone (a slide's deletion takes its comments): not
       // brought back, the same on every replica whichever of the two it applied first
       const c = op.c
-      if (c?.at && 'slide' in c.at && !this.meta.slides.some((s) => s.path === (c.at as { slide: string }).slide)) return {}
+      if (c?.at && 'slide' in c.at && !this.slides.some((s) => s.path === (c.at as { slide: string }).slide)) return {}
       if (c?.parent && !(await this.client.direct('comments.list')).some((x) => x.id === c.parent)) return {}
       return applyComment(this.client, op)
     }
@@ -209,6 +288,13 @@ export class PptxCollab implements Adapter<POp> {
       delete op.paras
     }
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
+    if (kind === 'remote') {
+      if (op.t === 'text' && op.xml?.length) this.others.set(`${op.slide}\n${op.sid}`, ++this.clock)
+      if (op.t === 'revert' && op.rec) this.others.set(op.rec.path, ++this.clock)
+    }
+    // (applied again on top of another's: that one was made without knowing of it, so it came while this was on its way)
+    const undone = kind === 'replay' ? this.undone.get(op.id) : undefined
+    if (undone && this.wroteSince(undone.text, undone.stamp)) undone.kept = true
     if (op.t === 'slides') {
       // (only what was done to a slide that is deleted goes: the rest is still to be taken back)
       if (res.gone) {
@@ -216,9 +302,15 @@ export class PptxCollab implements Adapter<POp> {
         this.undoStack = this.undoStack.filter((id) => !gone.has(id))
         this.redoStack = this.redoStack.filter((id) => !gone.has(id))
       }
-      if (res.meta) Object.assign(this.meta, res.meta)
+      if (res.meta) {
+        this.list = res.meta
+        // (what was noted was read before the list changed: its slide number field may say another number now, or its
+        // slide be gone. What is put on again after this is noted again)
+        this.news?.slides.clear()
+      }
     }
-    if (kind !== 'local') this.client.notify('collab:pptx', res)
+    // (a change of the slide list made here too: a box opened while it waited for the room is moved with its slide)
+    if (kind !== 'local' || res.meta) this.note(res)
     return { result: res, undo: rec }
   }
 
@@ -231,6 +323,27 @@ export class PptxCollab implements Adapter<POp> {
     const cm = revertComment(this.client, undo)
     if (cm) return cm
     if (typeof undo !== 'number') return
-    this.client.notify('collab:pptx', await this.client.direct('collab.pptx.revert', undo))
+    this.note(await this.client.direct('collab.pptx.revert', undo))
+  }
+
+  private note(res: PptxCollabResult) {
+    const news: NonNullable<typeof this.news> = (this.news ??= { slides: new Map() })
+    const path = res.slide === undefined ? undefined : this.slides[res.slide]?.path
+    if (res.meta) news.meta = res
+    else if (path && res.model) news.slides.set(path, res)
+  }
+
+  /** the views are told once, of what a task of the session came to: see `Adapter.taskDone` */
+  taskDone() {
+    this.show()
+    const news = this.news
+    if (!news) return
+    this.news = undefined
+    const slides = [...news.slides].flatMap(([path, res]) => {
+      const slide = this.meta.slides.findIndex((s) => s.path === path)
+      return slide < 0 ? [] : [{ ...res, slide }]
+    })
+    const all = [...(news.meta ? [news.meta] : []), ...slides]
+    for (const res of all.length ? all : [{}]) this.client.notify('collab:pptx', res)
   }
 }

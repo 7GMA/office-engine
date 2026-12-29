@@ -1,7 +1,7 @@
+import type { ShownSigns } from '../xlsx/numfmt'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
-import type { PasswordErrorCode } from '../filetype'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
@@ -9,11 +9,14 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
+import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
+import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
@@ -118,6 +121,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
+  undrawn?: string
   /** a source file (`imported` 'code'): its language ("typescript", "python"…; a hint's own word when the language is not known) */
   language?: string
   /**
@@ -138,6 +143,9 @@ export interface OpenResult {
   pptx?: PresentationMeta
 }
 
+/** the calls of one format: what a collaboration session has to know each of (see `DOCX_CALLS`) */
+export type CallsOf<F extends string> = Extract<keyof Methods, `${F}.${string}`>
+
 export interface Methods {
   open(src: Blob | ArrayBuffer | string, params: OpenParams): OpenResult
   part(path: string): Blob
@@ -145,6 +153,8 @@ export interface Methods {
   'plain.source'(): string | null
   /** a source file's bytes as they were opened, null otherwise */
   'plain.original'(): Blob | null
+  /** the blocks a file of this name and text would open as: what a save wrote is checked against the document */
+  'text.reread'(text: string, name: string): Block[]
   /** what writing the text of `plain.source` back needs: the file's bytes and their form; null when that is */
   'plain.file'(): TextFile | null
   /** a mail message's attachment (its index in `OpenResult.mail.attachments`), as a file */
@@ -152,7 +162,8 @@ export interface Methods {
   'docx.start'(): void
   'docx.edit'(op: EditOp): EditResult
   'docx.table'(op: TableOp): EditResult
-  'docx.image'(bytes: ArrayBuffer, ext: string): { rid: string; path: string }
+  /** `svg`: the SVG that `bytes` is the raster of, kept beside it */
+  'docx.image'(bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): { rid: string; path: string }
   'docx.link'(url: string): string
   /** id of a built-in paragraph style, created in styles.xml when missing */
   'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[] }
@@ -164,6 +175,8 @@ export interface Methods {
   'docx.hf'(set: HFSet): HFSetResult
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
+  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
+  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
@@ -174,18 +187,24 @@ export interface Methods {
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
-  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean): BlockOut
+  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** count and sum of the cells in a range, for the sheet's status bar */
-  'xlsx.stats'(sheet: number, range: Range): RangeStats
+  'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
+  /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
+  'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
+  /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
+  'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
-  /** cells whose shown value (or formula) contains the text */
+  /** cells whose shown value (or formula) contains the text, in row order: the first 20,000 */
   'xlsx.find'(sheet: number, query: string, opts?: FindOptions): FindMatch[]
+  /** as `xlsx.find`, with how many there are: those from `part.from` on among the matches of the rows from `part.r0` on */
+  'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
   /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front), after a byte order mark: `sep` a comma, a semicolon or a tab */
   'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */
@@ -199,7 +218,7 @@ export interface Methods {
    * the values of the list cell (r, c) takes (its data validation), for a dropdown: typed in the rule, or what the
    * cells it names show (2,000 at most: `capped` past it); none when the cell has no list
    */
-  'xlsx.listValues'(sheet: number, r: number, c: number): ListValues
+  'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
    * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
    * not a value of its cell's list, where the list stops the others; null when none is refused
@@ -207,18 +226,27 @@ export interface Methods {
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
   'xlsx.vet'(sheet: number, ops: SheetOp[]): void
+  /**
+   * where Tab in the last cell of a table puts its new row: the row `at` (a row of the sheet to be inserted there first,
+   * when `insert`), in the columns `c0` to `c1`; null when the table takes no row
+   */
+  'xlsx.tableRow'(sheet: number, table: string): { at: number; insert: boolean; c0: number; c1: number } | null
+  /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
+  'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
-  'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
+  'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean): XlsxClip
+  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
+  /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
+  'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
    * `capped` past it) in the rows the other columns let through, and those whose rows are shown
    */
-  'xlsx.filterValues'(sheet: number, col: number): FilterValues
+  'xlsx.filterValues'(sheet: number, col: number, shown?: ShownSigns): FilterValues
   'xlsx.bookOp'(op: BookOp): XlsxEditResult
   /**
    * a new sheet after `after` holding the rows of a delimited text file (CSV / TSV), streamed in when the sheet is
@@ -232,14 +260,23 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   'pptx.slides'(op: SlideOp): PresentationMeta
-  'pptx.image'(index: number, bytes: ArrayBuffer, ext: string): string
+  'pptx.image'(index: number, bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): string
   /** undo (or redo) the last edit; `meta` when it changed the slide list */
   'pptx.undo'(redo?: boolean): { index: number; model: SlideModel; meta?: PresentationMeta } | null
   /** how many edits `pptx.undo` can take back, and bring back */
   'pptx.history'(): { undo: number; redo: number }
+  /** how many of those it can take back are from before the text entered last (`pptx.setText` with `step`) */
+  'pptx.entered'(stamp?: number): number
+  /** what `pptx.entered` and `pptx.forget` are to be given: taken as a text is entered, it says when that was (in a room) */
+  'pptx.stamp'(): number
+  /**
+   * The text entered last is back to what it was: the steps made on it are dropped from the history. Its slide when that
+   * changed it
+   */
+  'pptx.forget'(stamp?: number): { index: number; model: SlideModel } | null
   /**
    * The font files text is measured in (the list DocViewer's `fonts` takes), instead of any set before. Nothing is
    * fetched until text asks for a file. No document has to be open.
@@ -270,6 +307,8 @@ export interface Methods {
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
+  /** what `xlsx.import` would put in the new sheet, for the room; nothing is changed */
+  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string }): FileFields
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
@@ -310,5 +349,5 @@ export interface Events {
 }
 
 export type Req = { id: number; method: keyof Methods; args: unknown[] }
-export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: PasswordErrorCode }
+export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: string /* a PasswordError's or a SourceError's */ }
 export type Evt = { event: keyof Events; data: unknown }

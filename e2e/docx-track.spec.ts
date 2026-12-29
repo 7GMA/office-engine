@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Paragraph } from '../src/core/docx/types'
+import { wordDocx } from '../test/comments-builder'
+import { bareDocx } from '../test/docx-builder'
 import { docxParas, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -16,6 +18,33 @@ const open = async (src = 'samples/tracked.docx') => {
 }
 
 describe('docx tracked changes', () => {
+  test("the times of Word's comments and changes are those its users saw, those made here are saved as such (#765)", async () => {
+    const own = 'xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" w16du:dateUtc="2026-12-24T02:15:00Z"'
+    const ins = (id: number, text: string, more = '') => `<w:p><w:ins w:id="${id}" w:author="Alice" w:date="2026-12-24T09:15:00Z" ${more}><w:r><w:t>${text}</w:t></w:r></w:ins></w:p>`
+    const src = await wordDocx({ body: (ref) => ins(5, 'old') + ins(6, 'new', own) + `<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id="0"/>${ref(0)}</w:p>` })
+    const b64 = Buffer.from(await src.arrayBuffer()).toString('base64')
+    for (const [timezone, moment, offset] of [['Asia/Ho_Chi_Minh', '12/24/2026, 9:15:00 AM', 7], ['America/New_York', '12/23/2026, 9:15:00 PM', -5]] as const) {
+      const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`, editable: true, onSave: true }, { timezone, locale: 'en-US' })
+      await v.page.locator('.de-ebar').waitFor()
+      const title = async (text: string) => (await v.page.locator('.de-pages [data-tc="ins"]', { hasText: text }).first().getAttribute('title'))!.replace(/\s/g, ' ')
+      expect(await title('old')).toContain('12/24/2026, 9:15:00 AM')
+      expect(await title('new')).toContain(moment)
+      await v.page.locator('[data-testid="de-comments-toggle"]').click()
+      const time = v.page.locator('.de-cm-panel time').first()
+      expect((await time.getAttribute('title'))!.replace(/\s/g, ' ')).toBe('11/1/2026, 10:00:00 AM')
+
+      await v.btn('Track changes').click()
+      await v.selectText('noted', 'end')
+      await v.page.keyboard.type('!')
+      await v.page.waitForTimeout(250)
+      const made = (await docxParas((await v.save()).bytes)).flatMap((p) => p.runs.flatMap((r) => (r.t === 'text' && r.text === '!' ? [r.tc!] : [])))
+      expect(made).toHaveLength(1)
+      expect(Date.parse(made[0].date!) - Date.parse(made[0].utc!)).toBe(offset * 3_600_000)
+      expect(Math.abs(Date.now() - Date.parse(made[0].utc!))).toBeLessThan(120_000)
+      expect(v.errors).toEqual([])
+    }
+  })
+
   test('changes are shown, stepped through, accepted one by one and all at once', async () => {
     const v = await open()
     expect(await v.page.locator('.de-pages [data-tc="del"]').count()).toBeGreaterThanOrEqual(2)
@@ -115,6 +144,66 @@ describe('docx tracked changes', () => {
     const xyz = v.page.locator('.de-pages [data-tc="ins"]', { hasText: 'xyz' })
     await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages [data-tc="ins"]')].some((el) => el.textContent === 'xyz' && getComputedStyle(el).textDecorationLine.includes('line-through')))
     expect(await xyz.evaluate((el) => getComputedStyle(el).textDecorationLine)).toContain('underline')
+    expect(v.errors).toEqual([])
+  })
+
+  const made = async (...paras: string[]) => {
+    const body = paras.map((p) => `<w:p><w:r><w:t xml:space="preserve">${p}</w:t></w:r></w:p>`).join('')
+    const b64 = Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`)
+    await v.btn('Track changes').click()
+    return v
+  }
+  const saved = async (v: Awaited<ReturnType<typeof open>>) => (await docxParas((await v.save()).bytes)).map(show)
+
+  test('Replace all with the caret elsewhere, and text composed before a word, are marked where they are (#631)', async () => {
+    const v = await made('Alice pays the price and Alice signs', 'Pay the total within ten days', 'End')
+    await v.selectText('End', 'start')
+    await v.page.keyboard.press('ControlOrMeta+f')
+    await v.page.getByPlaceholder('Find in document').fill('Alice')
+    await v.btn('Replace').first().click()
+    await v.page.getByPlaceholder('Replace with').fill('Bob')
+    await v.page.getByRole('button', { name: 'All', exact: true }).click()
+    await v.page.waitForTimeout(300)
+    expect((await saved(v))[0]).toBe('[-Alice][+Bob] pays the price and [-Alice][+Bob] signs')
+    await v.page.keyboard.press('Escape')
+
+    await v.selectText('Pay the', 'end')
+    const cdp = await v.ctx.newCDPSession(v.page)
+    for (const text of [' f', ' fu', ' full']) {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await v.page.waitForTimeout(80)
+    }
+    await cdp.send('Input.insertText', { text: ' full' })
+    await v.page.waitForTimeout(300)
+    expect((await saved(v))[1]).toBe('Pay the[+ full] total within ten days')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Enter and Backspace over a paragraph mark are marked, shown, and rejected (#770)', async () => {
+    const v = await made('Alpha', 'Beta')
+    const read = async () => (await docxParas((await v.save()).bytes)).map((p) => show(p) + (p.end ? `¶${p.end.k}` : ''))
+    await v.selectText('Beta', 'start')
+    await v.page.keyboard.press('Backspace')
+    await v.page.keyboard.type('!')
+    await v.page.waitForTimeout(300)
+    expect(await read()).toEqual(['Alpha[+!]¶del', 'Beta'])
+    await v.selectText('Beta', 'end')
+    await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type('Gamma')
+    await v.page.waitForTimeout(300)
+    expect(await read()).toEqual(['Alpha[+!]¶del', 'Beta¶ins', '[+Gamma]'])
+    const pilcrow = (i: number) => v.page.evaluate((i) => getComputedStyle(document.querySelectorAll('.de-pages .de-p')[i], '::after').content, i)
+    expect([await pilcrow(0), await pilcrow(1), await pilcrow(2)]).toEqual(['"¶"', '"¶"', 'none'])
+    await v.pick('Review changes', 'Reject all changes')
+    await v.page.waitForTimeout(400)
+    expect(await read()).toEqual(['Alpha', 'Beta'])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForTimeout(400)
+    expect(await read()).toEqual(['Alpha[+!]¶del', 'Beta¶ins', '[+Gamma]'])
+    await v.pick('Review changes', 'Accept all changes')
+    await v.page.waitForTimeout(400)
+    expect(await read()).toEqual(['Alpha!Beta', 'Gamma'])
     expect(v.errors).toEqual([])
   })
 })

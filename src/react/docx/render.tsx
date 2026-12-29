@@ -1,18 +1,25 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import type { Block, Inline, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
-import { tabPieces, tabsAttr } from './tabs'
+import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { momentOf, timeText } from '../../core/comments'
+import { markOnly } from '../../core/docx/sections'
+import { columnWidths } from '../../core/docx/table-fit'
+import { pictureKey } from './own-pictures'
+import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
-import { useMediaUrl } from '../common/hooks'
-import { DiagramView } from '../pptx/Slide'
+import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
+import { DiagramView, PicView } from '../pptx/Slide'
+import { framesOf, groupElement, grown, pictureElement } from '../../core/docx/shapes'
+import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
+import { drawnKey } from './walk'
 import { highlight, languageOf, type Token } from '../../core/syntax'
 
 export interface RenderCtx {
@@ -28,6 +35,8 @@ export interface RenderCtx {
   web?: boolean
   /** shown again (a header row on a later page): no id and no heading element a second time */
   repeat?: boolean
+  /** in a table cell */
+  cell?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
   inHeading?: boolean
   /** editing: a column edge of the top-level table `bi` was dragged */
@@ -40,7 +49,8 @@ export interface RenderCtx {
 const tcTitle = (ctx: RenderCtx, tc: TrackMark, date: boolean) => {
   const t = ctx.t ?? en
   const what = tc.k === 'ins' ? t.docx.inserted : t.docx.deleted
-  return `${tc.author ? t.docx.changeBy(what, tc.author) : what}${date && tc.date ? ` · ${new Date(tc.date).toLocaleString(t.locale)}` : ''}`
+  const at = date && timeText(momentOf(tc.date, tc.utc), t.locale)
+  return `${tc.author ? t.docx.changeBy(what, tc.author) : what}${at ? ` · ${at}` : ''}`
 }
 
 const pt = (v: number | undefined) => (v ? `${+v.toFixed(2)}pt` : undefined)
@@ -117,6 +127,27 @@ function lineHeight(ps: ParaStyle): string | number | undefined {
   return +(ps.line * 1.17).toFixed(3)
 }
 
+/**
+ * Lines of an exact height are that high whatever is in them. A line box of the browser holds the paragraph's own font
+ * at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
+ * baseline, and the line grows. So the runs take no height of their own (`EXACT`), each in the middle of its letters, and
+ * the paragraph has the font of its text (of several sizes, one in the middle), so that they are inside its line.
+ */
+function exactFont(p: Paragraph): CSSProperties | undefined {
+  if (p.ps.lineRule !== 'exact' || !p.ps.line) return undefined
+  const text = p.runs.filter((x): x is Extract<Inline, { t: 'text' | 'field' | 'ref' }> => x.t === 'field' || ((x.t === 'text' || x.t === 'ref') && !!x.text))
+  if (!text.length) return {}
+  // (raised or lowered text is smaller, and in the line of the text beside it)
+  const own = text.some((x) => !x.s.va) ? text.filter((x) => !x.s.va) : text
+  const sizes = [...new Set(own.map((x) => (x.s.sz ? `${x.s.sz}pt` : EXACT.fontSize)))]
+  return { fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].s.font ?? EXACT.fontFamily }
+}
+/** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
+const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
+const inExact = (css: CSSProperties, exact: boolean | undefined): CSSProperties => (exact ? { ...EXACT, ...css } : css)
+/** (what has lines of its own in it: the font only) */
+const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
+
 /** contextual spacing flags: 'b' drop space before, 'a' drop space after */
 export type Spacing = '' | 'b' | 'a' | 'ba'
 
@@ -149,7 +180,7 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
   return css
 }
 
-function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string }) {
+function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string; own?: string }) {
   const url = useMediaUrl(ctx.client, target, !ctx.measuring)
   const size = { width: `${w}pt`, height: `${h}pt` }
   if (ctx.measuring || !url) return <span className="de-img-missing" style={{ ...size, borderStyle: 'none' }} />
@@ -160,18 +191,131 @@ function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: nu
       </span>
     )
   }
-  return <img src={url} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  const img = <img src={url} data-oe-own={own} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  // (in a table cell a picture wider than the cell is cut at its edge, see `.de-tbl .de-pic`: not over the next cell)
+  return ctx.cell ? <span className="de-pic" style={{ width: size.width }}>{img}</span> : img
 }
+
+/** the alternative texts of a drawing and of what it holds, as one label */
+const labelOf = (...texts: (string | undefined)[]) => [...new Set(texts.filter(Boolean))].join(', ') || undefined
+
+/** of a frame of shapes: in a table cell it is cut at the cell's edge as a picture is (see `.de-tbl .de-cut`) */
+const shapeClass = (ctx: RenderCtx) => (ctx.cell ? 'de-ddgm de-cut' : 'de-ddgm')
+
+/** a drawing of a `w:pict` beside its picture, at its own size */
+function Beside({ ctx, d }: { ctx: RenderCtx; d: DiagramModel }) {
+  return (
+    <span className={shapeClass(ctx)} style={{ width: d.box.w, height: d.box.h }}>
+      {!ctx.measuring && <DiagramView el={d} client={ctx.client} live />}
+    </span>
+  )
+}
+
+/**
+ * A picture: its bitmap, or, where more than that is drawn of it, what a slide draws of such a picture, or the whole
+ * group it stands in. The picture itself comes first in the page: it is what a selection is drawn round.
+ */
+function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> }) {
+  const group = ctx.measuring ? undefined : groupElement(x)
+  const el = ctx.measuring || x.group ? undefined : pictureElement(x)
+  const own = pictureKey(ctx.client, x)
+  const boxed = !!(el || x.group || x.beside)
+  const shown = x.hidden ? null : !boxed ? (
+    <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+  ) : (
+    <span className="de-pic" style={{ width: `${x.w}pt`, height: `${x.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
+      {el ? (
+        <PicView el={el} client={ctx.client} live own={own} />
+      ) : group ? (
+        <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
+      ) : x.group ? null : (
+        <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+      )}
+    </span>
+  )
+  if (!x.beside) return shown
+  return (
+    <>
+      {x.beside.before && <Beside ctx={ctx} d={x.beside.before} />}
+      {shown}
+      {x.beside.after && <Beside ctx={ctx} d={x.beside.after} />}
+    </>
+  )
+}
+
+/**
+ * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that grows with its text is drawn at
+ * the height the text takes; the others keep their size, and what does not fit is cut.
+ */
+function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+  const host = useRef<HTMLSpanElement>(null)
+  const frames = framesOf(x)
+  const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
+  const [tall, setTall] = useState(0)
+  const watched = !!grows && !!x.drawing && !ctx.measuring
+  useIsoLayoutEffect(() => {
+    const el = host.current
+    if (!el || !watched) return
+    const read = () => setTall(el.offsetHeight)
+    read()
+    const seen = new ResizeObserver(read)
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [watched])
+  const drawing = x.drawing && grows && tall > (x.h * 4) / 3 + 1 ? grown(x.drawing, grows, tall).drawing : x.drawing
+  let at = 0
+  return (
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+      {drawing && !ctx.measuring && (
+        <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
+          <DiagramView el={drawing} client={ctx.client} live />
+        </span>
+      )}
+      {frames.map((f, k) => {
+        const [l, t, r, b] = f.margins
+        const [il, it, ir, ib] = f.ins
+        // (the shape's text rectangle; turned with the shape, and upside down with one mirrored top to bottom)
+        const area = { width: x.w ? Math.max(0, f.box.w - l - r) : undefined, height: Math.max(0, f.box.h - t - b) }
+        const turn = (f.box.rot ?? 0) + (f.box.flipV ? 180 : 0)
+        const style: CSSProperties = {
+          ...(f.grow
+            ? { position: 'relative', margin: `${t}px 0 ${b}px ${l}px`, width: area.width, minHeight: area.height }
+            : { position: 'absolute', left: f.box.x + l, top: f.box.y + t, ...area, overflow: 'hidden' }),
+          padding: `${it}px ${ir}px ${ib}px ${il}px`,
+          justifyContent: f.anchor === 'ctr' ? 'safe center' : f.anchor === 'b' ? 'safe flex-end' : undefined,
+          ...(f.vert ? { writingMode: f.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl' } : {}),
+          ...(turn % 360 ? { transform: `rotate(${turn}deg)`, transformOrigin: `${f.box.w / 2 - l}px ${f.box.h / 2 - t}px` } : {}),
+          ...(f.color ? { color: cssColor(f.color), caretColor: cssColor(f.color) } : inkOver(f.fill)),
+        }
+        const from = at
+        at += f.n
+        return (
+          <span key={k} className="de-tframe" style={style}>
+            {x.blocks.slice(from, at).map((b, i) => (
+              <BlockView key={from + i} block={b} ctx={ctx} />
+            ))}
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
+/**
+ * A shape that floats over or behind the text is shown where the PDF has it, and takes no room in the line. One the text
+ * goes around or above and below is shown in the line, as a floating picture with that wrapping is.
+ */
+const floating = (x: Extract<Inline, { t: 'shape' }>): x is Extract<Inline, { t: 'shape' }> & { fl: Float; diagram: DiagramModel } => !!x.diagram && !x.label && x.fl?.wrap === 'none'
 
 /**
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
  * along as an annotation. A formula that cannot be drawn shows its source, its reason as the tooltip.
  */
-function MathView({ math, sz, attrs }: { math: TexMath; sz?: number; attrs: { title?: string } }) {
+function MathView({ math, sz, attrs, style, exact }: { math: TexMath; sz?: number; exact?: boolean; attrs: { title?: string }; style: CSSProperties }) {
   const display = math.delim === '$$'
   const { node, error } = useMemo(() => texToMathml(math.tex, display), [math.tex, display])
   return (
-    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={sz ? { fontSize: `${sz}pt` } : undefined}>
+    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...objExact(exact), ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
       {mathEl(node)}
     </span>
   )
@@ -281,13 +425,14 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; /** in lines of an exact height (see `exactFont`) */ exact?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = {
     'data-o': o,
     'data-obj': '',
     contentEditable: ctx.editable ? false : undefined,
+    ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
   switch (x.t) {
@@ -296,7 +441,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       const span = (
         <span
           data-o={o}
-          style={tc ? trackCss(tc, runCss(x.s)) : runCss(x.s)}
+          style={inExact(tc ? trackCss(tc, runCss(x.s)) : runCss(x.s), exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
@@ -309,19 +454,22 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
     case 'field': {
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={runCss(x.s)}>
+        <span {...obj} style={inExact(runCss(x.s), exact)}>
           {v}
         </span>
       )
     }
     case 'ref':
-      if (x.math) return <MathView attrs={obj} math={x.math} sz={x.s.sz} />
+      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
       return (
-        <span {...obj} style={runCss(x.s)}>
-          {tabs ? tabPieces(x.text, x.ptab) : x.text}
+        // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
+        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
+          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
         </span>
       )
     case 'img': {
+      // (hidden: the run is there, and nothing of it is shown)
+      if (x.hidden && !x.beside) return <span {...obj} />
       const img =
         x.away !== undefined ? (
           // (not in the document: a box with its alt text, the same wherever the page is drawn; nothing is fetched)
@@ -329,34 +477,33 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
             {awayLabel({ alt: x.alt, away: x.away })}
           </span>
         ) : (
-          <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} />
+          <Picture ctx={ctx} x={x} />
         )
       return (
-        <span {...obj} data-cm={x.cm?.join(' ')}>
+        <span {...obj} style={exact ? EXACT : undefined}>
           {linked(ctx, x.href, img)}
         </span>
       )
     }
     case 'box':
-      return (
-        <span
-          {...obj}
-          className="de-tbox"
-          style={{ width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), ...inkOver(x.fill), border: x.border }}
-        >
-          {x.blocks.map((b, i) => (
-            <BlockView key={i} block={b} ctx={ctx} />
-          ))}
-        </span>
-      )
+      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} />
     case 'shape': {
+      if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
       if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (floating(x))
+        return ctx.measuring ? (
+          <span {...obj} />
+        ) : (
+          <FloatOnPage fl={x.fl} w={x.w} h={x.h} obj={obj} label={x.alt}>
+            <DiagramView el={x.diagram} client={ctx.client} live />
+          </FloatOnPage>
+        )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram)
         return (
-          <span {...obj} className="de-ddgm" style={{ width: `${x.w}pt`, height: `${x.h}pt` }}>
+          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
             {!ctx.measuring && <DiagramView el={x.diagram} client={ctx.client} live />}
           </span>
         )
@@ -365,7 +512,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
           {x.label}
         </span>
       ) : (
-        <span {...obj} />
+        <span {...obj} style={exact ? EXACT : undefined} />
       )
     }
   }
@@ -382,19 +529,68 @@ function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
   return into
 }
 
+/** of the look of a run, what is drawn behind and through its text: a box in it does not take that over */
+function inkCss(s: RunStyle | undefined): CSSProperties {
+  const { background, textDecorationLine, textDecorationStyle } = runCss(s)
+  return { background, textDecorationLine, textDecorationStyle }
+}
+
+/**
+ * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
+ * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`. The room it takes is
+ * a box; what is around the box says whether a line may end after it.
+ */
+function MarkerView({ m, ps, editable, exact }: { m: ListMarker; ps: ParaStyle; editable: boolean; exact?: boolean }) {
+  const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
+  // (the space of w:suff is after the number, not part of what is aligned)
+  const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
+  return (
+    <span className="de-marker" contentEditable={editable ? false : undefined}>
+      <span
+        className="de-marker-box"
+        data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
+        style={{ ...objExact(exact), ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { marginBlock: `${-ps.line! / 2}pt` } : {}) }}
+      >
+        {m.jc ? (
+          // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
+          <span className="de-marker-num" data-jc={m.jc}>
+            <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
+          </span>
+        ) : (
+          m.text
+        )}
+        {space}
+      </span>
+    </span>
+  )
+}
+
+/**
+ * A paragraph whose last character is a line break ends in an empty line. The browser draws none, and takes the end of
+ * the paragraph and the start of the next one for one place: an input method then writes over both (#603).
+ */
+function endsInBreak(p: Paragraph): boolean {
+  for (let i = p.runs.length - 1; i >= 0; i--) {
+    const x = p.runs[i]
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram) return x.t === 'text' && x.text.endsWith('\n')
+  }
+  return false
+}
+
 /**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
 function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
-  const hang = p.ps.indFirst && p.ps.indFirst < 0 ? -p.ps.indFirst : 0
   const visible = p.runs.length > 0
   const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
   }
+  // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
+  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0, borderTop: 'none', borderBottom: 'none' })
   const first = from === 0
   const last = to === undefined
   if (!first) style.paddingTop = style.textIndent = style.borderTop = undefined
@@ -403,7 +599,14 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     style.boxSizing = 'border-box'
     style.height = height
   }
+  const strut = visible ? exactFont(p) : undefined
+  const exact = !!strut
+  Object.assign(style, strut)
   const editable = ctx.editable && pa !== undefined
+  // (a shape over or behind the text is placed from its paragraph)
+  // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
+  const end = last ? p.end : undefined
+  if (end) (style as Record<string, unknown>)['--docx-end'] = authorColor(end.author)
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
@@ -423,7 +626,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} />)
+      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
     }
     o += n
   })
@@ -433,18 +636,18 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
       style={style}
       data-pa={pa}
+      data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
       data-from={first ? undefined : from}
       data-to={to}
+      data-end={end?.k}
+      title={end ? tcTitle(ctx, end, false) : undefined}
       data-tabs={tabs ? tabsAttr(p.ps.tabs) : undefined}
       data-code={p.code}
       spellCheck={p.code !== undefined ? false : undefined}
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
       {first && p.marker && (
-        <span className="de-marker" contentEditable={ctx.editable ? false : undefined} style={{ ...runCss(p.marker.s), minWidth: p.marker.tab && hang ? `${hang}pt` : undefined }}>
-          {p.marker.text}
-          {p.marker.tab && !hang ? '\t' : ''}
-        </span>
+        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} />
       )}
       {outlined && p.bm?.map((name) => (boxed?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
@@ -456,6 +659,11 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
         ) : (
           '\u200B'
         ))}
+      {last && endsInBreak(p) && (
+        <span data-o={o} data-empty="" style={{ ...(exact ? EXACT : {}), fontSize: pt(p.markSz) ?? (exact ? EXACT.fontSize : undefined), fontFamily: p.markFont ?? (exact ? EXACT.fontFamily : undefined) }}>
+          {'\u200B'}
+        </span>
+      )}
     </Tag>
   )
 }
@@ -491,8 +699,12 @@ const gapsCached = (t: Table) => {
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
 function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number }) {
-  const total = t.cols.reduce((a, b) => a + b, 0)
-  const style: CSSProperties = { width: total ? `${total}pt` : '100%' }
+  const { fit } = t
+  const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = fit?.cols ?? t.cols
+  const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
   if (t.align === 'center') style.margin = '0 auto'
   else if (t.align === 'right') style.marginLeft = 'auto'
   else if (t.indL) style.marginLeft = `${t.indL}pt`
@@ -521,7 +733,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}
-            ctx={copy && ctx.web ? { ...ctx, repeat: true } : ctx}
+            ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
             sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
             nested
@@ -561,12 +773,15 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     if (!tbl || !resize) return
     e.preventDefault()
     e.stopPropagation()
-    const ptPerPx = total / tbl.getBoundingClientRect().width
+    // (the widths of `fit`, in points of the page: its width there is not that on the screen, which is zoomed)
+    const wide = fit ? parseFloat(getComputedStyle(tbl).width) * 0.75 : total
+    const from = fit ? columnWidths(t, wide / (fit.pct ?? 1)) : t.cols
+    const ptPerPx = wide / tbl.getBoundingClientRect().width
     const x0 = e.clientX
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
-      const cols = [...t.cols]
+      const cols = [...from]
       const d = dx * ptPerPx
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
@@ -590,17 +805,18 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   }
   let edge = 0
   const handles = resize
-    ? t.cols.map((w, i) => {
+    ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${edge}pt - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
-    <table className="de-tbl" style={style}>
+    // (with handles it is in a box as wide as it: a share of the text is that box's)
+    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
-          {t.cols.map((w, i) => (
-            <col key={i} style={{ width: `${w}pt` }} />
+          {shown.map((w, i) => (
+            <col key={i} style={{ width: css(w) }} />
           ))}
         </colgroup>
       )}

@@ -244,7 +244,9 @@ describe('xlsx editing', () => {
   test('"=" offers the functions used most: the keys stay the cell\'s until Alt+Down, Escape closes the list, a click enters a function, the ones entered last come first', async () => {
     const v = await open()
     const editor = v.page.locator('textarea.de-cell-edit')
-    const names = () => v.page.locator('.de-fassist .de-fsug-name').allInnerTexts()
+    // (in the formula bar; the list under the cell once Alt+Down opened it, or for a name typed)
+    const list = v.page.locator('.de-foffer, .de-fassist')
+    const names = () => list.locator('.de-fsug-name').allInnerTexts()
     const on = () => v.page.locator('.de-fsug[aria-selected=true] .de-fsug-name').allInnerTexts()
     const fxRef = () => v.page.locator('.de-fx-ref').innerText()
     await v.typeCell('J10', '5')
@@ -252,30 +254,30 @@ describe('xlsx editing', () => {
     // "=": the common functions, none of them under the keys
     await v.clickCell('J12')
     await v.page.keyboard.type('=')
-    await v.page.locator('.de-fassist').waitFor()
+    await list.waitFor()
     expect(await names()).toEqual(['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'SUMIF'])
     expect(await on()).toEqual([])
     // the arrows point at cells as they do without the list, which goes once something is there
     await v.page.keyboard.press('ArrowUp')
     expect(await editor.inputValue()).toBe('=J11')
-    expect(await v.page.locator('.de-fassist').count()).toBe(0)
+    expect(await list.count()).toBe(0)
     // back to "=": the list again. Escape closes it, for the rest of the edit (a name typed is completed as ever); the next one discards
     for (let i = 0; i < 3; i++) await v.page.keyboard.press('Backspace')
     expect(await editor.inputValue()).toBe('=')
     expect(await names()).toHaveLength(8)
     await v.page.keyboard.press('Escape')
     expect(await editor.inputValue()).toBe('=')
-    expect(await v.page.locator('.de-fassist').count()).toBe(0)
+    expect(await list.count()).toBe(0)
     await v.page.keyboard.type('mi')
     expect((await names())[0]).toBe('MID')
     for (let i = 0; i < 2; i++) await v.page.keyboard.press('Backspace')
-    expect(await v.page.locator('.de-fassist').count()).toBe(0)
+    expect(await list.count()).toBe(0)
     await v.page.keyboard.press('Escape')
     expect(await editor.count()).toBe(0)
     expect(await v.shown('J12')).toBe('')
     // Enter enters what is typed, not a function, and goes down
     await v.page.keyboard.type('=')
-    await v.page.locator('.de-fassist').waitFor()
+    await list.waitFor()
     await v.page.keyboard.press('Enter')
     await v.waitShown('J12', '=')
     expect(await fxRef()).toBe('J13')
@@ -296,7 +298,7 @@ describe('xlsx editing', () => {
     await v.waitShown('J12', '6')
     // the function entered last is offered first; a click on one enters it
     await v.page.keyboard.type('=')
-    await v.page.locator('.de-fassist').waitFor()
+    await list.waitFor()
     expect(await names()).toEqual(['AVERAGE', 'SUM', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'SUMIF'])
     await v.page.locator('.de-fsug', { has: v.page.locator('.de-fsug-name', { hasText: /^MAX$/ }) }).click()
     expect(await editor.inputValue()).toBe('=MAX(')
@@ -315,7 +317,7 @@ describe('xlsx editing', () => {
     const bar = v.page.locator('.de-fx-input')
     await bar.click()
     await v.page.keyboard.type('=')
-    await v.page.locator('.de-fassist').waitFor()
+    await list.waitFor()
     expect(await names()).toEqual(['COUNTA', 'MAX', 'AVERAGE', 'SUM', 'COUNT', 'MIN', 'IF', 'VLOOKUP'])
     await v.page.locator('.de-fsug', { has: v.page.locator('.de-fsug-name', { hasText: /^MIN$/ }) }).click()
     expect(await bar.inputValue()).toBe('=MIN(')
@@ -347,7 +349,8 @@ describe('xlsx editing', () => {
     expect(await fxRef()).toBe('J11')
     expect(await v.shown('J10')).toBe('one\ntwo\nthree')
     expect((await cellBox(v, 'J10'))!.style).toContain('pre-wrap')
-    expect(await rowH(10)).toBe(h0 * 3)
+    // no height is written: the row follows the three lines as they are measured (#726)
+    expect(await rowH(10)).toBeGreaterThan(h0 * 2.5)
     // in the formula bar: one line shows at a time, the caret's
     await v.clickCell('J12')
     const bar = v.page.locator('.de-fx-input')
@@ -365,7 +368,7 @@ describe('xlsx editing', () => {
     await v.page.keyboard.press('Enter')
     await v.page.waitForTimeout(200)
     expect(await v.shown('J12')).toBe('a\nb\nc')
-    expect(await rowH(12)).toBe(h0 * 3)
+    expect(await rowH(12)).toBeGreaterThan(h0 * 2.5)
     // the bar of a cell with several lines keeps them, from the first
     expect(await v.formula('J10')).toBe('one\ntwo\nthree')
     expect(await bar.evaluate((el) => el.scrollTop)).toBe(0)
@@ -376,7 +379,7 @@ describe('xlsx editing', () => {
     const s = await saved(v)
     expect(s.cell('J10')).toBe('one\ntwo\nthree')
     expect(s.cell('J12')).toBe('a\nb\nc')
-    // one undo per cell: the text, the wrap and the row height
+    // one undo per cell: the text and the wrap
     await v.clickCell('N20')
     await v.page.keyboard.press('ControlOrMeta+z')
     await v.page.keyboard.press('ControlOrMeta+z')
@@ -669,7 +672,7 @@ describe('xlsx arrays over several cells', () => {
     const v = await opened({ rows })
     await v.clickCell('A1')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A1', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('C4')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
@@ -701,7 +704,7 @@ describe('xlsx arrays over several cells', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.selectRange('A1', 'A2')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A1', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('E1')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.waitShown('E2', '2')
@@ -720,7 +723,7 @@ describe('xlsx arrays over several cells', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.clickCell('A3')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A3', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('A1')
     await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
     await v.waitShown('A2', 'top')
@@ -733,20 +736,14 @@ describe('xlsx arrays over several cells', () => {
   })
 
   // B1:B2 cut (B2 reads B1, among the cells cut, and A1 and C3:C4, outside; A3 reads B2), something done, then pasted on F1
+  const copied = { F2: '$B$1+E1+SUM(G3:G4)', A3: 'B2*2', link: 'B1' }
   for (const [what, meanwhile, expected] of [
+    ['nothing: a move', async () => {}, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
     ['a row inserted above: the move goes on, the formulas moved with the row', async (v: Viewer) => {
       await v.clickCell('A1')
       await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
       await v.waitShown('A2', '1')
     }, { F2: '$F$1+A2+SUM(C4:C5)', A4: 'F2*2', link: 'F1' }],
-    ['the cut undone: a paste, and the link stays', async (v: Viewer) => {
-      await v.page.keyboard.press('ControlOrMeta+z')
-      await v.waitShown('B1', '10')
-    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
-    ['a value typed into the emptied cells: a paste, and it stays there', async (v: Viewer) => {
-      await v.typeCell('B1', '7')
-      await v.waitShown('B1', '7')
-    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
     ['a row deleted and the delete undone: still a move, with the formulas as they were', async (v: Viewer) => {
       await v.clickCell('A4')
       await v.pick('Insert, delete or hide rows & columns', /Delete row/)
@@ -754,6 +751,18 @@ describe('xlsx arrays over several cells', () => {
       await v.page.keyboard.press('ControlOrMeta+z')
       await v.waitShown('A4', '4')
     }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
+    ['Escape: a copy, and the link stays', async (v: Viewer) => {
+      await v.page.keyboard.press('Escape')
+      await v.page.locator('.de-taken').waitFor({ state: 'detached' })
+    }, copied],
+    ['a value typed into them: a copy of what they were, and it stays there', async (v: Viewer) => {
+      await v.typeCell('B1', '7')
+      await v.waitShown('B1', '7')
+    }, copied],
+    ['a value typed elsewhere: a copy', async (v: Viewer) => {
+      await v.typeCell('D9', '7')
+      await v.waitShown('D9', '7')
+    }, copied],
   ] as const)
     test(`#244: cells cut and not yet pasted, ${what}`, async () => {
       const blob = await book({ sheets: [{ name: 'S', rows: rows([[1, 10], [2, { f: '$B$1+A1+SUM(C3:C4)', v: 11 }], [{ f: 'B2*2', v: 22 }], [4]]), tail: '<hyperlinks><hyperlink ref="B1" location="S!A1"/></hyperlinks>' }] })
@@ -762,10 +771,9 @@ describe('xlsx arrays over several cells', () => {
       await v.page.locator('.de-ebar').waitFor()
       await v.selectRange('B1', 'B2')
       await v.page.keyboard.press('ControlOrMeta+x')
-      await v.waitShown('B1', '')
+      await v.page.locator('.de-taken').waitFor()
       await meanwhile(v)
-      // (cells cut go to one place, whatever is selected: also where the move has ended)
-      await v.selectRange('F1', 'F4')
+      await v.clickCell('F1')
       await v.page.keyboard.press('ControlOrMeta+v')
       await v.waitShown('F1', '10')
       await v.waitShown('F3', '')
@@ -804,6 +812,22 @@ describe('xlsx keyboard focus', () => {
     await v.page.keyboard.press('Enter')
     await v.page.waitForTimeout(150)
     expect(await v.shown('B2')).toBe('x')
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('xlsx circular references', () => {
+  test('a circle typed shows 0 and is said once, with its cells', async () => {
+    const v = await open()
+    await v.typeCell('J20', '=K20+1')
+    await v.typeCell('K20', '=J20')
+    const toast = v.page.getByText('Circular reference (J20, K20)')
+    await toast.waitFor()
+    expect((await cellBox(v, 'J20'))?.text).toBe('0')
+    // computed again: nothing new to say
+    await toast.waitFor({ state: 'detached' })
+    await v.typeCell('L20', '5')
+    expect(await v.page.getByText('Circular reference').count()).toBe(0)
     expect(v.errors).toEqual([])
   })
 })
@@ -849,10 +873,11 @@ describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
     await v.selectRange('J10', 'J11')
     await v.page.keyboard.press('ControlOrMeta+x')
     await v.page.waitForTimeout(300)
-    expect(await v.shown('J10')).toBe('')
+    expect(await v.shown('J10')).not.toBe('')
     await v.clickCell('J14')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.page.waitForTimeout(300)
+    expect(await v.shown('J10')).toBe('')
     expect(await v.formula('J15')).toBe('=J14*2')
     expect(await v.formula('M20')).toBe('=J14+1')
     expect(await v.shown('M20')).toBe('4.14159')
@@ -1256,6 +1281,108 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
     // the original is as it was
     const o = await saved(v, 0)
     expect(o.cell('K10')).toBe('dup me')
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('commands that choose the cells they write to (#606, #607, #622, #623)', () => {
+  const sheetWith = async (data: Parameters<typeof rows>[0]) => {
+    const bytes = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows(data) }] })).arrayBuffer())
+    const v = await viewer({ src: 'writes.xlsx', name: 'writes.xlsx', editable: true }, { setup: (x) => x.page.route('**/writes.xlsx', (route) => route.fulfill({ body: bytes })) })
+    await v.page.locator('.de-ebar').waitFor()
+    return v
+  }
+  const SALES = [['Item', 'Q1', 'Q2'], ['Pen', 10, 100], ['Ink', 20, 200], ['Pad', 30, 300]]
+
+  test('SUM of several columns: a total under each, below what stands there, in one undo step', async () => {
+    const v = await sheetWith([...SALES, [null, 'keep']])
+    await v.selectRange('B2', 'C4')
+    await v.pick('Functions', 'SUM')
+    await shownIs(v, 'B6', '60')
+    await shownIs(v, 'C6', '600')
+    expect([await v.formula('B6'), await v.formula('C6')]).toEqual(['=SUM(B2:B4)', '=SUM(C2:C4)'])
+    expect([await v.shown('B5'), await v.shown('C5')]).toEqual(['keep', ''])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await shownIs(v, 'B6', '')
+    await shownIs(v, 'C6', '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Alt+= at the end of a column whose rows were not all shown adds up the whole column', async () => {
+    const v = await sheetWith([['Qty'], ...Array.from({ length: 5000 }, () => [1])])
+    await v.clickCell('A2')
+    await v.page.keyboard.press('ControlOrMeta+ArrowDown')
+    await atRef(v, 'A5001')
+    await v.page.keyboard.press('ArrowDown')
+    await atRef(v, 'A5002')
+    await v.page.keyboard.press('Alt+Equal')
+    await shownIs(v, 'A5002', '5000')
+    expect(await v.formula('A5002')).toBe('=SUM(A2:A5001)')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Alt+= in a merged cell; what is typed before the worker has answered is not lost', async () => {
+    const v = await sheetWith(SALES)
+    await v.selectRange('B5', 'C5')
+    await v.pick('Merge cells', 'Merge all')
+    await v.page.keyboard.press('Alt+Equal')
+    await shownIs(v, 'B5', '60')
+    expect(await v.formula('B5')).toBe('=SUM(B2:B4)')
+    // (both in one task: no answer comes between)
+    const quick = () =>
+      v.page.evaluate(() => {
+        const field = document.activeElement as HTMLTextAreaElement
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: '=', code: 'Equal', altKey: true, bubbles: true, cancelable: true }))
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '5')
+        field.dispatchEvent(new InputEvent('input', { data: '5', inputType: 'insertText', bubbles: true }))
+      })
+    // nothing to add up: the function, and what was typed in it
+    await v.clickCell('F9')
+    await quick()
+    await v.page.locator('textarea.de-cell-edit').waitFor()
+    await v.page.keyboard.type('+1)')
+    await v.page.keyboard.press('Enter')
+    await shownIs(v, 'F9', '6')
+    expect(await v.formula('F9')).toBe('=SUM(5+1)')
+    // a total written: what was typed after it takes its place, as it would a moment later
+    await v.clickCell('D2')
+    await quick()
+    await v.page.locator('textarea.de-cell-edit').waitFor()
+    await v.page.keyboard.press('Enter')
+    await shownIs(v, 'D2', '5')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a picture on the clipboard leaves the selected cells as they are; an empty cell of another program clears them', async () => {
+    const v = await sheetWith(SALES)
+    await v.selectRange('B2', 'C4')
+    // (from a picture editor, and as a browser's "Copy image" has it)
+    for (const html of ['', '<meta charset="utf-8"><img src="https://example.com/a.png" alt="A chart">']) {
+      await v.page.evaluate((html) => {
+        const dt = new DataTransfer()
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' }))
+        if (html) dt.setData('text/html', html)
+        document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      }, html)
+    }
+    // (what comes after it in the queue is done: the picture wrote nothing before it)
+    await v.typeCell('E1', 'x')
+    await shownIs(v, 'E1', 'x')
+    expect([await v.shown('B2'), await v.shown('C4')]).toEqual(['10', '300'])
+    await v.selectRange('B2', 'C4')
+    await pasteEvent(v, { 'text/plain': '\n' })
+    await shownIs(v, 'B2', '')
+    await shownIs(v, 'C4', '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a double click on the fill handle stops above what the column holds further down', async () => {
+    const v = await sheetWith(Array.from({ length: 12 }, (_, i) => [`Item ${i + 1}`, i === 0 ? 1 : i === 6 ? 'keep' : null]))
+    await v.clickCell('B1')
+    const h = (await v.page.locator('.de-fill-handle').first().boundingBox())!
+    await v.page.mouse.dblclick(h.x + h.width / 2, h.y + h.height / 2)
+    await shownIs(v, 'B6', '1')
+    expect([await v.shown('B7'), await v.shown('B8'), await v.shown('B12')]).toEqual(['keep', '', ''])
     expect(v.errors).toEqual([])
   })
 })
@@ -2115,6 +2242,27 @@ describe('xlsx numbers typed in a locale (#17)', () => {
       ['J12', 'string', '1.5'],
       ['J13', 'number', '3'],
     ])
+    expect(v.errors).toEqual([])
+  })
+
+  test('vi-VN (#733, #709): cells show 0,5 as typed, the decimal button counts from it, Ctrl+; writes the day, also in a percent cell', async () => {
+    const v = await openIn('vi-VN')
+    await v.typeCell('J10', '12,5')
+    await v.typeCell('J11', '0,5')
+    expect([await v.shown('J10'), await v.shown('J11')]).toEqual(['12,5', '0,5'])
+    await v.clickCell('J11')
+    await v.btn('Increase decimal places').click()
+    await v.page.waitForFunction(() => document.querySelector('.de-grid')?.textContent?.includes('0,50'), null, { timeout: 10_000 })
+    await v.typeCell('J12', '5%')
+    await v.clickCell('J12')
+    await v.page.keyboard.press('Control+Semicolon')
+    const today = await v.page.evaluate(() => {
+      const d = new Date()
+      return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
+    })
+    await v.page.waitForFunction((t) => document.querySelector('.de-grid')?.textContent?.includes(t), today, { timeout: 10_000 })
+    expect(await v.shown('J12')).toBe(today)
+    expect(await v.formula('J12')).toBe(today)
     expect(v.errors).toEqual([])
   })
 

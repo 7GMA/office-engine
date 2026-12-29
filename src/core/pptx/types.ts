@@ -1,14 +1,19 @@
 import type { MNode } from '../math/tex'
 import type { ChartModel } from '../xlsx/chart'
-import type { GeomPath } from './geometry'
+import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
 export type Fill =
   /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
   | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
-  | { t: 'grad'; css: string }
+  /**
+   * `rect`: a gradient along the four sides (`a:path path="rect"`), from the rectangle that lies this far in from the
+   * left, top, right and bottom (fractions of the box). CSS has no such gradient: `css` is the round one with its
+   * colors and centre, and both renderers draw the sides themselves (`rectGradient`)
+   */
+  | { t: 'grad'; css: string; rect?: [number, number, number, number] }
   /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
-  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling }
+  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; fx?: PicFx }
   | { t: 'none' }
 
 /** how a picture's colors are changed (the effects of its `a:blip`) */
@@ -22,6 +27,8 @@ export interface PicFx {
   biLevel?: number
   /** brightness and contrast, -1 to 1 */
   lum?: { bright: number; contrast: number }
+  /** the pixels of one color made another, or see-through ("Set Transparent Color"): `#rrggbb` or `rgba()` */
+  change?: { from: string; to: string }
 }
 
 export interface Tiling {
@@ -63,6 +70,16 @@ export interface Shadow {
   algn?: string
 }
 
+/** what more than an outer shadow is done to a shape's or a picture's outline, px: glow, soft edges, inner shadow */
+export interface Effects {
+  /** a halo of `r` px around the outline, in `c` (with its alpha) */
+  glow?: { c: string; r: number }
+  /** the edges fade out over this far */
+  soft?: number
+  /** a shadow cast inwards from the outline */
+  inner?: { c: string; blur: number; dx: number; dy: number }
+}
+
 export interface Box {
   x: number
   y: number
@@ -93,6 +110,14 @@ export interface TRun {
   u?: boolean
   strike?: boolean
   color?: string
+  /** the outline of the characters: its width in px and its color */
+  line?: { w: number; c: string }
+  /** the characters have no fill (`a:noFill`): their outline, if any, is all that is drawn of them */
+  hollow?: true
+  /** a gradient over the characters, as a fill's `css`; `color` is its first stop */
+  grad?: string
+  /** the color of the underline, where it is not the text's */
+  uColor?: string
   font?: string
   baseline?: number
   caps?: boolean
@@ -104,6 +129,8 @@ export interface TRun {
   spc?: number
   /** the symbol font the private-use characters are of (`symbolShown`): `text` keeps them as the file has them */
   sym?: string
+  /** `sym` is the run's own font: its ordinary characters are that font's too (`symbolTyped`), not only the private-use ones */
+  symText?: true
   /** an equation, typeset as MathML; `text` is its linear form */
   math?: MNode
   href?: string
@@ -124,6 +151,18 @@ export interface TRun {
   rp?: string
 }
 
+export interface Bullet {
+  text: string
+  color?: string
+  font?: string
+  sz: number
+  /** a picture bullet: the picture's part. It is drawn in the text's place, which shows where it cannot be */
+  img?: string
+}
+
+/** how the text of a run looks */
+export type RunLook = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'jump' | 'show' | 'rp' | 'math'>
+
 export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
@@ -135,9 +174,9 @@ export interface TPara {
   lnPx?: number
   spcBef: number
   spcAft: number
-  bullet?: { text: string; color?: string; font?: string; sz: number }
+  bullet?: Bullet
   /** of a paragraph with no text: the bullet it gets once it has some (editor state) */
-  emptyBullet?: { text: string; color?: string; font?: string; sz: number }
+  emptyBullet?: Bullet
   /** an auto-numbered paragraph: the scheme of its number and where the list starts (editor state) */
   auto?: { type: string; startAt: number }
   /** outline level and bullet kind (editor state) */
@@ -145,6 +184,13 @@ export interface TPara {
   buKind?: 'none' | 'bullet' | 'number'
   runs: TRun[]
   endSz: number
+  /**
+   * How text looks here that says nothing of its own (what the level, the style and the layout give), and how the mark
+   * at the end of the paragraph does (`a:endParaRPr` over that): what text typed into an empty paragraph takes. Sizes as
+   * those of the runs. Only for a text that can be edited (editor state)
+   */
+  plain?: RunLook
+  end?: RunLook
   /** tab stops by position (px from the text margin), and how far apart they are after the last one (absent: 96) */
   tabs?: SlideTabStop[]
   tabDef?: number
@@ -185,11 +231,11 @@ export type SlideEl = (
    * `path`: a custom geometry's outline (a preset's comes from `geom` and `adj`); `paths`: its paths one by one, where
    * they are not all one plain path: each is painted by itself, filled and outlined as it says
    */
-  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow
+  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; /** a custom geometry's, for its text rectangle (see textframe.ts) */ frame?: GeomDef; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow; effects?: Effects
       /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
       unseen?: boolean }
   /** `geom`, `adj`, `paths`: the outline the picture is cut to */
-  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow }
+  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
   | { t: 'table'; box: Box; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
@@ -200,20 +246,26 @@ export type SlideEl = (
    * px, the size the drawing was laid out for (see `fitDiagram`); none of them is selected or edited by itself.
    */
   | { t: 'diagram'; box: Box; w: number; h: number; els: SlideEl[] }
-) & { top?: number; action?: ClickAction }
+) & {
+  top?: number
+  action?: ClickAction
+  /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
+  framed?: true
+}
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */
 export type ShapeKind = 'text' | 'line' | 'image' | (string & {})
 
 export type ShapeOp =
-  | { op: 'xfrm'; top: number; box: Box }
+  /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
+  | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
   | { op: 'line'; top: number; color?: string | null; w?: number; dash?: string }
   | { op: 'order'; top: number; to: 'front' | 'back' | 'forward' | 'backward' }
   | { op: 'duplicate'; top: number; dx?: number; dy?: number }
-  /** vertical text anchor of a text shape (by shape id) */
-  | { op: 'anchor'; sid: number; anchor: 't' | 'ctr' | 'b' }
+  /** vertical text anchor of a text shape (by shape id), or of the cell [row, column] of table `sid` */
+  | { op: 'anchor'; sid: number; anchor: 't' | 'ctr' | 'b'; cell?: [number, number] }
   /** slide background color (null = follow layout) */
   | { op: 'bg'; color: string | null }
   | { op: 'insert'; kind: ShapeKind; box: Box; text?: string; rid?: string }
@@ -283,6 +335,8 @@ export interface PRunSet {
   baseline?: number | null
   /** null: the link of the run it was made from is taken off */
   link?: null
+  /** what the run says of its own look is taken off (its language and its link stay); the values beside this go on top */
+  clear?: true
 }
 
 export interface PRunSpec {
@@ -301,4 +355,6 @@ export interface PParaSpec {
   /** line spacing multiplier */
   lnPct?: number
   runs: PRunSpec[]
+  /** of a paragraph without runs: the run its end mark (`a:endParaRPr`) is made from, as a run's `src` and `set` say it */
+  end?: Pick<PRunSpec, 'src' | 'set'>
 }

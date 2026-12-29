@@ -7,16 +7,19 @@
  * room floats leave), `drawLine` (the commands of one line at its place on the page).
  */
 import type { Font } from '../../font/font'
-import { composedAt } from '../../font/text'
-import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { composedAt, isHidden } from '../../font/text'
+import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
+import { decimalAt } from '../../decimal'
 import { awayLabel } from '../away'
+import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
+import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
-import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
+import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -39,6 +42,9 @@ interface Piece {
   order: 'asc' | 'desc' | null
   synthetic?: { bold?: boolean; italic?: boolean }
 }
+
+/** no width, and no line ends at it (U+2060) */
+const JOINER = '\u2060'
 
 /** a run of text in one style, measured */
 export interface TextSeg {
@@ -151,10 +157,23 @@ export interface MPara {
   padR: number
   /** tab stops (px from the text margin), set by the paragraph */
   tabs: { pos: number; a: string; ld?: TabLeader }[]
+  /** the decimal symbol of the document, where that says it */
+  decimal?: string
+  /** a justified line that ends with a line break is not stretched (`Env.breakShort`) */
+  breakShort?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
   bm?: number[]
+  /** the soft hyphens, by the segment of the character before them */
+  soft?: Map<number, Soft>
+}
+
+/** soft hyphens after characters of a segment: where they stand in its text, and the hyphen a line that ends at one shows */
+interface Soft {
+  at: Set<number>
+  hyphen: TextSeg
+  w: number
 }
 
 /** where text is set on a line: from `x` (px from the text margin), `w` wide, the line's top at `top` */
@@ -189,8 +208,10 @@ export interface Line {
   inked: number
   /** the tabs of the line: their widths and leaders by `s:i` */
   tabs: Map<string, TabW>
-  /** the paragraph ends on it, or a line break: not stretched when justified (a break is, as in Word) */
+  /** the paragraph ends on it, or a line break: not stretched when justified (one that ends with a break is, unless the document says not to) */
   last: boolean
+  /** the hyphen it ends with: it was broken at a soft hyphen */
+  hyphen?: TextSeg
   notes: NoteRef[]
 }
 
@@ -318,6 +339,18 @@ function add<T>(to: T[], from: T[]) {
 }
 
 const isSpace = (c: string) => c === ' ' || c === '\u3000'
+
+const SOFT = '\u00ad'
+/** a run's text as it is measured: without its soft hyphens (letters join and stand as if they were not there) */
+const unsoft = (text: string) => text.replaceAll(SOFT, '')
+/** where the soft hyphens of a run's text stand in the text measured (capitals can be more characters: ß) */
+function softAt(text: string, s: RunStyle): number[] {
+  const out: number[] = []
+  let at = 0
+  const parts = text.split(SOFT)
+  for (const part of parts.slice(0, -1)) out.push((at += s.caps || s.smallCaps ? part.toUpperCase().length : part.length))
+  return out
+}
 /** characters a line breaks around: CJK ideographs, kana, Hangul */
 const isCjk = (cp: number) => (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xffef) || (cp >= 0x20000 && cp <= 0x323af)
 /** characters a CJK line does not start with (kinsoku), and does not end with */
@@ -327,7 +360,7 @@ const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
   const size = (s.sz ?? env.size) * PX
-  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
+  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(env.ink) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
 }
 
 export const color = (hex: string | undefined): Rgba | undefined => (hex ? (parseColor(hex) ?? undefined) : undefined)
@@ -430,7 +463,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(cp)
-        const w = (stdWidth(code, !!s.b) * size) / 1000 + spacing
+        const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)
@@ -588,12 +621,6 @@ const mcache = new WeakMap<Env, WeakMap<Paragraph, Map<string, MPara>>>()
 /** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
 const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
 
-/** true when a declared font file serves every character of `text` in the font list `font` */
-async function served(env: Env, text: string, font: string, s: RunStyle): Promise<boolean> {
-  const m = await env.fonts.measure({ text, font, size: 1, weight: s.b ? 700 : 400, italic: !!s.i })
-  return m.pieces.every((p) => p.font || !/\S/.test(text.slice(p.from, p.to)))
-}
-
 /**
  * A bulleted paragraph's marker as it can be set. Its own font list names the list's symbol font (Symbol, Wingdings),
  * whose codes are read as Unicode bullets: when no file of that list has the bullet, the paragraph's text fonts and then
@@ -607,39 +634,59 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   const texts = [...new Set([...p.runs.map((x) => ('s' in x ? x.s.font : undefined)), p.markFont, env.font])].filter((f): f is string => !!f && f !== own)
   // (found once for a bullet in these fonts: a list has the same one on every item, and each family asked is a file fetched)
   const key = [text, own, s.b ? 'b' : '', s.i ? 'i' : '', ...texts].join('\0')
-  let known = bulletFonts.get(env)
-  if (!known) bulletFonts.set(env, (known = new Map()))
-  let found = known.get(key)
-  if (!found) known.set(key, (found = bulletFont(env, text, own, texts, s)))
-  const font = await found
+  const font = await foundOnce(env, key, () => servingFont(env.fonts, text, own, texts, runLook(env, s)))
   if (font === own) return marker
   if (font) return { ...marker, s: { ...s, font } }
   const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
-/** the font lists bullets were found in, by layout */
+/** the font lists bullets and symbols were found in, by layout */
 const bulletFonts = new WeakMap<Env, Map<string, Promise<string | undefined>>>()
 
-/** the font list a declared file serves the bullet `text` in: its own, with the text's fonts, or with one declared family; none: undefined */
-async function bulletFont(env: Env, text: string, own: string, texts: string[], s: RunStyle): Promise<string | undefined> {
-  if (await served(env, text, own, s)) return own
-  // (a code of the private use area means what its own font says, and something else in any other)
-  if (/[\uE000-\uF8FF]/.test(text)) return undefined
-  let font = [own, ...texts].join(', ')
-  if (await served(env, text, font, s)) return font
-  // (one family at a time: a file is fetched only when it is asked)
-  for (const family of env.fonts.declared()) {
-    font = `${own}, "${family.replace(/"/g, '')}"`
-    if (await served(env, text, font, s)) return font
+function foundOnce(env: Env, key: string, find: () => Promise<string | undefined>): Promise<string | undefined> {
+  let known = bulletFonts.get(env)
+  if (!known) bulletFonts.set(env, (known = new Map()))
+  let found = known.get(key)
+  if (!found) known.set(key, (found = find()))
+  return found
+}
+
+/**
+ * A symbol character as it can be set: by its own font when a file of that is there, as Word's PDF has it, else as the
+ * Unicode character `text` it shows as, in the first declared font that has it.
+ */
+async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: SymChar): Promise<[string, RunStyle]> {
+  const code = parseInt(char, 16)
+  if (text === ' ' || !isSymbolFont(font) || (code > 0xff && code >> 8 !== 0xf0)) return [text, s]
+  const glyph = String.fromCharCode(0xf000 | code)
+  const own = `"${font}"`
+  const look = runLook(env, s)
+  const key = [glyph, own, look.font, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0')
+  const got = await foundOnce(env, key, async () => ((await served(env.fonts, glyph, own, look)) ? own : servingFont(env.fonts, text, look.font, [], look)))
+  return [got === own ? glyph : text, got ? { ...s, font: got } : s]
+}
+
+/** what `obj` draws, its first `width` px of it, and what reaches `past` px beyond its frame */
+function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number, past = 0): typeof obj {
+  return {
+    w: width,
+    h: obj.h,
+    draw(x, y, out) {
+      const items: DrawItem[] = []
+      obj.draw(x, y, items)
+      out.push({ t: 'group', clip: rectPath(x - past, y - past, width + 2 * past, obj.h + 2 * past), items })
+    },
   }
-  return undefined
 }
 
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
-export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
+export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: number): Promise<MPara> {
   const env = over(on, p.ps.shd)
-  const { key, late } = fieldKey(p, f)
+  const fields = fieldKey(p, f)
+  const late = fields.late
+  // (a horizontal rule is as wide as the room it is measured for)
+  const key = p.runs.some((x) => x.t === 'shape' && x.rule) ? `${fields.key}~${room}` : fields.key
   let byPara = mcache.get(env)
   if (!byPara) mcache.set(env, (byPara = new WeakMap()))
   let byKey = byPara.get(p)
@@ -686,8 +733,9 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
       const parts: [number, string][] = []
       if (p.marker?.text) parts.push([-1, p.marker.text + (p.marker.tab ? '\t' : '')])
       p.runs.forEach((x, ri) => {
-        if (x.t === 'text') parts.push([ri, (x.fld ? (late.get(ri) ?? x.text) : x.text).replace(/\u00ad/g, '')])
+        if (x.t === 'text') parts.push([ri, unsoft(x.fld ? (late.get(ri) ?? x.text) : x.text)])
         else if (x.t === 'field') parts.push([ri, fieldText(x, f)])
+        else if (x.t === 'ref' && x.note && !x.text) parts.push([ri, JOINER])
         else if (x.t === 'ref') parts.push([ri, x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text])
         // (a picture or box; one that floats takes no room in the line)
         else if (!x.fl) parts.push([ri, '\uFFFC'])
@@ -700,16 +748,57 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
   }
   /** a run's cache key: its text, and the directions it is measured with */
   const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}` : text)
+  // (how far the first line starts before its place, for a number that ends there or is centred on it)
+  let early = 0
   if (p.marker && p.marker.text) {
     add(segs, await once(p.marker, async () => {
       const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
       return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), base })
     }))
+    if (p.marker.jc) {
+      for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
+      // (the space of w:suff is after the number)
+      const last = segs[segs.length - 1]
+      if (!p.marker.tab && last?.k === 'text' && last.text.endsWith(' ')) early -= last.adv[last.text.length - 1]
+      if (p.marker.jc === 'center') early /= 2
+    }
   }
   const code = codeColors(p)
   let at = 0
   /** for each run, the segment it begins with */
   const segAt: number[] = []
+  const soft = new Map<number, Soft>()
+  /** the soft hyphens of a run, `ats` characters after the start of segment `si`: each kept with the character before it, whose look its hyphen has */
+  const addSoft = async (si: number, ats: number[]) => {
+    let k = si
+    // (how many characters are before segment k)
+    let from = 0
+    for (const at of ats) {
+      let own = k
+      let n = at
+      if (at) {
+        for (let s = segs[k]; s?.k === 'text' && at - from > s.text.length; s = segs[++k]) from += s.text.length
+        own = k
+        n = at - from
+      }
+      // (it begins its run: the character before is of a run before)
+      else for (own = si - 1; own >= 0 && segs[own].k === 'text' && !(n = (segs[own] as TextSeg).text.length); ) own--
+      const s = segs[own]
+      if (!n || s?.k !== 'text' || s.marker) continue
+      let so = soft.get(own)
+      if (!so) {
+        let ri = segAt.length - 1
+        while (segAt[ri] > own) ri--
+        const x = p.runs[ri] as Inline | undefined
+        if (!x || !('s' in x)) continue
+        const [h] = await measureText(env, '-', x.s, { href: 'href' in x ? linkOf(x.href) : undefined, tc: x.tc })
+        // (a PDF says that it is a soft one: who copies or searches the text has the word whole)
+        so = { at: new Set(), hyphen: { ...h, text: SOFT, ...(s.lvl !== undefined ? { lvl: s.lvl } : {}), ...(s.rtl ? { rtl: true } : {}) }, w: h.adv[0] }
+        soft.set(own, so)
+      }
+      so.at.add(n)
+    }
+  }
   for (const [ri, x] of p.runs.entries()) {
     segAt.push(segs.length)
     const from = at
@@ -730,17 +819,41 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           )
           break
         }
-        const measure = () => measureText(env, text.replace(/\u00ad/g, ''), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), base })
+        // (text in a symbol font read as Unicode, from an RTF file: the font's own glyphs, where its file is there)
+        const sym = symbolFontOf(x.s.font)
+        const measure = async () => measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), base })
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
+        if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text, x.s))
         break
       }
       case 'field':
         add(segs, await measureText(env, fieldText(x, f), x.s, { tc: x.tc, dirs: dirs.get(ri), base }))
         break
       case 'ref': {
+        // a run with an alignment tab is kept as one object: here its text is set around its tabs, each of its kind
+        if (x.ptab && x.text !== '\t') {
+          const pieces = async () => {
+            const out: TextSeg[] = []
+            let k = 0
+            for (const piece of x.text.split(/(\t)/)) {
+              if (!piece) continue
+              const ptab = piece !== '\t' ? undefined : x.tabs ? (x.tabs[k++] ?? undefined) : x.ptab
+              add(out, await measureText(env, piece, x.s, { ...(ptab ? { ptab } : {}), tc: x.tc, base }))
+            }
+            return out
+          }
+          add(segs, await (dirs.size ? byText(x, keyOf(ri, x.text), pieces) : once(x, pieces)))
+          break
+        }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
-        const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
-        const measure = () => measureText(env, text, x.s, { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        const math = !!x.math || !!x.eq
+        const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
+        if (!text && x.note) {
+          const look = runLook(env, x.s)
+          const d = dirs.get(ri)?.[0]
+          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+        }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
       }
@@ -755,8 +868,14 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
           break
         }
-        const obj = await env.object(x, f, x.fl ? undefined : env.behind)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
         if (!obj) break
+        // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
+        // (shapes likewise, the floating ones the view shows in the line too: those with text around them, placed across
+        // by the text)
+        const framed = x.t === 'img' ? !x.fl : x.t === 'shape' && !x.label && (!x.fl || (x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)))
+        const most = env.cell === undefined || !framed ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
+        if (most !== undefined && obj.w > most) obj = cut(obj, most, x.t === 'shape' ? 6 : 0)
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
@@ -781,12 +900,15 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
     empty,
     indL: (ps.indL ?? 0) * PX,
     indR: (ps.indR ?? 0) * PX,
-    indFirst: (ps.indFirst ?? 0) * PX,
+    indFirst: (ps.indFirst ?? 0) * PX - early,
     padL: (ps.bidi ? ps.indR ?? 0 : ps.indL ?? 0) * PX,
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
+    decimal: env.decimal,
+    breakShort: env.breakShort,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
+    ...(soft.size ? { soft } : {}),
   }
   if (!byKey) byPara.set(p, (byKey = new Map()))
   // (a paragraph shows a few field values at most: its page numbers)
@@ -877,7 +999,7 @@ export function forEachSeg(m: MPara, from: Pos, to: Pos, fn: (s: PSeg, a: number
   }
 }
 
-const before = (a: Pos, b: Pos) => a.s < b.s || (a.s === b.s && a.i < b.i)
+export const before = (a: Pos, b: Pos) => a.s < b.s || (a.s === b.s && a.i < b.i)
 
 /** the line on which the text from segment `si` on begins (the breaks it begins with are passed over) */
 export function lineFrom(m: MPara, lines: Line[], si: number): number {
@@ -912,6 +1034,9 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const { h, base } = lineHeight(m, start, end, true)
     return [{ from: start, to: end, top: r.top, h, base, x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
   }
+  // the note of the last mark met (lines broken again from inside a mark have it from the line before)
+  const inside = from?.i ? m.segs[from.s] : undefined
+  let called = inside?.k === 'text' ? inside.note : undefined
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
@@ -921,26 +1046,32 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const rtl = !!m.p.ps.bidi
     const lead = rtl ? m.padL : indent
     const left = Math.max(r0.x, 0) + (r0.x <= 0 ? lead : Math.max(0, lead - r0.x))
-    const right = Math.min(r0.x + r0.w, width - (rtl ? indent : m.padR))
+    // (the first line of one can start outside the margin, as one of a left-to-right paragraph can: a number that ends at its place)
+    const right = Math.min(rtl && r0.x + r0.w >= width ? Infinity : r0.x + r0.w, width - (rtl ? indent : m.padR))
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left
-    const ln = fill(m, start, pen, avail, first)
+    // (a line without the first one's indent: what a word that goes to the next one has)
+    const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
+    const ln = fill(m, start, pen, avail, first, own)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
-    forEachSeg(m, start, ln.to, (s) => {
-      if (s.k === 'text' && s.note) notes.push(s.note)
+    forEachSeg(m, start, ln.to, (s, a, b) => {
+      // (a mark broken over two lines, or set in two fonts, calls its note once)
+      if (s.k === 'text' && s.note && b > a && s.note !== called) notes.push((called = s.note))
     })
-    lines.push({ from: start, to: ln.to, top, h, base, x: left, w: avail, inked: ln.inked, tabs: ln.tabs, last: ln.last, notes })
+    lines.push({ from: start, to: ln.to, top, h, base, x: left, w: avail, inked: ln.inked, tabs: ln.tabs, last: ln.last, ...(ln.hyphen ? { hyphen: ln.hyphen } : {}), notes })
     top += h
     start = ln.next
   }
   return lines
 }
 
-/** the width of what follows a tab up to the next tab, line break or the end (to the decimal point for a decimal tab) */
+/** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */
 function following(m: MPara, at: Pos, decimal: boolean): number {
   let w = 0
+  // (how many characters of it to go)
+  let left = decimal ? decimalAt(textAfter(m, at), m.decimal) : -1
   for (let k = at.s; k < m.segs.length; k++) {
     const s = m.segs[k]
     if (s.k === 'obj') {
@@ -950,11 +1081,25 @@ function following(m: MPara, at: Pos, decimal: boolean): number {
     for (let i = k === at.s ? at.i : 0; i < s.text.length; i++) {
       const c = s.text[i]
       if (c === '\t' || c === '\n' || c === '\r') return w
-      if (decimal && (c === '.' || c === ',') && /\d/.test(s.text[i + 1] ?? '')) return w
+      if (left-- === 0) return w
       w += s.adv[i]
     }
   }
   return w
+}
+
+/** the text of what follows a tab up to the next tab, line break or the end */
+function textAfter(m: MPara, at: Pos): string {
+  let out = ''
+  for (let k = at.s; k < m.segs.length; k++) {
+    const s = m.segs[k]
+    if (s.k === 'obj') continue
+    const t = k === at.s ? s.text.slice(at.i) : s.text
+    const end = t.search(/[\t\n\r]/)
+    if (end >= 0) return out + t.slice(0, end)
+    out += t
+  }
+  return out
 }
 
 /** where a tab at `x` (px from the text margin) goes: its stop, alignment and leader */
@@ -973,23 +1118,24 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
- * worked out as the pen reaches them.
+ * worked out as the pen reaches them. A word right after the number of a list item that is longer than a line (`own`)
+ * is cut beside the number, not below it. `cut`: the line ends inside a word.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean): { to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail): { cut?: boolean; to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
   const segs = m.segs
   let x = 0
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
   /** after the last break opportunity */
-  let brk: { pos: Pos; inked: number; tabs: number } | null = null
+  let brk: { pos: Pos; inked: number; tabs: number; hyphen?: TextSeg; marker?: boolean } | null = null
   let any = false
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
       if (any && x + s.w > avail + 0.01) {
         const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
-        return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
+        return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += s.w
       inked = x
@@ -1021,33 +1167,42 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         if (stop.a === 'left' && x + w > avail + 0.01 && any) {
           const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
-          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
+          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
         x += w
         inked = x
         any = true
-        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       const cp = t.codePointAt(i)!
       const w = s.adv[i]
+      // (after the spaces a full line ends with, a direction mark is no text that needs a line)
+      if (!w && isHidden(cp)) continue
       if (isSpace(c)) {
         x += w
         any = true
         const next = t[i + 1]
-        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
       if (x + w > avail + 0.01 && any) {
-        const at = brk ?? (inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length } : null)
-        if (at) return { to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
+        const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
+        const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
       inked = x
       any = true
+      // at a soft hyphen, where there is room for the hyphen
+      const soft = m.soft?.get(k)
+      if (soft && x + soft.w <= avail + 0.01) {
+        const end = clusterEnd(s, i, t.length)
+        if (soft.at.has(end)) brk = { pos: { s: k, i: end }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
+      }
       // after hyphens and dashes, and after ideographs, a line can end
       if ((c === '-' || c === '\u2010' || c === '\u2013' || c === '\u2014' || c === '/') && /\w/.test(prevChar(segs, k, i))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
       else if (isCjk(cp) && !NO_END.has(c)) {
@@ -1097,16 +1252,14 @@ const cmp = (a: Pos, b: Pos) => a.s - b.s || a.i - b.i
 
 /**
  * Draws a line: (x0, y0) is the paragraph's text margin at its content top, the alignment the paragraph's. A justified
- * line (not the paragraph's last) gives the room left to its spaces after its last tab, not to those that end it.
+ * line (not the paragraph's last, nor one before a line break where the document says so) gives the room left to its
+ * spaces after its last tab, not to those that end it.
  */
 export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[]) {
   const rtl = !!m.p.ps.bidi
-  const a0 = m.p.ps.align ?? 'left'
-  // (left and right are the start and the end of the paragraph, as Word reads them: in a right-to-left paragraph the
-  // start is at the right, which is where one of no alignment of its own begins)
-  const align = rtl ? (a0 === 'left' ? 'right' : a0 === 'right' ? 'left' : a0) : a0
+  // (one of no alignment of its own begins at its start: in a right-to-left paragraph that is the right)
+  const align = m.p.ps.align ?? (rtl ? 'right' : 'left')
   const extra = Math.max(0, ln.w - ln.inked)
-  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' ? extra : 0)
   const baseline = y0 + ln.top + ln.base
   let lastTab: Pos = { s: -1, i: 0 }
   let inkEnd: Pos = ln.from
@@ -1115,21 +1268,24 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     else
       for (let i = a; i < b; i++) {
         if (s.text[i] === '\t') lastTab = { s: si, i }
-        if (!isSpace(s.text[i]) && s.text[i] !== '\n') inkEnd = { s: si, i: i + 1 }
+        if (!isSpace(s.text[i]) && s.text[i] !== '\n' && !isHidden(s.text.codePointAt(i)!)) inkEnd = { s: si, i: i + 1 }
       }
   })
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
   let spaces = 0
   // (a distributed paragraph stretches its last line too, as the viewer's `text-align-last: justify`)
-  if (align === 'distribute' || (align === 'justify' && !(ln.last && isParaEnd(m, ln)))) {
+  if (align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
     forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
       if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++
     })
   }
   const stretch = spaces ? extra / spaces : 0
+  // (a line of a justified right-to-left paragraph that is not stretched begins at the right too)
+  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
   // the line's runs in the order they are drawn: a right-to-left paragraph's from its end (its runs' own order kept)
   let parts: [PSeg, number, number, number][] = []
   forEachSeg(m, ln.from, ln.to, (s, a, b, si) => void parts.push([s, a, b, si]))
+  if (ln.hyphen && parts.length) parts.push([ln.hyphen, 0, 1, parts[parts.length - 1][3]])
   // (right-to-left text, and numbers and left-to-right text in it, stand in the order the bidirectional algorithm gives)
   const base = rtl ? 1 : 0
   if (rtl || parts.some(([s]) => s.lvl)) {
@@ -1159,7 +1315,8 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       x += w
       continue
     }
-    x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si)
+    // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
+    x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si, si < inkEnd.s || si < lastTab.s)
   }
 }
 
@@ -1194,11 +1351,11 @@ function glyphIndices(p: Piece, a: number, b: number): number[] {
 }
 
 /** draws `s.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
-function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number): number {
+function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number, more = false): number {
   const mark = out.length
   const y = baseline - s.rise
   const startX = x
-  // where the run's ink ends on the line (trailing spaces are not underlined)
+  // where the run's ink ends on the line (the spaces that end a line are not underlined)
   let inkEnd = x
   // the pieces follow one another through the text: the first in [a, b) found by halving (a run of many pieces is
   // not walked whole for each of its lines)
@@ -1284,12 +1441,14 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
     flush()
   }
   const w = x - startX
-  const wInk = inkEnd - startX
+  const wInk = (more ? x : inkEnd) - startX
   if (w > 0) {
     const top = y - s.asc
     const h = s.asc + s.desc
     if (s.highlight) out.splice(mark, 0, { t: 'path', d: rectPath(startX, baseline - s.asc - Math.max(0, s.rise), w, h), fill: { t: 'color', color: s.highlight } })
-    if (s.underline && wInk > 0) out.push(...underline(s, startX, y, wInk))
+    // (an underline of words only has none under spaces alone)
+    const wUl = s.underline?.kind === 'words' ? inkEnd - startX : wInk
+    if (s.underline && wUl > 0) out.push(...underline(s, startX, y, wUl))
     if (s.strike && wInk > 0) {
       const st = s.strike
       if (st.n === 2) {

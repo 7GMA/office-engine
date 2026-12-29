@@ -1,29 +1,39 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
 import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import { fileHex } from '../color'
+import { chartTheme } from '../xlsx/chart-theme'
 import { cssFont } from '../fonts'
+import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
-import { adjValues } from '../pptx/geometry'
+import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
+import { plainFrame } from './shapes'
+import { vmlColor, vmlElements, vmlHidden, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
+import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
+import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
   border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
-  autoColor,
+  mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
+  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
 } from './types'
-import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
+import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
+import { overStyles } from './toggle'
+import { dressTable, partsAt } from './table-look'
+import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
+import { partFieldList } from './hf-fields'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -58,6 +68,9 @@ interface FieldState {
   gone?: string
   /** it ends in the paragraph it begins in: only such a one is named by deleted text */
   whole?: boolean
+  /** of a header or footer: what its runs say they are of (see `Stands.fi`), and whether one was made that does */
+  fi?: [n: number, token: string]
+  named?: boolean
   /** of a page number field: the text of its result, each piece with the tracked change it is in */
   shown?: [string, TrackMark | undefined][]
 }
@@ -94,6 +107,11 @@ function settle(f: FieldState, below: FieldState | undefined): void {
   f.link = f.href ?? below?.link
 }
 
+/** an object that takes no room and shows nothing: a field's mark, markup that is only carried along */
+const hidden = (x: Inline): boolean => x.t === 'shape' && !x.w && !x.h
+
+const sameSrc = (a: SrcRef | undefined, b: SrcRef | undefined) => a?.[0] === b?.[0] && a?.[1] === b?.[1] && a?.[2] === b?.[2]
+
 interface Sink {
   push(x: Inline): void
   pageBreak(br: PageBreak): void
@@ -116,7 +134,12 @@ export interface ParaRecord {
   marker?: ListMarker
   /** the look of the paragraph mark, which its list marker takes (see `markerOf`) */
   markRs?: RunStyle
+  /** the references to footnotes and endnotes in it, in order */
+  notes?: NoteMark[]
 }
+
+/** a reference to a note, and the mark it has instead of a number (`own`) */
+export type NoteMark = { ref: NoteRef; own?: string }
 
 /** run ordinal → original source (reconversion of generated XML) */
 export interface GenRun {
@@ -124,6 +147,8 @@ export interface GenRun {
   d?: RunSet
   /** comment threads covering the run */
   cm?: string[]
+  /** see `Stands.in` */
+  in?: SrcRef
 }
 
 export interface ConvHooks {
@@ -138,6 +163,8 @@ export interface ConvHooks {
     layer?: Layer
     marker?: ListMarker
     rec?: ParaRecord
+    /** the look (`w:rPr`) of text typed in it while it is empty: not that of its mark */
+    typed?: XEl
     /**
      * The XML is the file's own paragraph: its comment marks are read, as when the file was opened, from the threads
      * open where it stands in the file (`open`) and those whose range began before it (`before`). Generated XML instead
@@ -153,8 +180,8 @@ export interface ConvHooks {
   seen?(id: string): void
   /** the comment threads of a paragraph of the body, read (see `ParaCm`) */
   paraCm?(pid: number, cm: ParaCm): void
-  /** the number a footnote / endnote reference shows (its place among the document's notes) */
-  note?(kind: 'foot' | 'end', id: string | undefined): string | undefined
+  /** the number a footnote / endnote reference shows (its place among the document's notes); `own`: the mark it has instead */
+  note?(kind: 'foot' | 'end', id: string | undefined, own?: string): string | undefined
   /** the chart read from the chart part at `target`, where it could be */
   chart?(target: string): ChartModel | undefined
   /** the shapes of the diagram whose data is `data`, in the colors of the part `colors`, where it may be drawn */
@@ -169,6 +196,11 @@ export interface ConvHooks {
    * for a sound file, where a field may well end in a later paragraph (an IF over several, a table of contents).
    */
   fieldsCut?: boolean
+  /**
+   * a header or footer: runs say which field they are of (see `Stands.fi`), by the element that begins it (see
+   * `partFieldList`)
+   */
+  partFields?: Map<XEl, [n: number, token: string]>
 }
 
 /**
@@ -207,6 +239,12 @@ function unfield(blocks: Block[], open: ReadonlySet<number>): void {
 /** what the places of diagrams in one reading of a part may show: shapes, and bytes of drawings */
 const documentBudget = () => diagramBudget(20000, 32 << 20)
 
+/** the address of the link a field of instruction `instr` makes of its result (a bookmark: with `#`), if it is one */
+export function linkField(instr: string): string | undefined {
+  const link = /HYPERLINK\s+(?:\\l\s+)?"([^"]+)"/.exec(instr)
+  return link ? (/\\l/.test(instr) ? '#' + link[1] : link[1]) : undefined
+}
+
 export function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
   const m = /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.exec(instr)
   if (!m) return undefined
@@ -216,17 +254,6 @@ export function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
 export function fieldInstr(instr: string): { instr: string } | undefined {
   const text = instr.trim().replace(/\s+/g, ' ')
   return PAGE_FIELD.test(text) && !/^(PAGE|NUMPAGES)$/i.test(text) ? { instr: text } : undefined
-}
-
-const VML_COLORS: Record<string, string> = { silver: '#c0c0c0', gray: '#808080', grey: '#808080', black: '#000000', white: '#ffffff', red: '#ff0000', blue: '#0000ff', green: '#008000', yellow: '#ffff00' }
-
-/** a VML color ('#rrggbb', '#rgb', a name; anything after it, such as '[4]', left out) as '#rrggbb' */
-function vmlColor(v: string | undefined): string | undefined {
-  const c = v?.trim().split(/\s/)[0].toLowerCase()
-  if (!c) return undefined
-  if (/^#[0-9a-f]{6}$/.test(c)) return c
-  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
-  return VML_COLORS[c]
 }
 
 function cssLen(style: string | undefined, prop: string): number | undefined {
@@ -243,8 +270,15 @@ function cssLen(style: string | undefined, prop: string): number | undefined {
   }
 }
 
-export function pageSetup(sectPr: XEl | undefined): PageSetup {
-  if (!sectPr) return { ...DEFAULT_PAGE }
+/** what the document's settings say about the margins of every section */
+export interface MarginSettings {
+  mirror?: boolean
+  gutterAtTop?: boolean
+}
+
+export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): PageSetup {
+  const mirror = how.mirror ? { mirror: true } : {}
+  if (!sectPr) return { ...DEFAULT_PAGE, ...mirror }
   const sz = kid(sectPr, 'pgSz')
   const mar = kid(sectPr, 'pgMar')
   const t = (v: string | undefined, d: number) => (v === undefined ? d : Math.abs(Number(v)) / 20)
@@ -253,10 +287,14 @@ export function pageSetup(sectPr: XEl | undefined): PageSetup {
   if (sz?.a.orient === 'landscape' && h > w) [w, h] = [h, w]
   const cols = kid(sectPr, 'cols')
   const n = Number(cols?.a.num ?? 1)
+  const gutter = num(mar?.a.gutter, 0)! / 20
+  // (facing pages have it between them, never at the top)
+  const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
   return {
     w, h,
     mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
+    ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
     ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
   }
 }
@@ -275,8 +313,7 @@ export function sectExtra(sectPr: XEl): SectExtra {
     }
   }
   const out: SectExtra = { hf }
-  const tp = kid(sectPr, 'titlePg')
-  if (tp && tp.a.val !== '0' && tp.a.val !== 'false' && tp.a.val !== 'off') out.titlePg = true
+  if (onOff(kid(sectPr, 'titlePg'))) out.titlePg = true
   const pn = kid(sectPr, 'pgNumType')
   const start = num(pn?.a.start)
   if (start !== undefined && Number.isFinite(start)) out.pgStart = Math.max(0, Math.min(start, 1e6))
@@ -297,6 +334,31 @@ export function sectExtra(sectPr: XEl): SectExtra {
   if (va === 'center' || va === 'bottom' || va === 'both') out.vAlign = va
   return out
 }
+
+type Crop = [number, number, number, number]
+
+/** a picture's cut (parts of it: left, top, right, bottom); none where it cuts nothing, or would leave nothing of it */
+function cropOf(c: Crop): Crop | undefined {
+  const [l, t, r, b] = c
+  return c.some((v) => v) && Math.max(l, t, r, b, l + r, t + b) < 1 ? c : undefined
+}
+
+const saysTrue = (v: string | undefined) => v === '1' || v === 'true'
+
+/** whether a shape, picture or group says it is hidden, by its `cNvPr` */
+const isHidden = (e: XEl | undefined) => !!e && saysTrue((kid(e, 'cNvPr') ?? kid(e.c[0], 'cNvPr'))?.a.hidden)
+
+/** the text contents of the hidden members of a drawing */
+function hiddenTexts(e: XEl | undefined, out = new Set<XEl>()): Set<XEl> {
+  for (const c of e?.c ?? []) {
+    if (isHidden(c)) for (const t of descAll(c, 'txbxContent')) out.add(t)
+    else if (c.n !== 'txbxContent') hiddenTexts(c, out)
+  }
+  return out
+}
+
+/** the shapes, pictures and charts a group or a canvas holds, at any depth */
+const shapeCount = (e: XEl): number => e.c.reduce((n, c) => n + (c.n === 'wsp' || c.n === 'pic' || c.n === 'graphicFrame' ? 1 : shapeCount(c)), 0)
 
 /** where a DrawingML anchor stands and how text goes around it */
 function anchorFloat(a: XEl): Float {
@@ -497,7 +559,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -507,13 +569,33 @@ const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'move
 /** the mark of what stands in the change element `c`, inside what has the mark `around` */
 function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   const id = markId(c.a.id)
-  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
+  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.a.dateUtc ? { utc: c.a.dateUtc } : {}), ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
   // a deletion inside an insertion: both stay (rejecting everything must take the text out)
   if (tc.k === 'del' && around?.k === 'ins') tc.ins = around
   return tc
 }
 
+/** whether the paragraph has, beside its text, something that goes with it when it is removed (see `Paragraph.holds`) */
+function holdsMarks(el: XEl): boolean {
+  // (Word's own `_GoBack`, where the caret was last, is nothing to keep)
+  const skipped = new Set<string | undefined>()
+  const walk = (x: XEl): boolean =>
+    x.c.some((c) => {
+      if (c.n === 'bookmarkStart' && c.a.name === '_GoBack') {
+        skipped.add(c.a.id)
+        return false
+      }
+      if (c.n === 'bookmarkEnd') return !skipped.has(c.a.id)
+      return c.n === 'bookmarkStart' || c.n === 'commentRangeStart' || c.n === 'commentRangeEnd' || c.n === 'commentReference' || c.n === 'sectPr' || walk(c)
+    })
+  return walk(el)
+}
+
 export class Converter {
+  /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
+  markFree = false
+  /** how the margins of the sections are meant: of the body's converter (`DocxDocument.margins`) */
+  margins: MarginSettings = {}
   private fields: FieldState[] = []
   private fieldSeq = 0
   /** the numbers of the fields begun and not ended (yet): once everything is read, those of fields the file never ends */
@@ -531,11 +613,17 @@ export class Converter {
   private boxDepth = 0
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
+  /** how many of them are content controls or tags, which text can be put back into (see `Stands.sd`) */
+  private tagged = 0
   private wrapSeq = 0
   /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
   private pointSeq = 0
   private tableDepth = 0
-  private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced'] }
+  /** the shapes the groups of this part's drawings may still hold together (see `PART_SHAPES`) */
+  private shapesLeft = { shapes: PART_SHAPES }
+  /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
+  private room = TEXT_WIDTH
+  private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced']; rec: ParaRecord }
   /** inlines made so far (a run that makes none is kept as an opaque one) */
   private made = 0
   /** runs of the paragraph being read that lie inside a field modeled as one */
@@ -638,7 +726,9 @@ export class Converter {
       if (tabs.length) ps.tabs = tabs
       else delete ps.tabs
     }
-    const base = merge<RunStyle>(this.styles.docRs, layer?.rs, st.rs)
+    // (only now: the alignment may be a style's, and the direction the paragraph's)
+    if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
+    const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
     const code = this.styles.code(sid)
@@ -688,7 +778,7 @@ export class Converter {
     const cmOf = !forced && pid !== undefined && this.hooks.paraCm ? { open: this.open.length ? [...this.open] : undefined, outer: this.paraMarks } : undefined
     if (cmOf) this.paraMarks = { start: new Set(), end: new Set() }
     const saved = this.cur
-    this.cur = { pid, runs: collectRuns(el), forced }
+    this.cur = { pid, runs: collectRuns(el), forced, rec }
     const savedField = this.inField
     const savedMarks = this.fieldMarks
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
@@ -699,7 +789,7 @@ export class Converter {
     let waiting: string[] = []
     const sink: Sink = {
       push: (x) => {
-        if (waiting.length && (x.t === 'img' || (x.t === 'text' && x.text))) {
+        if (waiting.length && (x.t === 'text' ? x.text : !hidden(x))) {
           const cm = [...new Set([...(x.cm ?? []), ...waiting])]
           waiting = []
           if (x.t === 'text' && x.text.length > 1) {
@@ -719,7 +809,7 @@ export class Converter {
         if (x.t === 'text' && !x.cm) delete x.cm
         if (
           x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp && last.mk === x.mk && last.fld === x.fld && last.fn === x.fn &&
-          sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameRecord(last.tc, x.tc)
+          sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameSrc(last.in, x.in) && last.fi?.[0] === x.fi?.[0] && sameRecord(last.tc, x.tc)
         )
           last.text += x.text
         else runs.push(x)
@@ -733,24 +823,26 @@ export class Converter {
         const runs = cur.runs
         const i = runs.length - 1
         const last = runs[i]
-        if (!last || (last.t !== 'text' && last.t !== 'img')) {
+        if (!last || hidden(last)) {
           waiting.push(id)
           return
         }
         if (last.cm?.includes(id)) return
         const cm = [...(last.cm ?? []), id]
-        if (last.t === 'img' || last.text.length <= 1) runs[i] = { ...last, cm }
+        if (last.t !== 'text' || last.text.length <= 1) runs[i] = { ...last, cm }
         else runs.splice(i, 1, { ...last, text: last.text.slice(0, -1) }, { ...last, text: last.text.slice(-1), cm })
       },
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk ? { br } : {}) }
+        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
     }
     this.inlines(el.c, base, undefined, undefined, sink)
     stand(cur.runs.length)
+    // an empty line of which the mark has a look of its own: what is typed there is written with it, and shown so at once
+    if (pid !== undefined && kid(pPr, 'rPr')?.c.length) for (const part of parts) if (!part.runs.length) part.caret = { t: 'text', text: '', s: forced?.typed ? merge<RunStyle>(base, this.styles.char(kid(forced.typed, 'rStyle')?.a.val), readRPr(forced.typed, this.theme)) : markRs }
     // (one not met among the runs, in a text box say, stands at the paragraph's start)
     for (const part of parts) {
       const here = bm.filter((name) => (stands.get(name)?.part ?? parts[0]) === part)
@@ -762,22 +854,30 @@ export class Converter {
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
+    // the change of the paragraph mark: w:ins / w:del (or a move) in its properties, both for a deleted insertion
+    let end: TrackMark | undefined
+    for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
+    if (end) parts[parts.length - 1].end = end
+    if (holdsMarks(el)) for (const part of parts) part.holds = true
     if (this.fields.length > 0) rec.ro = true
     if (cmOf) {
       const text = new Set<string>()
-      for (const p of parts) for (const r of p.runs) if (r.t === 'text' || r.t === 'img') for (const id of r.cm ?? []) text.add(id)
+      for (const p of parts) for (const r of [...(p.br ? [p.br] : []), ...p.runs]) for (const id of r.cm ?? []) text.add(id)
       const list = (s: Set<string>) => (s.size ? [...s] : undefined)
       const cm: ParaCm = { open: cmOf.open, text: list(text), start: list(this.paraMarks!.start), end: list(this.paraMarks!.end) }
       this.paraMarks = cmOf.outer
       if (cm.open || cm.text || cm.start || cm.end) this.hooks.paraCm!(pid!, cm)
     }
+    // (a page break that ends its paragraph leaves its mark alone behind it)
+    // (of the body: not in a table cell, which has its layer, or a text box; headers and notes have their own converter)
+    if (parts.length > 1 && !cur.runs.length && this.markFree && !layer && !this.boxDepth) cur.mark = true
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)
     }
     if (d.sectPr) {
       this.hooks.section?.(d.sectPr, pid)
-      out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
+      out.push({ t: 'sect', page: pageSetup(d.sectPr, this.margins), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
     }
   }
 
@@ -791,7 +891,7 @@ export class Converter {
   }
 
   /** source reference + user formatting (+ comment marks) of a run element */
-  private srcOf(r: XEl): { src?: SrcRef; d?: RunSet; cm?: string[] } {
+  private srcOf(r: XEl): { src?: SrcRef; d?: RunSet; cm?: string[]; in?: SrcRef } {
     const cur = this.cur
     if (!cur) return { cm: this.marks() }
     const k = cur.runs.get(r)
@@ -799,10 +899,23 @@ export class Converter {
       const g = k === undefined ? undefined : cur.forced.map[k]
       // (the file's own paragraph: its marks are read, as from the file)
       if (cur.forced.asRead) return g ? { src: g.src, d: g.d, cm: this.marks() } : { cm: this.marks() }
-      return g ? { src: g.src, d: g.d, cm: g.cm } : {}
+      return g ? { src: g.src, d: g.d, cm: g.cm, ...(g.in ? { in: g.in } : {}) } : {}
     }
     if (k === undefined) return { cm: this.marks() }
     return cur.pid !== undefined ? { src: [cur.pid, k], cm: this.marks() } : { cm: this.marks() }
+  }
+
+  /** what an object made from element `e` carries: its source, the formatting the user gave it, the comment ranges it is in and where it stands */
+  private objOf(e: XEl): { src?: SrcRef; d?: RunSet; cm?: string[]; in?: SrcRef } {
+    const { src, d, cm, in: at } = this.srcOf(e)
+    return { ...(src ? { src } : {}), ...(d ? { d } : {}), ...(cm ? { cm } : {}), ...(at ? { in: at } : {}) }
+  }
+
+  /** the field the runs read now are of, where the part's fields are named (see `Stands.fi`) */
+  private inPartField(): Stands['fi'] {
+    const f = this.fields[0]
+    if (f?.fi) f.named = true
+    return f?.fi
   }
 
   private inlines(children: XEl[], base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
@@ -828,7 +941,6 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
-          if (autoColor(kid(r, 'rPr'))) delete s.color
           if (kind) {
             // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
             const prev = this.tc
@@ -842,14 +954,20 @@ export class Converter {
             const other = within ? changeMark(within, this.tc) : undefined
             const shown = this.resultOf(c, prev)
             const sides = shown.length ? sidesOf(shown) : undefined
-            sink.push({ t: 'field', kind, ...fieldInstr(c.a.instr ?? ''), s, ...this.srcOf(c), ...(sides ? { result: sides[0] } : {}), ...(other ? { other, ...(sides ? { sides } : {}) } : {}) })
+            const fi = this.inPartField() ?? this.hooks.partFields?.get(c)
+            sink.push({ t: 'field', kind, ...(fi ? { fi } : {}), ...fieldInstr(c.a.instr ?? ''), s, ...this.srcOf(c), ...(sides ? { result: sides[0] } : {}), ...(other ? { other, ...(sides ? { sides } : {}) } : {}) })
             this.tc = prev
           } else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
+            const fi = this.inPartField() ?? this.hooks.partFields?.get(c)
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
             const late = LATE_FIELD.test(c.a.instr ?? '') ? (c.a.instr ?? '').trim().slice(0, 200) : undefined
-            if (text) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}), ...(late ? { fld: late } : {}) })
-            else sink.push({ t: 'shape', w: 0, h: 0, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}) })
+            if (text) sink.push({ t: 'ref', text, s, ...this.objOf(c), ...(this.tc ? { tc: this.tc } : {}), ...(late ? { fld: late } : {}), ...(fi ? { fi } : {}) })
+            else {
+              // (nothing is shown: there is no look for a format to change)
+              const { d: _d, ...at } = this.objOf(c)
+              sink.push({ t: 'shape', w: 0, h: 0, ...at, ...(this.tc ? { tc: this.tc } : {}), ...(fi ? { fi } : {}) })
+            }
           } else this.inlines(c.c, base, href, lk, sink)
           break
         }
@@ -870,7 +988,9 @@ export class Converter {
         case 'sdt':
           // (the wrappers are kept by the writer; runs in different ones must not merge, see `rp`)
           this.wraps.push(++this.wrapSeq)
+          this.tagged++
           this.inlines(c.n === 'sdt' ? kid(c, 'sdtContent')?.c ?? [] : c.c, base, href, lk, sink)
+          this.tagged--
           this.wraps.pop()
           break
         case 'commentRangeStart':
@@ -896,11 +1016,12 @@ export class Converter {
         case 'oMath':
         case 'oMathPara': {
           const text = ommlText(c)
-          const s = { ...base, i: true, font: '"Cambria Math", "STIX Two Math", serif' }
+          // (the runs of an equation say their look each for itself: it is shown as the first says)
+          const s = { ...kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
           // a formula of a Markdown file (ours): its TeX comes along, to be drawn and saved as it was written
           const math = mathOf(c.a)
           // an equation is one object: it is written back as it was, not as the flat text shown here
-          if (this.cur) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}), ...(math ? { math } : {}) })
+          if (this.cur) sink.push({ t: 'ref', text, s, eq: true, ...this.objOf(c), ...(this.tc ? { tc: this.tc } : {}), ...(math ? { math } : {}) })
           else if (text) sink.push({ t: 'text', text, s })
           break
         }
@@ -908,35 +1029,58 @@ export class Converter {
     }
   }
 
-  private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
+  private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), readRPr(rPr, this.theme))
-    if (autoColor(rPr)) delete s.color
-    const { src, d, cm } = this.srcOf(r)
+    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+    const { src, d, cm, in: stands } = this.srcOf(r)
+    // every object of the run is in the comment ranges its text is in, and stands where it does
+    const sink: Sink =
+      cm || stands || this.tagged || this.hooks.partFields
+        ? {
+            ...out,
+            push: (x) => {
+              const fi = this.inPartField()
+              out.push({ ...(x.t !== 'text' && cm ? { cm } : {}), ...(x.t !== 'text' && stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(fi ? { fi } : {}), ...x })
+            },
+          }
+        : out
     const tc = this.tc
     const made = this.made
     // several objects in one run, or text next to one: each object is told which it is, or saving would write the whole run once per object
-    const objs = src && src.length === 2 && !this.cur?.forced ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
-    const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n)))
+    const objs = src && src.length === 2 ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
+    // (a comment's reference too: the writer writes it with its range, so no object of the run may carry it along)
+    const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n) || (this.readsMarks && c.n === 'commentReference')))
+    const texts = shared ? r.c.filter((c) => RUN_TEXT.has(c.n)) : []
+    const marks = objs.some((c) => c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText')
+    const absTab = (pt: XEl): PTab => {
+      const al = pt.a.alignment
+      const ld = tabLeader(pt.a.leader)
+      return { a: al === 'center' ? 'center' : al === 'right' ? 'right' : 'left', ...(ld ? { ld } : {}), ...(pt.a.relativeTo === 'indent' ? { indent: true } : {}) }
+    }
     const objSrc = (c: XEl): SrcRef | undefined => (shared && src ? [src[0], src[1], objs.indexOf(c)] : src)
     // what the run holds that is not read into text or an object is not lost: the run stays as an object that is written back as it is
     const keep = () => {
-      if (this.made === made && src) sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}) })
+      if (this.made !== made || !src) return
+      const fc = r.c.map((c) => (c.n === 'fldChar' ? (c.a.fldCharType?.[0] ?? '') : '')).join('')
+      sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
     }
     if (s.vanish) return keep()
     if (r.c.some((c) => c.n === 'ruby')) {
       // ruby: the base text is shown, the run with its annotation stays whole
       const text = textOfRuns(kid(r, 'ruby')!.c.find((c) => c.n === 'rubyBase') ?? r)
-      sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(tc ? { tc } : {}) })
+      sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
     // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
-    if (src && !this.fields.length && r.c.some((c) => c.n === 'ptab' || (c.n === 'br' && (c.a.type === 'column' || c.a.clear !== undefined)))) {
+    // (not an absolute tab beside a field's mark, which has a piece of its own, below)
+    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' || c.a.clear !== undefined))
+    if (src && !this.fields.length && (special || (!marks && r.c.some((c) => c.n === 'ptab')))) {
       const pt = r.c.find((c) => c.n === 'ptab')
-      const al = pt?.a.alignment
-      const ld = tabLeader(pt?.a.leader)
-      const ptab: PTab | undefined = pt ? { a: al === 'center' ? 'center' : al === 'right' ? 'right' : 'left', ...(ld ? { ld } : {}), ...(pt.a.relativeTo === 'indent' ? { indent: true } : {}) } : undefined
-      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}) })
+      const ptab = pt && absTab(pt)
+      // several tabs in the run: what kind each is, in their order (null: a tab to the next stop)
+      const all = pt ? r.c.filter((c) => c.n === 'ptab' || c.n === 'tab') : []
+      const tabs = all.length > 1 ? all.map((c) => (c.n === 'ptab' ? absTab(c) : null)) : undefined
+      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
@@ -952,9 +1096,20 @@ export class Converter {
       return
     }
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
-      sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
+      sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
+    /** a field's mark or instruction that shares its run: a piece of its own (that of a page field is part of its one object) */
+    const part = (c: XEl, fc?: string) => {
+      if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
+    }
+    /** what else of a shared run is in an instruction: not shown, and kept as a piece of its own */
+    const unseen = (c: XEl) => {
+      if (shared && src && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: [src[0], src[1], objs.length + texts.indexOf(c)], ...(tc ? { tc } : {}) })
+    }
     const open = this.fields[this.fields.length - 1]
     if (open) inChange(open, tc)
+    // the link a field whose marks are all in the paragraph makes of its result: the model names it `f:` and the address,
+    // so that it can be removed and changed like a w:hyperlink's (the writer then takes the field's marks out)
+    let fieldLink: string | undefined
     for (const c of r.c) {
       const f = this.fields[this.fields.length - 1]
       // only the result of the outermost field is shown: no instruction, and nothing of a field inside an instruction
@@ -966,7 +1121,7 @@ export class Converter {
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
-            const g: FieldState = { instr: '', whole: this.fieldMarks.closed.has(c), phase: 'instr', n: ++this.fieldSeq, closed: !cut || this.fieldMarks.closed.has(c), paged: !cut || this.fieldMarks.paged.has(c) }
+            const g: FieldState = { fi: this.hooks.partFields?.get(c), instr: '', whole: this.fieldMarks.closed.has(c), phase: 'instr', n: ++this.fieldSeq, closed: !cut || this.fieldMarks.closed.has(c), paged: !cut || this.fieldMarks.paged.has(c) }
             settle(g, f)
             inChange(g, tc)
             this.fields.push(g)
@@ -974,22 +1129,24 @@ export class Converter {
           } else if (type === 'separate' && f) {
             f.phase = 'result'
             f.kind = f.paged ? fieldKind(instrOf(f)) : undefined
-            const link = /HYPERLINK\s+(?:\\l\s+)?"([^"]+)"/.exec(f.instr)
-            if (link) f.href = /\\l/.test(f.instr) ? '#' + link[1] : link[1]
+            const link = linkField(f.instr)
+            if (link) f.href = link
             settle(f, this.fields[this.fields.length - 2])
             if (f.kind && !inInstr(this.fields.length - 1)) {
-              sink.push({ t: 'field', kind: f.kind, ...fieldInstr(instrOf(f)), s, src })
+              sink.push({ t: 'field', kind: f.kind, ...fieldInstr(instrOf(f)), s, src, ...(d ? { d } : {}) })
               f.made = sink.last()
             }
           } else if (type === 'end') {
             if (f && f.phase === 'instr') {
               const kind = f.paged ? fieldKind(instrOf(f)) : undefined
               if (kind && !inInstr(this.fields.length - 1)) {
-                sink.push({ t: 'field', kind, ...fieldInstr(instrOf(f)), s, src })
+                sink.push({ t: 'field', kind, ...fieldInstr(instrOf(f)), s, src, ...(d ? { d } : {}) })
                 f.made = sink.last()
               }
             }
             if (f) {
+              // (a field nothing was made of, one with an empty result, still has its place in a header)
+              if (f.fi && !f.named && !f.kind) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
               otherChanges(f)
               // (the runs of a field inside another are that one's too)
               const around = this.fields[this.fields.length - 2]
@@ -998,30 +1155,42 @@ export class Converter {
             this.fields.pop()
             this.openFields.delete(f?.n ?? 0)
           }
+          part(c, type?.[0])
           break
         }
         case 'instrText':
           if (f) f.instr += c.t
+          part(c)
           break
         case 'delInstrText':
           if (f) f.gone = (f.gone ?? '') + c.t
+          part(c)
           break
         case 't':
         case 'delText':
           if (f?.kind && f.phase === 'result' && c.t) (f.shown ??= []).push([c.t, tc])
-          if (hidden) break
+          if (hidden) {
+            unseen(c)
+            break
+          }
           if (c.t) {
+            fieldLink = f?.link !== undefined && f.whole && !this.lk ? 'f:' + f.link : undefined
             // (the result of a field the PDF layout works out again: its instruction comes along)
             const late = f?.late
             text(c.t, s, f?.link ?? href, late?.instr.trim(), late?.n)
           }
           break
         case 'tab':
+          if (hidden) unseen(c)
+          else text('\t')
+          break
         case 'ptab':
-          if (!hidden) text('\t')
+          if (hidden) part(c)
+          else if (shared) sink.push({ t: 'ref', text: '\t', s, ptab: absTab(c), src: objSrc(c), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
+          else text('\t')
           break
         case 'br':
-          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}) })
+          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
           else text('\n')
           break
         case 'cr':
@@ -1034,15 +1203,23 @@ export class Converter {
           text('\u00AD')
           break
         case 'sym': {
-          // a symbol is an object of its own: shown as its glyph in its font, but kept as the code and font the file has
+          // a symbol is an object of its own: shown as its glyph, but kept as the code and font the file has
           // (as text it was written back as the letter the code reads as in a normal font: Wingdings F0E0, an arrow, became "à")
-          if (hidden) break
+          if (hidden) {
+            part(c)
+            break
+          }
           const code = parseInt(c.a.char ?? '', 16)
           if (!code) break
           const font = c.a.font
           const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
-          const style = { ...s, font: font ? `"${font}", ${s.font ?? 'serif'}` : s.font }
-          sink.push({ t: 'ref', text: String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
+          const picture = isSymbolFont(font)
+          const shown = picture ? symbolChar(font!, code) : String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code)
+          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
+          // a space is as wide as that of the symbol font)
+          const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
@@ -1060,10 +1237,7 @@ export class Converter {
           break
         case 'footnoteReference':
         case 'endnoteReference':
-          sink.push({
-            t: 'ref', text: this.hooks.note?.(c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id) ?? c.a.id ?? '*', s: { ...s, va: 'sup' }, src: objSrc(c),
-            ...(c.a.id !== undefined ? { note: [c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id] as ['foot' | 'end', string] } : {}),
-          })
+          sink.push({ t: 'ref', ...this.noteRef(c, r), s: { ...s, va: 'sup' }, src: objSrc(c), ...(d ? { d } : {}) })
           break
         case 'footnoteRef':
         case 'endnoteRef': {
@@ -1077,6 +1251,24 @@ export class Converter {
     // the runs of a field the converter does not model as one (DATE, MERGEFIELD, TOC…), and runs made of markup it does not read
     // (and the text of a field nested in an instruction, which is not shown)
     if (r.c.some((c) => !RUN_KNOWN.has(c.n) || ((c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText' || c.n === 't' || c.n === 'delText' || c.n === 'tab' || c.n === 'ptab') && !this.inField.has(r))) || r.a['#mc']) keep()
+  }
+
+  /**
+   * What a note reference of the run `r` shows, and the note it calls: its number, or nothing where the note has a mark of
+   * its own (w:customMarkFollows: `*`, `†`), which is the text after it.
+   */
+  private noteRef(c: XEl, r: XEl): { text: string; note?: NoteRef; own?: string } {
+    const kind = c.n === 'footnoteReference' ? 'foot' : 'end'
+    let own: string | undefined
+    if (/^(1|true|on)$/.test(c.a.customMarkFollows ?? '')) {
+      own = ''
+      for (let i = r.c.indexOf(c) + 1; r.c[i]?.n === 't'; i++) own += r.c[i].t
+      // (text that goes on in its run is not part of it)
+      own = /^\S*/.exec(own)![0]
+    }
+    const shown = this.hooks.note?.(kind, c.a.id, own)
+    if (this.cur && c.a.id !== undefined) (this.cur.rec.notes ??= []).push({ ref: [kind, c.a.id], own })
+    return { text: own === undefined ? (shown ?? c.a.id ?? '*') : '', ...(c.a.id !== undefined ? { note: [kind, c.a.id] } : {}), ...(own === undefined ? {} : { own }) }
   }
 
   private target(id: string | undefined): string | undefined {
@@ -1108,32 +1300,46 @@ export class Converter {
     const docPr = kid(box, 'docPr')
     const gd = path(box, 'graphic', 'graphicData')
     const fl = box.n === 'anchor' ? anchorFloat(box) : undefined
-    const txbx = descAll(gd, 'txbxContent')
+    // a shape, a group or a canvas of shapes: what a slide would draw of them
+    const node = kid(gd, 'wsp') ?? kid(gd, 'wgp') ?? kid(gd, 'wpc')
+    const read = (n: XEl) => this.readDrawing(n, w, h)
+    const alt = docPr?.a.descr || docPr?.a.title || undefined
+    // hidden: the run is kept, and nothing of it is drawn (ECMA-376 `docPr/@hidden`)
+    const hidden = saysTrue(docPr?.a.hidden) || isHidden(node ?? kid(gd, 'pic'))
+    let txbx = descAll(gd, 'txbxContent')
     if (txbx.length) {
-      const blocks = this.boxBlocks(txbx)
-      const spPr = desc(gd, 'spPr')
-      // hex digits only: the fill becomes a CSS background, where anything more (a url()) would be loaded
-      const fill = fileHex(path(spPr, 'solidFill', 'srgbClr')?.a.val)
-      const ln = fileHex(path(spPr, 'ln', 'solidFill', 'srgbClr')?.a.val)
-      sink.push({ t: 'box', w, h, blocks, fill, border: ln ? `1px solid ${ln}` : undefined, src, ...(fl ? { fl } : {}) })
-      return
+      if (hidden) return void sink.push({ t: 'box', w: 0, h: 0, blocks: [], hidden, src })
+      // (nor the texts of the hidden members of a group)
+      const unseen = hiddenTexts(gd)
+      txbx = txbx.filter((t) => !unseen.has(t))
+      return this.textBox(txbx, node ? read(node) : undefined, w, h, sink, src, fl, alt)
     }
-    const blip = desc(gd, 'blip')
+    // (a shape filled with a picture is that picture, in the shape's outline; a group or a canvas with a picture is its
+    // first picture's run, and is drawn whole)
+    const blip = node?.n === 'wsp' ? desc(kid(node, 'spPr'), 'blip') : desc(gd, 'blip')
     const target = this.target(blip?.a['r:embed'])
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
       const sr = desc(gd, 'srcRect')
       const cut = (v: string | undefined) => Math.max(0, Math.min(num(v, 0)! / 100000, 1))
-      const crop: [number, number, number, number] | undefined = sr && (sr.a.l || sr.a.t || sr.a.r || sr.a.b) ? [cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)] : undefined
-      sink.push({ t: 'img', target, w, h, alt: docPr?.a.descr || docPr?.a.title || undefined, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}) })
+      const crop = sr && cropOf([cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)])
+      const pic = hidden ? undefined : (node ?? kid(gd, 'pic'))
+      const drawn = pic && this.drawnPicture(read(pic), target)
+      const several = node && node.n !== 'wsp' && shapeCount(node) > 1
+      const held = several ? (node.n === 'wpc' ? 'canvas' : 'group') : undefined
+      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
       return
     }
+    if (hidden) return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
     const chart = desc(gd, 'chart')
-    if (chart) {
+    // (a chart or a diagram of a group or canvas is drawn in its frame there; one with no frame to draw it in is shown
+    // as the drawing, as it was)
+    const framed = !!node && !!(chart || desc(gd, 'relIds')) && !!read(node)?.drawing.els.some((e) => e.t === 'chart' || e.t === 'diagram' || e.t === 'placeholder')
+    if (chart && !framed) {
       const model = this.hooks.chart?.(this.target(chart.a['r:id']) ?? '')
       sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src, ...(fl ? { fl } : {}) })
     }
-    else if (desc(gd, 'relIds')) {
+    else if (desc(gd, 'relIds') && !framed) {
       const els = w && h ? this.hooks.diagram?.(this.target(desc(gd, 'relIds')!.a['r:dm']) ?? '', this.target(desc(gd, 'relIds')!.a['r:cs']) ?? '') : undefined
       // (drawn: it floats as its frame says; its label stays in the line, as it did)
       if (els) {
@@ -1142,55 +1348,98 @@ export class Converter {
       } else sink.push({ t: 'shape', w, h, label: 'Diagram', src })
     }
     else {
-      // a shape of no text: its outline, for the PDF layout (the view shows nothing of it)
-      const geo = this.shapeGeo(gd)
-      sink.push(geo ? { t: 'shape', w, h, src, geo, ...(fl ? { fl } : {}) } : { t: 'shape', w: 0, h: 0, src })
+      // a shape of no text; one that says no outline, or a group that shows nothing, takes no room
+      const drawing = node && read(node)?.drawing
+      const outlined = !!(node && (node.n !== 'wsp' || path(node, 'spPr', 'prstGeom') || path(node, 'spPr', 'custGeom')))
+      sink.push(outlined ? { t: 'shape', w, h, src, ...(drawing?.els.length ? { diagram: drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) } : { t: 'shape', w: 0, h: 0, src })
     }
   }
 
-  /** a DrawingML shape's preset geometry, fill and line (its own, else its style's theme colors) */
-  private shapeGeo(gd: XEl | undefined): ShapeGeo | undefined {
-    // (a group of shapes is not drawn: its children are placed in the group's own space)
-    if (desc(gd, 'wgp') || desc(gd, 'grpSp')) return undefined
-    const sp = desc(gd, 'wsp')
-    const spPr = kid(sp, 'spPr')
-    const prstGeom = kid(spPr, 'prstGeom')
-    const prst = prstGeom?.a.prst
-    if (!sp || !spPr || !prst) return undefined
-    const adj = adjValues(kid(prstGeom, 'avLst'))
-    const color = (e: XEl | undefined): string | undefined => {
-      const srgb = kid(e, 'srgbClr')
-      if (srgb) return fileHex(srgb.a.val)
-      const sch = kid(e, 'schemeClr')?.a.val
-      return sch ? this.theme.colors[sch === 'tx1' ? 'dk1' : sch === 'bg1' ? 'lt1' : sch === 'tx2' ? 'dk2' : sch === 'bg2' ? 'lt2' : sch] : undefined
+  private readDrawing(node: XEl, w: number, h: number): ReadDrawing | undefined {
+    const host: DrawingHost = {
+      left: this.shapesLeft,
+      chart: (target) => this.hooks.chart?.(target),
+      diagram: (data, colors) => this.hooks.diagram?.(data, colors),
     }
-    const style = kid(sp, 'style')
-    const fill = kid(spPr, 'noFill') ? undefined : (color(kid(spPr, 'solidFill')) ?? (kid(spPr, 'solidFill') || kid(spPr, 'gradFill') ? undefined : color(kid(style, 'fillRef'))))
-    const ln = kid(spPr, 'ln')
-    const line = kid(ln, 'noFill') ? undefined : (color(kid(ln, 'solidFill')) ?? color(kid(style, 'lnRef')))
-    const xfrm = kid(spPr, 'xfrm')
-    const lw = num(ln?.a.w)
-    return {
-      prst, ...(adj ? { adj } : {}), ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(lw !== undefined ? { lw: emuToPt(lw) } : {}),
-      ...(xfrm?.a.flipH === '1' ? { flipH: true } : {}), ...(xfrm?.a.flipV === '1' ? { flipV: true } : {}),
+    return readDrawing(node, this.rels, this.theme, w, h, host)
+  }
+
+  /** of a picture's run, what is drawn beyond its bitmap and crop: its look, or the whole group it stands in */
+  private drawnPicture(read: ReadDrawing | undefined, target: string): Pick<Extract<Inline, { t: 'img' }>, 'look' | 'group'> {
+    if (!read) return {}
+    const { els } = read.drawing
+    const shows = (e: SlideEl) => (e.t === 'pic' && e.target === target) || (e.t === 'shape' && e.fill?.t === 'img' && e.fill.target === target)
+    if (els.length === 1 && shows(els[0])) {
+      const look = lookOf(els[0])
+      return look ? { look } : {}
     }
+    // (-1 where the picture itself is a hidden member of its group: the others are drawn, it is not)
+    const first = els.findIndex(shows)
+    return { group: { drawing: read.drawing, first, alts: els.map((e) => read.alts.get(e)) } }
+  }
+
+  /** a text box, or a group with text boxes: the blocks of each `txbxContent`, and where on the drawing they stand */
+  private textBox(contents: XEl[], read: ReadDrawing | undefined, w: number, h: number, sink: Sink, src?: SrcRef, fl?: Float, alt?: string): void {
+    const blocks: Block[] = []
+    const frames: TextFrame[] = []
+    // (where the drawing is not read, its texts are one, over the whole of it)
+    if (!read) {
+      const all = this.boxBlocks(contents)
+      return void sink.push({ t: 'box', w, h, blocks: all, frames: [plainFrame(w, h, all.length)], src, ...(fl ? { fl } : {}) })
+    }
+    for (const content of contents) {
+      const own = this.boxBlocks([content])
+      for (const b of own) blocks.push(b)
+      const at = read.texts.get(content)
+      frames.push(at ? { ...at, n: own.length } : plainFrame(w, h, own.length))
+    }
+    const fill = frames[0]?.fill
+    // (the pictures a group holds beside its texts: their alternative texts go with what is downloaded)
+    const alts = read.drawing.els.map((e) => read.alts.get(e))
+    sink.push({ t: 'box', w, h, blocks, frames, ...(fill ? { fill } : {}), drawing: read.drawing, ...(alt ? { alt } : {}), ...(alts.some(Boolean) ? { alts } : {}), src, ...(fl ? { fl } : {}) })
   }
 
   private vml(el: XEl, href: string | undefined, sink: Sink, src?: SrcRef): void {
     const tb = desc(el, 'txbxContent')
+    // (nothing of a `w:pict` whose shapes are all hidden is drawn)
+    const elements = vmlElements(el)
+    const hidden = elements.length > 0 && elements.every(vmlHidden)
+    if (hidden) {
+      const data = desc(el, 'imagedata')
+      const target = this.target(data?.a['r:id'])
+      if (tb) return void sink.push({ t: 'box', w: 0, h: 0, blocks: [], hidden, src })
+      // (a picture's run is kept: it is copied and saved as any other)
+      if (target) return void sink.push({ t: 'img', target, w: 0, h: 0, alt: elements[0].a.alt || undefined, href, src, rid: data!.a['r:id'], hidden })
+      return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
+    }
+    const picture = tb ? undefined : desc(el, 'imagedata')
+    // shapes and groups are read as their DrawingML would be; a `w:pict` that holds a picture is that picture's run
+    if (!this.target(picture?.a['r:id']) && !desc(el, 'textpath')) {
+      const drawn = vmlShape(el)
+      const unseen = new Set(elements.filter(vmlHidden).flatMap((e) => descAll(e, 'txbxContent')))
+      if (drawn) return this.vmlDrawn(drawn, desc(el, 'wrap') ?? desc(drawn.from, 'wrap'), tb ? descAll(el, 'txbxContent').filter((t) => !unseen.has(t)) : [], sink, src)
+    }
     const shape = desc(el, 'shape') ?? desc(el, 'rect')
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
     const fl = vmlFloat(style, desc(el, 'wrap'))
     if (tb) {
-      sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src, ...(fl ? { fl } : {}) })
-      return
+      return this.textBox([tb], undefined, w, h, sink, src, fl)
     }
-    const target = this.target(desc(el, 'imagedata')?.a['r:id'])
+    const data = desc(el, 'imagedata')
+    const target = this.target(data?.a['r:id'])
+    // (a fraction, or with `f` in 65536ths)
+    const cut = (v: string | undefined) => {
+      const n = v?.endsWith('f') ? Number(v.slice(0, -1)) / 65536 : Number(v ?? 0)
+      return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
+    }
+    const crop = cropOf(['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as Crop)
     const tp = desc(el, 'textpath')
-    if (target && w && h) sink.push({ t: 'img', target, w, h, href, src, ...(fl ? { fl } : {}) })
-    else if (tp?.a.string && shape) {
+    if (target && w && h) {
+      const around = tp ? undefined : this.vmlAround(el, data!, target)
+      sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...around })
+    } else if (tp?.a.string && shape) {
       // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
       const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
@@ -1207,6 +1456,40 @@ export class Converter {
     } else sink.push({ t: 'shape', w: 0, h: 0, src })
   }
 
+  private vmlDrawn({ node, w, h, dx, dy, from, rule }: VmlShape, wrap: XEl | undefined, contents: XEl[], sink: Sink, src?: SrcRef): void {
+    const placed = vmlFloat(from.a.style, wrap)
+    const fl = placed && { ...placed, x: placed.x + dx, y: placed.y + dy }
+    // (a rule across the text has no width in the file: it takes its share of the line it is in)
+    if (rule && !w && !contents.length) return void sink.push({ t: 'shape', w: 0, h, rule, src })
+    // (a text box whose width the file leaves out, or gives as a share: its text is shown over what room there is)
+    if (contents.length && !w) return this.textBox(contents, undefined, w, h, sink, src, fl)
+    const read = this.readDrawing(node, w, h)
+    if (contents.length) return this.textBox(contents, read, w, h, sink, src, fl)
+    const alt = from.a.alt || undefined
+    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length ? { diagram: read.drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+  }
+
+  /** of a VML picture's run, the rest of its `w:pict`: the group it stands in, and the shapes beside it */
+  private vmlAround(pict: XEl, data: XEl, target: string): Partial<Extract<Inline, { t: 'img' }>> {
+    const elements = vmlElements(pict)
+    const at = elements.findIndex((e) => e === data || !!descAll(e, 'imagedata').includes(data))
+    if (at < 0) return {}
+    const beside = (some: XEl[]) => {
+      const drawn = some.length ? vmlShape(pict, some) : undefined
+      return drawn && this.readDrawing(drawn.node, drawn.w, drawn.h)?.drawing
+    }
+    const before = beside(elements.slice(0, at))
+    const after = beside(elements.slice(at + 1))
+    const out: Partial<Extract<Inline, { t: 'img' }>> = before || after ? { beside: { ...(before ? { before } : {}), ...(after ? { after } : {}) } } : {}
+    if (elements[at].n !== 'group') return { ...out, ...(vmlHidden(elements[at]) ? { hidden: true } : {}) }
+    // (the writer writes nothing of a picture in a VML group)
+    out.held = 'vmlGroup'
+    const drawn = vmlShape(pict, [elements[at]])
+    const got = drawn && this.drawnPicture(this.readDrawing(drawn.node, drawn.w, drawn.h), target)
+    // (a group of more than its picture is as large as the group is; the run of its one picture is as it was)
+    return got?.group && drawn!.w && drawn!.h ? { ...out, group: got.group, w: drawn!.w, h: drawn!.h } : { ...out, ...(vmlHidden(elements[at]) ? { hidden: true } : {}) }
+  }
+
   table(el: XEl): Table {
     this.tableDepth++
     const id = this.tableDepth === 1 && !this.boxDepth ? this.hooks.table?.(el) : undefined
@@ -1221,18 +1504,23 @@ export class Converter {
 
   private tableInner(el: XEl): Table {
     const tblPr = kid(el, 'tblPr')
-    const ts = this.styles.table(kid(tblPr, 'tblStyle')?.a.val)
-    const look = readLook(kid(tblPr, 'tblLook'))
-    const borders = { ...ts.borders, ...readTableBorders(kid(tblPr, 'tblBorders')) }
-    const mar = { top: 0, bottom: 0, left: 5.4, right: 5.4, ...ts.cellMar, ...readMargins(kid(tblPr, 'tblCellMar')) }
+    const styleId = kid(tblPr, 'tblStyle')?.a.val
+    const look = this.styles.tableLook(tblPr)
     const cols = kids(kid(el, 'tblGrid'), 'gridCol').map((g) => (num(g.a.w) ?? 0) / 20)
     const jc = kid(tblPr, 'jc')?.a.val
     const ind = kid(tblPr, 'tblInd')
     const rowEls = flatten(el, 'tr')
 
-    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; tcB: ReturnType<typeof readTableBorders>; gone?: boolean; ri: number }
+    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; gone?: boolean; said: SaidWidth }
+    // (the columns of all of the table, known before its cells are read: the last one has a look of its own)
+    const wide = rowEls.reduce((n, tr) => {
+      const trPr = kid(tr, 'trPr')
+      return Math.max(n, flatten(tr, 'tc').reduce((g, tc) => g + Math.max(1, num(kid(kid(tc, 'tcPr'), 'gridSpan')?.a.val, 1)!), columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)))
+    }, cols.length)
     const grid: { row: TableRow; cells: Tmp[] }[] = []
-    let nCols = cols.length
+    /** the columns the rows leave out before and after their cells */
+    const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
+    const hasGrid = !noGrid(cols, this.room)
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
       const th = kid(trPr, 'trHeight')
@@ -1241,64 +1529,59 @@ export class Converter {
         row.h = Number(th.a.val) / 20
         row.exact = th.a.hRule === 'exact'
       }
-      if (kid(trPr, 'tblHeader')) row.header = true
+      if (onOff(kid(trPr, 'tblHeader'))) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
-      if (col) row.before = col
+      if (col) {
+        row.before = col
+        blanks.push({ g: 0, span: col, w: saidWidth(kid(trPr, 'wBefore')), blank: true })
+      }
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
         const tcPr = kid(tc, 'tcPr')
         const span = Math.max(1, num(kid(tcPr, 'gridSpan')?.a.val, 1)!)
         const vmEl = kid(tcPr, 'vMerge')
-        const conds: string[] = []
-        if (!look.noVBand) conds.push((col - (look.firstCol ? 1 : 0)) % 2 === 0 ? 'band1Vert' : 'band2Vert')
-        if (!look.noHBand) {
-          const bi = ri - (look.firstRow ? 1 : 0)
-          if (bi >= 0) conds.push(bi % 2 === 0 ? 'band1Horz' : 'band2Horz')
-        }
-        if (look.firstCol && col === 0) conds.push('firstCol')
-        if (look.lastCol && nCols && col + span >= nCols) conds.push('lastCol')
-        if (look.firstRow && ri === 0) conds.push('firstRow')
-        if (look.lastRow && ri === rowEls.length - 1) conds.push('lastRow')
-        let shd = ts.shd
-        let crs: RunStyle = {}
-        for (const k of conds) {
-          const cf = ts.cond[k]
-          if (!cf) continue
-          if (cf.shd) shd = cf.shd
-          crs = merge(crs, cf.rs)
-        }
-        shd = shading(kid(tcPr, 'shd')) ?? shd
         const prev = this.tableLayer
-        this.tableLayer = { ps: ts.ps, rs: merge(ts.rs, crs) }
+        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide).map((p) => p[0]))
         const blocks: Block[] = []
+        const { room } = this
+        if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
         for (const c of tc.c) if (c.n !== 'tcPr') this.blocks(c, blocks)
+        this.room = room
         this.tableLayer = prev
         // (the tables it holds are found again in the XML by their place, when the table around them is written)
         let nested = 0
         for (const b of blocks) if (b.t === 'tbl') b.nest = [ri, tci, nested++]
-        const cm = readMargins(kid(tcPr, 'tcMar'))
         const va = kid(tcPr, 'vAlign')?.a.val
         const tcW = kid(tcPr, 'tcW')
+        const own: CellOwn = {}
+        const shd = kid(tcPr, 'shd')
+        if (shd) own.shd = shading(shd) ?? null
+        if (va) own.vAlign = va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : 'top'
+        const tcB = readTableBorders(kid(tcPr, 'tcBorders'))
+        const borders: CellBorders = {}
+        for (const [side, name] of [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const) if (tcB[name] !== undefined) borders[side] = borderCss(tcB[name])
+        if (Object.keys(borders).length) own.borders = borders
+        const mar = kid(tcPr, 'tcMar')
+        if (mar) own.mar = readMargins(mar)
         cells.push({
           blocks,
           src: [ri, tci],
           colSpan: span,
           rowSpan: 1,
           w: tcW && (tcW.a.type ?? 'dxa') === 'dxa' ? Number(tcW.a.w) / 20 : undefined,
-          shd,
-          vAlign: va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : undefined,
+          ...(Object.keys(own).length ? { own } : {}),
           borders: {},
-          pad: [cm.top ?? mar.top, cm.right ?? mar.right, cm.bottom ?? mar.bottom, cm.left ?? mar.left],
+          pad: [0, 5.4, 0, 5.4],
           gs: col,
           vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
-          tcB: readTableBorders(kid(tcPr, 'tcBorders')),
-          ri,
+          said: saidWidth(tcW),
         })
         col += span
       }
-      nCols = Math.max(nCols, col)
+      const after = columnsBefore(kid(trPr, 'gridAfter')?.a.val, cols.length)
+      if (after) blanks.push({ g: col, span: after, w: saidWidth(kid(trPr, 'wAfter')), blank: true })
       grid.push({ row, cells })
     })
 
@@ -1314,29 +1597,24 @@ export class Converter {
         }
       }
     }
-    const nRows = grid.length
     const rows: TableRow[] = grid.map(({ row, cells }) => {
       for (const c of cells) {
         if (c.gone) continue
-        const lastRow = c.ri + c.rowSpan - 1 === nRows - 1
-        const b: CellBorders = {
-          t: borderCss(c.tcB.top !== undefined ? c.tcB.top : c.ri === 0 ? borders.top : borders.insideH),
-          b: borderCss(c.tcB.bottom !== undefined ? c.tcB.bottom : lastRow ? borders.bottom : borders.insideH),
-          l: borderCss(c.tcB.left !== undefined ? c.tcB.left : c.gs === 0 ? borders.left : borders.insideV),
-          r: borderCss(c.tcB.right !== undefined ? c.tcB.right : c.gs + c.colSpan >= nCols ? borders.right : borders.insideV),
-        }
-        const { gs: _gs, vm: _vm, tcB: _tcB, gone: _g, ri: _ri, ...cell } = c
-        row.cells.push({ ...cell, borders: b })
+        const { gs: _gs, vm: _vm, gone: _g, said: _said, ...cell } = c
+        row.cells.push(cell)
       }
       return row
     })
-    return {
+    const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
+    return dressTable({
       t: 'tbl',
       cols,
+      ...(fit ? { fit } : {}),
+      look,
       rows,
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
-    }
+    })
   }
 }
 
@@ -1348,24 +1626,6 @@ function flatten(el: XEl, name: string): XEl[] {
     else if (c.n === 'customXml' || c.n === 'sdtContent') out.push(...flatten(c, name))
   }
   return out
-}
-
-function readLook(el: XEl | undefined) {
-  const look = { firstRow: true, lastRow: false, firstCol: true, lastCol: false, noHBand: false, noVBand: true }
-  if (!el) return look
-  const hex = el.a.val
-  if (hex && /^[0-9a-fA-F]+$/.test(hex) && el.a.firstRow === undefined) {
-    const v = parseInt(hex, 16)
-    return {
-      firstRow: !!(v & 0x20), lastRow: !!(v & 0x40), firstCol: !!(v & 0x80), lastCol: !!(v & 0x100),
-      noHBand: !!(v & 0x200), noVBand: !!(v & 0x400),
-    }
-  }
-  const b = (k: string, d: boolean) => (el.a[k] === undefined ? d : el.a[k] === '1' || el.a[k] === 'true')
-  return {
-    firstRow: b('firstRow', true), lastRow: b('lastRow', false), firstCol: b('firstColumn', true),
-    lastCol: b('lastColumn', false), noHBand: b('noHBand', false), noVBand: b('noVBand', true),
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,15 +1657,25 @@ class Capture implements SaxHandler {
   private inItem = false
   private depth = 0
   private els: XEl[] = []
+  /** characters since the last tag */
+  private run = 0
+  /** characters so far, all of which are kept */
+  private size = 0
 
   constructor(
     private tb: TreeBuilder,
     private onItem: (index: number, els: XEl[]) => void,
+    /** the part, for the error of one that is too large */
+    private name = 'The document',
   ) {}
 
   raw = (seg: string) => {
     this.flush()
     this.pending = seg
+    // (gigabytes of spaces, or a comment of them, unpack from a small file: refused before they are gathered)
+    if ((this.run += seg.length) > ZIP_LIMITS.run) throw tooLarge(this.name, ZIP_LIMITS.run)
+    // (in characters: a letter takes up to three of the bytes the stream counts)
+    if ((this.size += seg.length) > ZIP_LIMITS.string) throw tooLarge(this.name, ZIP_LIMITS.string)
   }
 
   /** TreeBuilder onElement target */
@@ -1421,8 +1691,10 @@ class Capture implements SaxHandler {
   }
 
   open(name: string, attrs: Record<string, string>): boolean | void {
+    this.run = 0
     if (this.depth === 2) {
-      if (this.items.length) this.items[this.items.length - 1] += this.tail
+      const last = this.items.length - 1
+      if (last >= 0) this.items[last] += this.tail
       else this.prefix += this.tail
       this.tail = ''
       this.inItem = true
@@ -1432,10 +1704,13 @@ class Capture implements SaxHandler {
     this.flush()
     const skip = this.tb.open(name, attrs)
     if (!skip) this.depth++
+    // (the tags inside what is skipped are not told: they do not end a run, so none is counted)
+    else this.run = -Infinity
     return skip
   }
 
   close(name: string): void {
+    this.run = 0
     this.flush()
     this.tb.close(name)
     this.depth--
@@ -1466,6 +1741,8 @@ export class DocxDocument {
   markdown = false
 
   // ---- edit state ----
+  /** of the pictures put in that have an SVG version: the relationship of the raster → that of the SVG (see `addImage`) */
+  svgOf = new Map<string, string>()
   /** raw XML of each body child (exact source) */
   items: string[] = []
   prefix = ''
@@ -1547,7 +1824,9 @@ export class DocxDocument {
     const key = chartKeys()
     for (const rel of this.rels.values()) {
       if (rel.external || !rel.type.endsWith('/chart') || !this.pkg.has(rel.target) || this.charts.has(rel.target)) continue
-      const model = await readSavedChart(await this.pkg.xml(rel.target), this.theme, budget).catch((e: Error) => {
+      // (a chart part that is broken itself costs the document that chart, no more)
+      const read = async () => readSavedChart(await this.pkg.xml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), budget })
+      const model = await read().catch((e: Error) => {
         console.warn('[office-engine] chart not read:', e.message)
         return null
       })
@@ -1617,11 +1896,17 @@ export class DocxDocument {
     const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
+      doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
+      doc.margins = { mirror: on(kid(settings, 'mirrorMargins')), gutterAtTop: on(kid(settings, 'gutterAtTop')) }
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
+      // (one character, and a mark: a damaged value says nothing)
+      const decimal = kid(settings, 'decimalSymbol')?.a.val
+      if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
+      doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
         const fmt = kid(pr, 'numFmt')?.a.val
@@ -1629,6 +1914,7 @@ export class DocxDocument {
         doc.noteStart[k] = Math.max(1, Math.min(num(kid(pr, 'numStart')?.a.val, 1)!, 999_999))
       }
     }
+    doc.decimal ??= decimalOf(styles.lang)
     return doc
   }
 
@@ -1650,22 +1936,54 @@ export class DocxDocument {
   evenRefs: { header?: string; footer?: string } = {}
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
+  /** how the margins of every section are meant */
+  margins: MarginSettings = {}
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
+  /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
+  decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
+  /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
+  breakShort = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
-  private noteSeq = { foot: new Map<string, number>(), end: new Map<string, number>() }
+  /** the file has a paragraph mark after a page break start the new page with a line (w:splitPgBreakAndParaMark) */
+  splitMark = false
+  /** the notes in the order of their references: the number of each, or the mark of its own it has instead */
+  private noteSeq = { foot: new Map<string, number | string>(), end: new Map<string, number | string>() }
+  private noteCount = { foot: 0, end: 0 }
 
-  /** what a footnote / endnote reference shows: its place among the notes of the document, in the format of its kind */
-  noteText = (kind: 'foot' | 'end', id: string | undefined): string | undefined => {
+  /**
+   * what a footnote / endnote reference shows: its place among the numbered notes of the document, in the format of its
+   * kind. `own`: the note has this mark in place of a number, and none is counted for it.
+   */
+  noteText = (kind: 'foot' | 'end', id: string | undefined, own?: string): string | undefined => {
     if (id === undefined) return undefined
     const seq = this.noteSeq[kind]
     let n = seq.get(id)
-    if (n === undefined) seq.set(id, (n = seq.size + this.noteStart[kind]))
+    if (own !== undefined) {
+      if (n === undefined) seq.set(id, (n = own))
+      return own
+    }
+    if (typeof n !== 'number') seq.set(id, (n = this.noteStart[kind] + this.noteCount[kind]++))
     return formatNumber(n, this.noteFmt[kind])
+  }
+  /** Counts the notes again, in the order their references have now; the references that show something else, by `noteKey`. */
+  recountNotes(): Map<string, string> {
+    const shown = () => {
+      const out = new Map<string, string>()
+      for (const kind of ['foot', 'end'] as const) for (const [id, n] of this.noteSeq[kind]) out.set(noteKey([kind, id]), typeof n === 'number' ? formatNumber(n, this.noteFmt[kind]) : n)
+      return out
+    }
+    const was = shown()
+    this.noteSeq = { foot: new Map(), end: new Map() }
+    this.noteCount = { foot: 0, end: 0 }
+    for (const pid of this.order()) for (const { ref, own } of this.info.get(pid)?.notes ?? []) this.noteText(...ref, own)
+    const now = shown()
+    for (const [key, text] of now) if (was.get(key) === text) now.delete(key)
+    return now
   }
   /** headers / footers created by the editor: referenced from the sections on save */
   hfNew = new Map<HFKind, string>()
@@ -1741,8 +2059,11 @@ export class DocxDocument {
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
+    const tree = { name: (n: XEl) => n.n, attr: (n: XEl, k: string) => n.a['w:' + k] ?? n.a[k], kids: (n: XEl) => n.c, text: (n: XEl) => n.t }
+    const partFields = new Map(partFieldList(root.c, tree).map((f, i) => [f.at, [i, f.token] as [number, string]]))
     const read = (fieldsCut: boolean) => {
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      // (its comment marks are read for the list of comments; its threads are none of the body's)
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, comment: (num) => this.comments.rootOfNum(num), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       const out: Block[] = []
       for (const c of root.c) conv.blocks(c, out)
       conv.unfield(out)
@@ -1764,9 +2085,10 @@ export class DocxDocument {
 
   /**
    * The footnotes or endnotes of the document by their w:id (in the order of their references), each as blocks whose first paragraph starts with the
-   * note's mark (the number its reference shows). Read for the PDF layout, after `stream` (which numbers the notes).
+   * note's mark (the number its reference shows) unless `marks` is false. Read after `stream` (which numbers the notes):
+   * for the PDF layout, the downloads and the list of comments.
    */
-  async notes(kind: 'foot' | 'end'): Promise<Map<string, Block[]>> {
+  async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
     const root = await this.pkg.xml(rel.target)
@@ -1776,13 +2098,14 @@ export class DocxDocument {
     const read = (fieldsCut: boolean) => {
       const out = new Map<string, Block[]>()
       let mark: string | undefined
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => mark, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => (marks ? mark : undefined), comment: (num) => this.comments.rootOfNum(num), chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       for (const n of root.c) {
         if (n.n !== 'footnote' && n.n !== 'endnote') continue
         const id = n.a.id
         // (the separators are drawn by the layout; a note no reference shows is not drawn)
         if (id === undefined || (n.a.type && n.a.type !== 'normal') || !this.noteSeq[kind].has(id)) continue
-        mark = this.noteText(kind, id)
+        const own = this.noteSeq[kind].get(id)
+        mark = typeof own === 'string' ? own : this.noteText(kind, id)
         const blocks: Block[] = []
         for (const c of n.c) conv.blocks(c, blocks)
         out.set(id, blocks)
@@ -1831,8 +2154,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
-        const tp = kid(sectPr, 'titlePg')
-        lastTitlePg = !!tp && tp.a.val !== '0' && tp.a.val !== 'false'
+        lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
             if (r.a['r:id']) {
@@ -1870,19 +2192,23 @@ export class DocxDocument {
       note: this.noteText,
       chart: (target) => {
         const model = this.charts.get(target)
-        return model && showable(shown, model) ? model : undefined
+        return model && showable(shown, model)
       },
       diagram: this.drawDiagrams(this.mainPath),
     }
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
+    conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
       styles: this.styles.quickStyles(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
+      ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
+      ...(this.breakShort ? { breakShort: true } : {}),
     }
     let pending: Block[] = []
     let finalSect: XEl | undefined
@@ -1911,14 +2237,14 @@ export class DocxDocument {
     }
     let capture: Capture | undefined
     const tb = new TreeBuilder({ understood: DOCX_UNDERSTOOD, emitDepth: 2, onElement: (el) => capture!.element(el) })
-    capture = new Capture(tb, onItem)
+    capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
       cb.onBlocks(pending)
       pending = []
       lastFlush = Date.now()
     }
-    const stream = await this.pkg.zip.stream(this.mainPath, cb.onProgress)
+    const stream = plainStream(await this.pkg.zip.stream(this.mainPath, cb.onProgress, ZIP_LIMITS.body))
     await parseXmlStream(stream, capture, {
       signal: cb.signal,
       raw: capture.raw,
@@ -1950,14 +2276,14 @@ export class DocxDocument {
     this.nextTrackId = Math.max(this.nextTrackId, maxId + 1)
     this.captured = true
     const sect = finalSect
-    this.page = pageSetup(sect)
+    this.page = pageSetup(sect, this.margins)
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
       // unless the document ends with a section break: then the one that break ends.
       const ref = (tag: string, type: string) => (endsWithBreak ? undefined : kids(sect, tag).find((r) => (r.a.type ?? 'default') === type)?.a['r:id']) ?? carried.get(`${tag}:${type}`)
-      meta.titlePg = endsWithBreak ? lastTitlePg : !!kid(sect, 'titlePg') && kid(sect, 'titlePg')?.a.val !== '0' && kid(sect, 'titlePg')?.a.val !== 'false'
+      meta.titlePg = endsWithBreak ? lastTitlePg : !!onOff(kid(sect, 'titlePg'))
       this.titlePg = meta.titlePg
       // first-page parts are known even when "different first page" is off (turning it on shows them)
       const first = (tag: string) => ref(tag, 'first')
@@ -1978,11 +2304,11 @@ export class DocxDocument {
   /**
    * Re-converts generated paragraph XML into blocks (styles, list levels resolved by the engine). `asRead`: the XML is
    * the file's own paragraph `pid`, which has the comment threads it had when the file was read. `inBoxes`: the
-   * paragraphs in its text boxes.
+   * paragraphs in its text boxes. `typed`: the look of text typed in it while it is empty, where that is not its mark's.
    */
-  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = []): { blocks: Block[]; rec: ParaRecord } {
+  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = [], typed?: string): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
-    const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker }
+    const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker, ...(typed ? { typed: parseXml(typed, undefined, DOCX_UNDERSTOOD) } : {}) }
     const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])
@@ -2000,6 +2326,8 @@ export class DocxDocument {
       hooks.comment = (num) => this.comments.rootOfNum(num)
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
+    conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
