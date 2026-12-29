@@ -1,14 +1,16 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { frameOfText, heightFor, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, type Framed } from '../../core/pptx/textframe'
 import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
 import { stepSize } from '../edit/format-values'
+import { symbolShown, symbolTyped } from '../../core/symbol'
+import { clipHtml, clipRead, type ClipPara, type ClipRun } from './clipboard'
 import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
-/** clipboard type of a selection with fields or equations (see `copy`) */
+/** clipboard type of what was copied, for pasting into the same text (see `copy`) */
 const CLIP = 'application/x-office-engine-slide-text'
 
 type RunStyle = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'rp'>
@@ -72,6 +74,15 @@ export interface PptxFormat {
 
 const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
 
+/** what of the text is on the clipboard under `CLIP` */
+interface Copied {
+  of: string
+  paras: EPara[]
+  /** the copy starts at the start of its first paragraph, and ends at the end of its last */
+  from: boolean
+  to: boolean
+}
+
 /** what takes a format: text, and a field. An equation stays as it is */
 const formats = (r: RRun) => r.t === 'text' || (r.t === 'fld' && !(r.s as RunStyle | undefined)?.math)
 
@@ -134,38 +145,6 @@ function drawnStyle(p: EPara, r: ERun): RunStyle {
   const d = r.d as Record<string, unknown> | undefined
   const since = (Object.keys({ ...of, ...own, ...d }) as (keyof RunStyle)[]).filter((k) => own[k] !== of[k] || d?.[k] !== (set as typeof d)?.[k])
   return { ...read, ...Object.fromEntries(since.map((k) => [k, own[k]])) } as RunStyle
-}
-
-/** the selection of the edited text `root` as HTML: the elements drawn, without the attributes of the viewer */
-function drawnHtml(root: HTMLElement): string {
-  const sel = getSel(root)
-  if (!sel?.rangeCount) return ''
-  const picked = sel.getRangeAt(0)
-  const doc = root.ownerDocument
-  const out = doc.createElement('div')
-  for (const p of root.querySelectorAll('[data-pa]')) {
-    if (!picked.intersectsNode(p)) continue
-    const line = p.cloneNode(false) as HTMLElement
-    for (const span of p.querySelectorAll(':scope > [data-o]')) {
-      const part = doc.createRange()
-      part.selectNodeContents(span)
-      if (picked.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(picked.startContainer, picked.startOffset)
-      if (picked.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(picked.endContainer, picked.endOffset)
-      if (part.collapsed) continue
-      const piece = span.cloneNode(false)
-      piece.appendChild(part.cloneContents())
-      line.appendChild(piece)
-    }
-    // (tabs and runs of spaces stay)
-    line.style.whiteSpace = 'pre-wrap'
-    out.appendChild(line)
-  }
-  for (const el of out.querySelectorAll('*')) {
-    // (the gap of a laid tab means nothing elsewhere)
-    if (el.classList.contains('de-tabchar')) el.removeAttribute('style')
-    for (const { name } of Array.from(el.attributes)) if (name.startsWith('data-') || name === 'class' || name === 'contenteditable') el.removeAttribute(name)
-  }
-  return out.innerHTML
 }
 
 /** (a line break is no text: no number and no bullet for it) */
@@ -284,6 +263,67 @@ function viewed(runs: RRun[], read: TRun[], lvl: number): RRun[] {
   })
 }
 
+type Fit = [scale: number, reduce: number]
+
+const fitOf = (body: TextBody): Fit => [body.fontScale ?? 1, body.lnReduce ?? 0]
+
+/** the paragraphs of a box as read, in the sizes of the file: without what the box shrinks them by */
+const unshrunk = (body: TextBody) => body.paras.map((p) => scalePara(p, 1 / (body.fontScale ?? 1), 1 / (1 - (body.lnReduce ?? 0))))
+
+const plainOf = (paras: EPara[]) => paras.map((p) => p.runs.map((r) => r.text ?? '').join('')).join('\n')
+
+/** the paragraphs `paras` of a text as they are copied; `before`: those above them, which numbers are counted from */
+function clipped(paras: EPara[], words: boolean, before: EPara[]): ClipPara[] {
+  const count = listCounter()
+  const number = (p: EPara, list: string) => count({ lvl: lvlOf(p), auto: list === 'number' ? { type: 'arabicPeriod', startAt: autoOf(p)?.startAt ?? 1 } : undefined, plain: list === 'none', text: hasText(p) })
+  for (const p of before) number(p, bulletOf(p))
+  return paras.map((p) => {
+    const list = words ? 'none' : bulletOf(p)
+    const n = number(p, list)
+    return { runs: p.runs.map((r) => copiedRun(p, r)), lvl: lvlOf(p), algn: p.algn, ...(list !== 'none' ? { list } : {}), ...(n ? { n: parseInt(n, 10) } : {}) }
+  })
+}
+
+const fileSize = (size: number) => Math.round(size * 100) / 100
+
+/** a run with what it has of its own: where it looks unlike text of its paragraph that says nothing */
+function copiedRun(p: EPara, r: RRun): ClipRun {
+  const s = drawnStyle(p, r)
+  const own = (r.d ?? {}) as PRunSet
+  const plain = drawn(p).base.plain
+  const href = r.lk?.startsWith('url:') ? r.lk.slice(4) : undefined
+  const set: PRunSet = {}
+  for (const k of ['b', 'i', 'u', 'strike'] as const) if (!!s[k] !== !!plain?.[k]) set[k] = !!s[k]
+  if (s.sz && (own.sz !== undefined || Math.abs(s.sz - (plain?.sz ?? 0)) > 0.01)) set.sz = fileSize(s.sz)
+  for (const k of ['color', 'font', 'hl'] as const) if (s[k] && (own[k] || s[k] !== plain?.[k])) set[k] = s[k]
+  if (set.font) set.font = set.font.split(',')[0].replace(/['"]/g, '').trim()
+  if (s.baseline) set.baseline = s.baseline
+  // (a link's colour and underline are its deck's)
+  if (href) (delete set.color, delete set.u)
+  let text = r.text ?? ''
+  // (other programs have not the symbol font's characters: those drawn, with their look)
+  if (s.sym) {
+    text = symbolShown(s.symText ? symbolTyped(text, s.sym) : text, s.sym)
+    set.font = s.sym
+    if (s.sz) set.sz = fileSize(s.sz)
+  }
+  return { text, set, ...(href ? { href } : {}) }
+}
+
+/** from character `o` of paragraph `para` (a field and a line break are one) */
+export interface TextPoint {
+  para: number
+  o: number
+}
+
+/** what of the text `body` of a slide that is shown, from `from` to `to`, goes on the clipboard: as from the box edited */
+export function copyShown(body: TextBody, from: TextPoint, to: TextPoint): { plain: string; paras: ClipPara[] } {
+  const all = unshrunk(body).map(toEdit)
+  const paras = all.slice(from.para, to.para + 1).map((p, i) => ({ ...p, runs: sliceRuns(p.runs, i ? 0 : from.o, from.para + i === to.para ? to.o : plen(p.runs)) }))
+  const words = from.para === to.para && !(!from.o && to.o === plen(all[to.para].runs))
+  return { plain: plainOf(paras), paras: clipped(paras, words, all.slice(0, from.para)) }
+}
+
 /** an edit of a text on its way to the presentation */
 interface Write {
   slide: number
@@ -324,8 +364,13 @@ export class PptxEditor implements RichHost<EPara> {
   private commits: (Write | Run)[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
-  /** the text as the edit began, and the size of its box: undone to it, the box is that size again */
-  private first?: { paras: EPara[]; size?: TextSize }
+  /** the text as the edit began, the size of its box and the scale it was drawn by: undone to it, both are that again */
+  private first?: { paras: EPara[]; size?: TextSize; fit: Fit }
+  /**
+   * What the box shrinks its text by to fit, as [fontScale, lnSpcReduction]: the paragraphs held here are in the file's
+   * sizes, and are drawn by it
+   */
+  private fit: Fit = [1, 0]
   /** says of clipboard data that it was copied from the text now edited */
   private clip = ''
   private committing?: Promise<void>
@@ -339,8 +384,11 @@ export class PptxEditor implements RichHost<EPara> {
   /** all that was typed is in the presentation (see `onDirty`: typed, and written a moment later) */
   onWritten?: () => void
   onState?: (s: PptxFormat | null) => void
-  /** Tab / Shift+Tab in a table cell: go to the next / previous cell */
-  onCellMove?: (d: 1 | -1) => void
+  /**
+   * From a table cell to the next or previous one (`row`: the one below or above), the caret at the start or end of its
+   * text
+   */
+  onCellMove?: (d: 1 | -1, caret: 'start' | 'end', row?: boolean) => void
   /** the shape of the text as its slide is read now: its size and outline say where the text stands */
   shape?: (slide: number, sid: number) => Framed | undefined
   private stateSubs = new Set<(s: PptxFormat | null) => void>()
@@ -382,7 +430,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.sid = sid
     this.cell = cell
     this.take(body)
-    this.first = { paras: this.paras, size: box && { w: box.w, h: box.h, box: true } }
+    this.first = { paras: this.paras, size: box && { w: box.w, h: box.h, box: true }, fit: this.fit }
     this.history = []
     this.future = []
     this.pend = null
@@ -394,7 +442,8 @@ export class PptxEditor implements RichHost<EPara> {
   private take(body: TextBody) {
     this.body = body
     this.known = said(body)
-    this.paras = (body.paras.length ? body.paras : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
+    this.fit = fitOf(body)
+    this.paras = (body.paras.length ? unshrunk(body) : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
     this.written = JSON.stringify(specsOf(this.paras))
     this.waiting = false
   }
@@ -467,18 +516,25 @@ export class PptxEditor implements RichHost<EPara> {
     this.slide = -1
     this.cell = undefined
     this.body = undefined
+    // (a place to restore is one of this box: it is put into no other)
+    this.pendingSel = null
+    this.pendingNoRefocus = false
     this.emitState(null)
   }
 
   text(): TextBody | undefined {
     if (!this.body) return undefined
+    return { ...this.body, empty: false, paras: this.shown(this.fit) }
+  }
+
+  /** the paragraphs as they are drawn in a box that shrinks them by `fit` */
+  private shown([scale, reduce]: Fit): TPara[] {
     const count = listCounter()
-    const paras = this.paras.map((p) => {
+    return this.paras.map((p) => {
       const { base, seen } = drawn(p)
       const plain = (p.pp?.bullet !== seen?.bullet ? p.pp?.bullet : (base.buKind ?? 'none')) === 'none'
-      return toTPara(p, count({ lvl: lvlOf(p), auto: autoOf(p), plain, text: hasText(p) }))
+      return scalePara(toTPara(p, count({ lvl: lvlOf(p), auto: autoOf(p), plain, text: hasText(p) })), scale, 1 - reduce)
     })
-    return { ...this.body, empty: false, paras }
   }
 
   /** whether something typed since the text was entered (or since `apart`) is in the presentation or on its way */
@@ -555,6 +611,13 @@ export class PptxEditor implements RichHost<EPara> {
   join(a: EPara, b: EPara, runs: RRun[]): EPara {
     return runs.length ? { ...a, runs } : { ...a, runs, caret: markOf(a.runs) ?? a.caret ?? markOf(b.runs) ?? b.caret }
   }
+  /** Backspace at the start of a list item takes its bullet or number away, as PowerPoint does: the next one joins */
+  backspaceAtStart(pa: string, p: EPara): boolean {
+    if (bulletOf(p) === 'none') return false
+    const at = { pa, o: 0 }
+    this.replace([pa], [this.listed(p, 'none')], { a: at, f: at }, { label: 'bullet' })
+    return true
+  }
   /** the run text takes its look from where the paragraph has no text to say */
   private mark(p: EPara): RRun {
     return p.caret ?? { t: 'text', text: '', s: styleOf(drawn(p).base.end ?? { sz: p.base.endSz }) }
@@ -574,34 +637,92 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   /**
-   * A selection with a field, an equation or a symbol font's characters in it is put on the clipboard as the model's
-   * text (the page shows other characters for those of a symbol font), and with those runs as they are for pasting into
-   * the same text; any other is left to the browser.
+   * The clipboard gets the text as the model has it, not the page (which shows other characters for those of a symbol
+   * font): as text; as HTML for other boxes, decks and programs (see clipboard.ts); and the paragraphs as they are, with
+   * their properties, fields and equations, for pasting into the same text.
    */
   copy(sel: Sel, data: DataTransfer, cut: boolean): boolean {
     const [a, b] = ordered(this, sel)
     const first = Number(a.pa)
-    const lines = this.paras.slice(first, Number(b.pa) + 1).map((p, i) => sliceRuns(p.runs, i ? 0 : a.o, first + i === Number(b.pa) ? b.o : plen(p.runs)))
-    const sym = (r: RRun) => !!(r.s as RunStyle | undefined)?.sym
-    const whole = (r: RRun) => r.t === 'fld' || sym(r)
-    if (!lines.some((runs) => runs.some(whole))) return false
-    // (for other programs, what the browser would have put there for a symbol font's text: the drawn characters with
-    // their look. A field or an equation goes as text alone, so that a document goes on taking its text)
-    if (lines.some((runs) => runs.some(sym)) && !lines.some((runs) => runs.some((r) => r.t === 'fld')) && this.input.root) data.setData('text/html', drawnHtml(this.input.root))
-    data.setData('text/plain', lines.map((runs) => runs.map((r) => r.text ?? '').join('')).join('\n'))
-    // (other text takes the look of where it is pasted, as pasted text does)
-    data.setData(CLIP, JSON.stringify({ of: this.clip, lines: lines.map((runs) => runs.map((r) => (whole(r) ? r : { t: 'text', text: r.text }))) }))
+    const last = Number(b.pa)
+    const paras = this.paras.slice(first, last + 1).map((p, i) => ({ ...p, runs: sliceRuns(p.runs, i ? 0 : a.o, first + i === last ? b.o : plen(p.runs)) }))
+    const from = !a.o
+    const to = b.o === plen(this.paras[last].runs)
+    // (a part of one paragraph is words, not a list item)
+    const words = first === last && !(from && to)
+    data.setData('text/plain', plainOf(paras))
+    data.setData('text/html', clipHtml(clipped(paras, words, this.paras.slice(0, first))))
+    data.setData(CLIP, JSON.stringify({ of: this.clip, paras, from, to } satisfies Copied))
     if (cut) opDelete(this, sel)
     return true
   }
 
+  /** a drag of text within the box goes as a copy of it does, or the page as drawn would be what is dropped */
+  drag(sel: Sel, data: DataTransfer) {
+    if (!collapsed(sel)) this.copy(sel, data, false)
+  }
+
   pasteRich(sel: Sel, data: DataTransfer): boolean {
     const clip = data.getData(CLIP)
-    const read = clip ? (JSON.parse(clip) as { of: string; lines: RRun[][] }) : undefined
-    // (a field or an equation is told by where it is in this text: another has none of it, and gets the text)
-    if (read?.of !== this.clip) return false
-    opInsertRuns(this, sel, read.lines)
+    const read = clip ? (JSON.parse(clip) as Copied) : undefined
+    // (the paragraphs' properties, fields and equations are told by where they are in this text: another has none of them)
+    const own = read?.of === this.clip ? read : undefined
+    const html = own ? '' : data.getData('text/html')
+    const from = html ? clipRead(html) : []
+    const n = own ? own.paras.length : from.length
+    if (!n) return false
+    // (a triple click ends at the start of the next paragraph, of which nothing is pasted over)
+    const over = typedOver(this, sel)
+    const [a, b] = ordered(this, over.sel)
+    const dest = this.para(a.pa)
+    // whether the paragraph pasted into has nothing before the caret, and nothing after the selection
+    const head = !a.o
+    const tail = b.o === plen(this.para(b.pa).runs)
+    // (from elsewhere, what the text does not say of itself is as typed there: by the one rule for both, `dress` below)
+    const lines = own ? own.paras.map((p) => p.runs) : from.map((p) => p.runs.map((r): RRun => ({ t: 'text', text: r.text, d: r.set })))
+    const dress = own ? undefined : (r: RRun, typed: RRun | undefined) => this.pastedRun(dest, typed ?? this.mark(dest), r as Extract<RRun, { t: 'text' }>)
+    const props = Array.from({ length: n }, (_, i) => (p: EPara): EPara => {
+      // A paragraph ends as the one its mark was copied with: the first as its source when nothing stands before it,
+      // the last as the one pasted into unless nothing comes after it, those between as their sources
+      const whole = n === 1 ? head && tail && (own ? own.from && own.to : !!from[0].list) : i === 0 ? head && (!own || own.from) : i < n - 1 || tail
+      const { base, pp, algn, algnSet, k, look } = dest
+      const back = { ...p, base, pp, algn, algnSet, k, look }
+      if (!whole) return back
+      if (own) {
+        const src = own.paras[i]
+        return { ...back, base: src.base, pp: src.pp, algn: src.algn, algnSet: src.algnSet, k: src.k, look: src.look }
+      }
+      const { list, lvl } = from[i]
+      if (!list) return back
+      return { ...back, pp: { ...pp, ...(lvl !== lvlOf(back) ? { lvl } : {}), ...(list !== bulletOf(back) ? { bullet: list } : {}) } }
+    })
+    // (what ends with a line break, over lines selected whole: the paragraph after them is there already)
+    if (over.next !== undefined && n > 1 && !plen(lines[n - 1])) delete props[n - 1]
+    opInsertRuns(this, sel, lines, { label: 'paste', lone: true, dress }, props as unknown as ((p: RichPara) => RichPara)[])
     return true
+  }
+
+  /** a run that was copied elsewhere, as text typed where the run `there` of paragraph `p` is, with what it says of itself */
+  private pastedRun(p: EPara, there: RRun, { text, d: said }: Extract<RRun, { t: 'text' }>): RRun {
+    const set = said as PRunSet
+    // (the letters of a symbol font are not text: what is pasted there is not in it)
+    const run: RRun = drawnStyle(p, there).sym ? { t: 'text', text: '', s: styleOf(drawn(p).base.plain ?? { sz: p.base.endSz }) } : there
+    const { sym: _sym, math: _math, symText: _symText, ...look } = drawnStyle(p, run)
+    const s: RunStyle = {
+      ...look,
+      ...(set.b !== undefined ? { b: set.b } : {}),
+      ...(set.i !== undefined ? { i: set.i } : {}),
+      ...(set.strike !== undefined ? { strike: set.strike } : {}),
+      ...(set.u !== undefined || set.link ? { u: !!set.link || set.u, uStyle: undefined } : {}),
+      ...(set.sz ? { sz: set.sz } : {}),
+      ...(set.color ? { color: set.color, grad: undefined, hollow: undefined } : {}),
+      ...(set.font ? { font: cssFont(set.font) } : {}),
+      ...(set.hl ? { hl: set.hl } : {}),
+      ...(set.baseline ? { baseline: set.baseline } : {}),
+    }
+    const d = { ...(run.d as PRunSet | undefined), ...set }
+    const lk = set.link ? `url:${set.link}` : run.lk
+    return { t: 'text', text, s, ...(Object.keys(d).length ? { d } : {}), ...(run.src ? { src: run.src } : {}), ...(run.rp ? { rp: run.rp } : {}), ...(lk ? { lk } : {}) }
   }
 
   replace(pas: string[], next: EPara[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}) {
@@ -683,7 +804,7 @@ export class PptxEditor implements RichHost<EPara> {
       // (an input method that ended with nothing, typing taken back before it was sent: nothing to say, see `written`)
       if (json !== this.written) {
         this.written = json
-        this.commits.push({ slide: this.slide, part: this.part, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.textSize(), step: this.step })
+        this.commits.push({ slide: this.slide, part: this.part, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.shrinkStep() ?? this.textSize(), step: this.step })
         this.step = false
       }
     }
@@ -696,6 +817,62 @@ export class PptxEditor implements RichHost<EPara> {
       })
     }
     return this.committing
+  }
+
+  /**
+   * The step of PowerPoint's (`FIT_STEPS`) by which text that shrinks to fit its shape now fits: measured in copies of
+   * the box as drawn, and the box is drawn by it from here on. None for other boxes, and while an input method is
+   * composing (the next edit written says it).
+   */
+  private shrinkStep(): TextSize | undefined {
+    const { body } = this
+    // (turned text keeps the file's: the screen does not lay its indents as a PDF does)
+    if (this.cell || body?.autofit !== 'norm' || body.vert) return undefined
+    const to = this.paras === this.first?.paras ? this.first.fit : this.measureShrink(body)
+    if (!to || this.input.isComposing) return undefined
+    if (to[0] !== this.fit[0] || to[1] !== this.fit[1]) {
+      this.fit = to
+      // (styles alone change: the caret stays where it is, and there is nothing to restore)
+      this.onChange?.()
+    }
+    return { shrink: to }
+  }
+
+  private measureShrink(body: TextBody): Fit | undefined {
+    const box = this.input.root?.closest<HTMLElement>('.de-txt')
+    if (!box?.isConnected || !box.parentElement || !box.offsetHeight) return undefined
+    const [width, height] = [box.offsetWidth, box.offsetHeight]
+    const was = this.fit[0]
+    const fits = (to: Fit) => {
+      const copy = box.cloneNode(true) as HTMLElement
+      const columned = !!body.cols && body.cols.n > 1
+      Object.assign(copy.style, { visibility: 'hidden', boxSizing: 'border-box', inset: '0 auto auto 0', width: `${width}px`, height: columned ? `${height}px` : 'auto', minHeight: '0' })
+      for (const el of copy.querySelectorAll<HTMLElement>('*')) {
+        for (const name of ['font-size', '--bul-size']) {
+          const size = el.style.getPropertyValue(name)
+          if (size) el.style.setProperty(name, `${parseFloat(size) * (to[0] / was)}${size.replace(/^[\d.]+/, '')}`)
+        }
+      }
+      const paras = this.shown(to)
+      copy.querySelectorAll<HTMLElement>('[data-pa]').forEach((el, i) => {
+        const p = paras[i]
+        if (!p) return
+        Object.assign(el.style, { paddingTop: p.spcBef ? `${p.spcBef}px` : '', paddingBottom: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+      })
+      box.parentElement!.appendChild(copy)
+      let ok: boolean
+      if (columned) {
+        // (columns as high as the box: text that does not fit in them makes one more, beside them)
+        const cols = copy.querySelector<HTMLElement>('[data-cols]') ?? copy
+        const pad = getComputedStyle(copy)
+        Object.assign(cols.style, { height: `${height - parseFloat(pad.paddingTop) - parseFloat(pad.paddingBottom)}px`, maxHeight: 'none' })
+        ok = cols.scrollWidth <= cols.clientWidth + 1
+      } else ok = copy.offsetHeight <= height + 1 && copy.scrollWidth <= width + 1
+      copy.remove()
+      return ok
+    }
+    const i = firstFit(FIT_STEPS.length, (k) => fits([...FIT_STEPS[k]] as Fit))
+    return [...FIT_STEPS[Math.min(i, FIT_STEPS.length - 1)]] as Fit
   }
 
   /**
@@ -718,7 +895,7 @@ export class PptxEditor implements RichHost<EPara> {
       return { w: parseFloat(width), h: parseFloat(height) }
     }
     const shape = this.shape?.(this.slide, this.sid)
-    let size: TextSize
+    let size: TextSize & { h: number }
     if (!body.wrap) size = measure(0, 0)
     else {
       let at = shape?.box.h ?? 0
@@ -791,8 +968,10 @@ export class PptxEditor implements RichHost<EPara> {
       this.latest = model
     }
     if (this.sid < 0 || this.paras !== sent || this.input.isComposing) return
-    const read = textOf(model, sid, cell)?.paras
-    if (read?.length !== sent.length) return
+    const now = textOf(model, sid, cell)
+    if (now?.paras.length !== sent.length) return
+    this.fit = fitOf(now)
+    const read = unshrunk(now)
     this.paras = sent.map((p, i) => ({ ...p, look: { para: read[i], pp: p.pp }, runs: viewed(p.runs, read[i].runs, read[i].lvl ?? 0) }))
     this.onChange?.()
     // (the toolbar's size is the one drawn)
@@ -846,23 +1025,15 @@ export class PptxEditor implements RichHost<EPara> {
     this.format({ [key]: on }, { [key]: on })
   }
 
-  /** what the box shrinks its text by: sizes are drawn and held by it, and written and told without it */
-  private get shrink() {
-    return this.body?.fontScale ?? 1
-  }
-  private fileSize(drawnSize: number): number {
-    return Math.round((drawnSize / this.shrink) * 100) / 100
-  }
-
   /** `sz`: the size as the file counts it, before a box shrinks its text */
   setSize(sz: number) {
-    this.format({ sz: sz * this.shrink }, { sz })
+    this.format({ sz }, { sz })
   }
   /** each run one size larger or smaller than its own */
   stepSize(d: 1 | -1) {
     this.restyle((p, r) => {
-      const sz = stepSize(this.fileSize(drawnStyle(p, r).sz ?? p.base.endSz), d)
-      return { s: { sz: sz * this.shrink }, d: { sz } }
+      const sz = stepSize(fileSize(drawnStyle(p, r).sz ?? p.base.endSz), d)
+      return { s: { sz }, d: { sz } }
     })
   }
   setColor(c: string | null) {
@@ -929,18 +1100,69 @@ export class PptxEditor implements RichHost<EPara> {
 
   /**
    * Tab / Shift+Tab: the level of a list item, and of paragraphs selected whole or several at once (the keys of the
-   * Increase / Decrease indent buttons), the next / previous cell in a table. Anywhere else Tab types a tab and Shift+Tab
-   * does nothing.
+   * Increase / Decrease indent buttons), the next / previous cell in a table. Within a list item Tab is a level only
+   * with the caret at its start: anywhere else it types a tab, as in other text, where Shift+Tab does nothing.
    */
   tab(sel: Sel, shift: boolean): boolean {
     if (this.cell) {
-      this.onCellMove?.(shift ? -1 : 1)
+      this.onCellMove?.(shift ? -1 : 1, 'end')
       return true
     }
     const items = this.commandParas(sel).filter((pa) => bulletOf(this.para(pa)) !== 'none')
-    if (!items.length && !holdsParas(this, sel)) return shift
+    const paras = holdsParas(this, sel)
+    if (!items.length && !paras) return shift
+    if (!shift && !paras && !(collapsed(sel) && !sel.a.o)) return false
     this.indentLevel(shift ? -1 : 1)
     return true
+  }
+
+  /** whether the caret `sel` is at the start (-1) or the end (1) of all the text */
+  private atEnd(sel: Sel, d: 1 | -1): boolean {
+    return d < 0 ? !Number(sel.a.pa) && !sel.a.o : Number(sel.a.pa) === this.paras.length - 1 && sel.a.o === plen(this.para(sel.a.pa).runs)
+  }
+
+  /** ← at the start of a cell's text, → at its end: the cell before and after */
+  arrow(sel: Sel, dir: 1 | -1): boolean {
+    if (!this.cell || !this.atEnd(sel, dir)) return false
+    this.onCellMove?.(dir, dir > 0 ? 'start' : 'end')
+    return true
+  }
+
+  /** ↑ on the first line of a cell's text, ↓ on its last: the cell above and below */
+  arrowLine(sel: Sel, dir: 1 | -1): boolean {
+    if (!this.cell) return false
+    // turned text: which way ↑ and ↓ go in it is up to the browser, so only the two ends of the text are certain
+    if (this.body?.vert) {
+      if (!this.atEnd(sel, dir)) return false
+      this.onCellMove?.(dir, dir > 0 ? 'start' : 'end', true)
+      return true
+    }
+    if (Number(sel.a.pa) !== (dir < 0 ? 0 : this.paras.length - 1) || !this.onEdgeLine(dir)) return false
+    this.onCellMove?.(dir, dir > 0 ? 'start' : 'end', true)
+    return true
+  }
+
+  /**
+   * Whether the caret is on the first line (-1) or the last (1) of its paragraph. Where the caret is at a soft wrap, its
+   * offset and its rectangle do not say which of the two lines it is on: the browser is asked for the end of its line
+   * that way, which is then an end of the paragraph or not.
+   */
+  private onEdgeLine(dir: 1 | -1): boolean {
+    const root = this.input.root
+    const s = root && getSel(root)
+    const node = s?.focusNode
+    if (!s || !node) return false
+    const off = s.focusOffset
+    const way = dir < 0 ? 'backward' : 'forward'
+    s.modify('move', way, 'lineboundary')
+    const at = this.input.readSel()?.f
+    const edge = !!at && at.o === (dir < 0 ? 0 : plen(this.para(at.pa).runs))
+    // the caret is put back, on its own side of a wrap: the other end of the line is it if it was there
+    if (s.focusNode !== node || s.focusOffset !== off) {
+      s.modify('move', dir < 0 ? 'forward' : 'backward', 'lineboundary')
+      if (s.focusNode !== node || s.focusOffset !== off) s.collapse(node, off)
+    }
+    return edge
   }
 
   setLineSpacing(x: number) {
@@ -987,7 +1209,7 @@ export class PptxEditor implements RichHost<EPara> {
       i: !!s.i,
       u: !!s.u,
       strike: !!s.strike,
-      sz: drawnSize && this.fileSize(drawnSize),
+      sz: drawnSize && fileSize(drawnSize),
       color: s.color,
       font: s.font,
       algn: p.algn,

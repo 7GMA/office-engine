@@ -1,11 +1,12 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, borderRoom, framed, joins, type Framed } from '../../core/docx/borders'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
+import { shownCell, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -165,10 +166,12 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
   const css: CSSProperties = {
     paddingTop: sp.includes('b') ? undefined : pt(ps.before),
     paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
-    paddingLeft: pt(ps.indL),
-    paddingRight: pt(ps.indR),
+    // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right)
+    paddingLeft: pt(ps.bidi ? ps.indR : ps.indL),
+    paddingRight: pt(ps.bidi ? ps.indL : ps.indR),
     textIndent: pt(ps.indFirst),
-    textAlign: dist ? 'justify' : (ps.align as CSSProperties['textAlign']),
+    // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
+    textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
     ...(dist ? { textAlignLast: 'justify' as const } : {}),
     lineHeight: lineHeight(ps),
   }
@@ -182,18 +185,20 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
  * past them by their distance from the text; the text stays where it is without borders. Paragraphs one below the
  * other with the same borders share one (`frame`, see `framed`). `first`, `last`: the parts of one that a page break cuts.
  */
-function boxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean): CSSProperties {
+function paraBoxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean): CSSProperties {
   const { ps } = p
   const { joinTop, joinBottom, hang } = frame
   const line = (x: ParaStyle['bTop']) => (x ? `${x.w}pt ${x.style} ${cssColor(x.color) ?? 'currentColor'}` : 'none')
   const side = (x: ParaStyle['bLeft'], ind: number | undefined, out: number) => `${+(Math.max(0, ind ?? 0) - out - (x ? x.w + (x.space ?? 0) : 0)).toFixed(3)}pt`
+  // (of a right-to-left paragraph the start is its right, see `paraCss`)
+  const [indL, indR] = ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]
   const room = borderRoom(ps, joinTop, joinBottom)
   const [above, below] = [css.paddingTop ?? '0pt', css.paddingBottom ?? '0pt']
   return {
     paddingTop: room.top ? `calc(${above} + ${room.top}pt)` : css.paddingTop,
     paddingBottom: room.bottom ? `calc(${below} + ${room.bottom}pt)` : css.paddingBottom,
     background: undefined,
-    '--docx-box': `${first && !joinTop ? above : '0pt'} ${side(ps.bRight, ps.indR, hang.r)} ${last && !joinBottom ? below : '0pt'} ${side(ps.bLeft, ps.indL, -hang.l)}`,
+    '--docx-box': `${first && !joinTop ? above : '0pt'} ${side(ps.bRight, indR, hang.r)} ${last && !joinBottom ? below : '0pt'} ${side(ps.bLeft, indL, -hang.l)}`,
     '--docx-box-fill': css.background ?? 'none',
     '--docx-box-t': first ? line(joinTop ? ps.bBetween : ps.bTop) : 'none',
     '--docx-box-r': line(ps.bRight),
@@ -440,6 +445,15 @@ function tabsLaidOut(p: Paragraph): boolean {
 }
 
 /**
+ * The text of a run as the elements it is drawn in: each tab one, and the text between them up to each line break, where
+ * text can stand at a stop past the edge of the paragraph (it is moved there, see tabs.ts); else one.
+ */
+function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
+  if (!tabs || text.length < 2 || !/[\t\n]/.test(text) || !(p.ps.tabs?.some((t) => t.a !== 'left' && t.a !== 'clear') || p.runs.some((x) => x.t === 'ref' && x.ptab))) return [text]
+  return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
+}
+
+/**
  * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
  * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
  */
@@ -501,7 +515,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
-          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
+          {tabs ? tabPieces(x.text, x.ptab, x.tabs, true) : x.text}
         </span>
       )
     case 'img': {
@@ -628,7 +642,7 @@ function ParaView({ p, ctx, pa, sp, frame, from = 0, to, height }: { p: Paragrap
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   const boxed = frame && !markOnly(p) ? (p.ps.shd ? (p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
-  if (boxed !== undefined) Object.assign(style, boxCss(p, readFrame(frame), style, from === 0, to === undefined))
+  if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined))
   // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
   if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
   const first = from === 0
@@ -666,13 +680,27 @@ function ParaView({ p, ctx, pa, sp, frame, from = 0, to, height }: { p: Paragrap
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
+      const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      else {
+        // (one link around them, not one each)
+        const href = shown.t === 'text' ? shown.href : undefined
+        let at = a
+        const views = parts.map((text, k) => {
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs exact={exact} />
+          at += text.length
+          return view
+        })
+        if (href) runs.push(<Fragment key={i}>{linked(inner, href, views)}</Fragment>)
+        else runs.push(...views)
+      }
     }
     o += n
   })
   return (
     <Tag
-      dir={ctx.web && p.ps.bidi ? 'rtl' : undefined}
+      dir={p.ps.bidi ? 'rtl' : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}`}
       data-boxed={boxed || undefined}
       style={style}
@@ -746,27 +774,34 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
   const shown = fit?.cols ?? t.cols
   const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
-  if (t.align === 'center') style.margin = '0 auto'
-  else if (t.align === 'right') style.marginLeft = 'auto'
-  else if (t.indL) style.marginLeft = `${t.indL}pt`
+  const side = tableSide(t)
+  if (side === 'center') style.margin = '0 auto'
+  // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
+  else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
+  else if (side === 'right') style.marginLeft = 'auto'
+  else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
-  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => (
+  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
+    const look = shownCell(t, c)
+    return (
     <td
       key={rest ? `m${gcol}` : ci}
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
       contentEditable={rest && ctx.editable ? false : undefined}
       style={{
-        borderTop: c.borders.t,
-        borderRight: c.borders.r,
-        borderBottom: c.borders.b,
-        borderLeft: c.borders.l,
+        // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
+        direction: t.bidi ? 'ltr' : undefined,
+        borderTop: look.borders.t,
+        borderRight: look.borders.r,
+        borderBottom: look.borders.b,
+        borderLeft: look.borders.l,
         background: cssColor(c.shd),
         ...inkOver(c.shd),
         verticalAlign: c.vAlign,
-        padding: `${c.pad[0]}pt ${c.pad[1]}pt ${c.pad[2]}pt ${c.pad[3]}pt`,
+        padding: `${look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
       {!rest &&
@@ -782,7 +817,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           />
         ))}
     </td>
-  )
+    )
+  }
   const gaps = gapsCached(t)
   /** the columns a row leaves out before its first cell: a place without borders */
   const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
@@ -824,7 +860,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
       const cols = [...from]
-      const d = dx * ptPerPx
+      // (a column of a right-to-left table is made wider by dragging its edge to the left)
+      const d = dx * ptPerPx * (t.bidi ? -1 : 1)
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
         cols[i] += room
@@ -849,12 +886,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const handles = resize
     ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ [t.bidi ? 'right' : 'left']: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
-    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
+    <table className="de-tbl" dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (
@@ -871,7 +908,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, marginRight: t.align === 'center' ? 'auto' : undefined, ...(t.align === 'center' ? { marginLeft: 'auto' } : t.align === 'right' ? { marginLeft: 'auto' } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}) }}>
       {table}
       {handles}
     </div>

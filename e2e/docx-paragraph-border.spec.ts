@@ -109,3 +109,13 @@ test('a paragraph that comes into a box or leaves it changes the lines of its ne
   expect((await read(v)).map((x) => [x.text, x.lines])).toEqual([['one', 'TRL'], ['new', 'RL'], ['two', 'RL'], ['Z', 'RBL'], ['behind', '']])
   expect(v.errors).toEqual([])
 })
+
+test('the box of a right-to-left paragraph has its first indent at the right, with a first line that hangs out (#324)', async () => {
+  const v = await serve(p('שלום', `${box(6)}<w:bidi/><w:ind w:left="1440" w:right="360" w:hanging="360"/>`) + p('behind'))
+  const [one] = await read(v)
+  expect(one.lines).toBe('TRBL')
+  // 18 pt at the left; at the right 72 pt, less the 18 the first line goes out by
+  near(one.box![3], 18 - 8)
+  near(one.box![1], 468 - 72 + 18 + 8)
+  expect(v.errors).toEqual([])
+})
