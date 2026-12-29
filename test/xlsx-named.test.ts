@@ -90,3 +90,19 @@ test('#420 a cell filled by a formula says which, and what it fills', async () =
   await call(o, 'xlsx.set', 0, [{ r: 5, c: 5, input: '=SUM(A1:A3)' }])
   expect(await filled('F6')).toBeUndefined()
 })
+
+test('#420 a formula that is hidden in a protected sheet is not told by the cells it fills, nor by a hidden cell', async () => {
+  const styles =
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders>' +
+    '<cellXfs count="2"><xf/><xf applyProtection="1"><protection hidden="1"/></xf></cellXfs></styleSheet>'
+  const told = async (own: number, other: number, tail = '<sheetProtection sheet="1"/>') => {
+    const c = (r: number, s: number, f = '') => `<row r="${r}"><c r="A${r}"><v>${r}</v></c><c r="E${r}" s="${s}">${f}<v>${r * 2}</v></c></row>`
+    const o = await openBook(await book({ styles, sheets: [{ name: 'S', rows: c(1, own, '<f t="array" ref="E1:E3">A1:A3*2</f>') + c(2, other) + c(3, other), tail }] }))
+    return (await call(o, 'xlsx.cell', 0, 1, 4))?.filled?.formula
+  }
+  expect(await told(1, 1)).toBeUndefined()
+  expect(await told(1, 0)).toBeUndefined()
+  expect(await told(0, 1)).toBeUndefined()
+  expect(await told(0, 0)).toBe('=A1:A3*2')
+  expect(await told(1, 1, '')).toBe('=A1:A3*2')
+})

@@ -2042,6 +2042,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       store.focusGrid = false
       if (to === 'name') nameRef.current?.focus({ preventScroll: true })
       else if (to !== 'left') target?.focus({ preventScroll: true })
+      // (the field that was clicked went with the grid before, a font size: the keyboard is not left nowhere. Asked after
+      // the click: while the cell is left, nothing has the keyboard yet)
+      else setTimeout(() => (!document.activeElement || document.activeElement === document.body) && target?.isConnected && target.focus({ preventScroll: true }))
     } else claimFocus(target) // keyboard first: a focused host page control keeps the focus
     return () => {
       if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: scroll.now() }
@@ -2783,6 +2786,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const one = to.r0 === to.r1 && to.c0 === to.c1
     const t = store.sheet(to.sheet)
     t.goto = { r: to.r0, c: to.c0, ...(one ? {} : { to: { r: to.r1, c: to.c1 } }) }
+    // (gone to with the keyboard: its note shows, as after an arrow key)
+    byKey.current = true
     if (to.sheet === place()) {
       store.emit()
       focusGrid()
@@ -2973,6 +2978,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const closed = useRef<EditState | null>(null)
   /** the edit that opens next does not take the keyboard */
   const unasked = useRef(false)
+  /** a button of the mouse is down */
+  const pressing = useRef(false)
+  useEffect(() => {
+    const on = (e: MouseEvent) => void (pressing.current = e.type === 'mousedown')
+    for (const t of ['mousedown', 'mouseup'] as const) addEventListener(t, on, true)
+    return () => {
+      for (const t of ['mousedown', 'mouseup'] as const) removeEventListener(t, on, true)
+    }
+  }, [])
   /** `to`: what takes the keyboard from the field that is left */
   const commit = (move?: [number, number] | Go, row?: Held, to?: EventTarget | null) => {
     const e = edit
@@ -2985,7 +2999,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       noteFunctions(value)
       lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
     } else if (row) lastRun.current = addRowFor(row)
-    const left = leaves(to)
+    // (a save enters it while a field of the page is typed in: `to` is not told, so where the keyboard is counts)
+    const now = to === undefined ? ((scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement) : to
+    const left = now !== document.body && leaves(now)
     // (the grid of the other sheet has a Name box and a toolbar of its own)
     if (e.sheet !== sid) return backTo(e, move, left && (to === nameRef.current ? 'name' : !scrollRef.current?.closest('.de-xlsx')?.contains(to as Element) && 'left'))
     if (Array.isArray(move)) moveBy(move[0], move[1], false)
@@ -3384,7 +3400,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       el.focus({ preventScroll: true })
       hold.current = false
     }
-    if (edit.sync) el.setSelectionRange(edit.caret, edit.caretEnd)
+    if (!edit.sync) return
+    el.setSelectionRange(edit.caret, edit.caretEnd)
+    // (a value that is refused while the mouse is still down on what was clicked: the way it moves is no selection in here)
+    if (!edit.refused || !pressing.current) return
+    const { caret, caretEnd } = edit
+    const up = () => setTimeout(() => el.isConnected && root.activeElement === el && el.setSelectionRange(caret, caretEnd))
+    addEventListener('mouseup', up, { once: true, capture: true })
+    return () => removeEventListener('mouseup', up, true)
   }, [edit?.sync, inCell, edit !== null]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const readCaret = (el: HTMLTextAreaElement) => {
@@ -4091,7 +4114,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       openFilter(act.c)
       return
     }
-    if (e.key === 'Escape' && (linkCard || promptCard)) setLinkOff(true)
+    // (the note and the message under it go one at a time, the note first)
+    if (e.key === 'Escape' && !stacked && (linkCard || promptCard)) setLinkOff(true)
     if (e.key === 'Escape') resting.hide()
     byKey.current = true
     const command = sheetCommand(e, sel.whole)
@@ -5174,30 +5198,6 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return !!b && b.w > 0 && b.h > 0 && seen(b.x, b.w, fw, scrollX, mainW) > b.w - 1 && seen(b.y, b.h, fh, scrollY, mainH) > b.h - 1 && fitsItsBox(scrollRef.current, n.id)
   }
 
-  // the note, or the thread, of the cell the pointer rests on: beside it, where there is more room
-  let noteCard: ReactNode = null
-  const drawnNote = resting.shown ? notes.find((n) => n.id === resting.shown) : undefined
-  const over = resting.shown && !edit && !ctx && !resizing && !fillTo && !(cmState.open && cmState.active === resting.shown) && !(drawnNote && readOnSheet(drawnNote)) ? cm?.threads().find((t) => t.root.id === resting.shown) : undefined
-  const overAt = over?.root.at
-  if (over && overAt && 'sheet' in overAt && cmAt(overAt.r, overAt.c) === over.root.id) {
-    const b = cellBox(overAt.r, overAt.c)
-    const inView = b.x + b.w > HW + (overAt.c >= fc ? fw : 0) && b.x < size.w && b.y + b.h > HH + (overAt.r >= fr ? fh : 0) && b.y < size.h
-    const [left, right] = [b.x - HW, size.w - b.x - b.w]
-    const w = Math.max(120, Math.min(NOTE_CARD_W, Math.max(left, right) - 12))
-    const down = size.h - Math.max(HH, b.y) - 8
-    const up = Math.min(size.h, b.y + b.h) - HH - 8
-    noteCard = inView && (
-      <NoteCard
-        thread={over}
-        style={{
-          ...(right >= Math.min(w + 12, left) ? { left: b.x + b.w + 6 } : { right: size.w - b.x + 6 }),
-          ...(down >= Math.min(NOTE_CARD_H, up) ? { top: Math.max(HH, b.y), maxHeight: Math.min(NOTE_CARD_H, down) } : { bottom: size.h - Math.min(size.h, b.y + b.h), maxHeight: Math.min(NOTE_CARD_H, up) }),
-          maxWidth: w,
-        }}
-      />
-    )
-  }
-
   // the list the selected cell takes (its data validation): a button at the cell, the values under it
   let listUi: ReactNode = null
   const listRule = editable && !edit && !resizing && !fillTo && detail?.validation?.type === 'list' ? detail.validation : undefined
@@ -5246,6 +5246,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // what the file says to enter in the selected cell (the input message of its validation), beside the cell: also
   // while it is typed in, until a list or the help for a formula takes the place
   let promptCard: ReactNode = null
+  /** the message without a place of its own, for the card of the cell's note (below) */
+  let promptText: ReactNode = null
+  const promptId = `${gridId}-prompt`
   const prompt = (oneCell || edit) && !sel.whole && (!linkOff || edit) && !ctx && !resizing && !fillTo && !list && !assist && !(edit && edit.sheet !== sid) ? detail?.validation?.prompt : undefined
   if (prompt) {
     const b = cellBox(act.r, act.c)
@@ -5260,16 +5263,64 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (a view with little room over and under the cell, a phone on its side: beside it)
       const right = b.x + b.w + (listRule ? 32 : 8)
       const beside = !editing && Math.max(y - HH, size.h - y - h) < 120 && right + w + 8 < size.w
-      const pos: CSSProperties = beside ? { left: right, top: HH + 4, maxHeight: size.h - HH - 8 } : over ? { left, bottom: size.h - y + 6, maxHeight: y - HH - 8 } : { left, top: y + h + 6, maxHeight: Math.max(40, size.h - y - h - 10) }
-      if (over || beside || !linkCard)
-        promptCard = (
-          <div id={`${gridId}-prompt`} className="de-prompt-card" style={{ ...pos, maxWidth: w }}>
-            {prompt.title && <b>{prompt.title}</b>}
-            {prompt.text}
-          </div>
-        )
+      // (a note of the cell that is always drawn on the sheet stays readable: the message goes under it, or over it)
+      const drawn = notes.find((n) => n.id === noted)
+      const nb = drawn && drawingBox(drawn, colAxis, rowAxis)
+      const [nx, ny] = nb ? [HW + nb.x - (nb.x < fw ? 0 : scrollX), HH + nb.y - (nb.y < fh ? 0 : scrollY)] : [0, 0]
+      const inWay = !!nb && nb.w > 0 && nb.h > 0 && nx < left + w && nx + nb.w > left && (over ? ny < y : ny + nb.h > y + h)
+      const clear: CSSProperties | undefined = !inWay || beside
+        ? undefined
+        : size.h - ny - nb!.h > 70 && !(linkCard && over)
+          ? { left, top: Math.max(y + h, ny + nb!.h) + 6, maxHeight: size.h - Math.max(y + h, ny + nb!.h) - 10 }
+          : Math.min(y, ny) - HH > 70
+            ? { left, bottom: size.h - Math.min(y, ny) + 6, maxHeight: Math.min(y, ny) - HH - 8 }
+            : undefined
+      const pos: CSSProperties = clear ?? (beside ? { left: right, top: HH + 4, maxHeight: size.h - HH - 8 } : over ? { left, bottom: size.h - y + 6, maxHeight: y - HH - 8 } : { left, top: y + h + 6, maxHeight: Math.max(40, size.h - y - h - 10) })
+      const card = (style?: CSSProperties) => (
+        <div id={promptId} className="de-prompt-card" style={style}>
+          {prompt.title && <b>{prompt.title}</b>}
+          {prompt.text}
+        </div>
+      )
+      promptText = card()
+      if (over || beside || !linkCard) promptCard = card({ ...pos, maxWidth: w })
     }
   }
+
+  // the note, or the thread, of the cell the pointer rests on: beside it, where there is more room
+  let noteCard: ReactNode = null
+  /** the note's card has the input message in it */
+  let stacked = false
+  const drawnNote = resting.shown ? notes.find((n) => n.id === resting.shown) : undefined
+  const over = resting.shown && !edit && !ctx && !resizing && !fillTo && !(cmState.open && cmState.active === resting.shown) && !(drawnNote && readOnSheet(drawnNote)) ? cm?.threads().find((t) => t.root.id === resting.shown) : undefined
+  const overAt = over?.root.at
+  if (over && overAt && 'sheet' in overAt && cmAt(overAt.r, overAt.c) === over.root.id) {
+    const b = cellBox(overAt.r, overAt.c)
+    const inView = b.x + b.w > HW + (overAt.c >= fc ? fw : 0) && b.x < size.w && b.y + b.h > HH + (overAt.r >= fr ? fh : 0) && b.y < size.h
+    const [left, right] = [b.x - HW, size.w - b.x - b.w]
+    const w = Math.max(120, Math.min(NOTE_CARD_W, Math.max(left, right) - 12))
+    const down = size.h - Math.max(HH, b.y) - 8
+    const up = Math.min(size.h, b.y + b.h) - HH - 8
+    const below = down >= Math.min(NOTE_CARD_H, up)
+    const place: CSSProperties = {
+      ...(right >= Math.min(w + 12, left) ? { left: b.x + b.w + 6 } : { right: size.w - b.x + 6 }),
+      ...(below ? { top: Math.max(HH, b.y), maxHeight: Math.min(NOTE_CARD_H, down) } : { bottom: size.h - Math.min(size.h, b.y + b.h), maxHeight: Math.min(NOTE_CARD_H, up) }),
+      maxWidth: w,
+    }
+    // (the input message of the same cell stands under its note)
+    if (inView && promptText && noted === over.root.id) {
+      stacked = true
+      noteCard = (
+        <div className="de-card-stack" style={{ ...place, maxHeight: below ? down : up }}>
+          <NoteCard thread={over} style={{ maxHeight: NOTE_CARD_H }} />
+          {promptText}
+        </div>
+      )
+      promptCard = null
+    } else noteCard = inView && <NoteCard thread={over} style={place} />
+  }
+  /** what describes the selected cell to a screen reader: its note, and what is to be entered */
+  const described = [!edit && notedThread && noteId, (promptCard || stacked) && promptId].filter(Boolean).join(' ') || undefined
 
   const editableNow = useRef(editable)
   editableNow.current = editable
@@ -5387,7 +5438,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
-        aria-describedby={!editable && notedThread ? noteId : undefined}
+        aria-describedby={editable ? undefined : described}
         onScroll={onScrolled}
         tabIndex={0}
         onKeyDown={onKeyDown}
@@ -5489,7 +5540,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 autoComplete="off"
                 autoCapitalize="off"
                 aria-label={editing ? str.xlsx.cell : selectionLabel()}
-                aria-describedby={[!edit && notedThread && noteId, promptCard && `${gridId}-prompt`].filter(Boolean).join(' ') || undefined}
+                aria-describedby={described}
                 aria-controls={gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}

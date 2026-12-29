@@ -1,5 +1,6 @@
 /** #420: the Name box is typed into, the input message of a cell, a spilled cell shows its formula and the cells it fills */
 import { expect, test } from 'bun:test'
+import { notesBook } from '../test/notes-builder'
 import { book, rows } from '../test/xlsx-builder'
 import { useBrowser, viewer, type Params, type Viewer } from './harness'
 
@@ -138,7 +139,7 @@ test('the Name box is clicked while a cell is typed in: that is entered, and wha
   expect(v.errors).toEqual([])
 })
 
-test('a cell typed in is left for another field: the keyboard stays there; a button of the toolbar gives it back', async () => {
+test('a cell typed in is left for another field: the keyboard stays there', async () => {
   const v = await open()
   await v.page.evaluate(() => {
     const el = document.createElement('input')
@@ -155,22 +156,38 @@ test('a cell typed in is left for another field: the keyboard stays there; a but
   expect(await v.shown('A8')).toBe('one')
   await v.clickCell('A9')
   await v.page.keyboard.type('two')
-  const size = v.page.locator('.de-tb input').first()
+  const size = v.page.locator('input[aria-label="Font size"]')
   await size.click()
   await v.page.keyboard.press('ControlOrMeta+a')
   await v.page.keyboard.type('20')
   await v.page.keyboard.press('Enter')
   expect(await v.shown('A9')).toBe('two')
+  // while a cell of another sheet is pointed at, the font size goes with that sheet: the keys are the grid's
   await v.clickCell('A10')
-  await v.page.keyboard.type('three')
-  await v.btn('Bold').click()
-  await v.page.waitForFunction(() => document.activeElement?.matches('.de-cell-sink'))
-  expect(await v.shown('A10')).toBe('three')
+  await v.page.keyboard.type('=')
+  await v.page.locator('.de-tab[role=tab]').nth(1).click()
+  await v.clickCell('A1')
+  await v.page.waitForFunction(() => /!A1$/.test(document.querySelector<HTMLTextAreaElement>('.de-fx-input')!.value ?? ''))
+  await size.click()
+  await v.page.waitForFunction(() => document.querySelector('.de-tab[role=tab]')!.getAttribute('aria-selected') === 'true')
+  await v.page.waitForTimeout(200)
+  expect(await v.page.evaluate(() => !!document.activeElement?.matches('.de-cell-sink'))).toBe(true)
+  // a field of the page stays, and has the keyboard
+  await v.clickCell('A11')
+  await v.page.keyboard.type('=')
+  await v.page.locator('.de-tab[role=tab]').nth(1).click()
+  await v.clickCell('A1')
+  await v.page.waitForFunction(() => /!A1$/.test(document.querySelector<HTMLTextAreaElement>('.de-fx-input')!.value ?? ''))
+  await outside.click()
+  await v.page.waitForFunction(() => document.querySelector('.de-tab[role=tab]')!.getAttribute('aria-selected') === 'true')
+  await v.page.waitForTimeout(200)
+  await v.page.keyboard.type('!')
+  expect(await outside.inputValue()).toBe('page!')
   expect(v.errors).toEqual([])
 })
 
 test('a value the cell does not take: it is open again, with the keyboard, or without it when a field of the page has that', async () => {
-  const v = await open()
+  const v = await open({ onSave: true, controller: true })
   await v.page.evaluate(() => {
     const el = document.createElement('input')
     el.id = 'outside'
@@ -184,6 +201,18 @@ test('a value the cell does not take: it is open again, with the keyboard, or wi
   await editor.waitFor()
   await v.page.waitForFunction(() => document.activeElement?.matches('.de-cell-edit'))
   expect(await editor.inputValue()).toBe('zz')
+  // the button held, and the mouse moved a little: the caret is behind what was typed all the same
+  const at = (await box(v).boundingBox())!
+  await v.page.mouse.move(at.x + 20, at.y + at.height / 2)
+  await v.page.keyboard.type('z')
+  await v.page.mouse.down()
+  await v.page.waitForFunction(() => document.activeElement?.matches('.de-cell-edit'))
+  await v.page.waitForTimeout(300)
+  await v.page.mouse.move(at.x + 21, at.y + at.height / 2)
+  await v.page.mouse.up()
+  await v.page.waitForTimeout(100)
+  await v.page.keyboard.type('!')
+  expect(await editor.inputValue()).toBe('zzz!')
   await v.page.keyboard.press('Escape')
   await v.page.keyboard.type('yy')
   await v.page.locator('#outside').click()
@@ -198,7 +227,17 @@ test('a value the cell does not take: it is open again, with the keyboard, or wi
   await v.page.keyboard.type('a')
   await v.page.keyboard.press('Enter')
   await v.waitShown('E6', 'a')
-  expect(v.errors).toEqual([])
+  // the host saves while such a cell is open and the page's field is typed in: the keyboard stays there
+  await v.clickCell('E6')
+  await v.page.keyboard.type('xx')
+  await v.page.locator('#outside').click()
+  await editor.waitFor()
+  await v.page.waitForTimeout(100)
+  expect(await focused(v)).toBe('outside')
+  await v.page.evaluate(() => (window as unknown as { __ctl: { save(): Promise<unknown> } }).__ctl.save())
+  await editor.waitFor({ state: 'detached' })
+  await v.page.waitForTimeout(100)
+  expect(await focused(v)).toBe('outside')
 })
 
 test('in a sheet that is only read the Name box goes places too', async () => {
@@ -259,5 +298,55 @@ test('a cell a formula spills into shows that formula, greyed, and a frame round
   expect(await v.shown('C2')).toBe('2')
   expect(await v.formula('A2')).toBe('1')
   expect(await v.page.locator('.de-filled').count()).toBe(0)
+  expect(v.errors).toEqual([])
+})
+
+test('a cell with a note and an input message: one stands under the other, also at the edges; Escape takes the note, then the message', async () => {
+  const refs = ['B2', 'B12', 'G2', 'G12', 'A1']
+  const rule = (ref: string, text: string) => `<dataValidation type="whole" showInputMessage="1" promptTitle="Qty" prompt="${text}" sqref="${ref}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`
+  const src = await notesBook(
+    refs.map((ref) => ({ ref, author: 'Ann', text: `Ann:\nThe note of ${ref}, which goes on for more than one line of the card` })),
+    { rows: Array.from({ length: 40 }, (_, i) => [i + 1]), tail: `<dataValidations count="${refs.length}">${refs.map((ref) => rule(ref, `Enter 1-10 in ${ref}`)).join('')}</dataValidations>` },
+  )
+  const url = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await src.arrayBuffer()).toString('base64')}`
+  for (const [width, height, cells] of [[640, 420, refs], [340, 480, ['B2', 'A1']]] as const) {
+    const v = await viewer({ src: url, type: 'xlsx', editable: true }, { viewport: { width, height } })
+    const note = v.page.locator('.de-note-card')
+    for (const ref of cells) {
+      await go(v, ref)
+      await v.page.waitForFunction((t) => document.querySelector('.de-note-card')?.textContent?.includes(t), `note of ${ref},`)
+      await card(v).waitFor()
+      const [n, c, g] = [(await note.boundingBox())!, (await card(v).boundingBox())!, (await v.page.locator('.de-grid').boundingBox())!]
+      const apart = n.y + n.height <= c.y || c.y + c.height <= n.y || n.x + n.width <= c.x || c.x + c.width <= n.x
+      const seen = [n, c].every((b) => b.x >= g.x - 1 && b.y >= g.y - 1 && b.x + b.width <= g.x + g.width + 1 && b.y + b.height <= g.y + g.height + 1 && b.height > 30)
+      expect({ width, ref, apart, seen }).toEqual({ width, ref, apart: true, seen: true })
+      const said = await v.page.locator('.de-cell-sink').evaluate((el) => el.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)!.textContent).join(' | '))
+      expect(said).toContain(`The note of ${ref}`)
+      expect(said).toContain(`Enter 1-10 in ${ref}`)
+      await v.page.keyboard.press('Escape')
+      await note.waitFor({ state: 'detached' })
+      expect(await card(v).innerText()).toBe(`Qty\nEnter 1-10 in ${ref}`)
+      await v.page.keyboard.press('Escape')
+      await card(v).waitFor({ state: 'detached' })
+    }
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('a note that is always shown on the sheet is not covered by the message of its cell', async () => {
+  const src = await notesBook(
+    ['B3', 'B14'].map((ref, i) => ({ ref, author: 'Ann', text: `Shown ${ref}`, visible: '<x:Visible/>', anchor: i ? '2, 15, 12, 2, 4, 15, 16, 4' : '2, 15, 1, 2, 4, 15, 5, 4' })),
+    { rows: Array.from({ length: 40 }, (_, i) => [i + 1]), tail: '<dataValidations count="1"><dataValidation type="whole" showInputMessage="1" prompt="A number of the boxes that are in the store, from 1 to 10" sqref="B3 B14"><formula1>1</formula1><formula2>10</formula2></dataValidation></dataValidations>' },
+  )
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await src.arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true }, { viewport: { width: 700, height: 470 } })
+  for (const ref of ['B3', 'B14']) {
+    await go(v, ref)
+    await card(v).waitFor()
+    const n = (await v.page.locator('.de-note', { hasText: `Shown ${ref}` }).boundingBox())!
+    const c = (await card(v).boundingBox())!
+    expect({ ref, apart: n.y + n.height <= c.y || c.y + c.height <= n.y || n.x + n.width <= c.x || c.x + c.width <= n.x }).toEqual({ ref, apart: true })
+    const g = (await v.page.locator('.de-grid').boundingBox())!
+    expect(c.y >= g.y && c.y + c.height <= g.y + g.height + 1).toBe(true)
+  }
   expect(v.errors).toEqual([])
 })

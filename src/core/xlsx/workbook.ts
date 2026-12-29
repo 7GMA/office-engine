@@ -2261,7 +2261,7 @@ export class XlsxWorkbook {
     for (const [key, g] of d.arrays) {
       if (r < g.r0 || r > g.r1 || c < g.c0 || c > g.c1 || (g.r0 === g.r1 && g.c0 === g.c1)) continue
       // (a formula that is not shown in its own cell, or a cell that shows nothing: neither says it here)
-      const text = formulaAt(d, key)
+      const text = this.hides(d, key) || this.hides(d, r * MAX_COL + c) ? undefined : formulaAt(d, key)
       if (!text) return undefined
       return { formula: '=' + stripFunctionPrefixes(text), r: Math.floor(key / MAX_COL), c: key % MAX_COL, range: { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }, ...(d.dynamic.has(key) ? { spills: true } : {}) }
     }
