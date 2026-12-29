@@ -4,6 +4,8 @@
  * of a unitless `line-height`, and drawn as glyph runs. Text no file serves is set in Helvetica. Slides, sheets and
  * documents all lay out their text with it.
  */
+import { mirrored, orderLine, resolveBidi, RTL } from '../bidi'
+import { around, type Around } from '../font/joining'
 import { decimalAt } from '../decimal'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
@@ -55,6 +57,11 @@ export interface ParaRun {
 export interface ParaSpec {
   runs: ParaRun[]
   align: 'left' | 'center' | 'right' | 'justify'
+  /**
+   * a right-to-left paragraph: its text starts at the right, `marL` and `indent` are from that side, the bullet is there,
+   * and tab stops are measured from it (`align` stays a side of the box)
+   */
+  rtl?: boolean
   /** justified: the last line too (Excel's "Distributed") */
   distribute?: boolean
   /** px: the left margin of every line, and how far the first line starts from it (negative: a hanging indent) */
@@ -122,6 +129,40 @@ interface Measured {
   ascent: number
   descent: number
   br?: boolean
+  /** its embedding level, in a paragraph with right-to-left text (odd: drawn from right to left) */
+  lvl?: number
+}
+
+/**
+ * The runs of a paragraph measured; one with right-to-left text (or itself right to left) cut where the level changes,
+ * the levels resolved over all of its text.
+ */
+async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions, rtl: boolean): Promise<Measured[]> {
+  const out: Measured[] = []
+  if (!rtl && !runs.some((r) => RTL.test(r.text))) {
+    for (const r of runs) out.push(await measureRun(book, r, opts))
+    return out
+  }
+  const texts = runs.map((r) => (r.style.caps ? r.text.toUpperCase() : r.text))
+  // (all of the paragraph's text, a line break where a run ends in one)
+  const whole = runs.map((r, k) => texts[k] + (r.br ? '\n' : '')).join('')
+  const levels = resolveBidi(texts.join(''), rtl ? 1 : 0)
+  let at = 0
+  let from = 0
+  for (const [k, r] of runs.entries()) {
+    const text = texts[k]
+    let a = 0
+    do {
+      let b = a + 1
+      while (b < text.length && levels[at + b] === levels[at + a]) b++
+      // (a letter joins with its neighbour whatever run that one is in)
+      out.push(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b)))
+      a = b
+    } while (a < text.length)
+    at += text.length
+    from += text.length + (r.br ? 1 : 0)
+  }
+  return out
 }
 
 /** Helvetica's line metrics as browsers take them from Arial, which stands in for it */
@@ -130,13 +171,14 @@ const STD_DESCENT = 0.212
 
 const DEFAULT_TAB = 96
 
-async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Promise<Measured> {
+async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl?: number, outer?: Around): Promise<Measured> {
+  const odd = !!((lvl ?? 0) & 1)
   const st = run.style
   const text = st.caps ? run.text.toUpperCase() : run.text
   const size = st.baseline ? st.size * 0.65 : st.size
   const rise = st.baseline ? (st.baseline / 100) * st.size : 0
   const weight = st.bold ? 700 : 400
-  const m = await book.measure({ text, font: st.font, size, weight, italic: !!st.italic })
+  const m = await book.measure({ text, font: st.font, size, weight, italic: !!st.italic, ...(odd ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   const adv = new Float64Array(text.length)
   const starts = new Uint8Array(text.length)
   const pieces: Piece[] = []
@@ -172,7 +214,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Pr
       const clusters: number[] = []
       for (let i = p.from; i < p.to; ) {
         const cp = text.codePointAt(i)!
-        const code = stdCode(cp)
+        const code = stdCode(odd ? mirrored(cp) : cp)
         const w = (stdAdvance(cp, code, !!st.bold) * size) / 1000
         glyphs.push(code)
         advances.push(w)
@@ -200,7 +242,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Pr
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br }
+  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(lvl !== undefined ? { lvl } : {}) }
 }
 
 function orderOf(clusters: number[]): 'asc' | 'desc' | null {
@@ -280,16 +322,18 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
   let widest = 0
   for (const p of paras) {
     y += p.before
-    const runs: Measured[] = []
-    for (const r of p.runs) runs.push(await measureRun(book, r, opts))
-    const bullet = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRun(book, { text: p.bullet.text, style: p.bullet.style }, opts) : undefined
+    const rtl = !!p.rtl
+    const runs = await measureRuns(book, p.runs, opts, rtl)
+    const marks = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRuns(book, [{ text: p.bullet.text, style: p.bullet.style }], opts, rtl) : undefined
+    const bullet = marks?.[0]
+    const markWidth = marks?.reduce((w, m) => w + m.adv.reduce((a, b) => a + b, 0), 0) ?? 0
     // the bullet takes the hanging indent, or its own width and 0.4 em
     const hang = p.indent < 0 ? -p.indent : 0
     const picture = bullet ? p.bullet!.picture : undefined
     // (a very wide picture is made to fit three times its height: the values come from the file)
     const pictureH = picture ? 0.7 * bullet!.size : 0
     const pictureW = picture ? pictureH * Math.min(3, picture.ratio) : 0
-    const bulletW = bullet ? Math.max(hang, (picture ? pictureW : bullet.adv.reduce((a, b) => a + b, 0)) + (hang ? 0 : 0.4 * bullet.size)) : 0
+    const bulletW = bullet ? Math.max(hang, (picture ? pictureW : markWidth) + (hang ? 0 : 0.4 * bullet.size)) : 0
     const firstX = p.marL + p.indent + bulletW
     const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
     const lines = breakLines(runs, avail, opts.wrap !== false, p)
@@ -327,7 +371,6 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       const room = avail(li === 0)
       const extra = Math.max(0, room - line.width)
       const free = opts.spill ? room - line.width : extra
-      let x = x0 + (p.align === 'center' ? free / 2 : p.align === 'right' ? free : 0)
       // justified: the room left goes to the spaces between words (not to those that end the line)
       const just = { stretch: 0, spaces: 0 }
       if (p.align === 'justify' && (!line.last || p.distribute)) {
@@ -340,13 +383,24 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         })
         just.stretch = just.spaces ? extra / just.spaces : 0
       }
+      // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
+      // one or one without a space between words, begins there)
+      let x = (rtl ? 0 : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
       if (li === 0 && picture) {
         const h = Math.min(pictureH, pictureW / picture.ratio)
-        items.push({ t: 'image', image: picture.image, x: p.marL + p.indent, y: baseline - (pictureH + h) / 2, w: pictureW, h })
-      } else if (li === 0 && bullet) emit(items, bullet, 0, bullet.text.length, p.marL + p.indent, baseline, { stretch: 0, spaces: 0 })
-      forEach(runs, line, (r, a, b) => {
-        x = emit(items, r, a, b, x, baseline, just)
-      })
+        items.push({ t: 'image', image: picture.image, x: rtl ? width - p.marL - p.indent - pictureW : p.marL + p.indent, y: baseline - (pictureH + h) / 2, w: pictureW, h })
+      } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, rtl ? width - p.marL - p.indent - markWidth : p.marL + p.indent, baseline)
+      let parts: [Measured, number, number][] = []
+      forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
+      let trail = new Set<[Measured, number, number]>()
+      if (rtl || parts.some(([r]) => r.lvl)) {
+        const ordered = orderLine(parts, rtl ? 1 : 0, ([r]) => r.lvl ?? 0, inkEnd(parts))
+        parts = ordered.parts
+        trail = new Set(ordered.trail)
+        // (the spaces that end a line of a right-to-left paragraph hang out at its left)
+        if (rtl) for (const [r, a, b] of trail) for (let i = a; i < b; i++) x -= r.adv[i]
+      }
+      for (const part of parts) x = emit(items, part[0], part[1], part[2], x, baseline, trail.has(part) ? { stretch: 0, spaces: 0 } : just)
       widest = Math.max(widest, x0 + line.width)
       y = baseline + below
       laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length })
@@ -354,6 +408,28 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     y += p.after
   }
   return { items, height: y, width: widest, lines: laidLines }
+}
+
+/** where in each part of a line the spaces that end the line begin */
+function inkEnd(parts: [Measured, number, number][]): (part: [Measured, number, number]) => number {
+  let k = parts.length
+  let at = 0
+  while (k > 0) {
+    const [r, a, b] = parts[k - 1]
+    at = b
+    while (at > a && isSpace(r.text[at - 1])) at--
+    if (at > a) break
+    k--
+  }
+  const last = parts[k - 1]
+  const after = new Set(parts.slice(k))
+  return (part) => (part === last ? at : after.has(part) ? part[1] : part[2])
+}
+
+/** parts of a line drawn one after the other from `x` */
+function drawParts(items: DrawItem[], parts: [Measured, number, number][], x: number, baseline: number): number {
+  for (const [r, a, b] of parts) x = emit(items, r, a, b, x, baseline, { stretch: 0, spaces: 0 })
+  return x
 }
 
 /** each run's part of a line: `fn(run, from, to)` */
@@ -509,13 +585,19 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (r.pieces[mid].to > a) hi = mid
     else lo = mid + 1
   }
-  for (let k = lo; k < r.pieces.length && r.pieces[k].from < b; k++) {
-    const p = r.pieces[k]
+  let end = lo
+  while (end < r.pieces.length && r.pieces[end].from < b) end++
+  // (right-to-left text: its pieces go from the last to the first, and so do the glyphs laid out here; a shaper's are in
+  // drawing order already)
+  const rtl = !!((r.lvl ?? 0) & 1)
+  for (let k = lo; k < end; k++) {
+    const p = r.pieces[rtl ? end - 1 - (k - lo) : k]
     // the piece's part of the line: its own text, so a copy gives each character once
     const from = Math.max(a, p.from)
     const to = Math.min(b, p.to)
     if (to <= from) continue
     const indices = glyphIndices(p, from, to)
+    if (rtl && p.order === 'asc') indices.reverse()
     const glyphs: number[] = []
     const advances: number[] = []
     const clusters: number[] = []
@@ -608,8 +690,10 @@ function underline(st: RunStyle, x: number, y: number, w: number, thick: number)
 
 /** One line of text, not broken: its drawing commands from the pen at (0, 0) on the baseline, and its width. */
 export async function textLine(book: FontBook, text: string, style: RunStyle, opts: LayoutOptions = {}): Promise<{ items: DrawItem[]; width: number }> {
-  const r = await measureRun(book, { text, style }, opts)
+  const runs = await measureRuns(book, [{ text, style }], opts, false)
   const items: DrawItem[] = []
-  const width = emit(items, r, 0, r.text.length, 0, 0, { stretch: 0, spaces: 0 })
+  const all = runs.map((r): [Measured, number, number] => [r, 0, r.text.length])
+  // (a line of its own, as SVG sets one: left to right, what is right to left in it in its order)
+  const width = drawParts(items, orderLine(all, 0, ([r]) => r.lvl ?? 0, ([, , b]) => b).parts, 0, 0)
   return { items, width }
 }

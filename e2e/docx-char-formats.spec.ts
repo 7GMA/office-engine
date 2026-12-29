@@ -135,3 +135,13 @@ test('a line of an exact height keeps it, whatever is over or beside the letters
   for (const d of feet) expect(d).toBeLessThan(1.5)
   expect(v.errors).toEqual([])
 })
+
+test('in a right-to-left paragraph a box over two runs is open between them, and tabs in one leave one box (#326)', async () => {
+  const v = await serve(`<w:p><w:pPr><w:bidi/></w:pPr>${run('שלום', `${BOX}<w:rtl/>`)}${run('עולם', `${BOX}<w:rtl/><w:b/>`)}</w:p>` + `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="4000"/></w:tabs></w:pPr>${run('left\tright', BOX).replace('\t', '</w:t><w:tab/><w:t>')}</w:p>`)
+  const edges = await v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-page .de-p')].map((p) => [...p.querySelectorAll<HTMLElement>('[data-o]')].filter((e) => e.textContent).map((e) => { const s = getComputedStyle(e); return `${s.borderLeftStyle !== 'none' ? 'l' : ''}${s.borderRightStyle !== 'none' ? 'r' : ''}` })))
+  // the first run stands at the right
+  expect(edges[0]).toEqual(['r', 'l'])
+  expect([edges[1][0], edges[1][edges[1].length - 1]]).toEqual(['l', 'r'])
+  expect(edges[1].join('')).toBe('lr')
+  expect(v.errors).toEqual([])
+})
