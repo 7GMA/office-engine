@@ -519,7 +519,6 @@ export const zhCn: Strings = {
     staleTables: (cells: string) => `模拟运算表未在此处重新计算（${cells}）：显示的是更改前的结果。Excel 打开文件时会重新计算。`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `所选区域超过 ${max.toLocaleString(locale)} 个单元格：请减少选择范围后再填充`,
     mergedPaste: '此处无法粘贴：粘贴内容会落入合并单元格。请先取消合并，或粘贴到单个单元格。',
-    /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     oneRange: '此操作只能用于一个区域：请只选择一个区域',
     noRowsNamed: '所选区域中有整列：没有指明任何行',
     noColumnsNamed: '所选区域中有整行：没有指明任何列',
@@ -528,7 +527,8 @@ export const zhCn: Strings = {
     addingRange: '添加到所选内容：用方向键移到单元格，按住 Shift 扩展。按 Esc 结束。',
     selectedRows: '所选行',
     selectedCols: '所选列',
-    rangesSelected: (n: number, list: string[], active: string) => `已选择 ${n} 个区域：${list.join('、')}${n > list.length ? ' 等' : ''}；活动单元格 ${active}`,
+    rangesSelected: (n: number, list: string, more: boolean, active: string) => `已选择 ${n} 个区域：${list}${more ? ' 等' : ''}；活动单元格 ${active}`,
+    /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域左上角的值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
     replacedCells: (n: number) => (n ? `已更改 ${n} 个单元格。` : '没有更改任何单元格。'),
     replaceLeft: (n: number) => `另有 ${n} 个含此文本的单元格保持不变：公式结果、替换后不再是日期或时间的日期或时间、数字格式的一部分、读法不变的数字，或位于被筛选隐藏的行中。`,
