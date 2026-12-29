@@ -459,6 +459,8 @@
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
 .de-tbl .de-pic { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: bottom; }
+/* shapes likewise; what reaches just past their frame (a line of no height, an arrow head) stays within the padding */
+.de-tbl .de-cut { max-width: 100%; clip-path: inset(-6px); }
 .de-tbl-wrap > .de-tbl { margin: 0 !important; }
 .de-col-resize { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; touch-action: none; }
 .de-col-resize:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 35%, transparent); }
@@ -502,13 +504,28 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   vertical-align: bottom;
   overflow: hidden;
 }
+/* a text box: its shapes, drawn under the text; the text stands in a frame of its own on each shape */
 .de-tbox {
   display: inline-block;
+  position: relative;
   vertical-align: top;
   text-indent: 0;
-  padding: 3.6pt 7.2pt;
-  overflow: hidden;
 }
+.de-tframe {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+.de-pic {
+  display: inline-block;
+  position: relative;
+  vertical-align: bottom;
+}
+/* (the line around a picture is over it: a click there is a click on the picture) */
+.de-pic svg { pointer-events: none; }
+/* (what stands behind the text is over the page's paper, not under it) */
+.de-page-inner { isolation: isolate; }
+.de-rule { display: inline-block; vertical-align: bottom; }
 /* a diagram: its shapes' text is its own, not the paragraph's around it */
 .de-ddgm {
   display: inline-block;
@@ -523,6 +540,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   text-transform: none;
   color: var(--de-page-ink, #000);
 }
+/* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
+.de-draw, .de-float { position: absolute; pointer-events: none; }
+.de-draw { left: 0; top: 0; }
 /* TeX math ($…$, $$…$$ in Markdown): MathML drawn by the browser */
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }

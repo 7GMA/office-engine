@@ -101,7 +101,7 @@ let shared: Range | null = null
 const theRange = () => (shared ??= document.createRange())
 
 /** inline boxes measured as a whole (pictures, text boxes, list markers), not by the text inside them */
-const ATOMIC = 'img, .de-tbox, .de-ddgm, .de-ph, .de-img-missing, .de-away, .de-marker-box'
+const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-missing, .de-away, .de-marker-box'
 
 /**
  * The lines of a rendered paragraph (`el`: its box): the top of the first, the boundary between each two, the bottom
@@ -131,6 +131,8 @@ export function paraLines(el: HTMLElement): Lines {
         range.selectNodeContents(c)
         for (const r of range.getClientRects()) add(r)
       } else if (c.nodeType === 1) {
+        // (a shape over or behind the text is on no line)
+        if ((c as Element).matches('.de-float')) continue
         if ((c as Element).matches(ATOMIC)) add((c as Element).getBoundingClientRect())
         else walk(c)
       }

@@ -87,8 +87,12 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
     if (n === to) break
     if (!started || from.contains(n)) continue
     if (n.nodeType === 1) {
-      // a picture, an equation: its box
-      if ((n as Element).matches('img, math, svg')) add([(n as Element).getBoundingClientRect()])
+      // a picture, an equation, a drawing: its box, not what is in it (a cut picture holds a larger one)
+      const e = n as Element
+      const whole = e.matches('img, math, svg, .de-pic, .de-ddgm, .de-rule, .de-tbox')
+      // (what floats over the page takes no width)
+      if (whole && !e.matches('.de-float')) add([e.getBoundingClientRect()])
+      if (whole) walker.currentNode = lastIn(e)
       continue
     }
     const len = n.textContent?.length ?? 0
@@ -99,6 +103,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   }
   return b > a ? b - a : 0
 }
+
+/** the last node of `n`'s content, `n` itself where it has none: where a walk goes on to pass it over */
+const lastIn = (n: Node): Node => (n.lastChild ? lastIn(n.lastChild) : n)
 
 /** the decimal symbol of the document, where that says it: `","` */
 const symbolOf = (cs: CSSStyleDeclaration) => cs.getPropertyValue('--docx-decimal').trim().slice(1, -1) || undefined

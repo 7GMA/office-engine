@@ -65,6 +65,11 @@ function texts(items: DrawItem[]): Text[] {
   return out
 }
 
+/** the path commands of a page (groups looked into) */
+function paths(items: DrawItem[]): Extract<DrawItem, { t: 'path' }>[] {
+  return items.flatMap((it) => (it.t === 'path' ? [it] : it.t === 'group' ? paths(it.items) : []))
+}
+
 /** the page's text in lines (by baseline), each line's pieces joined left to right */
 function lines(p: Page): { y: number; x: number; text: string; end: number }[] {
   // (a superscript is on its line: a few px above its baseline)
@@ -1955,18 +1960,18 @@ describe('notes, floats, pictures', () => {
     const [page] = await layout(`<w:p>${shape}</w:p>`)
     const g = page.items.find((i) => i.t === 'group') as Extract<DrawItem, { t: 'group' }>
     expect(g.transform).toEqual([1, 0, 0, 1, 96, 96])
-    const path = g.items[0] as Extract<DrawItem, { t: 'path' }>
-    expect(path.fill).toEqual({ t: 'color', color: { r: 0, g: 255, b: 0, a: 1 } })
-    expect(path.stroke?.width).toBeCloseTo((2 * 96) / 72)
-    expect(path.d.filter((s) => s.k === 'C').length).toBe(4)
+    const [filled, outline] = paths(g.items)
+    expect(filled.fill).toEqual({ t: 'color', color: { r: 0, g: 255, b: 0, a: 1 } })
+    expect(outline.stroke?.width).toBeCloseTo((2 * 96) / 72)
+    expect(filled.d.filter((s) => s.k === 'C').length).toBe(4)
   })
 
   test('a drawing shape has the outline of its preset, with its adjust values and its lighter and darker faces (#225)', async () => {
     const shape = (prst: string, av = '') => `<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="2" name="S"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:prstGeom prst="${prst}"><a:avLst>${av}</a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
     const [page] = await layout(`<w:p>${shape('cube', '<a:gd name="adj" fmla="val 40000"/>')}</w:p>`)
     const g = page.items.find((i) => i.t === 'group') as Extract<DrawItem, { t: 'group' }>
-    const faces = g.items as Extract<DrawItem, { t: 'path' }>[]
-    expect(faces.map((p) => (p.fill?.t === 'color' ? p.fill.color.g : null))).toEqual([255, 204, 255, null])
+    const faces = paths(g.items)
+    expect(faces.map((p) => (p.fill?.t === 'color' ? p.fill.color.g : null))).toEqual([255, 204, 255])
     expect(faces[2].fill).toEqual({ t: 'color', color: { r: 51, g: 255, b: 51, a: 1 } })
     // the front face starts 40 px of the 100 down
     expect(faces[0].d[0]).toEqual({ k: 'M', x: 0, y: 40 })
