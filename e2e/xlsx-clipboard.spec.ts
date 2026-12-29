@@ -237,13 +237,17 @@ const holdCopy = (v: Viewer, fail = false) =>
       if (held) held.push([this, m?.method === 'xlsx.copy' && fail ? { ...m, args: [99, m.args[1]] } : m])
       else post.call(this, m)
     } as typeof post
-    ;(window as any).letGo = () => {
-      Worker.prototype.postMessage = post
-      for (const [w, m] of held ?? []) post.call(w, m)
+    // (`slow`: what the session asks for others' changes arrives that much later than what the view asks)
+    ;(window as any).letGo = (slow: number) => {
+      const send = (w: Worker, m: any) => (slow && m?.method?.startsWith('collab.') ? setTimeout(() => post.call(w, m), slow) : post.call(w, m))
+      Worker.prototype.postMessage = slow
+        ? (function (this: Worker, m: any) { send(this, m) } as typeof post)
+        : post
+      for (const [w, m] of held ?? []) send(w, m)
       held = null
     }
   }, fail)
-const letGo = (v: Viewer) => v.page.evaluate(() => (window as any).letGo())
+const letGo = (v: Viewer, slow = 0) => v.page.evaluate((slow) => (window as any).letGo(slow), slow)
 
 test('pasted while the cells are still being read: waited for, and pasted as cells', async () => {
   const v = await open(['S', [[{ f: 'B1*2', v: 2 }, 1], [null, 5]]])
@@ -600,7 +604,7 @@ test('in a room: a filter someone else applies while a paste waits hides the row
     await b.page.locator('.de-filtercard').waitFor({ state: 'detached' })
     await a.page.waitForTimeout(800)
     await a.page.bringToFront()
-    await letGo(a)
+    await letGo(a, 150)
     for (const v of [a, b]) {
       await v.page.bringToFront()
       await v.waitShown('C2', 'x')

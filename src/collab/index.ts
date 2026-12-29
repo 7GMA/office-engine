@@ -100,7 +100,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'
   if (adapter instanceof XlsxCollab) adapter.live = live
-  client.link = { live, watch: (fn) => session.on('status', () => fn(live())) }
+  client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle() }
   client.interceptor = (method, args) => {
     if (!adapter.captures(method)) return undefined
     // editing before the shared history was replayed would fork the document

@@ -135,9 +135,10 @@ export class DocumentClient {
   }
 
   /**
-   * Set by a collaboration session: whether what has to wait for the others can be made now, and word of it changing
+   * Set by a collaboration session: whether what has to wait for the others can be made now, and word of it changing;
+   * and when what came in from them so far is in the document, and told
    */
-  link?: { live(): boolean; watch(fn: (live: boolean) => void): () => void }
+  link?: { live(): boolean; watch(fn: (live: boolean) => void): () => void; idle(): Promise<void> }
 
   /** calls the engine directly, bypassing `interceptor` */
   direct<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
