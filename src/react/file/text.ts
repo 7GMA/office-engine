@@ -655,8 +655,8 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
 function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean, cited?: Cited): string {
   const out: string[] = []
   let prevList = false
-  /** the lists open at each depth: where their markers stand, and the number and delimiter of the last item */
-  let lists: ({ indent: number; width: number; n?: number; delim?: string } | undefined)[] = []
+  /** the lists open at each depth: where their markers stand, how many are around, and the number and delimiter of the last item */
+  let lists: ({ indent: number; width: number; nest: number; n?: number; delim?: string } | undefined)[] = []
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
   for (const i of walk(blocks)) {
@@ -681,11 +681,18 @@ function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean,
     // a numbered heading stays a heading, its number in front as text
     if (list && !level) {
       const { depth } = list
+      if (!prevList) lists = []
+      // (the item above it is the nearest of a lower level: levels may be left out, and a list may start on any. With
+      // none it stands at the margin, as four spaces there are a code block)
+      const parent = lists.slice(0, depth).filter(Boolean).at(-1)
+      const nest = parent ? parent.nest + 1 : 0
+      const indent = parent ? parent.indent + Math.max(3, parent.width) : 0
       // Markdown numbers in digits only. Letters and roman numerals under a numbered list are how nested numbers are
       // shown anyway (and how a Markdown file opened here numbers them); any other marker is written as it reads
-      const usual = list.type === '1' || (list.delim === '.' && depth > 0 && list.type === (depth % 3 === 1 ? 'a' : depth % 3 === 2 ? 'i' : '1'))
+      const usual = list.type === '1' || (list.delim === '.' && nest > 0 && list.type === (nest % 3 === 1 ? 'a' : nest % 3 === 2 ? 'i' : '1'))
       const n = !saved && !list.bullet && usual ? list.n : undefined
-      const open = prevList ? lists[depth] : undefined
+      // (one of a deeper level that stands there is the same list to Markdown)
+      const open = lists.slice(depth).find((l) => l?.indent === indent)
       let delim: string = list.delim
       if (n !== undefined && open?.n !== undefined) {
         delim = open.delim!
@@ -698,12 +705,9 @@ function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean,
       const one = saved && /^[\da-zA-Z]{1,4}[.)]$/.test(list.label)
       const marker = one ? '1.' : n !== undefined ? `${n}${delim}` : '-'
       const label = !saved && n === undefined && !list.bullet ? `${mdEsc(list.label)} ` : ''
-      const parent = prevList ? lists[depth - 1] : undefined
-      const indent = parent ? parent.indent + Math.max(3, parent.width) : 3 * depth
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
-      if (!prevList) lists = []
       lists.length = depth
-      lists[depth] = { indent, width: marker.length + 1, n, delim }
+      lists[depth] = { indent, width: marker.length + 1, nest, n, delim }
       let item = mdLines(label + text, ' '.repeat(indent + marker.length + 1))
       // (`- --` is a rule, not an item of two dashes)
       if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
