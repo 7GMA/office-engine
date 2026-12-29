@@ -75,6 +75,102 @@ describe('a CSV that was opened, downloaded as CSV', () => {
     expect((await o.text()).trim().split('\n').slice(1).reverse()).toEqual(file.trim().split('\n').slice(1))
   })
 
+  test('two cells with the same number, each with its own decimal mark', async () => {
+    // (a zero at the end of a number is not kept)
+    for (const [file, out = file] of [
+      ['a;b\n1.500;x\n1,5;y\n3,5;z\n', 'a;b\n1.5;x\n1,5;y\n3,5;z\n'],
+      ['id;section;price\n1;2.10;5,5\n2;3.1;2,1\n3;4;3,2\n', 'id;section;price\n1;2.1;5,5\n2;3.1;2,1\n3;4;3,2\n'],
+      ['v;amount\n1.5;x\n2.0;1,5\n3.1;2,5\n4.2;3,5\n', 'v;amount\n1.5;x\n2;1,5\n3.1;2,5\n4.2;3,5\n'],
+    ])
+      expect(await (await open(file)).text()).toBe(out)
+  })
+
+  test('60,000 rows with both marks, without an edit', async () => {
+    const file = 'n;price;version\n' + Array.from({ length: 60_000 }, (_, i) => `n;${i},5;${i}.25\n`).join('')
+    expect((await (await open(file)).text()) === file).toBe(true)
+    const paged = await open(file, 'a.csv', { residentCells: 6000, pageRows: 100 })
+    expect((await paged.text()) === file).toBe(true)
+  }, 30_000)
+
+  test('what is typed has the mark of the file, the same number too; Undo and Redo', async () => {
+    const o = await open('artikel;preis;version\nA;12,5;2.5\nB;3,75;1.0\n')
+    await o.set(1, 1, '2.5')
+    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2.5\nB;3,75;1\n')
+    await o.set(1, 2, '2.5')
+    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2,5\nB;3,75;1\n')
+    await o.engine.call('xlsx.undo', [])
+    expect((await o.text()).split('\n')[1]).toBe('A;2,5;2.5')
+    await o.engine.call('xlsx.redo', [])
+    expect((await o.text()).split('\n')[1]).toBe('A;2,5;2,5')
+    // (emptied, then typed again)
+    await o.engine.call('xlsx.undo', [])
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'clear', range: { r0: 1, c0: 2, r1: 1, c1: 2 } } as never])
+    await o.set(1, 2, '2.5')
+    expect((await o.text()).split('\n')[1]).toBe('A;2,5;2,5')
+    await o.set(1, 2, '=5/2')
+    expect((await o.text()).split('\n')[1]).toBe('A;2,5;2,5')
+  })
+
+  test('the mark goes with its cell: rows and columns, sort, copy, cut, fill, a format, a duplicate', async () => {
+    const file = 'n;v;p\na;1.5;1,5\nb;2.5;2,5\nc;3.5;3,5\nd;x;4,5\n'
+    const o = await open(file)
+    const op = (x: object) => o.engine.call('xlsx.sheetOp', [0, x as never])
+    const lines = async () => (await o.text()).trim().split('\n').slice(1)
+    const undo = async () => {
+      await o.engine.call('xlsx.undo', [])
+      expect(await o.text()).toBe(file)
+    }
+    await op({ op: 'insertRows', at: 1, n: 1 })
+    expect(await lines()).toEqual([';;', 'a;1.5;1,5', 'b;2.5;2,5', 'c;3.5;3,5', 'd;x;4,5'])
+    await undo()
+    await op({ op: 'deleteRows', at: 1, n: 1 })
+    expect(await lines()).toEqual(['b;2.5;2,5', 'c;3.5;3,5', 'd;x;4,5'])
+    await undo()
+    await op({ op: 'insertCols', at: 1, n: 1 })
+    expect((await lines())[0]).toBe('a;;1.5;1,5')
+    await undo()
+    await op({ op: 'sort', range: { r0: 1, c0: 0, r1: 4, c1: 2 }, col: 0, desc: true })
+    expect(await lines()).toEqual(['d;x;4,5', 'c;3.5;3,5', 'b;2.5;2,5', 'a;1.5;1,5'])
+    await undo()
+    const clip = async (range: object) => ((await o.engine.call('xlsx.copy' as never, [0, range] as never)) as { cells: unknown[] }).cells
+    const B2 = { r0: 1, c0: 1, r1: 1, c1: 2 }
+    await op({ op: 'paste', range: { r0: 5, c0: 1, r1: 5, c1: 2 }, cells: await clip(B2), from: { sheet: 0, r0: 1, c0: 1 } })
+    expect((await lines())[4]).toBe(';1.5;1,5')
+    await undo()
+    // (over a cell with a mark: it has that of what is pasted)
+    await op({ op: 'paste', range: { r0: 2, c0: 1, r1: 2, c1: 1 }, cells: await clip({ r0: 2, c0: 2, r1: 2, c1: 2 }), from: { sheet: 0, r0: 2, c0: 2 } })
+    expect((await lines())[1]).toBe('b;2,5;2,5')
+    await undo()
+    await op({ op: 'fill', range: { r0: 1, c0: 1, r1: 2, c1: 2 }, dir: 'down' })
+    expect((await lines())[1]).toBe('b;1.5;1,5')
+    await undo()
+    await o.engine.call('xlsx.format', [0, B2, { bold: true }])
+    expect(await o.text()).toBe(file)
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 } as never])
+    expect(await o.text('csv', 1)).toBe(file)
+    // nothing of it is in the workbook that is saved
+    const saved = await open((await o.engine.call('save', [])) as Blob, 'a.xlsx')
+    expect(await saved.text(';')).toBe('\uFEFF' + file.replace(/,/g, '.').replace(/\n/g, '\r\n'))
+  })
+
+  test('a sheet read by pages: the form does not depend on what was looked at; a mark is there again when its rows are', async () => {
+    const file = 'n;v\n' + Array.from({ length: 3000 }, (_, i) => (i < 400 ? `a;${i},5` : `a;${i}.5`)).join('\n') + '\n'
+    const o = await open(file, 'a.csv', { residentCells: 600, pageRows: 50 })
+    for (let k = 0; k < 3; k++) for (let r = 0; r < 3000; r += 300) await o.engine.call('xlsx.block', [0, r, r + 50])
+    await o.set(1, 1, '7.5')
+    await o.set(2900, 1, '8.5')
+    const want = file.replace('a;0,5', 'a;7.5').replace('a;2899.5', 'a;8.5')
+    expect((await o.text()) === want).toBe(true)
+    await o.engine.call('xlsx.undo', [])
+    expect((await o.text()) === file.replace('a;0,5', 'a;7.5')).toBe(true)
+    // (those of the rows that left the memory left with them)
+    expect((o.engine as any).xlsx.sheetsData.get(0).xtra.size).toBeLessThan(300)
+  })
+
+  test('blank fields in quotes, where every text has them', async () => {
+    for (const file of ['"n","m",1\n"Ann","",1\n', '"n";"";"1,5"\n', 'n,m\n"",x\n', '"n","m",1\n"Ann",,1\n']) expect(await (await open(file)).text()).toBe(file)
+  })
+
   test('the encoding: Windows-1252, Windows-1258, UTF-16; a letter it does not have makes it UTF-8 with its mark', async () => {
     const vi = 'Họ tên;Điểm\nChị Hạnh;8,5\nBị cụ;9\n'.normalize('NFC')
     for (const [encoding, text] of [['windows-1252', 'Café;n\nMüller;12,5\nZoë;3\n'], ['windows-1258', vi]] as const) {
@@ -179,7 +275,7 @@ test('the converter: csv to csv', async () => {
 test('in a room every copy that opened the file writes it so', async () => {
   const hub = new CollabHub()
   const join = async (name: string) => {
-    const client = await DocumentClient.open(new File(['a;b\n1,5;2\n'], 'a.csv'), { worker: false } as never)
+    const client = await DocumentClient.open(new File(['a;b\n1,5;2.5\n3,5;4.5\n5,5;6,5\n'], 'a.csv'), { worker: false } as never)
     await client.call('xlsx.load', 0)
     return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 0), room: 'r', user: { name } }) }
   }
@@ -191,9 +287,22 @@ test('in a room every copy that opened the file writes it so', async () => {
     }
   }
   await settled()
-  await a.client.call('xlsx.set', 0, [{ r: 2, c: 0, input: '7.25' }])
+  const both = async (want: string) => {
+    await settled()
+    for (const x of [a, b]) expect(await ((await x.client.call('xlsx.text', 0, 'csv')) as Blob).text()).toBe(want)
+  }
+  await a.client.call('xlsx.set', 0, [{ r: 4, c: 0, input: '7.25' }])
+  await both('a;b\n1,5;2.5\n3,5;4.5\n5,5;6,5\n7,25;\n')
+  // a number typed again has the mark of the file in every copy, and its own again after Undo
+  await b.client.call('xlsx.set', 0, [{ r: 1, c: 1, input: '2.5' }])
+  await both('a;b\n1,5;2,5\n3,5;4.5\n5,5;6,5\n7,25;\n')
+  await a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 })
   await settled()
-  for (const x of [a, b]) expect(await ((await x.client.call('xlsx.text', 0, 'csv')) as Blob).text()).toBe('a;b\n1,5;2\n7,25;\n')
+  await b.client.call('xlsx.undo')
+  await both('a;b\n;\n1,5;2.5\n3,5;4.5\n5,5;6,5\n7,25;\n')
+  const { cells } = await a.client.call('xlsx.copy', 0, { r0: 3, c0: 1, r1: 3, c1: 1 })
+  await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 6, c0: 1, r1: 6, c1: 1 }, cells, from: { sheet: 'S', r0: 3, c0: 1 } })
+  await both('a;b\n;\n1,5;2.5\n3,5;4.5\n5,5;6,5\n7,25;\n;4.5\n')
   expect(await a.client.direct('collab.digest')).toEqual(await b.client.direct('collab.digest'))
   for (const x of [a, b]) x.collab.close()
 })

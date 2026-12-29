@@ -1993,7 +1993,8 @@ export class XlsxWorkbook {
           if (c[0] > lastC) return
           const exact = !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0])
           const number = raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined
-          const mark = number === undefined || !own ? form.decimal : own.mark(number, form.decimal)
+          // (between semicolons only: elsewhere a comma would end the field)
+          const mark = (number !== undefined && own?.sep === ';' && d.xtra.size && xtraOf(d.xtra, row.r * MAX_COL + c[0], T_NUM, number)?.mark) || form.decimal
           line[c[0]] = writeField(csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark), c[3] === 0, form)
         })
         lines.push(line.join(form.sep))

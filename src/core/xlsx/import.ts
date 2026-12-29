@@ -15,6 +15,7 @@ import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols, saysNothing } from './layout'
 import { DEFAULT_COL_W } from './limits'
+import type { CellXtra } from './cellxtra'
 import { FormReader } from './dialect'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
@@ -103,6 +104,12 @@ function encodingOf(head: Uint8Array, type?: string, explicit?: string): Encodin
   return { label: 'utf-8', skip: 0, strict: true, unit: 1, le: true }
 }
 
+/** the rows of a page as the file has them, and what their cells hold besides (by cell key in the page) */
+interface PageRows {
+  rows: (unknown[] | undefined)[]
+  xtra: Map<number, CellXtra>
+}
+
 /** where parsed rows go: the sheet, or a page of it */
 export interface RowSink {
   rows: (unknown[] | undefined)[]
@@ -127,6 +134,7 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
       d.maxCol = -1
       d.colInfo = []
       d.pages = undefined
+      d.xtra.clear()
       report.reset()
       const size = Math.min(src.size, 1 << 22)
       let sample = await src.read(0, size)
@@ -257,15 +265,16 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   /** the first page whose rows stay in the file (-1: every row so far is in memory) */
   let stop = -1
   /** rows of pages from `stop` on, read from the file when needed */
-  const readPage = async (p: number): Promise<(unknown[] | undefined)[]> => {
+  const readPage = async (p: number): Promise<PageRows> => {
     const a = scanner!.starts[p]
     const b = scanner!.starts[p + 1]
     const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1 }
-    const ps = new Parser(sink, sep, pool, false, form!)
+    const xtra = new Map<number, CellXtra>()
+    const ps = new Parser(sink, sep, pool, false, form!.again(xtra))
     const t = new TextDecoder(enc.label).decode(await src.read(a, b - a))
     ps.push(enc.compose ? t.normalize('NFC') : t)
     ps.end()
-    return sink.rows
+    return { rows: sink.rows, xtra }
   }
   let head: Uint8Array[] = []
   let headLen = 0
@@ -285,7 +294,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       head = []
       sep = imp.sep ?? detectSeparator(new TextDecoder(enc.label).decode(bytes))
       scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, enc.skip)
-      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0)
+      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra)
       parser = new Parser(d, sep, pool, true, form)
       scanner.scan(bytes, enc.skip)
       queue.push(bytes)
@@ -333,6 +342,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   // (a character the file ends in the middle of)
   if (d.pages) check(new Uint8Array(0), total, false)
   parser!.end()
+  form!.settle()
   if (scanner!.unclosed) imp.onWarning?.(quoteWarning(scanner!.unclosed))
   if (parser!.widest) imp.onWarning?.(columnsWarning(parser!.widest))
   else if (d.pages && scanner!.maxFields > MAX_COL) imp.onWarning?.(columnsWarning(scanner!.maxFields))
@@ -675,7 +685,7 @@ class Parser {
     } else if (typeof k === 'boolean') this.row.push(c, T_BOOL, k ? 1 : 0, 0)
     else {
       this.form.field('numbers', quoted, v)
-      if (this.decimalComma) this.form.number(k, v)
+      if (this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v)
       this.row.push(c, T_NUM, k, 0)
     }
     this.cells++
@@ -773,7 +783,7 @@ export class RowPages {
     readonly budget: number,
     /** byte offset of each page's first row; one more, the end, once the file is scanned */
     readonly starts: number[],
-    private read: (p: number) => Promise<(unknown[] | undefined)[]>,
+    private read: (p: number) => Promise<PageRows>,
   ) {}
 
   pageOf(r: number): number {
@@ -922,7 +932,7 @@ export class RowPages {
     return job
   }
 
-  private install(p: number, rows: (unknown[] | undefined)[]): void {
+  private install(p: number, { rows, xtra }: PageRows): void {
     if (this.resident.has(p)) return
     let cells = 0
     const base = p * this.size
@@ -932,6 +942,7 @@ export class RowPages {
       this.d.rows[base + k] = row
       cells += row.length >> 2
     }
+    for (const [key, x] of xtra) this.d.xtra.set(base * MAX_COL + key, x)
     this.resident.set(p, cells)
     this.cells += cells
     this.readPages++
@@ -951,7 +962,13 @@ export class RowPages {
     for (const [p, c] of this.resident) {
       if (this.pinned.has(p) || keep.has(p) || this.held.has(p)) continue
       const end = (p + 1) * this.size
-      for (let r = p * this.size; r < end; r++) if (this.d.rows[r] !== undefined) delete this.d.rows[r]
+      const { rows, xtra } = this.d
+      for (let r = p * this.size; r < end; r++) {
+        const row = rows[r]
+        if (row === undefined) continue
+        if (xtra.size) for (let k = 0; k < row.length; k += 4) if (row[k + 1] === T_NUM) xtra.delete(r * MAX_COL + (row[k] as number))
+        delete rows[r]
+      }
       this.resident.delete(p)
       this.cells -= c
       if (this.cells <= this.budget) return
@@ -966,13 +983,13 @@ export class RowPages {
       for (let k = 0; k < this.size; k++) out.push(this.d.rows[base + k])
       return out
     }
-    return this.fromFile(p)
+    return (await this.fromFile(p)).rows
   }
 
   /** the rows of page `p` as the file has them, in their columns' formats */
-  private async fromFile(p: number): Promise<(unknown[] | undefined)[]> {
-    const rows = await this.read(p)
-    followColumns(rows, [], this.d.colInfo)
-    return rows
+  private async fromFile(p: number): Promise<PageRows> {
+    const page = await this.read(p)
+    followColumns(page.rows, [], this.d.colInfo)
+    return page
   }
 }

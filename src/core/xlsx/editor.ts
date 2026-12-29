@@ -2192,7 +2192,9 @@ export class XlsxEditor {
           setRowHeight(d, r, r, Math.max(need, font))
         }
       }
-      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f })
+      const had = d.xtra.size ? d.xtra.get(key) : undefined
+      // (what is typed has the decimal mark of the text file, also where the same number had the other one)
+      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark ? { x: { prev: had } } : {}) })
       range.r0 = Math.min(range.r0, r)
       range.c0 = Math.min(range.c0, c)
       range.r1 = Math.max(range.r1, r)
@@ -4954,6 +4956,8 @@ export class XlsxEditor {
     /** where the copy is of a sheet read from a text file: that sheet's columns */
     let columns: ColInfo[] | undefined
     let form: SheetData['form']
+    /** and its numbers with a decimal mark of their own */
+    let marked: [number, CellXtra][] = []
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
@@ -4993,6 +4997,7 @@ export class XlsxEditor {
         if (sd?.fromText) {
           columns = sd.colInfo.map((c) => ({ ...c }))
           form = sd.form
+          marked = [...sd.xtra].filter(([, x]) => x.mark)
         }
         // (its dynamic array formulas name a record of the workbook's metadata: there before they are written)
         if (sd?.dynamic.size) await this.linkDynamic(pkg, true)
@@ -5131,6 +5136,7 @@ export class XlsxEditor {
         // (its numbers have every digit the text file gave them, in an export of the copy too)
         made.fromText = true
         made.form = form
+        for (const [key, x] of marked) made.xtra.set(key, x)
         // (with the texts a view measures the columns for, which no file says)
         made.colInfo = columns
       }

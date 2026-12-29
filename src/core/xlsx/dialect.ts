@@ -3,7 +3,9 @@
  * encoding. `FormReader` notes it while a file is read; a download of that sheet is written in it again.
  */
 import { inQuotes, needsQuotes } from '../convert'
+import type { CellXtra } from './cellxtra'
 import type { ShownSigns } from './numfmt'
+import { T_NUM } from './workbook'
 
 export interface TextDialect {
   sep: string
@@ -35,8 +37,8 @@ export function plainDialect(format: 'csv' | 'tsv', signs?: ShownSigns): TextDia
 /** a table with this separator, as it was always written */
 export const separated = (sep: string): TextDialect => ({ ...PLAIN, sep })
 
-/** numbers told apart by the mark they were written with, at most (see `FormReader.mark`) */
-const MARKED_MAX = 50_000
+/** the decimal mark of a file is that of most of its first numbers with one: this many */
+const FIRST = 10_000
 
 /** What a file shows of its form while its fields are read. */
 export class FormReader {
@@ -49,27 +51,59 @@ export class FormReader {
   private blanks = { quoted: 0, bare: 0 }
   /** a text was in quotes that did not need them */
   private wanton = false
-  /** the numbers written with a comma, and with a point (of a file where both are read as numbers) */
-  private marks = { ',': new Set<number>(), '.': new Set<number>() }
-  private count = { ',': 0, '.': 0 }
+  /** the decimal mark of the file, once it is settled */
+  private decimal?: '.' | ','
+  /** the first numbers written with a comma, and with a point, until then */
+  private first: [key: number, value: number, mark: '.' | ','][] = []
 
   constructor(
     readonly sep: string,
     private readonly encoding: string,
     private readonly bom: boolean,
-  ) {}
+    /** where a number written with the other mark than the file's says so (`CellXtra.mark`) */
+    private readonly xtra: Map<number, CellXtra>,
+  ) {
+    if (sep !== ';') this.decimal = '.'
+  }
+
+  /** for rows that are read from the file again: they say nothing new of its form, only of their own numbers (put in `xtra`) */
+  again(xtra: Map<number, CellXtra>): FormReader {
+    const form = new FormReader(this.sep, this.encoding, this.bom, xtra)
+    form.decimal = this.settle()
+    return form
+  }
 
   field(kind: 'texts' | 'numbers' | 'blanks', quoted: boolean, text: string): void {
     this[kind][quoted ? 'quoted' : 'bare']++
     if (quoted && kind === 'texts' && !this.wanton && !needsQuotes(text, this.sep)) this.wanton = true
   }
 
-  /** a number of a file with semicolons, where both `12,5` and `12.5` are read as one */
-  number(value: number, text: string): void {
+  /**
+   * The number of cell `key` in a file with semicolons, where both `12,5` and `12.5` are read as one. `1.234` among
+   * decimal commas is read as a number a bit over one, and means another one to whoever wrote it: as `1,234` it would
+   * be wrong for both. So a cell with the other mark than the file's keeps it.
+   */
+  number(key: number, value: number, text: string): void {
     const mark = text.includes(',') ? ',' : text.includes('.') ? '.' : undefined
     if (!mark) return
-    this.count[mark]++
-    if (this.marks[mark].size < MARKED_MAX) this.marks[mark].add(value)
+    if (this.decimal) this.keep(key, value, mark)
+    else if (this.first.push([key, value, mark]) === FIRST) this.settle()
+  }
+
+  private keep(key: number, value: number, mark: '.' | ','): void {
+    // (a whole number is written without a mark)
+    if (mark !== this.decimal && !Number.isInteger(value)) this.xtra.set(key, { t: T_NUM, v: value, mark })
+  }
+
+  /** the decimal mark of the file, from the numbers read so far when it was not known yet */
+  settle(): '.' | ',' {
+    if (!this.decimal) {
+      const points = this.first.filter((x) => x[2] === '.').length
+      this.decimal = points * 2 > this.first.length ? '.' : ','
+      for (const x of this.first) this.keep(...x)
+      this.first = []
+    }
+    return this.decimal
   }
 
   /** the form, as far as the file was read */
@@ -78,9 +112,9 @@ export class FormReader {
     const all = wanton && !texts.bare && !numbers.bare
     return {
       sep: this.sep,
-      decimal: this.sep === ';' && this.count[','] >= this.count['.'] ? ',' : '.',
+      decimal: this.settle(),
       quotes: all ? 'all' : wanton && !texts.bare ? 'texts' : 'needed',
-      ...(all && blanks.quoted && !blanks.bare ? { quotedBlanks: true } : {}),
+      ...(blanks.quoted && !blanks.bare ? { quotedBlanks: true } : {}),
       eol: this.eol ?? PLAIN.eol,
       ...(this.open ? { open: true } : {}),
       encoding: this.encoding,
@@ -88,16 +122,6 @@ export class FormReader {
       bom: this.bom || this.encoding.startsWith('utf-16'),
       ...(this.ascii && !this.bom && this.encoding === 'utf-8' ? { ascii: true } : {}),
     }
-  }
-
-  /**
-   * The decimal mark `value` is written with: that of the file, but the other one for a number the file has with it
-   * only. `1.234` in a file with decimal commas is read as a number a bit over one, and means another one to whoever
-   * wrote it: as `1,234` it would be wrong for both.
-   */
-  mark(value: number, decimal: '.' | ','): '.' | ',' {
-    const other = decimal === ',' ? '.' : ','
-    return this.marks[other].has(value) && !this.marks[decimal].has(value) ? other : decimal
   }
 }
 
