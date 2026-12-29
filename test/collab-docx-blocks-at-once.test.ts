@@ -501,3 +501,36 @@ describe('cells of several paragraphs pasted while a row is put in the table, tr
           expect(has(saved[0]!)).toEqual(accept ? PASTED : [])
         }, 30_000)
 })
+
+describe('the same lines deleted by several, a table or a table of contents among them, and undone by each (#1131)', () => {
+  const fc = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+  const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`
+  const toc = `<w:p>${fc('begin')}<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h </w:instrText></w:r>${fc('separate')}${run('Ch1')}</w:p>${para('Ch2')}<w:p>${run('Ch3')}${fc('end')}</w:p>`
+  const BODIES: [string, string][] = [
+    ['a table', table([['cell']]) + para('Mid')],
+    ['two tables', table([['a']]) + para('Mid') + table([['b']])],
+    ['a table of contents', toc],
+    ['a table of contents in a content control', `<w:sdt><w:sdtContent>${toc}</w:sdtContent></w:sdt>`],
+  ]
+  for (const [name, body] of BODIES)
+    for (const n of [2, 3])
+      test(`${name}, ${n} people`, async () => {
+        const { copies, atOnce, late } = await room(await bareDocx(para('Top') + body + para('End')), ['a', 'b', 'c'].slice(0, n))
+        const whole = line(copies[0]!)
+        const end = String(copies[0]!.st.blocks.length - 1)
+        await atOnce(...copies.map((c): [Copy, () => void] => [c, () => void opDelete(c.ed, at('0', 3, end, 0))]))
+        const each = async (act: 'undo' | 'redo', order: Copy[]) => {
+          for (const c of order) {
+            c.ed[act]()
+            await settle(...copies)
+          }
+        }
+        // (the one whose deletion came last first: theirs brings it back, the others have nothing left to do)
+        await each('undo', [...copies].reverse())
+        for (const c of copies) expect(line(c)).toBe(whole)
+        await each('redo', copies)
+        await each('undo', copies)
+        for (const c of copies) expect(line(c)).toBe(whole)
+        await same(copies, late, whole)
+      }, 30_000)
+})

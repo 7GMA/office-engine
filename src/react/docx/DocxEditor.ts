@@ -1921,16 +1921,32 @@ export class DocxEditor implements RichHost<Paragraph> {
    * A collaborator's edit brought back paragraph `pid` with the text `now` (collaboration hook). It was taken away
    * - by an edit made at the same time: two people joined it, one to the paragraph before it, the other with the one after
    *   it. `had`: which of the text it held here their edit was made from (undefined: not known)
-   * - before (`had` null): they undid a join of theirs. It has the text it went with, or an older one.
+   * - before (`had` null): they undid a join of theirs. It has the text it went with, or an older one. It went with their
+   *   edit (see `tookAway`), or with ours: two people who both deleted it, and undo one after the other. Theirs brought it
+   *   back then, and ours, undone, does not put it in again.
    */
   cameBack(pid: number, now: string, had: Known | null | undefined) {
     const t = ++this.tick
-    const went = this.went.get(pid)
+    const went = this.went.get(pid) ?? (had === null ? this.tookOurselves(pid) : undefined)
     if (had === null) had = went && { text: went.text, had: stillIn(went.text, now) }
     const lost = this.back.get(pid)?.lost ?? []
     this.went.delete(pid)
     this.back.delete(pid)
     this.back.set(pid, { t, lost: had?.had.every(Boolean) ? lost : [...lost, { t, ...had }] })
+  }
+
+  /** the text paragraph `pid` held when the last step of ours that took it away did so */
+  private tookOurselves(pid: number): { text: string } | undefined {
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      const parts = this.history[i].group ?? [this.history[i]]
+      for (let j = parts.length - 1; j >= 0; j--) {
+        const { before, after } = parts[j].blocks ?? parts[j]
+        const is = (b: Block) => b.t === 'p' && b.pid === pid
+        const had = before.filter(is)
+        if (had.length && !after.some(is)) return { text: linesOf(had) }
+      }
+    }
+    return undefined
   }
 
   /** whether paragraph `pid` came back since `t` without all the text it held */
@@ -2170,7 +2186,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   withTheirs?: (from: Block[], list: Block[], now: Block[], moving: Moved) => Block[] | undefined
 
   /** the same for top-level blocks, those of `side` in place of the `n` at `bi` */
-  private bringBlocks(e: Entry, side: 'before' | 'after', bi: number, n: number): Entry {
+  private bringBlocks(e: Entry, side: 'before' | 'after', bi: number, n: number): Entry | undefined {
     const { [side]: list, [side === 'before' ? 'after' : 'before']: from } = e.blocks!
     const now = this.st.blocks.slice(bi, bi + n)
     const last = list[list.length - 1]
@@ -2193,6 +2209,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (theirs && notElsewhere(this.st.blocks, bi, n, theirs).length < theirs.length) theirs = undefined
     let next = theirs ?? this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
     if (this.gone.size && !this.unreviewing) next = this.stayGone(next)
+    // (all it would put in is there, brought back by a collaborator who undid the same deletion: nothing to do, and
+    // nothing to redo. A redo would take out what is left of the step, a table without the paragraphs around it)
+    if (back.held.length && !theirs && !cut.length && next.length === now.length && next.every((b, i) => b === now[i])) return undefined
     this.replaceBlocks(bi, n + cut.length, next, side === 'before' ? e.selBefore : e.selAfter, false, true)
     // (the step with their text in it, on both sides; without the paragraphs that stay elsewhere, which may have a part of it)
     if (theirs || (e.moved && back.stayed.size && !back.held.length)) return { ...(e.whole ?? e), blocks: { bi, before: next, after: next, [side === 'before' ? 'after' : 'before']: now }, at: ++this.tick }
@@ -2337,7 +2356,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!at) return
       // (what comes back never comes between the parts of a paragraph a page break cuts, as when its text was left out)
       if (!at.n) while (this.st.blocks[at.bi]?.t === 'p' && samePara(this.st.blocks[at.bi - 1], this.st.blocks[at.bi] as Paragraph)) at.bi++
-      this.future.push(this.bringBlocks(e, 'before', at.bi, at.n))
+      const done = this.bringBlocks(e, 'before', at.bi, at.n)
+      if (done) this.future.push(done)
       return
     }
     // a style on its own: no paragraph changed with it
@@ -2399,7 +2419,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (e.blocks) {
       const at = this.placeOf(e.blocks.before, e.blocks.bi)
       if (!at) return
-      this.history.push(this.bringBlocks(e, 'after', at.bi, at.n))
+      const done = this.bringBlocks(e, 'after', at.bi, at.n)
+      if (done) this.history.push(done)
       return
     }
     if (!e.pas.length) return this.styleOnly(e, this.history, e.selAfter)
