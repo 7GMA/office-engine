@@ -181,10 +181,10 @@ export class Engine {
       whole = await source.read(0, source.size)
       const inside = await decryptPackage(whole, params.password, this.abort.signal)
       if (inside) {
-        encrypted = true
+        encrypted = inside.byPassword
         whole = null
-        source = new BufferSource(inside, name)
-        first = inside.subarray(0, 4096)
+        source = new BufferSource(inside.data, name)
+        first = inside.data.subarray(0, 4096)
       }
     }
     const head = isZip(first) && !mayBePlain(name) ? null : first
