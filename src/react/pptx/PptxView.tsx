@@ -5,6 +5,7 @@ import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, u
 import { useDropPictures, useFileOps, useViewer, useSelectAll } from '../common/Slots'
 import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
+import { PeersAt } from '../PeersAt'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
 import { officePicture, PictureError } from '../edit/picture'
@@ -496,6 +497,17 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const cmRef = useRef<CommentsCtl | null>(null)
   const pitchRef = useRef(pitch)
   pitchRef.current = pitch
+  /** the slide looked at, which stays in its place when others add, move or delete one before it */
+  const lookedAt = useRef<{ path?: string; index: number }>({ index: 0 })
+  lookedAt.current = { path: meta.slides[current]?.path, index: current }
+  /** where the view is to be once the new list of slides is drawn (before, it may be too short for it) */
+  const stayAt = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (el && stayAt.current !== undefined) el.scrollTop = stayAt.current
+    if (stayAt.current !== undefined) readScroll()
+    stayAt.current = undefined
+  }, [slidesVer]) // eslint-disable-line react-hooks/exhaustive-deps
   // Others changed the slides. A room tells of it once what was typed here is on again (`Adapter.taskDone`): the box
   // of an open text takes its new text at once.
   useEffect(
@@ -507,6 +519,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           const was = editor.slide
           const part = editor.part
           const to = editor.active && part ? meta.slides.findIndex((s) => s.path === part) : -1
+          // (and so does the slide looked at, when nothing is typed; is that one gone, the one that takes its place is seen)
+          const seen = lookedAt.current
+          const now = meta.slides.findIndex((s) => s.path === seen.path)
+          const by = to >= 0 ? to - was : now >= 0 ? now - seen.index : 0
+          // (the next change may come before this one is drawn)
+          if (now >= 0) lookedAt.current = { path: seen.path, index: now }
           // drafts on a slide that is gone are told now, before another slide can take its part's name
           cmRef.current?.changed()
           resetSlides(client)
@@ -518,13 +536,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           if (editor.active && to < 0) stopRef.current()
           else if (editor.active) {
             editor.moveSlide(to)
-            const el = scrollRef.current
-            if (el && to !== was) el.scrollTop += (to - was) * pitchRef.current
             // (asked for at once: nothing of a later change is in the answer)
             void client
               .call('pptx.slide', to)
               .then((m) => editor.part === part && editor.incoming(m))
               .catch((e) => console.error('[office-engine]', e))
+          }
+          const el = scrollRef.current
+          if (el && by) {
+            stayAt.current = (stayAt.current ?? el.scrollTop) + by * pitchRef.current
+            el.scrollTop = stayAt.current
           }
           setSlidesVer((v) => v + 1)
         } else if (r.slide !== undefined && r.model) {
@@ -538,7 +559,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   )
   // (the one picked last: what others are shown, and where a comment goes)
   const primary = selected?.tops[selected.tops.length - 1]
-  useEffect(() => publishLocal(client, { slide: selected?.slide ?? current, top: primary }), [client, selected?.slide, primary, current])
+  // (which slide it is, too: with one deleted, another is at the same number)
+  const onPath = meta.slides[selected?.slide ?? current]?.path
+  useEffect(() => publishLocal(client, { slide: selected?.slide ?? current, top: primary }), [client, selected?.slide, primary, current, onPath]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const editing: SlideEditing | undefined =
     editor.active && editor.text()
@@ -1836,6 +1859,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           }}
         >
           <span className="de-thumb-n">{meta.firstNumber + i}</span>
+          <PeersAt client={client} prop="slide" part={meta.slides[i]?.path} />
           <SlideSlot client={client} index={i} meta={meta} scale={tScale} live />
         </div>,
       )
