@@ -1326,15 +1326,50 @@ function between([a, b, t]: [XEl, XEl, number], cc: ColorCtx): string | undefine
   return rgbToHex(hexToRgb(to).map((c, i) => x[i] + (c - x[i]) * t) as [number, number, number])
 }
 
-/** what the reading of shapes asks of the presentation they are in: a document's diagrams have none */
+/** what the reading of shapes asks of the presentation they are in: a document's drawings have none */
 type Deck = Pick<PptxPresentation, 'meta' | 'genMap' | 'defaults'>
 
 /** a diagram's drawing as elements of a document: with its theme's colors and fonts */
 export function diagramElements(drawing: DiagramDrawing, theme: Theme, colors?: DiagramColors): SlideEl[] {
+  return documentRenderer(new Map(), theme).diagram(drawing, colors)
+}
+
+/** a renderer of what a document draws: with the document's theme, and the relationships of the part it is in */
+function documentRenderer(rels: Rels, theme: Theme): SlideRenderer {
   const deck: Deck = { meta: { w: 0, h: 0, count: 0, firstNumber: 1, slides: [] }, genMap: () => undefined, defaults: undefined }
   const clrMap = { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' }
-  const none: Part = { path: '', root: { n: 'x', a: {}, c: [], t: '' }, rels: new Map(), spTree: undefined, byIdx: new Map(), byType: new Map() }
-  return new SlideRenderer(deck, none, undefined, undefined, theme, clrMap, 0, new Map(), new Date()).diagram(drawing, colors)
+  const none: Part = { path: '', root: { n: 'x', a: {}, c: [], t: '' }, rels, spTree: undefined, byIdx: new Map(), byType: new Map() }
+  return new SlideRenderer(deck, none, undefined, undefined, theme, clrMap, 0, new Map(), new Date())
+}
+
+/** the text a shape of a Word document holds (`wps:txbx`), with the shape and what its `wps:bodyPr` says */
+export interface HeldText {
+  content: XEl
+  shape: SlideEl & { t: 'shape' }
+  body: XEl | undefined
+  /** the color the shape's style gives its text */
+  color?: string
+}
+
+/**
+ * A drawing of a Word document (`wps:wsp`, `pic:pic`, `wpg:wgp` or `wpc:wpc`) as the elements a slide has: both formats
+ * are read by one reader and drawn by one rule. `place` puts the drawing's own frame where the document has it.
+ */
+export function wordElements(node: XEl, rels: Rels, theme: Theme, place: (b: Box) => Box) {
+  const r = documentRenderer(rels, theme)
+  const els: SlideEl[] = []
+  r.read({ n: 'x', a: {}, c: [node], t: '' }, place, els)
+  // the charts and diagrams in a group or a canvas: their frames hold a placeholder until the caller has read them
+  return { els, texts: r.held, charts: r.charts, diagrams: r.diagrams, alts: r.alts }
+}
+
+/** what a `bodyPr` says of where text stands: the insets (px), the anchor and the direction */
+export function bodyPlace(a: Record<string, string>): { ins: [number, number, number, number]; anchor: 't' | 'ctr' | 'b'; vert?: string } {
+  return {
+    ins: [emuToPx(num(a.lIns, 91440)), emuToPx(num(a.tIns, 45720)), emuToPx(num(a.rIns, 91440)), emuToPx(num(a.bIns, 45720))],
+    anchor: a.anchor === 'ctr' ? 'ctr' : a.anchor === 'b' ? 'b' : 't',
+    ...(a.vert && a.vert !== 'horz' ? { vert: a.vert } : {}),
+  }
 }
 
 class SlideRenderer {
@@ -1348,6 +1383,10 @@ class SlideRenderer {
   readonly groups: Record<number, Box> = {}
   /** the ids of the slide's own graphic frames */
   readonly frames: number[] = []
+  /** the texts of a Word document's shapes, met in the walk (see `wordElements`) */
+  readonly held: HeldText[] = []
+  /** the alternative text of the pictures of a Word document's drawing */
+  readonly alts = new Map<SlideEl, string>()
   constructor(
     private pres: Deck,
     private slide: Part,
@@ -1360,6 +1399,11 @@ class SlideRenderer {
     /** the date automatic date fields show */
     private now: Date,
   ) {}
+
+  /** what `tree`, of the part this renderer was made for, shows */
+  read(tree: XEl, xf: Xform, out: SlideEl[]): void {
+    this.walk(this.slide, tree, xf, out, false)
+  }
 
   private cc(phClr?: string): ColorCtx {
     return { theme: this.theme, clrMap: this.clrMap, phClr }
@@ -1829,12 +1873,7 @@ class SlideRenderer {
     }
     const fontScale = autofit ? num(autofit.a.fontScale, 100000)! / 100000 : 1
     const lnReduce = autofit ? num(autofit.a.lnSpcReduction, 0)! / 100000 : 0
-    const ins: [number, number, number, number] = [
-      emuToPx(num(bodyAttrs.lIns, 91440)),
-      emuToPx(num(bodyAttrs.tIns, 45720)),
-      emuToPx(num(bodyAttrs.rIns, 91440)),
-      emuToPx(num(bodyAttrs.bIns, 45720)),
-    ]
+    const { ins, anchor, vert } = bodyPlace(bodyAttrs)
     const count = listCounter()
     const rels = part?.rels ?? this.slide.rels
     const out: TPara[] = paras.map((p, pi) => {
@@ -1918,11 +1957,10 @@ class SlideRenderer {
         k: gm ? gm[pi]?.k : pi,
       }
     })
-    const anchor = bodyAttrs.anchor === 'ctr' ? 'ctr' : bodyAttrs.anchor === 'b' ? 'b' : 't'
     const numCol = Math.min(16, Math.max(1, Math.floor(num(bodyAttrs.numCol, 1)!)))
     const rot = (num(bodyAttrs.rot, 0)! / 60000) % 360
     return {
-      anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined,
+      anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert, paras: out, empty: empty || undefined,
       ...(empty && ph ? { ph: ph.type === 'title' || ph.type === 'ctrTitle' ? 'title' as const : ph.type === 'subTitle' ? 'subtitle' as const : 'text' as const } : {}),
       ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
       ...(rot ? { rot } : {}),
@@ -1958,7 +1996,8 @@ class SlideRenderer {
     for (const c of tree.c) {
       if (skipPh && (c.n === 'sp' || c.n === 'pic') && phOf(c)) continue
       // a hidden object (of a group: with all it holds) is in no view and no export; the file keeps it
-      const hidden = kid(c.c[0], 'cNvPr')?.a.hidden
+      // (a Word document's shape and group say it on a child of their own)
+      const hidden = (kid(c, 'cNvPr') ?? kid(c.c[0], 'cNvPr'))?.a.hidden
       if (hidden === '1' || hidden === 'true') continue
       const idAttr = kid(c.c[0], 'cNvPr')?.a.id
       const myTop = top ?? (part === this.slide && idAttr ? Number(idAttr) : undefined)
@@ -1969,12 +2008,15 @@ class SlideRenderer {
         switch (c.n) {
           case 'sp':
           case 'cxnSp':
+          case 'wsp':
             this.shape(c, part, xf, out, inAction || !!action, grp)
             break
           case 'pic':
             this.pic(c, part, xf, out, grp)
             break
           case 'grpSp':
+          case 'wgp':
+          case 'wpc':
             this.group(c, part, xf, out, skipPh, myTop, inAction || !!action, grp)
             break
           case 'graphicFrame':
@@ -2046,15 +2088,21 @@ class SlideRenderer {
       if (t) this.title = t
     }
     // (a shape that draws nothing is kept where a click on it, or on its group, does something: the hot spot of a menu)
+    // (the text of a Word document's shape is its document's, not this model's: it is laid over the shape)
+    const held = el.n === 'wsp' ? path(el, 'txbx', 'txbxContent') : undefined
     const unseen = (!fill || fill.t === 'none') && !stroke && !text
-    if (unseen && !clicked) return
+    if (unseen && !clicked && !held) return
     const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
     const effects = this.outlineEffects(chain, kid(style, 'effectRef'), box)
     // a shape of a diagram's drawing says where its text stands (`txXfrm`, turned as it is): a box of its own for it
     const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
     // (the angle of `txXfrm` is from the shape's own: a shape a quarter turn round has its text upright by one back)
     const turn = at && ((at.rot ?? 0) + (readXfrm(path(el, 'spPr', 'xfrm'))?.rot ?? 0)) % 360
-    out.push({ t: 'shape', box, geom, adj, ...(text && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) })
+    const shape: SlideEl = { t: 'shape', box, geom, adj, ...((text || held) && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) }
+    out.push(shape)
+    const descr = el.n === 'wsp' && fill?.t === 'img' ? kid(el, 'cNvPr')?.a.descr : undefined
+    if (descr) this.alts.set(shape, descr)
+    if (held) this.held.push({ content: held, shape, body: kid(el, 'bodyPr'), ...(color ? { color } : {}) })
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
   }
 
@@ -2087,6 +2135,8 @@ class SlideRenderer {
       ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box.rot)),
       ...((effects) => (effects ? { effects } : {}))(this.outlineEffects(chain, path(el, 'style', 'effectRef'), box)),
     })
+    const descr = path(el, 'nvPicPr', 'cNvPr')?.a.descr
+    if (descr) this.alts.set(out[out.length - 1], descr)
   }
 
   /** the effects of a picture's `a:blip`: transparency and recoloring */

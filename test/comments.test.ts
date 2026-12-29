@@ -42,7 +42,7 @@ describe('docx comments', () => {
     const th = threadsOf(list)
     expect(th.map((t) => t.root.id)).toEqual(['1A2B3C01', '1A2B3C03', '1A2B3C04'])
     expect(th[0].replies.map((r) => r.text)).toEqual(['Yes'])
-    expect(th[0].root).toMatchObject({ text: 'Is this right?', author: { name: 'Ann', initials: 'A' }, time: '2026-11-01T10:00:00Z' })
+    expect(th[0].root).toMatchObject({ text: 'Is this right?', author: { name: 'Ann', initials: 'A' }, time: '2026-11-01T10:00:00' })
     expect(th[2].root.done).toBe(true)
     // the reply marks nothing of its own: the thread's range is the root's
     expect(covered(blocks, '1A2B3C01')).toEqual(['brave new'])

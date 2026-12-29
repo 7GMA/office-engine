@@ -19,6 +19,10 @@ export interface Imported {
   converted: boolean
   /** a preview of the source being edited (the shown document stays until it is ready) */
   live?: boolean
+  /** of a preview: the name of the file it shows (`name` says what it is opened as, which may have an extension more) */
+  label?: string
+  /** of a preview: the file it shows was opened from the File menu, not the host's */
+  picked?: boolean
   /** the password it was opened with, asked for before it is shown (kept in memory only) */
   password?: string
 }

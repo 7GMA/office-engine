@@ -1,4 +1,4 @@
-import { HF_OF, numberPage, parityOf, samePaper, sectionsOf, type PageNumbering, type Section } from '../../core/docx/sections'
+import { HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
@@ -8,6 +8,8 @@ export interface ViewSection extends Section {
    * breaks, which are those of the last of them (a page of the view has one set of them)
    */
   box: PageSetup
+  /** the same for its pages with an even number, where they differ (facing pages: left and right are exchanged) */
+  evenBox?: PageSetup
   /** the width its text is set in (one column), pt */
   width: number
   /** the height of a page's text, px */
@@ -30,8 +32,10 @@ export function viewSections(blocks: Block[], meta: DocxMeta | null): ViewSectio
   for (let i = out.length - 1; i >= 0; i--) {
     const s = out[i]
     const next = out[i + 1]
-    const side = next && !next.breaks ? next.box : s.page
-    s.box = { ...s.page, ml: side.ml, mr: side.mr, cols: side.cols, colGap: side.colGap }
+    const own = sidesOf(s.page)
+    const side = next && !next.breaks ? next.box : own
+    s.box = { ...own, ml: side.ml, mr: side.mr, cols: side.cols, colGap: side.colGap }
+    if (own.mirror) s.evenBox = { ...s.box, ml: s.box.mr, mr: s.box.ml }
     s.cols = side.cols && side.cols > 1 ? side.cols : 1
     s.width = (s.box.w - s.box.ml - s.box.mr - (s.cols > 1 ? (side.colGap ?? 36) : 0) * (s.cols - 1)) / s.cols
     s.avail = (s.box.h - s.box.mt - s.box.mb) * (4 / 3)

@@ -292,6 +292,13 @@ describe('RTF drawings', () => {
     expect(drawn[0]).toContain('>Box</w:t>')
   })
 
+  test('a text box grows with its text unless the file says it keeps its size', async () => {
+    const box = (props: string) => rtf(String.raw`\pard\plain Text{\shp{\*\shpinst` + place + props + String.raw`{\shptxt\pard\plain Box\par}}}\par`)
+    expect((await box(sp({ shapeType: 202 }))).drawn[0]).toContain('<a:spAutoFit/>')
+    expect((await box(sp({ shapeType: 202, fFitShapeToText: 1 }))).drawn[0]).toContain('<a:spAutoFit/>')
+    expect((await box(sp({ shapeType: 202, fFitShapeToText: 0 }))).drawn[0]).toContain('<a:noAutofit/>')
+  })
+
   test('a floating picture and one in the line are cropped, mirrored and turned (#801)', async () => {
     const floating = sp({ shapeType: 75, cropFromRight: 32768, fFlipH: 1, rotation: 5898240, pib: `{\\pict${PICT}}` })
     const inline = String.raw`{\pict{\*\picprop` + sp({ fFlipH: 1, rotation: 5898240, wzDescription: 'Red' }) + '}' + PICT + '}'
