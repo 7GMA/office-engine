@@ -319,6 +319,8 @@ export interface DocxOptions {
   landscape?: boolean
   /** a new document, not one made of a file: its paper, its language, its settings and properties (see blank.ts) */
   fresh?: Fresh
+  /** the room its tables and pictures are made for, px (else that of a Letter page): text to stand in another document */
+  area?: { w: number; h: number }
 }
 
 /** One paragraph per line. */
@@ -704,7 +706,8 @@ export function parasXml(paras: ImportPara[], opts: DocxOptions = {}): string {
 export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promise<Blob> {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   // the text area in px: 6.5" × 9" (portrait), 9" × 6.5" (landscape)
-  const out = new BodyWriter(opts.landscape ? 864 : 624, opts.landscape ? 600 : 840)
+  const area = opts.area ?? (opts.landscape ? { w: 864, h: 600 } : { w: 624, h: 840 })
+  const out = new BodyWriter(area.w, area.h)
   const body = out.blocks(paras) || '<w:p/>'
   const { links, media, nums, codeIds } = out
   // equations (TeX math): Office Math, with the TeX in attributes Word is told it may ignore

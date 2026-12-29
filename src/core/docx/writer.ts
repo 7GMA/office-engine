@@ -41,7 +41,7 @@ export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordproc
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
 const NUMBERING_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'
 
-const PPR_ORDER = [
+export const PPR_ORDER = [
   'pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd',
   'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi',
   'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection',
@@ -94,11 +94,11 @@ export function collectRunsRaw(p: RNode): RNode[] {
 // ---------------------------------------------------------------- namespaces
 
 /** the namespaces declared at a place of the body, by the attribute that does (`xmlns`, `xmlns:w`): the declaration as written */
-type Scope = ReadonlyMap<string, string>
-const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
+export type Scope = ReadonlyMap<string, string>
+export const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
 
 /** the scope inside an element with the attributes `a` that stands in `s` */
-function inside(s: Scope, a: string): Scope {
+export function inside(s: Scope, a: string): Scope {
   if (!a.includes('xmlns')) return s
   const own = [...a.matchAll(/([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].filter(([decl, name]) => /^xmlns(?::|$)/.test(name) && uriOf(s.get(name)) !== uriOf(decl))
   return own.length ? new Map([...s, ...own.map(([decl, name]) => [name, decl] as const)]) : s
@@ -161,7 +161,7 @@ function takenOut(n: RNode, from: { a: string }): RNode {
 }
 
 /** what stood in the scope `from`, to be written where `to` holds: with the namespaces it uses that are not declared, or otherwise, there */
-function moved(n: RNode, from: Scope, to: Scope): RNode {
+export function moved(n: RNode, from: Scope, to: Scope): RNode {
   const a = from === to ? '' : [...from].flatMap(([name, decl]) => (uriOf(to.get(name)) === uriOf(decl) ? [] : [decl])).join(' ')
   return a ? takenOut({ ...n }, { a }) : n
 }

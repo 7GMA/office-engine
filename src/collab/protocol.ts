@@ -182,8 +182,9 @@
  * - 81: a check box or a drop-down list of a form in a document is one character, where each of its field's marks was one
  * - 82: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
  *   when its cell is cut and pasted on a sheet that is not protected
+ * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
  */
-export const OPS_REV = 82
+export const OPS_REV = 83
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
