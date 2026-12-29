@@ -1069,7 +1069,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       const notes = (await client.call('docx.notes')) as Notes
       return {
-        after: notesList(st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle),
+        after: notesList(st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle, meta?.back),
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,

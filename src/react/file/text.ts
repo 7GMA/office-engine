@@ -1,7 +1,7 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
-import { autoInk, cssColor, WHITE_INK } from '../../core/color'
+import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
@@ -109,11 +109,15 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
  * of the body, of table cells at any depth and of text boxes. They differ in how they spell a thing, not in what
  * they find.
  */
-type Item =
+type Item = (
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
   | { t: 'code'; lang: string; paras: Paragraph[] }
   | { t: 'tbl'; rows: Cell[][] }
+) & {
+  /** the fill of the text box it is in, and the box's text color, as CSS (asked for by `walk`'s `fills`) */
+  over?: string
+}
 
 interface Cell {
   colSpan: number
@@ -147,19 +151,19 @@ function joined(blocks: Block[]): Block[] {
  * `inCell`: a cell's code paragraphs are paragraphs like its others, written with all they hold (links, footnote
  * numbers, formulas, pictures), which a block of code takes none of.
  */
-function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
+function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
   for (const b of joined(blocks)) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
+      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
       if (rows.length) out.push({ t: 'tbl', rows })
     }
     if (b.t !== 'p') {
       code = null
       continue
     }
-    const boxes = b.runs.flatMap((r) => (r.t === 'box' && r.tc?.k !== 'del' ? [r.blocks] : []))
+    const boxes = b.runs.flatMap((r) => (r.t === 'box' && r.tc?.k !== 'del' ? [r] : []))
     // a paragraph that only holds its text box is not a line of its own: the box's paragraphs stand where it does
     if (!boxes.length || b.marker || plain(b.runs) || b.runs.some((r) => r.t === 'img' && r.tc?.k !== 'del')) {
       if (b.code === undefined || inCell) {
@@ -169,8 +173,17 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
       else out.push((code = { t: 'code', lang: b.code, paras: [b] }))
     }
     for (const box of boxes) {
-      walk(box, out, inCell)
       code = null
+      if (!fills || !box.frames) {
+        walk(box.blocks, out, inCell, fills)
+        continue
+      }
+      let at = 0
+      for (const f of box.frames) {
+        const over = fillCss(f.fill, f.color)
+        // (a box in the box has its own)
+        for (const i of walk(box.blocks.slice(at, (at += f.n)), [], inCell, true)) out.push(over && !i.over ? { ...i, over } : i)
+      }
     }
   }
   return out
@@ -869,11 +882,15 @@ const HTML_CSS =
  */
 export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string } = {}): string {
   const back = cssColor(opts.back)
-  // (the text of no color of its own can be read on it, and links; code keeps its light box, marked text its marker)
-  const page = back ? `html{background:${back}}${autoInk(back) === WHITE_INK ? `body{color:${WHITE_INK}}a{color:inherit}code,pre,span[style*="background:"]{color:#222}` : ''}` : ''
+  // The page's text was chosen for this color, and that of a cell, a paragraph, a run or a text box for the fill it
+  // has over it: these fills are written too (a page without a color has none of them). Text and links without a
+  // color of their own go by what is behind them; code keeps its light box.
+  const body = back ? htmlBlocks(walk(blocks, [], false, true), { images: opts.images, as: 'page', ids: new Set(), fills: true }) : docxBodyHtml(blocks, opts.images)
+  const dark = autoInk(back) === WHITE_INK
+  const page = back ? `html{background:${back}}${dark ? `body{color:${WHITE_INK}}a{color:inherit}` : '[style*="background:"] a{color:inherit}'}code,pre{color:#222}.box{padding:.1px .6em}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}</style></head>\n<body>\n${body}\n</body></html>\n`
   )
 }
 
@@ -890,6 +907,29 @@ interface HtmlCtx {
   as: HtmlForm
   /** bookmarks written so far: an id is once in a page */
   ids: Set<string>
+  /** the pages have a color: what is filled over it has its fill written */
+  fills?: boolean
+}
+
+/** a fill as CSS, with the color of the text on it that has none of its own (one partly clear: the page's); '' for none */
+function fillCss(fill: string | null | undefined, ink?: string): string {
+  const color = cssColor(fill)
+  const text = cssColor(ink) ?? autoInk(color)
+  return color && color !== 'none' && color !== 'auto' ? `background:${color}${text ? `;color:${text}` : ''}` : ''
+}
+
+/** the runs written by `html`, those with a fill in an element with it */
+function overFills(runs: Inline[], ctx: HtmlCtx, html: (runs: Inline[]) => string): string {
+  if (!ctx.fills) return html(runs)
+  const css = (r: Inline) => (('s' in r && fillCss(runFill(r.s))) || '')
+  let out = ''
+  for (let a = 0, b = 0; a < runs.length; a = b) {
+    const over = css(runs[a])
+    while (b < runs.length && css(runs[b]) === over) b++
+    const h = html(runs.slice(a, b))
+    out += over && h ? `<span style="${over}">${h}</span>` : h
+  }
+  return out
 }
 
 /** the places of a paragraph that links go to */
@@ -920,6 +960,7 @@ const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 const markerText = (label: string, ctx: HtmlCtx) => (ctx.as === 'clipboard' ? `<span style="mso-list:Ignore">${hEsc(label)} </span>` : `${hEsc(label)} `)
 
 function htmlCell(c: Cell, ctx: HtmlCtx): string {
+  const fill = ctx.fills ? fillCss(c.of.shd) : ''
   let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
   // (another program has no style sheet for them: the cell says its fill and its lines)
   const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
@@ -937,13 +978,13 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
     return `<td${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</td>`
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
-  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
+  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p)) || c.items.some((i) => i.over)) return `<td${span}${styleAttr(lines || fill)}>${htmlBlocks(c.items, ctx)}</td>`
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + overFills(p.runs, ctx, (runs) => htmlInline(runs, false, ctx.images, false, ctx.as === 'clipboard')).trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
   const dir = same(dirOf)
-  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`)
+  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr([align === undefined ? alignCss(p, ctx) : '', ctx.fills ? fillCss(p.ps.shd) : ''].filter(Boolean).join(';'))}`)
   const inner = texts.map(({ p, h }, i) => {
     // (its paragraphs stay apart when they are pasted)
     if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h || '<br>'}${lastLine(p.runs)}</p>`
@@ -951,7 +992,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
     // (a line ends by itself at a <div> and at the end of the cell)
     return h + (i < texts.length - 1 && !own[i + 1] ? '<br>' : h ? lastLine(p.runs) : '<br>')
   })
-  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join('')}</td>`
+  return `<td${span}${dir ?? ''}${styleAttr([align, lines, fill].filter(Boolean).join(';'))}>${inner.join('')}</td>`
 }
 
 /** an open list, an <li> open in it */
@@ -965,6 +1006,16 @@ interface OpenList {
 
 function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
   const out: string[] = []
+  // the text of a filled text box in an element with the fill
+  if (items.some((i) => i.over)) {
+    for (let a = 0, b = 0; a < items.length; a = b) {
+      const over = items[a].over
+      while (b < items.length && items[b].over === over) b++
+      const h = htmlBlocks(items.slice(a, b).map((i) => ({ ...i, over: undefined })), ctx)
+      if (h) out.push(over ? `<div class="box" style="${over}">\n${h}\n</div>` : h)
+    }
+    return out.join('\n')
+  }
   // closing tags go on the line of the last item
   const lists: OpenList[] = []
   const closeTo = (n: number) => {
@@ -1004,8 +1055,9 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim() + lastLine(b.runs)
+    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard')).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
+    const fill = ctx.fills ? fillCss(b.ps.shd) : ''
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
       const literal = !file && !list.bullet && list.n === undefined
@@ -1033,7 +1085,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the
       // clipboard that is right, it is where the selection ends)
-      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
+      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${fill && `<div style="${fill}">`}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}${fill && '</div>'}`)
       continue
     }
     closeTo(0)
@@ -1045,7 +1097,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     }
     lines()
     const tag = level ? `h${level}` : 'p'
-    out.push(`<${tag}${dirOf(b, ctx)}${styleAttr(alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
+    out.push(`<${tag}${dirOf(b, ctx)}${styleAttr([alignCss(b, ctx), fill].filter(Boolean).join(';'))}>${take()}${at}${label}${inner}</${tag}>`)
   }
   closeTo(0)
   if (ctx.as === 'file') lines()
