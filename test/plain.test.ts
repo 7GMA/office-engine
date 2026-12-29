@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import { htmlToParas, parseHtml } from '../src/core/html'
-import { decodeText, htmlParas, markdownParas, plainFormat } from '../src/core/plain'
+import { decodeText, fileNameAs, htmlParas, markdownParas, plainFormat, type PlainFormat } from '../src/core/plain'
 import { svgImage } from '../src/core/svgfile'
 import { Engine } from '../src/core/worker/engine'
 
@@ -574,4 +574,23 @@ describe('long web pages are read once', () => {
     expect(drawn('<pre>\n <code class="language-dot">digraph { a -> b }</code>\n</pre>')).toBe(1)
     expect(drawn('<div class="mermaid">graph LR\nA --> B <pre class="mermaid">graph LR\nC --> D</pre>')).toBe(1)
   })
+})
+
+test('what a file of a format is called when saved (#839): its own extension where it is one of the format', () => {
+  const as = (name: string, format: PlainFormat) => Object.values(fileNameAs(name, format)).join('|')
+  expect(as('notes.markdown', 'markdown')).toBe('notes|.markdown')
+  expect(as('NOTES.MD', 'markdown')).toBe('NOTES|.MD')
+  expect(as('a.b.mdown', 'markdown')).toBe('a.b|.mdown')
+  expect(as('a.mkd', 'markdown')).toBe('a|.mkd')
+  expect(as('page.htm', 'html')).toBe('page|.htm')
+  expect(as('page.xhtml', 'html')).toBe('page|.xhtml')
+  expect(as('page.shtml', 'html')).toBe('page|.shtml')
+  expect(as('logo.svgz', 'svg')).toBe('logo|.svgz')
+  expect(as('a.md.gz', 'markdown')).toBe('a|.md.gz')
+  expect(as('graph.gv', 'graphviz')).toBe('graph|.gv')
+  // another format's, or none: the usual one
+  expect(as('data.dat', 'html')).toBe('data|.html')
+  expect(as('page.mhtml', 'html')).toBe('page|.html')
+  expect(as('notes', 'markdown')).toBe('notes|.md')
+  expect(as('page.gz', 'html')).toBe('page|.html')
 })
