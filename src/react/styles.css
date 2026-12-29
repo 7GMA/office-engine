@@ -386,7 +386,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(-1 * var(--de-col-gap, 0pt));
+  left: calc(-1 * var(--docx-col-gap, 0pt));
   border-left: 0.5pt solid currentColor;
   pointer-events: none;
 }

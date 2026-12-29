@@ -1994,7 +1994,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
                 const { x, w } = cols[Math.min(c, nCols - 1)]
                 const gap = c && c < nCols ? x - cols[c - 1].x - cols[c - 1].w : 0
                 return (
-                  <div key={c} className={page.colSep && c ? 'de-page-col de-col-sep' : 'de-page-col'} style={{ width: `${w}pt`, flex: 'none', ...(gap ? { marginLeft: `${gap}pt`, '--de-col-gap': `${gap / 2}pt` } : {}) } as CSSProperties}>
+                  <div key={c} className={page.colSep && c ? 'de-page-col de-col-sep' : 'de-page-col'} style={{ width: `${w}pt`, flex: 'none', ...(gap ? { marginLeft: `${gap}pt`, '--docx-col-gap': `${gap / 2}pt` } : {}) } as CSSProperties}>
                     {items}
                   </div>
                 )
