@@ -271,6 +271,15 @@ export class OpcPackage {
     })
   }
 
+  /** the beginning of a part, as `ZipArchive.head` reads it (an edited part is here already: all of it) */
+  async head(path: string, enough: (bytes: Uint8Array) => boolean): Promise<Uint8Array> {
+    const ch = this.changes.get(normalize(path))
+    if (!ch) return this.zip.head(path, enough)
+    if (ch.data === null) throw new Error(`Missing part: ${path}`)
+    if (typeof ch.data === 'function') return new Uint8Array(await new Response(ch.data()).arrayBuffer())
+    return typeof ch.data === 'string' ? new TextEncoder().encode(ch.data) : ch.data
+  }
+
   /** `stream` of an XML part that is going to be changed as text: UTF-8, in the form the writers rely on */
   async plainStream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
     return plainStream(await this.stream(path, onRaw))
@@ -284,6 +293,14 @@ export class OpcPackage {
   setPart(path: string, data: PartData | null): void {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
+    this.xmlCache.delete(path)
+    this.relsCache.clear()
+    if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
+  }
+
+  /** Takes a change of a part back: it is what the archive has, byte for byte (or no part, where that has none). */
+  restore(path: string): void {
+    this.changes.delete(normalize(path.replace(/^\/+/, '')))
     this.xmlCache.delete(path)
     this.relsCache.clear()
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
@@ -724,8 +741,8 @@ export class OpcPackage {
   }
 
   /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
-  async xmlFor(path: string, understood: ReadonlySet<string>): Promise<XEl | undefined> {
-    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined
+  async xmlFor(path: string, understood: ReadonlySet<string>, undrawn?: (held: XEl[]) => boolean): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood, false, undrawn) : undefined
   }
 
   /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */

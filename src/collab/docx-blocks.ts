@@ -24,7 +24,7 @@ export type Span = [from: number, a: number, b: number, to: number, at: number]
 
 const isPara = (b: Block): b is Paragraph => b.t === 'p'
 const textOf = (p: Paragraph) => runsText(p.runs as RRun[])
-const editOf = (op: ParasOp) => paraEdit(op.before, op.base, op.next, op.cuts, op.look)
+const editOf = (op: ParasOp) => paraEdit(op.before, op.base, op.next, op.cuts, op.look, op.given)
 
 /** what a change of blocks says beyond its blocks (see `DocxOp`), as far as it can be: an op comes from anyone */
 interface Told {
@@ -381,7 +381,7 @@ export function startsOverBlocks(op: ParasOp, prior: BlocksOp): ParaEdit | null 
     base: were.map(textOf),
     next,
     cuts: cuts.map((c): Cut => [c.at - starts[from], c.del, plen(c.ins as RRun[])]),
-    ...(op.look === 'paras' ? { look: op.look } : {}),
+    ...(op.look === 'paras' ? { look: op.look, ...(e.given ? { given: e.given } : {}) } : {}),
   }
 }
 

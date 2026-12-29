@@ -1,8 +1,7 @@
 /**
- * What-if data tables (`<f t="dataTable">`). Their results are shown as the file has them: computing one means putting
- * each value of the edge into the input cell and computing the whole model again, which `calc.ts` has no way to do on
- * the side. So a table is one block in the guard (`whole.ts`), and an action that changes what it reads is told that
- * its results are not computed. Excel computes them when it opens the file.
+ * What-if data tables (`<f t="dataTable">`). A table is one block in the guard (`whole.ts`), and its results are
+ * computed with the formulas (`Calc.whatIf`). One that this engine cannot compute keeps the results it has, and an
+ * action that changes what it reads is told so. Excel computes them when it opens the file.
  */
 import { dataTables } from './cellxtra'
 import { areasOf, shiftSqref } from './follow'
@@ -65,6 +64,16 @@ export function watchDataTables(d: SheetData): void {
     const file = read(d, t)
     seen.set(t.dt, { file, last: file })
   }
+}
+
+/** its cells were given the results of what it reads now: its first cell is the table still, with another value */
+export function dataTableHeld(d: SheetData, t: DataTable): void {
+  const x = d.xtra.get(t.key)
+  const now = held(d, Math.floor(t.key / MAX_COL), t.key % MAX_COL)
+  // (another object: a step of Undo may hold the one before, with the value that goes with it)
+  if (x && now) d.xtra.set(t.key, { ...x, t: now[0], v: now[1] })
+  const of = read(d, t)
+  seen.set(t.dt, { file: of, last: of })
 }
 
 /** the tables whose results are no more those of what they read, since this was last asked: by their first cell */

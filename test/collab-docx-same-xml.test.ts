@@ -55,6 +55,17 @@ const FIELD_BODIES = [
   `<w:p><w:r><w:tab/>${BEGIN}<w:instrText> HYPERLINK "https://a.example/x" </w:instrText>${SEP}</w:r>${t('page')}<w:r>${END}${BEGIN}</w:r>${instr('DATE')}${fc('separate')}<w:r><w:t>y</w:t>${END}<w:t>z</w:t></w:r></w:p>`,
 ]
 
+const GREY = '<w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr>'
+const ask = (id: number, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+/** controls that show their prompt (#297): a paragraph, two, in a line, around a cell and in one, around a row with others in it */
+const PROMPT_BODIES = [
+  `<w:p>${t('ak')}</w:p>${ask(61, `<w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p>`)}<w:p>${t('cp')}</w:p>`,
+  ask(62, `<w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p><w:p><w:r>${GREY}<w:t>town</w:t></w:r></w:p>`) + `<w:p>${t('cp')}</w:p>`,
+  `<w:p>${t('ak')}${ask(63, `<w:r>${GREY}<w:t>Na</w:t><w:br w:type="page"/><w:t>me</w:t></w:r>`)}${t('dq')}</w:p><w:p>${ask(64, `<w:r>${GREY}<w:t>Name</w:t></w:r>`)}</w:p>`,
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${ask(65, `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p></w:tc>`)}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${ask(66, `<w:p><w:r>${GREY}<w:t>Town</w:t></w:r></w:p>`)}<w:p>${t('x')}</w:p></w:tc></w:tr></w:tbl><w:p>${t('cp')}</w:p>`,
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${ask(67, `<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>${t('ak')}</w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${ask(68, `<w:p><w:r>${GREY}<w:t>Na</w:t></w:r>${ask(69, `<w:r>${GREY}<w:t>me</w:t></w:r>`)}</w:p>`)}<w:p>${t('x')}</w:p></w:tc></w:tr>`)}</w:tbl><w:p>${t('cp')}</w:p>`,
+]
+
 async function open(hub: CollabHub, name: string, src: Blob, rnd: (n: number) => number) {
   const client = await DocumentClient.open(src, { worker: false })
   // (the worker answers an edit when it can: an edit made meanwhile goes from the model the last one left)
@@ -160,10 +171,10 @@ function unpaired(xml: string): string | undefined {
 }
 
 /** what differs between the saved files of a room run from `seed` (undefined: nothing) */
-async function run(seed: number, tables = false, fields = false): Promise<string | undefined> {
+async function run(seed: number, tables = false, fields = false, bodies?: string[]): Promise<string | undefined> {
   let s = seed * 7919 + 11
   const rnd = (n: number) => (s = (s * 48271) % 2147483647) % n
-  const of = fields ? FIELD_BODIES : BODIES
+  const of = bodies ?? (fields ? FIELD_BODIES : BODIES)
   const paragraphs = of[seed % of.length] + (rnd(2) ? of[rnd(of.length)].replaceAll('w:id="', 'w:id="2') : '')
   const body = tables ? paragraphs + TABLE + `<w:p>${t('end')}</w:p>` : paragraphs
   const src = await bareDocx(body)
@@ -268,6 +279,16 @@ describe('collab docx: the same file from every copy', () => {
     for (const x of copies) x.collab.close()
     for (const x of copies) x.client.destroy()
   })
+
+  test('controls that show their prompt: random edits', async () => {
+    const failed: string[] = []
+    for (const seed of many ? seeds : Array.from({ length: 40 }, (_, i) => i + 1)) {
+      const f = await run(seed, seed % 4 === 3, false, PROMPT_BODIES).catch((e) => `seed ${seed}: ${e.stack ?? e}`)
+      if (f) failed.push(f)
+    }
+    if (failed.length) console.log(`${failed.length} seeds failed\n` + failed.slice(0, 5).join('\n\n'))
+    expect(failed.length).toBe(0)
+  }, 1_800_000)
 
   for (const [tables, fields] of [[false, false], [true, false], [false, true]])
     test(

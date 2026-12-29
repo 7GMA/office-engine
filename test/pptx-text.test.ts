@@ -327,6 +327,12 @@ describe('#267: smaller properties of text and lines', () => {
     }
   })
 
+  test('Wingdings pointing hand, cancer and star keep their glyphs', () => {
+    // the pointing hand is 0x46, the cancer sign 0x61, the star 0xAC
+    expect(symbolShown('\uf046\uf061\uf0ac', 'Wingdings')).toBe('☞♋✶')
+    expect(symbolToUnicode('\uf046 \uf0ac \uf061', 'Wingdings')).toBe('☞ ✶ ♋')
+  })
+
   test('the PDF spaces letters, draws small capitals smaller and the underline kinds', async () => {
     const d = await drawn(shape(para(run('abc', ' sz="2000"')) + para(run('abc', ' sz="2000" spc="600"')) + para(run('Ab', ' sz="2000" cap="small"'))))
     const [plain, spaced] = d.text.filter((t) => t.s === 'abc')

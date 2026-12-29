@@ -63,7 +63,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `language`         | `string`                                                     | –         | Source code in this language (`'typescript'`, `'ts'`, `'python'`, `'c++'`…): the code view, whatever the name says                                           |
 | `toolbar`          | `boolean`                                                    | `true`    | Top bar (name, status, progress)                                                                                                                             |
 | `toolbarExtra`     | `ReactNode`                                                  | –         | Extra buttons on the right of the toolbar                                                                                                                    |
-| `zoom`             | `number \| 'fit'`                                            | `'fit'`   | Initial zoom (docx/pptx/pdf)                                                                                                                                 |
+| `zoom`             | `number \| 'fit'`                                            | `'fit'`   | Initial zoom (docx/pptx/pdf; a sheet opens at the zoom it was saved with)                                                                                                                                 |
 | `thumbnails`       | `boolean`                                                    | `true`    | Thumbnail column for pptx                                                                                                                                    |
 | `headers`          | `Record<string,string>`                                      | –         | Headers for URL requests                                                                                                                                     |
 | `credentials`      | `RequestCredentials`                                         | –         | Cross-origin cookies                                                                                                                                         |
@@ -82,6 +82,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `allowOpen`        | `boolean`                                                    | `true`    | File → New / Open (off during collaboration)                                                                                                                 |
 | `newFile`          | `{ paper?, language?, author? }`                             | –         | What File → New makes: `'a4'` or `'letter'`, the BCP 47 tag of the text (both: from `locale`, else the browser's language), who made it (else the user of `comments` or `collab`) |
 | `nativeOdf`        | `boolean`                                                    | `false`   | Save an `.odt` as `.odt` (off: as `.docx`); read when a file opens, no effect with `collab`. See [OpenDocument](features.md#opendocument-text-saved-as-odt)  |
+| `autoFormat`       | `{ links?, typography? } \| false`                           | links     | What a document changes as it is typed: addresses to links (`links`, on), quotes, dashes and signs (`typography`, off). See [Editing](features.md#docx)       |
 | `captureSelectAll` | `boolean`                                                    | `true`    | Ctrl/⌘+A from anywhere on the page selects the document; `false`: from the viewer only                                                                       |
 | `fileMenuItems`    | `FileMenuItem[]`                                             | –         | Extra File menu entries (`label`, `onClick`, `icon`, `hint`)                                                                                                 |
 | `icons`            | `Icons`                                                      | built-in  | Your own icons: a map by `IconName` or a resolver `(name, { size }) => node`; see [Icons](#icons)                                                            |
@@ -151,10 +152,10 @@ function Viewer({ file }: { file: File }) {
 | `editing`, `canEdit` | in edit mode; whether editing is possible (allowed, not view only)                                                                                                                                                |
 | `dirty`, `saving`    | unsaved changes; a save running                                                                                                                                                                                   |
 | `canUndo`, `canRedo` | whether undo / redo can run (spreadsheets and presentations count the edits made here; in a text of a slide both are offered while it is edited)                                                                  |
-| `zoom`               | `{ value: 'fit' \| number, effective }`, `null` for spreadsheets                                                                                                                                                  |
+| `zoom`               | `{ value: 'fit' \| number, effective }`; in a spreadsheet that of the shown sheet (`setZoom('fit')` sets 100 %)                                                                                                                                                  |
 | `page`               | `{ current, count }` from 1: the page (documents; `count` 0 while laid out) or slide in view, at the end of a document its last page; `null` for spreadsheets                                                     |
 | `outline`            | `{ kind, items: [{ id, title, level, current }] }`: a document's headings, a workbook's visible sheets, a presentation's slides (titled by their title placeholder, else "Slide n"), a PDF file's bookmarks       |
-| `status`             | the status line ("Page 2 of 7 · 1,204 words", "Slide 3 of 12", "200 rows × 8 cols")                                                                                                                               |
+| `status`             | the status line ("Page 2 of 7 · 1,204 words", with a selection "… · 3 of 1,204 words", "Slide 3 of 12", "200 rows × 8 cols")                                                                                                                               |
 | `format`             | while editing, the formatting at the selection (`TextFormat`, below), retained while using focused host controls; `null` without a valid target, while viewing, and in a presentation unless text is being edited |
 
 Commands: `setEditing(on)`, `save()`, `undo()`, `redo()`, `zoomIn()`, `zoomOut()`, `setZoom('fit' | number)`,
@@ -248,7 +249,7 @@ const root = useThemeRoot(theme, undefined, { host: true })
 
 | Control | Shows |
 |---|---|
-| `ZoomBar` | zoom out, the zoom (a click switches between fitting the width and 100 %), zoom in; nothing for spreadsheets |
+| `ZoomBar` | zoom out, the zoom (a click switches between fitting the width and 100 %; in a spreadsheet it sets 100 %), zoom in |
 | `StatusText` | the status line |
 | `OutlineList` | headings (indented), sheets or slides; a click shows it, the one in view is marked |
 | `SheetTabs` | a workbook's sheets as tabs; nothing for other documents |
@@ -401,8 +402,9 @@ const germanTexts = {
   file: { ...de.file, menu: 'Ablage' },
   docx: {
     ...de.docx,
-    status: (page: number, pages: number, words: number, locale?: string) =>
-      `${page.toLocaleString(locale)}/${pages.toLocaleString(locale)} · ${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
+    // (`selected`: the words of the selection, when there is one)
+    status: (page: number, pages: number, words: number, locale?: string, selected?: number) =>
+      `${page.toLocaleString(locale)}/${pages.toLocaleString(locale)} · ${selected === undefined ? '' : `${selected.toLocaleString(locale)}/`}${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
   },
 }
 
@@ -622,7 +624,29 @@ async function openProtected(file: Blob) {
 </script>
 ```
 
-`<office-viewer>`: attributes `headless`, `src`, `name`, `language` (a source file's, as the prop), `editable`, `toolbar="false"`, `thumbnails="false"`, `save="false"`, `download="false"`, `file-menu="false"`, `open="false"`, `native-odf`, `capture-select-all="false"`, `warn-before-leaving="false"`, `theme="dark"` (or `"auto"`), `locale="de-DE"` (number/date formatting and numeric input), `collab` / `room` / `user` / `base` (real-time collaboration; `user` also writes the comments), `keep-unsent="false"` (changes a room does not have yet are [not kept on the device](collaboration.md#changes-kept-on-the-device)), `comments="false"`, `fonts` (a JSON list of `FontSource` with URLs: `fonts='[{"family":"Carlito","src":"/fonts/Carlito-Regular.ttf"}]'`), `pdfjs` (the address of pdf.js's module file: `pdfjs="/static/pdfjs/build/pdf.min.mjs"`, see [PDF files](#pdf-files)); properties `.file = File`, `.icons` (map or resolver, as `icons` above) `.strings = { … }` (see [UI texts](#ui-texts)) `.fonts` (as `fonts` above, bytes too; it wins over the attribute) and `.pdfjs` (as `pdfjs` above; it wins over the attribute), and `.controller` (see [headless mode](#headless-mode)); events `load`, `error`, `comment` (`detail`: a `CommentEvent`).
+`<office-viewer>`: attributes `headless`, `src`, `name`, `language` (a source file's, as the prop), `editable`, `toolbar="false"`, `thumbnails="false"`, `save="false"`, `download="false"`, `file-menu="false"`, `open="false"`, `native-odf`, `auto-format` (`"links typography"`, one of them, or `"false"`; see `autoFormat`), `capture-select-all="false"`, `warn-before-leaving="false"`, `theme="dark"` (or `"auto"`), `locale="de-DE"` (number/date formatting and numeric input), `collab` / `room` / `user` / `base` (real-time collaboration; `user` also writes the comments), `keep-unsent="false"` (changes a room does not have yet are [not kept on the device](collaboration.md#changes-kept-on-the-device)), `comments="false"`, `fonts` (a JSON list of `FontSource` with URLs: `fonts='[{"family":"Carlito","src":"/fonts/Carlito-Regular.ttf"}]'`), `pdfjs` (the address of pdf.js's module file: `pdfjs="/static/pdfjs/build/pdf.min.mjs"`, see [PDF files](#pdf-files)); properties `.file = File`, `.icons` (map or resolver, as `icons` above) `.strings = { … }` (see [UI texts](#ui-texts)) `.fonts` (as `fonts` above, bytes too; it wins over the attribute) and `.pdfjs` (as `pdfjs` above; it wins over the attribute), and `.controller` (see [headless mode](#headless-mode)); events `load`, `error` (`detail`: the `Error`; of a document that could not be opened, a font that could not be loaded, and a save that failed), `comment` (`detail`: a `CommentEvent`), `dirty`, `rename` and `save` (see below).
+
+**Saving into your page and hearing of changes.** With `save="host"` the element gives the saved file to your page, by its `save` event, and downloads nothing (so it works with `download="false"` too):
+
+```html
+<office-viewer id="doc" src="/files/report.docx" editable save="host"></office-viewer>
+<script type="module">
+  const el = document.getElementById('doc')
+  el.addEventListener('save', (e) => {
+    const { file, name } = e.detail // a Blob, and its name
+    e.detail.waitUntil(upload(file, name)) // stored when the promise resolves; rejected: still unsaved, and the viewer says so
+  })
+  el.addEventListener('dirty', (e) => (saveButton.disabled = !e.detail.dirty))
+  el.addEventListener('rename', (e) => (title.textContent = e.detail.name))
+  saveButton.onclick = () => el.controller.save().catch(() => {})
+</script>
+```
+
+- A listener that has the file at once calls `e.preventDefault()` in place of `waitUntil`. When no listener does either, the save fails and the changes stay unsaved: nothing is called saved that nobody took. `waitUntil` works only while the event is handled, not after an `await`.
+- A save that failed also fires `error`, as `onError` of the props does: its `detail` is the `Error` the viewer shows, so do not read every `error` as "could not be opened" (`load` tells that it was). The message is that of the `Error`, or the text, your promise was rejected with. For anything else it is `bar.notStored` of the [UI texts](#ui-texts), with what you gave as the error's `cause`. When no listener took the file, the console says so.
+- The listener must not wait for `controller.save()`: that promise settles only when the listener's own has.
+- `dirty` is `onDirtyChange` and `rename` is `onRename` of the [props](#file-menu), with or without `save="host"`. The events do not bubble.
+- An element that is moved (`otherBox.append(el)`) keeps its document with the changes. One that is taken out and put back later, after your code has ended its turn, opens its file again: its unsaved changes are gone, and `dirty` says `false`. Save before you take it out.
 
 ## Core API (no React)
 
@@ -669,6 +693,7 @@ await doc.call('xlsx.fillTarget', 0, { r0: 0, c0: 1, r1: 0, c1: 1 }) // the last
 const look = await doc.call('xlsx.formats', 0, { r0: 0, c0: 0, r1: 2, c1: 0 }) // the formats of A1:A3 as a block (`{ xfs: [[1], [2], [3]] }`: style indexes, row by row)
 await doc.call('xlsx.format', 0, { r0: 0, c0: 4, r1: 5, c1: 4 }, { block: look })   // paint format: the block repeated over E1:E6, one undo step
 await doc.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 3, r1: 1048575, c1: 3 } })   // a whole column, every row of it
+await doc.call('xlsx.pasteTable', 0, { r: 20, c: 0 }, [[{ text: '00123', v: '00123' }, { text: '12,5%', v: 0.125, numFmt: '0.0%', look: { b: true } }]], { locale: 'de-DE' }) // cells as another program has them, from that place on (rows a filter hides are passed over): `v` is the value (a string is text), without it `text` is read as typed; `numFmt`, `look`, `borders`, `link` and `span: [rows, columns]` (the places it covers are null) go with it. One step of undo
 await doc.call('xlsx.sheetOps', 0, [{ op: 'deleteRows', at: 8, n: 1 }, { op: 'deleteRows', at: 4, n: 2 }]) // operations made one after the other as one step of undo (100 at most): one that is refused refuses them all. The result is that of the last, `earlier` holds those before it, also of `xlsx.undo` and `xlsx.redo`. In a room each is an operation of its own, checked against the sheet as it was before the first: one that only the operations before it make impossible is left out, and those are made. Those before the last are told by `collab:xlsx`
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '2026-12-29', value: 46385, fmt: 'yyyy-mm-dd' }]) // the number as it is, with the number format the cell gets, in one step (a cell formatted as Text holds `input`)
 await doc.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 1, c0: 1, r1: 99, c1: 1 }, rule: { values: ['Red', 'Green'] } }) // B2:B100 take a value of a list (`rule: { source: 'Lists!$A$1:$A$9' }`: held by cells; `strict: false`: others too; `rule: null` takes the validation off)
@@ -795,6 +820,9 @@ A presentation, a document or a workbook is written as a PDF file by the library
 await doc.call('fonts.set', fonts)                     // the files text is set in (see "Reading font files")
 const pdf = await doc.call('pdf')                      // a Blob, application/pdf: every slide but the hidden ones
 await doc.call('pdf', { slides: [0, 2], title: 'Q3' }) // these slides; hidden ones only with `hidden: true`, even when named
+// its properties: title, author, subject, keywords, lang. What is not given is what the file says of itself
+await doc.call('pdf', { author: 'Accounts', lang: 'de-DE' })
+await doc.call('pdf', { tagged: false })               // a document without the structure screen readers are told (smaller)
 await doc.call('pdf', { notes: true })                 // notes pages after the slides ('only': instead of them)
 await doc.call('pdf', { pages: [0, 1] })               // a document: these pages (from 0); a page it does not have is a RangeError
 await doc.call('pdf', { timeZone: 'Europe/Berlin' })   // the zone the file's dates are written in (default the process's own); an unknown one is a RangeError
@@ -825,6 +853,8 @@ const pages = await docxPages(await readDocx(docxDocument), { fonts: new FontBoo
 - **Sheet limits**: at most 10,000 pages (`MAX_PAGES`) and 3 million drawing items held together (`MAX_ITEMS`, `maxItems` of `SheetDrawOptions`; a text counts one more for each 12 glyphs): ordinary cells make some 700 items a page, so about 4,000 pages pass. The pages after the first limit reached are left out, with a warning (the pages kept say in `&N` how many are written, not how many were planned). The cells of one page hold at most 250,000 items (`MAX_PAGE_ITEMS`, `maxPageItems`: some 20,000 cells with a fill, borders and text, five times what a legible page has): the cells past them are left out of that page, with a warning. Repeated rows (columns) that take more than half of a page are cut to the first that fit, with a warning: Excel refuses to print them. A part of a header or footer is cut to 2,000 characters, with a warning. Chart sheets are not printed.
 - **Fonts' licenses**: a font that may not be embedded, or only as bitmaps, has its text set in Helvetica with a warning; one that may not be subset is embedded whole (but a CJK font keyed by CID, whose glyphs are not its characters, is set in Helvetica too). A damaged font file falls back the same way and the rest of the file is written.
 - **Pictures**: JPEG copied as it is, PNG and GIF with their transparency (as a soft mask), SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A JPEG's EXIF turn is not applied, as Office does not apply it; for a Markdown or HTML file and a mail it is (`turnPhotos` of `writePdf`). A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.
+- **Properties**: a DOCX, XLSX or PPTX file's title, author, subject, keywords and language (`docProps/core.xml`, or what a converted file kept of them) are the PDF's; an option of `pdf` wins over the file. A Word file that names no language there has its default text language. `fallbackTitle` is used when neither gives a title (the converter passes the file's name). With a title, readers show it in the window's title bar. Nothing is added that the file or the call does not say; `Producer` is `office-engine` and the creation date is the time of writing.
+- **Structure**: a document's PDF is tagged (headings, lists, tables with header cells, figures with their alternative texts, links, notes; headers, footers and decoration marked as artifacts) unless `tagged: false`, or the host writes the file with `engine.pdfBackend`. A tagged file keeps its structure elements in object streams and has a cross-reference stream. `pages` returns pages without structure. Presentations and workbooks are not tagged.
 - **The file**: PDF 1.7, streams packed with the runtime's `CompressionStream`, fonts embedded as subsets with a `ToUnicode` map, links as link annotations, an outline. Pages can carry nested bookmarks (`Page.outline`: `{ title, level, y }`, as a document's headings will) and links to other pages (a link item's `dest: { page, y }`).
 - **Pages a browser paints** (`pages.svg`, the options of `pdf` and `pdf: boolean`): `{ pages: { w, h, svg }[], fonts, platform, total }`. Each page is an SVG picture to set inline in a page. Its text is written word by word, a phrase as one element where its spaces are the font's, right-to-left words with their `direction`, for the browser to shape; what most texts of a page share is said on its `<svg>`; a link to an address is an `<a>`. Text in a font file is written in the family named for it in `fonts` (`{ family, bytes, weight, italic }`): add each with the `FontFace` API to the document that paints the pages. Text no file serves is measured by the engine's canvas and keeps its characters and font list (`platform`: the families asked for); an engine with no canvas (a server) sets it in Helvetica. With `pdf: true` the answer is `{ pdf: Blob }` instead when every text is in a font file that can be embedded and needs no shaping engine. The pictures hold the first 1,000 pages at most, fewer when they would hold more than 1.5 million drawing items; `total` is how many there are. A workbook's pages are drawn ten at a time, between which `pages.cancel` is heard. Documents still set the text no file serves in Helvetica.
 - **A backend of your own**: the pages `pdf` writes, as plain objects that cross to the main thread (`doc.call('pages', opts)`: text items name their font by an index into `fonts`, each font file given once), for a canvas, a PDF library of your own or a raster renderer; `fromPortable` reads them back as pages `writePdf` and `pageToSvg` take. On an engine that runs where its host does (a server), `engine.pdfBackend = (pages, info) => bytes` writes the file of `pdf` instead of the library's writer, as `engine.readFont` reads its font files.

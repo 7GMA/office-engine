@@ -1,4 +1,5 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
+import { byCell, sparklineEl } from './sparklines'
 import type { DocumentClient } from '../../core/worker/client'
 import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
@@ -226,6 +227,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
   const hrefs = web ? await sheetHrefs(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS)) : undefined
+  const sparks = byCell(await client.call('xlsx.sparklines', sheet()))
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
@@ -237,6 +239,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       lastC = Math.max(lastC, c[0])
     }
   }
+  for (const s of sparks.list) if (s.r < MAX_PRINT_ROWS) (lastR = Math.max(lastR, s.r)), (lastC = Math.max(lastC, s.c))
   const merges = l.merges.filter((m) => m.r0 <= lastR && m.c0 <= lastC)
   for (const m of merges) {
     lastR = Math.max(lastR, Math.min(m.r1, MAX_PRINT_ROWS - 1))
@@ -393,6 +396,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
       if (taken) style.paddingLeft = taken + 2
+      const spark = sparks.rows.get(m?.r0 ?? r)?.get(m?.c0 ?? c)
+      if (spark) style.position = 'relative'
       tds.push(
         <td
           key={c}
@@ -403,7 +408,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
           {decor}
-          {decor && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
+          {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: Math.max(1, w - 1), height: Math.max(1, (m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h) - 1) }, t)}
+          {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
         </td>,
       )
     })

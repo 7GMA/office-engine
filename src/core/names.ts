@@ -28,5 +28,27 @@ export const fileBase = (name = '') => (unpackedName(name) ?? name).replace(/\.[
  * sheet). A file named so, a rename and a new sheet all go through here. An emoji is not cut in half.
  */
 export function sheetName(raw: string): string {
-  return raw.trim().slice(0, 31).replace(/[\ud800-\udbff]$/, '').replace(/[\\/?*[\]:\u0000-\u001f]/g, '_').replace(/^'|'$/g, '_').trim()
+  const name = raw.trim().slice(0, 31).replace(/[\ud800-\udbff]$/, '').replace(/[\\/?*[\]:\u0000-\u001f]/g, '_').replace(/^'|'$/g, '_').trim()
+  return name.toLowerCase() === 'history' ? `${name}_` : name
+}
+
+/** why Excel does not take a name for a sheet (31 UTF-16 units at most; `History` is its own) */
+export type SheetNameFault = 'empty' | 'long' | 'chars' | 'quote' | 'reserved'
+
+/**
+ * What is wrong with a name that a person, or an application, gives a sheet (spaces around it aside): such a name is
+ * refused, not changed. Names made from a file's are changed to fit instead (`sheetName`).
+ */
+export function sheetNameFault(raw: string): SheetNameFault | undefined {
+  const name = raw.trim()
+  if (!name) return 'empty'
+  if (name.length > 31) return 'long'
+  if (/[\\/?*[\]:\u0000-\u001f]/.test(name)) return 'chars'
+  if (/^'|'$/.test(name)) return 'quote'
+  return name.toLowerCase() === 'history' ? 'reserved' : undefined
+}
+
+/** `xlsx.bookOp` as the library's caller asks for it: a sheet name it gives has to be one a sheet can have */
+export function checkSheetName(op: { op: string; name?: string }) {
+  if ((op.op === 'rename' || op.op === 'add') && op.name !== undefined && sheetNameFault(op.name)) throw new Error('Invalid sheet name')
 }

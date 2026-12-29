@@ -327,6 +327,30 @@ describe('office-convert', () => {
     expect(Buffer.compare(readFileSync(`${dir}/src.doc`), S('sample.doc'))).toBe(0)
   })
 
+  test('an extension that cannot be written is refused, with the formats that can; a directory that is not there is made (#406)', () => {
+    writeFileSync(`${dir}/n.txt`, 'hello')
+    for (const args of [['n.txt', '-o', 'result.doc'], ['n.txt', 'result.odt'], ['n.txt', 'result.xyz'], ['n.txt', '-o', 'result.rtf']]) {
+      const r = run(...args)
+      expect(r.code).toBe(2)
+      expect(r.err).toContain('cannot be written. The formats that can: docx, xlsx, pptx, pdf, txt, md, html, csv, tsv')
+      expect(existsSync(`${dir}/${args.at(-1)}`)).toBe(false)
+    }
+    expect(existsSync(`${dir}/n.docx`)).toBe(false)
+    // (--to says the format: the name may be any)
+    expect(run('n.txt', '-t', 'docx', '-o', 'result.bin').code).toBe(0)
+    expect(run('n.txt', '-o', 'made/deeper/').code).toBe(0)
+    expect(existsSync(`${dir}/made/deeper/n.docx`)).toBe(true)
+    expect(run('n.txt', '-o', 'other/place/out.md').code).toBe(0)
+    expect(existsSync(`${dir}/other/place/out.md`)).toBe(true)
+    const file = run('n.txt', '-o', 'n.txt/')
+    expect(file.code).toBe(2)
+    expect(file.err).toContain('n.txt/ is not a directory')
+    const under = run('n.txt', '-o', 'n.txt/r.docx')
+    expect(under.code).toBe(1)
+    expect(under.err).toContain('n.txt is not a folder')
+    expect(existsSync(`${dir}/n.docx`)).toBe(false)
+  }, 60_000)
+
   // (the big file takes the engine 4 to 6 seconds, a test has 5 by default: the time is this test's own)
   test('to stdout, whole', () => {
     writeFileSync(`${dir}/big.csv`, bigCsv())

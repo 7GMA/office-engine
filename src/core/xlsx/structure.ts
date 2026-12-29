@@ -481,7 +481,7 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
     for (const [r, a] of d.rowAttrs) {
       if (r < r0 || r > r1 || !a.hidden) continue
-      const { hidden: _h, kept: _k, ...rest } = a
+      const { hidden: _h, kept: _k, fold: _f, ...rest } = a
       if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
       else d.rowAttrs.delete(r)
     }
@@ -531,6 +531,23 @@ export function setColWidth(d: SheetData, c0: number, c1: number, px: number) {
     from = Math.max(from, hi + 1)
   }
   d.colInfo = joinCols(out)
+  d.dirtyCols = true
+}
+
+/** marks column `c` as the one that stands for a collapsed group, or no longer */
+export function setColCollapsed(d: SheetData, c: number, on: boolean) {
+  const at = d.colInfo.findIndex((ci) => ci.min <= c && c <= ci.max)
+  const ci: ColInfo = at < 0 ? { min: c, max: c, w: d.defaultColW } : d.colInfo[at]
+  const { collapsed: was, ...rest } = ci.x ?? {}
+  if (!!was === on) return
+  const x = on ? { ...rest, collapsed: '1' } : rest
+  const { x: _x, ...bare } = ci
+  const one = { ...(Object.keys(x).length ? { ...bare, x } : bare), min: c, max: c }
+  const parts = [...(ci.min < c ? [{ ...ci, max: c - 1 }] : []), one, ...(ci.max > c ? [{ ...ci, min: c + 1 }] : [])]
+  const out = [...d.colInfo]
+  if (at < 0) out.push(...parts)
+  else out.splice(at, 1, ...parts)
+  d.colInfo = joinCols(out.sort((a, b) => a.min - b.min))
   d.dirtyCols = true
 }
 
