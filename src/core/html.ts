@@ -28,6 +28,8 @@ export interface PastedPara {
   table?: PastedCell[][]
   /** the table has lines between its cells (a `border` attribute or style) */
   border?: boolean
+  /** the widths its columns are given (a paste's: `Read.cells`) */
+  cols?: PastedWidth[]
   /** a file read with where its text is (`Read`): the element that made the paragraph, when one did */
   el?: LElement
   /** a file only: where the paragraph stands */
@@ -50,6 +52,14 @@ export interface Read {
   place?: Place
   /** a mail's: whether the message carries a picture of this address (`cid:…`), which then comes out with it as `target` */
   picture?: (src: string) => boolean
+  /** a paste's, whose tables are made as tables: a cell has its background itself, not its text, and the columns their widths */
+  cells?: boolean
+}
+
+/** the width of a column of a pasted table: in points, or the part of the table; neither: none is given */
+export interface PastedWidth {
+  pt?: number
+  part?: number
 }
 
 /** a cell of a pasted table, with the paragraphs it holds */
@@ -315,9 +325,9 @@ function styledBorder(style: string): boolean {
  * one after the other, the tables in them as tables; the background of a block (a cell, a box) is not the text's
  * `picture` (a mail message): see `Read`
  */
-export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean; paste?: boolean; picture?: Read['picture'] }): PastedPara[] {
+export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean; paste?: boolean; picture?: Read['picture']; cells?: boolean }): PastedPara[] {
   const body: HNode = dom && typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html').body : parseHtml(html)
-  return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout, { picture: rich?.picture })
+  return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout, { picture: rich?.picture, cells: rich?.cells })
 }
 
 /** the paragraphs of a file, from the tree of the light parser: the one reading of it, for the view and for the save */
@@ -460,9 +470,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           continue
         }
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
-        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture })
+        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, cells: read.cells })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
-        if (!file || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(file ? { el: el as LElement } : {}) })
+        if (!file || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
@@ -610,21 +620,70 @@ function tableRows(table: HElement, within?: Map<HElement, HElement>): HElement[
 
 const cellsOf = (tr: HElement): HElement[] => Array.from(tr.childNodes).filter((k): k is HElement => k.nodeType === 1 && ((k as HElement).tagName === 'TD' || (k as HElement).tagName === 'TH'))
 
+/** a width as an attribute or a style says it */
+function widthOf(el: HElement): PastedWidth {
+  for (const v of [el.style.width, el.getAttribute('width')]) {
+    const part = /^\s*(\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.exec(v ?? '')
+    if (part && Number(part[1]) > 0) return { part: Math.min(1, Number(part[1]) / 100) }
+    const pt = lengthPt(v)
+    if (pt) return { pt }
+  }
+  return {}
+}
+
+/** the widths of the columns of `table`, read as `rows`: those of its `<col>`, else of the first cell in each that is of this column alone and has one */
+function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
+  const cols: PastedWidth[] = []
+  const add = (times: number, w: PastedWidth) => {
+    for (let i = 0; i < times && cols.length < 1000; i++) cols.push(w)
+  }
+  const count = (el: HElement) => Math.max(1, Math.min(1000, parseInt(el.getAttribute('span') ?? '1', 10) || 1))
+  for (const k of Array.from(table.childNodes) as HElement[]) {
+    if (k.nodeType !== 1) continue
+    if (k.tagName === 'COL') add(count(k), widthOf(k))
+    else if (k.tagName === 'COLGROUP') {
+      const own = Array.from(k.childNodes).filter((c): c is HElement => c.nodeType === 1 && (c as HElement).tagName === 'COL')
+      // (a group has columns of its own, or says how many it is)
+      for (const c of own) add(count(c), { ...widthOf(k), ...widthOf(c) })
+      if (!own.length) add(count(k), widthOf(k))
+    }
+  }
+  if (cols.some((w) => w.pt || w.part)) return cols
+  const taken: boolean[][] = []
+  const out: PastedWidth[] = []
+  const all = tableRows(table).map(cellsOf)
+  rows.forEach((row, r) => {
+    let g = 0
+    row.forEach((c, i) => {
+      while (taken[r]?.[g]) g++
+      for (let y = r; y < Math.min(rows.length, r + c.rowSpan); y++) for (let x = g; x < g + c.colSpan; x++) (taken[y] ??= [])[x] = true
+      const w = c.colSpan === 1 && !out[g] ? widthOf(all[r][i]) : {}
+      if (w.pt || w.part) out[g] = w
+      g += c.colSpan
+    })
+  })
+  return Array.from(out, (w) => w ?? {})
+}
+
 /** `read`: a file's, whose rows and cells that are not shown are left out and whose empty cells have a paragraph */
 function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: Read): PastedCell[][] {
   const file = !!(read.from || read.special)
   const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
-  const tc = styleIn(table, c, layout)
+  const own = !!read.cells
+  /** the look text takes from a part of the table; its background is the cell's */
+  const within = (el: HElement, base: Ctx): Ctx => (own ? { ...styleIn(el, base, true), box: base.box } : styleIn(el, base, layout))
+  const back = (el: HElement | undefined) => el && (hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')))
+  const tc = within(table, c)
   // (a file's rows and cells that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => !file || !read.hidden!(el)
-  const within = new Map<HElement, HElement>()
-  return tableRows(table, within).filter((tr) => shown(tr) && (!within.has(tr) || shown(within.get(tr)!))).map((tr) => {
-    const part = within.get(tr)
+  const parts = new Map<HElement, HElement>()
+  return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
+    const part = parts.get(tr)
     const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
     return cellsOf(tr).filter(shown).map((el) => {
-      const fill = hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')) ?? hex(tr.style.backgroundColor) ?? hex(tr.getAttribute('bgcolor'))
+      const fill = back(el) ?? back(tr) ?? (own ? back(part) ?? back(table) : undefined)
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, styleIn(el, rc, layout), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture })
+      const paras = convert(el, within(el, rc), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
       return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
