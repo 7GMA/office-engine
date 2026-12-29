@@ -232,14 +232,16 @@
  *   of its comment as it was says so (`kept`), and takes the text the comment has where it is applied (none there: nothing)
  * - 110: the widths of many columns come as one operation (`widen` with no edit it is a part of), which is moved with the
  *   columns others insert or delete meanwhile; `rowHeight` without `px` takes the heights of rows away
+ * - 111: a footnote of a Markdown file is a mark in the text and a note of its own (it was text, and a paragraph for the
+ *   definition), so older operations do not apply to the document: see `MARKDOWN_REV`
  */
-export const OPS_REV = 110
+export const OPS_REV = 111
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 77
+export const MARKDOWN_REV = 111
 
 /** the same for the document a Mermaid, PlantUML or DOT file opens as */
 export const DIAGRAM_REV = 77

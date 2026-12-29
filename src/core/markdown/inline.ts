@@ -8,7 +8,7 @@
  */
 import { findMath } from '../math/scan'
 import { namedReference } from './entities'
-import type { Construct, Inline } from './tree'
+import type { Construct, Inline, NoteText } from './tree'
 
 export interface Reference {
   href: string
@@ -39,7 +39,12 @@ export interface References {
    * long definition used many times made a page as large as their product. A use that does not fit is text.
    */
   left: number
+  /** the footnotes defined, by their label with its `^`: what is read as a mark of one */
+  notes?: Map<string, NoteText>
 }
+
+/** `[^label]`, what a footnote's mark is written as */
+export const NOTE_MARK = /^\[(\^[^\]\s]{1,200})\]/
 
 const PUNCTUATION = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
 const isEscapable = (c: string | undefined) => !!c && PUNCTUATION.includes(c)
@@ -414,14 +419,35 @@ function tree(items: Item[]): Inline[] {
   return root
 }
 
+/** the footnote that the brackets from `i` to `end`, `[^label]`, are a mark of, if they are */
+function footnote(s: string, i: number, end: number, refs: References): NoteText | undefined {
+  const note = refs.notes?.get(normalizeLabel(s.slice(i + 1, end - 1)))
+  // (a link or a picture is one also with a footnote's label as its text)
+  if (!note || (s[end] === '(' ? inlineTail(s, end) : s[end] === '[' && linked(s, end, refs))) return undefined
+  return note
+}
+
+/** whether a footnote's mark stands at `i` */
+function marked(s: string, i: number, refs: References): boolean {
+  const mark = /\[\^[^\]\s]{1,200}\]/y
+  mark.lastIndex = i
+  return mark.test(s) && !!footnote(s, i, mark.lastIndex, refs)
+}
+
+/** whether the `[…]` at `i` names a link definition */
+function linked(s: string, i: number, refs: References): boolean {
+  const end = labelEnd(s, i)
+  return end > 0 && refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))
+}
+
 /** a text with nothing in it to read */
 const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 
 /** the raw HTML the viewer reads as formatting, where each has its other end (`<sup>` and `<sub>`: Markdown has no marks for them) */
 export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
-/** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
-export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[]): Inline[] {
+/** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own; `head`: a heading or a cell, where no footnote is defined */
+export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[], head = false): Inline[] {
   const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
     if (!made) return undefined
     const c: Construct = { kind, lit: s.slice(from, to), shown, target }
@@ -658,7 +684,7 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
         i = end < 0 ? i + 1 : end
       }
     } else if (c === '!') {
-      if (s[i + 1] === '[') {
+      if (s[i + 1] === '[' && !(refs.notes && marked(s, i + 1, refs))) {
         openBracket(true, i + 2)
         text('![')
         i += 2
@@ -667,14 +693,26 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
         i++
       }
     } else if (c === '[') {
-      if (made && s[i + 1] === '^') {
+      if ((made || refs.notes) && s[i + 1] === '^') {
         const mark = /\[\^[^\]\s]{1,200}\]/y
         mark.lastIndex = i
         if (mark.test(s)) {
           const end = mark.lastIndex
-          const c = note('footnote', i, end)!
-          // (nothing makes a link of it: it is one piece of the text)
-          if (s[end] !== '(' && s[end] !== '[' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          // (a second definition of a label is text, and no mark of the first)
+          if (i === 0 && !head && s[end] === ':' && refs.notes?.has(normalizeLabel(s.slice(1, end - 1)))) {
+            text(s.slice(0, end))
+            i = end
+            continue
+          }
+          const c = note('footnote', i, end)
+          const of = footnote(s, i, end, refs)
+          if (of) {
+            items.push({ t: 'note', note: of, ...(c ? { made: c } : {}) })
+            i = end
+            continue
+          }
+          // (nothing makes a link of it: it is one piece of the text, a footnote's mark behind it too)
+          if (c && s[end] !== '(' && (s[end] !== '[' || marked(s, end, refs)) && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue

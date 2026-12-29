@@ -1087,7 +1087,7 @@ class Flow {
    */
   private async notesHeight(refs: NoteRef[], pending: NoteRef[]): Promise<{ h: number; last?: boolean }> {
     for (const r of refs) if (r[0] === 'foot') await this.noteStack(r)
-    return this.notesRoom(refs, pending.length > 0)
+    return this.notesRoom(refs, pending.length > 0, new Set(pending.map(noteKey)))
   }
 
   /** the room the notes of a table's lines take, line by line (their stacks laid out before) */
@@ -1100,18 +1100,24 @@ class Flow {
     }
     let h = 0
     let last = false
+    const counted = new Set<string>()
     for (const refs of lines.values()) {
-      const one = this.notesRoom(refs, more || h > 0)
+      const one = this.notesRoom(refs, more || h > 0, counted)
       h += one.h
       last ||= !!one.last
     }
     return { h, last }
   }
 
-  /** the footnotes among `refs` that are laid out */
-  private stacksOf(refs: NoteRef[]): Stack[] {
+  /**
+   * The footnotes among `refs` that are laid out. A note called again takes no room: it stands once, where it is
+   * called first (`counted`: by the lines before, not placed yet)
+   */
+  private stacksOf(refs: NoteRef[], counted = new Set<string>()): Stack[] {
     const out: Stack[] = []
     for (const r of refs) {
+      if (this.notePages.has(noteKey(r)) || counted.has(noteKey(r))) continue
+      counted.add(noteKey(r))
       const st = r[0] === 'foot' ? this.noteStacks.get(this.stackKey(r)) : undefined
       if (st) out.push(st)
     }
@@ -1119,8 +1125,8 @@ class Flow {
   }
 
   /** `notesHeight` of one line's notes, laid out already; `more`: others go before them on the page */
-  private notesRoom(refs: NoteRef[], more: boolean): { h: number; last?: boolean } {
-    return this.foot.room(this.footOf(this.page), this.stacksOf(refs), more)
+  private notesRoom(refs: NoteRef[], more: boolean, counted?: Set<string>): { h: number; last?: boolean } {
+    return this.foot.room(this.footOf(this.page), this.stacksOf(refs, counted), more)
   }
 
   /** whether notes (laid out already) stand whole below `end` on this page */
@@ -1132,7 +1138,9 @@ class Flow {
   private async addNote(r: NoteRef, end = this.page.y, unit?: number) {
     if (r[0] !== 'foot') return
     const key = noteKey(r)
-    if (!this.notePages.has(key)) this.notePages.set(key, this.page.index)
+    // (called again: it is on the page of its first mark, or goes on from there)
+    if (this.notePages.has(key)) return
+    this.notePages.set(key, this.page.index)
     const st = await this.noteStack(r)
     if (!st) return
     // (read after the paragraph or table that calls it)

@@ -233,6 +233,11 @@ export interface SessionState<Op = unknown> {
   buffer: Item<Op>[]
   /** the session had stopped: the document is no longer the room's */
   error?: string
+  /** the document was changed since, with no session to send it */
+  changed?: boolean
+  /** what it was compared with to say so: the document as the session left it, and whether anything was called or typed since */
+  was?: string
+  touched?: boolean
   /** the record of its pending changes, and what goes with it */
   kept?: Kept
 }
@@ -355,6 +360,8 @@ export class CollabSession<Op = unknown> {
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceAt = 0
   private closed = false
+  /** see `followedBy` */
+  private next?: CollabSession<Op>
   /** what the hub gave with `site`: the site is ours again when we reconnect */
   private key?: string
   private digestTimer?: ReturnType<typeof setTimeout>
@@ -366,12 +373,14 @@ export class CollabSession<Op = unknown> {
   private digested = -1
   /** the `pending` last told to the listeners */
   private told = 0
+  /** tasks queued and not done */
+  private tasks = 1
   private keeping?: Kept
   private toldKept = false
   private writable: boolean | 'comments' = true
   /** the records of this user are to be looked for again at the next welcome: the session before was not looking */
   private relook = false
-  /** what another person's session handed over with changes not sent: passed on as it is */
+  /** what the session before handed over and this one did not go on from (it holds changes of another person, or this one was closed at once): passed on as it is */
   private held?: SessionState<Op>
   /** the `link` the batch in flight was last sent by */
   private sentBy = 0
@@ -393,6 +402,7 @@ export class CollabSession<Op = unknown> {
     this.queue = Promise.resolve(adapter.ready?.()).catch((e) => this.fail((e as Error).message))
     const resume = opts.resume
     if (resume) this.queue = this.queue.then(() => resume).then(async (st) => ((await this.adopt(st as SessionState<Op>)) ? transport.connect() : undefined))
+    void this.queue.finally(() => this.tasks--).catch(() => {})
     transport.onMessage = (m) => {
       const link = this.link
       this.enqueue(() => this.onMessage(m, link))
@@ -446,15 +456,27 @@ export class CollabSession<Op = unknown> {
 
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */
   private async adopt(st: SessionState<Op>): Promise<boolean> {
-    if (this.closed || this.status === 'error') return false
+    if (this.closed) {
+      // (closed before it began: the next one goes on from where this one was to. What was typed here is not in that, and may
+      // be in what the document is compared with: that says nothing then)
+      this.held = this.buffer.length ? { ...st, touched: true, was: undefined } : st
+      return false
+    }
+    if (this.status === 'error') return false
     const pending = !!st.inflight || st.buffer.length > 0
-    if (!st.joined && !pending && !st.error) return true
+    if (!st.joined && !pending && !st.error && !st.changed) return true
     if (st.error) {
       this.fail(st.error)
       return false
     }
     if (st.room !== this.opts.room || st.base !== (this.opts.base ?? 0)) {
       this.fail('The document holds the changes of another shared document: reopen it to join this one')
+      return false
+    }
+    if (st.changed) {
+      // (taken back, the next one can go on)
+      this.held = st
+      this.fail('The document was changed while it was not connected to the shared copy: save this copy first to keep that, and reopen the document to join')
       return false
     }
     // (what one person typed is not sent, nor stored, as another's: it stays theirs, in their record)
@@ -480,7 +502,8 @@ export class CollabSession<Op = unknown> {
     this.counter = st.counter
     this.log = st.log
     this.inflight = st.inflight
-    this.buffer = st.buffer
+    // (what was typed since this session began comes after it)
+    this.buffer = [...st.buffer, ...this.buffer]
     if (st.kept && !this.keeping) await st.kept.keeper.drop()
     // (another person's: nothing of what was found, or is to be taken up, for them)
     else if (st.kept && other) this.keeping!.file = st.kept.file
@@ -657,6 +680,11 @@ export class CollabSession<Op = unknown> {
     return this.queue
   }
 
+  /** something queued is not done yet (see `idle`) */
+  get working(): boolean {
+    return this.tasks > 0
+  }
+
   close() {
     this.closed = true
     clearTimeout(this.presenceTimer)
@@ -666,6 +694,8 @@ export class CollabSession<Op = unknown> {
     this.listeners.clear()
     // (the record is let go once what was queued is in it: before `handoff`, which waits for the same)
     void this.queue.then(() => {
+      // (one asked right before came in after the others were told)
+      this.abandon('Collaboration closed')
       if (this.keeping && this.joined) void this.keeping.keeper.keep(this.record())
       this.keeping?.keeper.close()
     })
@@ -1200,6 +1230,7 @@ export class CollabSession<Op = unknown> {
   }
 
   private enqueue(fn: () => Promise<void> | void) {
+    this.tasks++
     this.queue = this.queue
       .then(fn)
       .catch((e) => {
@@ -1213,6 +1244,7 @@ export class CollabSession<Op = unknown> {
         this.tell()
         this.takeNext()
       })
+      .finally(() => this.tasks--)
   }
 
   private taskDone() {
@@ -1523,7 +1555,7 @@ export class CollabSession<Op = unknown> {
   }
 
   private async remote(ops: Op[]) {
-    await this.prepare(ops, [...(this.inflight?.items ?? []), ...this.buffer])
+    await this.prepare(ops, this.mine())
     const done = this.adapter.hold?.()
     try {
       await this.merge(ops)
@@ -1532,8 +1564,26 @@ export class CollabSession<Op = unknown> {
     }
   }
 
+  /** the local changes that are not in the room, in order, with those made in the sessions after this one */
+  private mine(): Item<Op>[] {
+    return [...(this.inflight?.items ?? []), ...this.buffer, ...this.later()]
+  }
+
+  /** what was typed in the sessions begun since this one was closed */
+  private later(): Item<Op>[] {
+    return this.next ? [...this.next.buffer, ...this.next.later()] : []
+  }
+
+  /**
+   * `next` goes on from here once this session is through (see `SessionOptions.resume`). What is typed in it before that
+   * is made on the document as it is then: what this one still applies moves it, as if it had been typed here.
+   */
+  followedBy(next: CollabSession<Op>) {
+    this.next = next
+  }
+
   private async merge(ops: Op[]) {
-    const pending = [...(this.inflight?.items ?? []), ...this.buffer]
+    const pending = this.mine()
     if (!pending.length) {
       this.adapter.follow?.(ops)
       for (const op of ops) await this.applyRemote(op)
@@ -1586,9 +1636,9 @@ export class CollabSession<Op = unknown> {
       // them, and are moved past them before they are replayed and sent (a row typed in while a row insert above it
       // waited went to the row below it: the one the insert had pushed down to where it was typed)
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
-      await this.prepare(waited, [...items.slice(hole), ...this.buffer])
+      await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
-      const tail = [...items.slice(hole), ...this.buffer]
+      const tail = [...items.slice(hole), ...this.buffer, ...this.later()]
       await this.revertAll(tail)
       for (const it of tail) {
         const unsent = !items.includes(it)

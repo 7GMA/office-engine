@@ -472,6 +472,9 @@ function withLink(d: object | undefined, look: RunSet): RunSet {
 /** `r`, a text run, in the link `lk` to `href` */
 const linked = (r: RRun, href: string, lk: string): RRun => ({ ...r, href, lk, s: { ...(r.s ?? {}), ...LINK_LOOK }, d: withLink(r.d, { ...LINK_LOOK }) })
 
+/** whether there is a footnote's mark in some paragraphs */
+const callsNote = (blocks: Block[]): boolean => textBlocks(blocks).some((b) => (b as Paragraph).runs.some((r) => r.t === 'ref' && r.note?.[0] === 'foot'))
+
 /** the fonts of code, as a save of Markdown tells them */
 const CODE_FONT = /courier|mono|consolas|menlo|fira code|source code/i
 
@@ -4031,10 +4034,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   pasteRich(sel: Sel, data: DataTransfer): boolean {
-    // into a code block: the plain text, its lines kept in the block
-    if (this.para(sel.a.pa)?.code !== undefined) return false
     const html = data.getData('text/html')
     const own = this.clips.find(html, data.getData('text/plain'))
+    // into a code block: the plain text, its lines kept in the block (and a footnote's mark, which a save writes as its text)
+    if (this.para(sel.a.pa)?.code !== undefined && !(own && this.client.info?.imported === 'markdown' && callsNote(own.blocks))) return false
     if (own) {
       this.together(() => this.insertClip(sel, own))
       return true
@@ -4117,8 +4120,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!plan) return
     const p = plan.paras[0] as Paragraph
     const { pa, o } = plan.at
-    if (p.code !== undefined) return opInsert(this, sel, docxToText(clip.blocks.map(withoutGuides)))
+    if (p.code !== undefined && !callsNote(clip.blocks)) return opInsert(this, sel, docxToText(clip.blocks.map(withoutGuides)))
     const [left, right] = splitRuns(p.runs as RRun[], o)
+    if (p.code !== undefined) {
+      const clean = this.cleaner(clip, false)
+      const s = (left.at(-1) ?? right[0])?.s ?? {}
+      const text = (t: string): Inline => ({ t: 'text', text: t, s })
+      const runs = textBlocks(clip.blocks).flatMap((b, i) => [
+        ...(i ? [text('\n')] : []),
+        ...clean(b as Paragraph).flatMap((r) => (r.t === 'text' ? [{ ...text(r.text), ...(r.tc ? { tc: r.tc } : {}) }] : r.t === 'ref' || r.t === 'img' ? [r] : [])),
+      ]) as RRun[]
+      const end = { pa, o: o + plen(runs) }
+      this.replace([pa], [this.withRuns(p, normalize([...left, ...runs, ...right]))], { a: end, f: end }, { label: 'paste', want: true, keep: [o, plen(right)] })
+      return
+    }
     // (a cell holds no table of its own here: a table pasted into one is its paragraphs)
     const items = pa.includes('.') ? textBlocks(clip.blocks) : clip.blocks
     const tables = items.some((b) => b.t === 'tbl')
@@ -4183,6 +4198,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (moved while changes are tracked: what moves is still where it was)
     if (clip.moved && this.tracking) for (const [key, n] of held(clip.blocks)) has.set(key, (has.get(key) ?? 0) - n)
     const brought = new Set<string>()
+    const marks = this.client.info?.imported === 'markdown'
     const mark = this.tracking ? this.mark() : undefined
     const asWas = clip.cut && !this.tracking
     // (a copied field is another field: by its number its result would count as shown already, beside the one copied)
@@ -4198,12 +4214,12 @@ export class DocxEditor implements RichHost<Paragraph> {
       // (a mark of a note's own goes with its reference)
       for (const m of this.noteMarks(p).reverse()) {
         const ref = runAt(p.runs as RRun[], m.at + 1) as Inline | undefined
-        const key = ref && onceKey(ref)
+        const key = ref && onceKey(ref, marks)
         if (key && there(key)) runs = [...splitRuns(runs, m.at)[0], ...splitRuns(runs, m.end)[1]]
       }
       return (runs as Inline[]).flatMap((r): Inline[] => {
         if ((p.ro && r.t !== 'text') || (r.tc?.k === 'del' && !asWas)) return []
-        const key = onceKey(r)
+        const key = onceKey(r, marks)
         if (key) {
           if (there(key)) return []
           brought.add(key)

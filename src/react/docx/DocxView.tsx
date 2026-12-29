@@ -1544,7 +1544,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       // (a Markdown or HTML file has no tracked changes: what is deleted in a table is not saved, as deleted text is not)
       let blocks = base === undefined ? st.blocks.slice() : live(st.blocks)
       // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
-      const around = base === undefined && !client.info?.imported ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
+      // (but for the footnotes of a Markdown file)
+      const whole = !client.info?.imported || (client.info.imported === 'markdown' && !!pageNotes.footnotes)
+      const around = base === undefined && whole ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
       // (with the numbers of notes the pages show)
       if (around && noteNums) {
         blocks = numberedBlocks(blocks, noteNums)

@@ -92,12 +92,21 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
   const linked: (Construct | undefined)[] = []
   for (const [id, list] of stretches) {
     const c = constructOf(table, id)!
+    let end = -1
     for (const [from, to] of list) {
       if (isLink(c)) {
         if (!c.bare) {
-          out.shown.push(c)
+          // (a formula or a footnote's mark in its text has no link here: the text on both sides is still one)
+          if (end < 0 || at.slice(end, from).some((r) => !r.math && !r.note)) out.shown.push(c)
+          else for (let k = end; k < from; k++) linked[k] = c
+          end = to
           for (let k = from; k < to; k++) linked[k] = c
         }
+        continue
+      }
+      // (a footnote's mark is written as it reads: its label may have other letters than the definition's)
+      if (at[from].note) {
+        places.push({ from, to, c: { ...c, lit: text.slice(from, to) } })
         continue
       }
       const words = wordsOf(c)
@@ -193,13 +202,16 @@ export function titleOf(r: Run, table: Table, kind: 'l' | 'p' = 'l'): string | u
   return ''
 }
 
+const NOTE_ONLY = /^\[\^[^\]\s]+\]$/
+
 /** where each construct written as it was stands: what two readings must have at the same place */
 export function placesOf(u: Unit): string[] {
   const out: string[] = []
   runLists(u).forEach((runs, list) => {
     let at = 0
     for (const r of runs) {
-      if (r.raw !== undefined) out.push(`${list}:${at}:${r.raw.replace(/\s+/g, ' ')}`)
+      // (whether a `[^label]` is a footnote's mark is said by its run, however it is written)
+      if (r.raw !== undefined && !NOTE_ONLY.test(r.raw)) out.push(`${list}:${at}:${r.raw.replace(/\s+/g, ' ')}`)
       at += r.math || r.pic !== undefined ? 1 : r.t.length
     }
   })

@@ -318,7 +318,7 @@ export const de: Strings = {
     footnote: (mark) => `Fußnote ${mark}`,
     endnote: (mark) => `Endnote ${mark}`,
     backToMark: (mark: string) => `Zurück zu Zeichen ${mark}`,
-    notReplaced: (n: number) => (n === 1 ? '1 Treffer wurde nicht ersetzt: Er steht in einer Kopf- oder Fußzeile, einem Textfeld, einem Feld oder einer Tabelle in einer Tabelle.' : `${n} Treffer wurden nicht ersetzt: Sie stehen in Kopf- oder Fußzeilen, Textfeldern, Feldern oder Tabellen in Tabellen.`),
+    notReplaced: (n: number) => (n === 1 ? '1 Treffer wurde nicht ersetzt: Er steht in einer Kopf- oder Fußzeile, einer Fußnote, einem Textfeld, einem Feld oder einer Tabelle in einer Tabelle.' : `${n} Treffer wurden nicht ersetzt: Sie stehen in Kopf- oder Fußzeilen, Fußnoten, Textfeldern, Feldern oder Tabellen in Tabellen.`),
     markdownLost: (what: string) => `Die Markdown-Datei konnte nicht alles wie zuvor behalten: ${what}.`,
     htmlLost: (what: string) => `Die HTML-Datei konnte nicht alles wie angezeigt behalten: ${what}.`,
     picturesLeft: (n: number) => (n === 1 ? 'Ein Bild wurde ausgelassen: Die Zwischenablage enthält nur seine Adresse' : `${n} Bilder wurden ausgelassen: Die Zwischenablage enthält nur ihre Adressen`),
@@ -832,6 +832,10 @@ export const de: Strings = {
     version: 'PDF-Version',
     producer: 'PDF-Erzeuger',
     application: 'Anwendung',
+    note: 'Notiz',
+    noteBy: (author: string) => `Notiz von ${author}`,
+    noteEmpty: 'Kein Text',
+    noteClose: 'Notiz schließen',
   },
 
   pptx: {

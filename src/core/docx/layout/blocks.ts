@@ -5,7 +5,7 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, TagNode } from '../../draw/types'
-import type { Block, Border, NoteRef, Paragraph, Table, TableCell } from '../types'
+import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
@@ -617,6 +617,9 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     /** what the notes of the rows placed take at the foot of the page */
     let foot = 0
     let feet = false
+    /** the notes that have their room there: one called again by a later row takes none */
+    const held = new Set<string>()
+    const unheld = (notes: Note[]) => notes.filter((n) => !held.has(noteKey(n.ref)))
     let next: TableAt | undefined
     /** what of a cell goes into the part when it ends `end` px from its top */
     const cellPart = (c: CellBox, s: number, end: number, h: Take): Shown | undefined => {
@@ -710,11 +713,13 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
           counts.push([c, (noted.get(c) ?? 0) + own.length])
         }
       }
-      const under = adds.length ? cost!(adds, feet) : undefined
+      const asks = unheld(adds)
+      const under: { h: number; last?: boolean } | undefined = asks.length ? cost!(asks, feet) : undefined
       if (fits && y + h + foot + (under?.h ?? 0) <= room + 0.01) {
         for (const [c, s, v] of done) place(c, s, k + 1, v, true)
         foot += under?.h ?? 0
-        feet ||= !!adds.length
+        feet ||= !!under?.h
+        for (const n of asks) held.add(noteKey(n.ref))
         for (const [c, count] of counts) noted.set(c, count)
         top.push(y + h)
         if (under?.last && ri + 1 < rows.length) {
@@ -745,7 +750,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         if (row.exact || (force && all)) need = Math.max(need, Math.min(avail, rest))
         const notes: Note[] = []
         for (const [c, s, v] of takes) if (v) notes.push(...newNotes(c, s, v))
-        const under = foot + (cost && notes.length ? cost(notes, feet).h : 0)
+        const under = foot + (cost && notes.length ? cost(unheld(notes), feet).h : 0)
         const end = row.exact ? need >= rest - 0.01 : all && (force || need >= rest - 0.01)
         const fit = y + need + under <= room + 0.01
         return { takes, need, end, fit, ok: fit && (force || (some && each)) }

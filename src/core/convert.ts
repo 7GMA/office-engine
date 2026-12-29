@@ -10,7 +10,7 @@ import type { RunSet, TexMath } from './docx/types'
 import { addDocProps, type DocProps } from './legacy/props'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
 import { sheetName } from './names'
-import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML } from './ooxml'
+import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML, wmlNotesXml } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
 
@@ -645,6 +645,8 @@ export interface ImportRun {
   picture?: ImportPicture
   /** a run of a Markdown file: the mark of the constructs it shows (see `Run.mk` of markdown/held) */
   mk?: string
+  /** the mark of a footnote (`text` is not used): its number, the same for each mark of one, and its text */
+  note?: { id: number; paras: ImportPara[] }
   /** the text is what stands for a picture that is not in the document: see docx/away.ts */
   away?: { at: string; alt?: string; linked?: boolean }
 }
@@ -771,6 +773,7 @@ export const mdPicXml = (p: { at: string; alt?: string; linked?: boolean }): str
 
 function runXml(r: ImportRun): string {
   if (r.math) return mathOmml(r.math)
+  if (r.note) return `<w:r>${rPrXml(r.set).replace(/^(<w:rPr>)?/, '<w:rPr><w:rStyle w:val="FootnoteReference"/>').replace(/(<\/w:rPr>)?$/, '</w:rPr>')}<w:footnoteReference w:id="${r.note.id}"/></w:r>`
   let body = ''
   for (const piece of r.text.split(/(\t|\n)/)) {
     if (!piece) continue
@@ -894,6 +897,8 @@ class BodyWriter {
   private readonly listNums = new Map<object, number>()
   /** code paragraph styles by language: their ids */
   readonly codeIds = new Map<string, string>()
+  /** the footnotes its text has a mark of, by their number */
+  readonly notes = new Map<number, ImportPara[]>()
   /** an equation was written (the document declares Office Math) */
   math = false
 
@@ -1006,6 +1011,10 @@ class BodyWriter {
       if (!this.rels) return runXml({ text: r.math.delim + r.math.tex + r.math.delim, set: r.set })
       this.math = true
     }
+    if (r.note) {
+      if (!this.rels) return ''
+      if (!this.notes.has(r.note.id)) this.notes.set(r.note.id, r.note.paras)
+    }
     const pic = r.picture
     if (!pic) return runXml(r)
     if (!this.rels || !PICTURE_TYPES[pic.ext] || !(pic.w > 0) || !(pic.h > 0)) return ''
@@ -1114,10 +1123,23 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const area = opts.area ?? (opts.landscape ? { w: 864, h: 600 } : { w: 624, h: 840 })
   const out = new BodyWriter(area.w, area.h)
   const body = out.blocks(paras) || '<w:p/>'
+  // (their pictures, links and lists are counted with the body's; a footnote's text has no marks of footnotes)
+  const look = '<w:pStyle w:val="FootnoteText"/>'
+  const mark = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>'
+  const notes = [...out.notes].map(([id, paras]) => {
+    const text = out
+      .blocks(paras)
+      .replace(/<w:pStyle w:val="ListParagraph"\/>/g, look)
+      .replace(/<w:p>(?!<w:pPr><w:pStyle )(<w:pPr>)?/g, (_, pPr) => `<w:p><w:pPr>${look}${pPr ? '' : '</w:pPr>'}`)
+    // (what begins with a list item, a table, a code block has its number on a line above)
+    const p = paras[0]
+    const own = !!p && !p.table && !p.list && !p.heading && !p.rule && !p.image && p.code === undefined && !p.quote
+    return `<w:footnote w:id="${id}">${own ? text.replace('</w:pPr>', `</w:pPr>${mark}`) : `<w:p><w:pPr>${look}</w:pPr>${mark}</w:p>${text}${text && !text.endsWith('</w:p>') ? '<w:p/>' : ''}`}</w:footnote>`
+  }).join('')
   const { links, media, nums, codeIds } = out
   // equations (TeX math): Office Math, with the TeX in attributes Word is told it may ignore
   // (wherever one is: a table cell too)
-  const math = out.math || /<oe:md(Mark|Pic) /.test(body) ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : ''
+  const spaces = (xml: string) => (/<(?:oe|m):/.test(xml) ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : '')
   const { fresh } = opts
   const sect = `<w:sectPr>${fresh ? `<w:pgSz w:w="${fresh.page[0]}" w:h="${fresh.page[1]}"/>` : opts.landscape ? '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>' : '<w:pgSz w:w="12240" w:h="15840"/>'}<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
   const styles =
@@ -1128,18 +1150,34 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
     '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="40"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>' +
     '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>' +
     codeStylesXml(codeIds) +
+    (notes
+      ? '<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>' +
+        '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:uiPriority w:val="99"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
+      : '') +
     '</w:styles>'
-  const rels =
-    `${XML}<Relationships xmlns="${PKG_REL}"><Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/>` +
-    (fresh ? `<Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : '') +
-    links.map((u, k) => `<Relationship Id="rIdL${k + 1}" Type="${REL}/hyperlink" Target="${escAttr(u)}" TargetMode="External"/>`).join('') +
-    media.map((m, k) => `<Relationship Id="rIdM${k + 1}" Type="${REL}/image" Target="media/${m.name}"/>`).join('') +
-    '</Relationships>'
+  /** the relationships of a part: the links and pictures it names, after `first` */
+  const relsXml = (part: string, first: string) => {
+    const named = new Set([...part.matchAll(/ r:(?:id|embed|link)="([^"]+)"/g)].map((m) => m[1]))
+    return (
+      `${XML}<Relationships xmlns="${PKG_REL}">${first}` +
+      links.map((u, k) => (named.has(`rIdL${k + 1}`) ? `<Relationship Id="rIdL${k + 1}" Type="${REL}/hyperlink" Target="${escAttr(u)}" TargetMode="External"/>` : '')).join('') +
+      media.map((m, k) => (named.has(`rIdM${k + 1}`) ? `<Relationship Id="rIdM${k + 1}" Type="${REL}/image" Target="media/${m.name}"/>` : '')).join('') +
+      '</Relationships>'
+    )
+  }
+  const rels = relsXml(
+    body,
+    `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/>` + (fresh ? `<Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : '') + (notes ? `<Relationship Id="rId4" Type="${REL}/footnotes" Target="footnotes.xml"/>` : ''),
+  )
   const pack = new OoxmlPack('word/document.xml', DOCX_MIME)
-  pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${math}><w:body>${body}${sect}</w:body></w:document>`)
+  pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${spaces(body)}><w:body>${body}${sect}</w:body></w:document>`)
   pack.add('word/_rels/document.xml.rels', rels)
   pack.add('word/styles.xml', styles, `${WML_CT}.styles+xml`)
   pack.add('word/numbering.xml', numberingXml(nums), `${WML_CT}.numbering+xml`)
+  if (notes) {
+    pack.add('word/footnotes.xml', wmlNotesXml('footnote', notes, `xmlns:w="${W}" xmlns:r="${REL}"${spaces(notes)}`), `${WML_CT}.footnotes+xml`)
+    pack.add('word/_rels/footnotes.xml.rels', relsXml(notes, ''))
+  }
   if (fresh) {
     // (what Word 2013 and later write in theirs: without it a document opens in compatibility mode)
     const compat = [['compatibilityMode', 15], ['overrideTableStyleFontSizeAndJustification', 1], ['enableOpenTypeFeatures', 1], ['doNotFlipMirrorIndents', 1], ['differentiateMultirowTableHeaders', 1]]
