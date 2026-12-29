@@ -30,9 +30,10 @@ export async function join(hub: CollabHub, name: string, src: Blob) {
   const x = await load(src)
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
   const wire = { ms: 1 }
-  const collab = startCollab(x.client, { transport: new MemoryTransport(hub, () => wire.ms), room: 'd', user: { name } })
+  const transport = new MemoryTransport(hub, () => wire.ms)
+  const collab = startCollab(x.client, { transport, room: 'd', user: { name } })
   open.push({ client: x.client, collab })
-  return { ...x, wire, collab }
+  return { ...x, wire, collab, transport }
 }
 export type Copy = Awaited<ReturnType<typeof join>>
 

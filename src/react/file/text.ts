@@ -14,6 +14,7 @@ import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
+import { live } from '../docx/rows'
 import { headerRows, headingLevel, listItem } from '../../core/docx/structure'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
@@ -56,6 +57,9 @@ class Cited {
   }
 }
 
+/** the text of a run; guide text over it (furigana, pinyin) is after it in parentheses, as Word writes it to a text file */
+const read = (r: Extract<Inline, { t: 'text' | 'ref' }>) => (r.t === 'ref' && r.ruby ? `${r.text}(${r.ruby.text})` : r.text)
+
 /** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source, a field its result */
 const plain = (runs: Inline[], cited?: Cited) =>
   runs
@@ -66,7 +70,7 @@ const plain = (runs: Inline[], cited?: Cited) =>
       if (r.t === 'ref' && r.math) return mathSource(r.math)
       const note = cited?.of(r)
       // (a note with a mark of its own: the mark is the text after its reference)
-      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? r.text : `[${note}]`
+      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? read(r) : `[${note}]`
     })
     .join('')
 
@@ -160,11 +164,11 @@ function joined(blocks: Block[]): Block[] {
 function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
-  for (const b of joined(blocks)) {
+  for (const b of joined(live(blocks))) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
-      const heads = headerRows(withoutHidden(b).rows.filter((r) => !goneRow(r)))
-      if (rows.length) out.push({ t: 'tbl', rows, heads, ...(b.alt ? { alt: b.alt } : {}) })
+      const { rows: shown } = filled(withoutHidden(b))
+      const rows = shown.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
+      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), ...(b.alt ? { alt: b.alt } : {}) })
     }
     if (b.t !== 'p') {
       code = null
@@ -196,48 +200,11 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false):
   return out
 }
 
-/** whether anything in the blocks is still there once the tracked changes are accepted */
-const hasLive = (blocks: Block[]): boolean =>
-  blocks.some((b) => (b.t === 'p' ? b.runs.some((r) => r.tc?.k !== 'del' && (r.t !== 'text' || !!r.text)) : b.t === 'tbl' && b.rows.some((r) => r.cells.some((c) => hasLive(c.blocks)))))
-
 /** `t` with an empty cell for the columns a row leaves out before its first cell: a row of text has no other way to say it */
 function filled(t: Table): Table {
   if (!t.rows.some((r) => r.before)) return t
   const gaps = gapsOf(t)
   return { ...t, rows: t.rows.map((r, i) => (gaps[i].length ? { ...r, before: 0, cells: [...gaps[i].map(([, colSpan]): TableCell => ({ blocks: [], colSpan, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })), ...r.cells] } : r)) }
-}
-
-/** a row deleted as a tracked change, with nothing in it that is not */
-const goneRow = (r: Table['rows'][number]) => !!r.del && !r.cells.some((c) => hasLive(c.blocks))
-
-/**
- * The cells of a table's rows, without the rows deleted as a tracked change (marked so, and nothing in them that is
- * not: a row whose deletion was rejected keeps the mark). A cell over several rows loses those that are gone.
- */
-function liveRows(t: Table): TableCell[][] {
-  // (nor the hidden ones)
-  t = filled(withoutHidden(t))
-  const gone = t.rows.map(goneRow)
-  if (!gone.includes(true)) return t.rows.map((r) => r.cells)
-  const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
-  /** how many more rows the cell over each column covers */
-  const covered: number[] = []
-  t.rows.forEach((row, ri) => {
-    const under = covered.map((n) => n > 0)
-    let at = 0
-    for (const c of row.cells) {
-      while (under[at]) at++
-      const span = Math.max(1, c.colSpan || 1)
-      const down = Math.max(1, c.rowSpan || 1)
-      const rows: number[] = []
-      for (let k = ri; k < Math.min(t.rows.length, ri + down); k++) if (!gone[k]) rows.push(k)
-      if (rows.length) out[rows[0]].push({ at, cell: { ...c, rowSpan: rows.length } })
-      for (let k = 0; k < span; k++) covered[at + k] = down
-      at += span
-    }
-    for (let k = 0; k < covered.length; k++) if (covered[k] > 0) covered[k]--
-  })
-  return out.filter((_, k) => !gone[k]).map((r) => r.sort((a, b) => a.at - b.at).map((x) => x.cell))
 }
 
 /**
@@ -430,7 +397,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    let text = r.t === 'field' ? (r.result ?? '') : r.text
+    let text = r.t === 'field' ? (r.result ?? '') : read(r)
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
     const look = wholeLook(r.s)
@@ -876,6 +843,10 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
         if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true, looks, edge(x)), x, clipboard)
       }
       out += `<a href="${hEsc(href)}"${titled(r.mk, 'l', href, clipboard)}>${inner}</a>`
+      continue
+    }
+    if (r.t === 'ref' && r.ruby) {
+      out += `<ruby>${styled(r.text, r.s, heading, file, false, looks)}<rp>(</rp><rt>${hEsc(r.ruby.text)}</rt><rp>)</rp></ruby>`
       continue
     }
     out += tagged(styled(r.text, r.s, heading, file, false, looks, edge(r)), r, clipboard)

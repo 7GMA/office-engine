@@ -215,13 +215,13 @@ describe('alignment in a right-to-left paragraph (#764)', () => {
 
   test('the header dialog shows and writes the sides of the page', async () => {
     const e = await open(para('x'), { styles: pstyle('Header', '<w:bidi/>') })
+    // one of no alignment of its own begins at the right
+    const bare = await e.ed.setHeaderFooter({ parts: { header: [{ text: 'h' }] } })
+    expect(partOf(bare!.headers.header).align).toBe('right')
     for (const align of ['left', 'right', 'center'] as const) {
       const res = await e.ed.setHeaderFooter({ parts: { header: [{ text: 'h', align }] } })
       expect(partOf(res!.headers.header).align).toBe(align)
     }
-    // one of no alignment of its own begins at the right
-    const bare = await e.ed.setHeaderFooter({ parts: { header: [{ text: 'h' }] } })
-    expect(partOf(bare!.headers.header).align).toBe('right')
   })
 })
 

@@ -11,8 +11,9 @@ import { conflictsP, newShapeId, transformP, type POp, type PSlideOp } from './p
 import type { PptxCollabResult } from './pptx-worker'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { TOO_LARGE } from './protocol'
 
-/** the bytes a paste may bring in a room: as base64 they are under the 16 MB a message may have on the collab server */
+/** the bytes a paste may bring in a room whose hub takes no parts: as base64 they are under the 16 MB a message may have on the collab server */
 const MAX_SHARED_PASTE = 11 * 1024 * 1024
 
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
@@ -57,6 +58,8 @@ export interface PptxHost {
 
 export class PptxCollab implements Adapter<POp> {
   submit?: (op: POp) => Promise<unknown>
+  /** whether the hub takes a large operation in parts: it is measured by the session then */
+  parts?: () => boolean
   nextId?: () => string
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
@@ -139,8 +142,8 @@ export class PptxCollab implements Adapter<POp> {
       case 'pptx.shapes': {
         // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
         const slide = this.path(a[0])
-        // a paste is one operation and one message with all it brings: too large for a server, it would end the session
-        if ((a[1] as ShapeOp[]).some((o) => o.op === 'paste' && o.clip.parts.reduce((n, p) => n + p.data.length, o.clip.shapes.join('').length) > MAX_SHARED_PASTE)) {
+        // a paste is one operation with all it brings, and one message for a hub that takes no parts: too large for a server, it would end the session
+        if (!this.parts?.() && (a[1] as ShapeOp[]).some((o) => o.op === 'paste' && o.clip.parts.reduce((n, p) => n + p.data.length, o.clip.shapes.join('').length) > MAX_SHARED_PASTE)) {
           return Promise.reject(Object.assign(new Error('A paste this large cannot be shared'), { name: 'TooLargeToShare' }))
         }
         const ops = (a[1] as ShapeOp[]).map((o) => {
@@ -222,9 +225,21 @@ export class PptxCollab implements Adapter<POp> {
   private local(op: POp): Promise<unknown> {
     this.done++
     this.undoStack.push(op.id)
-    if (this.undoStack.length > 200) this.undoStack.shift()
-    this.redoStack = []
-    return this.submit!(op)
+    const redo = this.redoStack
+    const cleared: string[] = (this.redoStack = [])
+    return this.submit!(op).then((r) => {
+      // (only now: one that is refused takes the place of none)
+      if (this.undoStack.length > 200) this.undoStack.shift()
+      return r
+    }, (e: Error) => {
+      // (not made: nothing to undo, and what could be redone still can)
+      if (e.message === TOO_LARGE) {
+        this.undoStack = this.undoStack.filter((id) => id !== op.id)
+        this.since = this.since.filter((id) => id !== op.id)
+        if (this.redoStack === cleared && !cleared.length) this.redoStack = redo
+      }
+      throw e
+    })
   }
 
   private async history(from: string[], to: string[], which: 'prev' | 'next'): Promise<unknown> {
@@ -234,11 +249,18 @@ export class PptxCollab implements Adapter<POp> {
     to.push(target)
     const op: POp = { t: 'revert', id: this.id(), target, which, follows: true }
     const done = this.done
-    const r = (await this.submit!(op)) as PptxCollabResult
-    // (nothing of it is here to take back: the step is left, and the one before it taken)
-    if (op.rec === null) {
+    const pass = () => {
       this.undoStack = this.undoStack.filter((id) => id !== target)
       this.redoStack = this.redoStack.filter((id) => id !== target)
+    }
+    const r = (await this.submit!(op).catch((e: Error) => {
+      // (too large to share, and it stays so: passed by, so that the next undo is of what was done before it)
+      if (e.message === TOO_LARGE) pass()
+      throw e
+    })) as PptxCollabResult
+    // (nothing of it is here to take back: the step is left, and the one before it taken)
+    if (op.rec === null) {
+      pass()
       if (this.done !== done) return null
       return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
     }

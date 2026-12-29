@@ -189,10 +189,15 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // (a contents line whose text ends before its number: read with the room for that from the start, see below)
   const plain = doc && !rtl && pel.style.textAlignLast !== 'justify'
   const early = plain && parseFloat(pel.style.paddingRight) > 0 && (stops.length ? stops[stops.length - 1].a : tabs[0].dataset.ptab) === 'right'
+  // (between two words of the other direction the gap of a tab would be a space of theirs: the columns of a header are
+  // held apart by a mark of the paragraph's direction. Not with ordinary tabs, where the caret has to pass it)
+  const dir = tabs.some((t) => t.dataset.ptab) ? (rtl ? 'rtl' : 'ltr') : undefined
   yield () => {
     if (align !== undefined) pel.style.textAlign = 'start'
     for (const t of tabs) {
       t.dataset.on = ''
+      if (dir) t.dataset.dir = dir
+      else delete t.dataset.dir
       t.style.setProperty('--docx-gap', '0px')
       if (t.style.marginLeft) t.style.marginLeft = ''
     }
@@ -205,7 +210,11 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // everything is measured from the right)
   const [outL, outR] = (rtl ? [cs.marginRight, cs.marginLeft] : [cs.marginLeft, cs.marginRight]).map((v) => Math.min(0, px(v)))
   const edge = px(rtl ? cs.borderRightWidth : cs.borderLeftWidth) - outL
-  const width = pel.clientWidth + outL + outR
+  // (as wide as it is laid out: offsetWidth and clientWidth are rounded, and text at the right edge of a paragraph taken
+  // for wider than it is goes to the next line)
+  const borders = px(cs.borderLeftWidth) + px(cs.borderRightWidth)
+  const full = px(cs.width) ? px(cs.width) + (cs.boxSizing === 'border-box' ? 0 : px(cs.paddingLeft) + px(cs.paddingRight) + borders) : pel.offsetWidth
+  const width = full - borders + outL + outR
   const indL = px(rtl ? cs.paddingRight : cs.paddingLeft) + outL
   const indR = px(rtl ? cs.paddingLeft : cs.paddingRight) + outR
   const every = defaultStop(cs.tabSize)
@@ -219,7 +228,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   let had = 0
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
-    const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
+    const scale = full ? box.width / full : 1
     const own = t.getBoundingClientRect()
     const bare = own.width / (scale || 1) - had
     had = 0
@@ -248,7 +257,10 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       // (a number without a decimal symbol ends at the stop)
       const upTo = stop.a === 'decimal' ? decimalAt(textBetween(pel, t, next), symbol) : -1
       const seg = upTo < 0 ? all : widthBetween(pel, t, next, upTo) / (scale || 1)
-      return [stop.pos - x - (stop.a === 'center' ? seg / 2 : seg), all]
+      const gap = stop.pos - x - (stop.a === 'center' ? seg / 2 : seg)
+      // (text that ends at the edge: a browser rounds what it lays out, a hair too long and it is on the next line)
+      const over = x + gap + all - right + 0.05
+      return [all && over > 0 && over < 1 ? gap - over : gap, all]
     }
     let at!: ReturnType<typeof place>
     let w = 0
@@ -270,7 +282,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       at = place(shift)
       const [gap, all] = gapTo(at)
       w = gap
-      if (!tried && all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most) {
+      if (!tried && all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most + 0.5) {
         yield () => (t.style.marginLeft = `${-ROOM}px`)
         holds()
       }

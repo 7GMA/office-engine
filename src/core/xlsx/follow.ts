@@ -312,6 +312,75 @@ function sortedRule(sheet: string, areas: string, range: Range, to: number[], by
 /** whether `next` reads nowhere where `was` read somewhere */
 export const lost = (was: string, next: string) => next.split('#REF!').length > was.split('#REF!').length
 
+/**
+ * How far from the first cell of a rule another one may keep a reference that the first one loses to the deletion
+ * `s`. A relative reference to row `p` reads past the deleted rows from the cell on that is as far down as `p` is
+ * before their end (or before them, as far up); the rule may have no cell there but in another range. First come the
+ * cells that have all they read on their own side of the deletion, as most of a rule do: they read as far from
+ * themselves as before; each kind nearest first. None: a reference that is the same for every cell is lost for all.
+ * `was`: the formula as that first cell reads it.
+ */
+function awayFrom(was: string, first: Range, left: Range[], s: Shift, sheet: string, home: string): number[] {
+  const row = s.axis === 'row'
+  const end = s.at - s.delta
+  const from = row ? first.r0 : first.c0
+  /** the cell itself, and where it reads */
+  const reads = [from]
+  for (const x of refsIn(was)) {
+    if (!sameName(x.sheet ?? home, sheet)) continue
+    const [a, b, fixedA, fixedB] = row ? [x.r0, x.r1, x.ar0, x.ar1] : [x.c0, x.c1, x.ac0, x.ac1]
+    if (fixedA && fixedB && a >= s.at && b < end) return []
+    if (!fixedA) reads.push(a)
+    if (!fixedB) reads.push(b)
+  }
+  const out = new Set(reads.flatMap((p) => [end - p, s.at - 1 - p]))
+  let [low, high] = [0, 0]
+  for (const g of left) {
+    const [a, b] = row ? [g.r0 - from, g.r1 - from] : [g.c0 - from, g.c1 - from]
+    out.add(a).add(b)
+    low = Math.min(low, a)
+    high = Math.max(high, b)
+  }
+  const [top, bottom] = [Math.min(...reads), Math.max(...reads)]
+  const apart = (d: number) => (top + d >= end || bottom + d < s.at ? 0 : 1)
+  return [...out].filter((d) => d >= low && d <= high).sort((a, b) => apart(a) - apart(b) || Math.abs(a) - Math.abs(b))
+}
+
+/**
+ * A formula of a rule after the rows or columns `s` were deleted. It is written for the first cell of `origin` before
+ * it, and for that of `first`, the first one left, after it; `left`: the cells the rule has left, where they were. A
+ * reference the first cell lost may be one that other cells keep, as each reads its own: the formula is then that of
+ * such a cell (see `awayFrom`), written for the first one. `A2<>A1` stays that when row 2 goes; where the rule then
+ * begins in row 1, there is no cell above to read, and it is `#REF!`.
+ */
+export function shiftRuleFormula(text: string, origin: Range, first: Range, left: Range[], s: Shift, sheet: string, home: string): string {
+  const row = s.axis === 'row'
+  const at = (r: number, c: number) => {
+    const was = translateFormula(text, r - origin.r0, c - origin.c0)
+    return { was, now: shiftFormula(was, { sheet, formulaSheet: home, ...s }) }
+  }
+  const { was, now } = at(first.r0, first.c0)
+  if (s.delta >= 0 || !lost(was, now)) return now
+  const place = (r: number, c: number) => (row ? [shiftIndex(r, s), c] : [r, shiftIndex(c, s)])
+  const [r1, c1] = place(first.r0, first.c0)
+  for (const d of awayFrom(was, first, left, s, sheet, home)) {
+    const i = (row ? first.r0 : first.c0) + d
+    // (in the column of the first cell where a range has it, else in the nearest of the range)
+    const line = left.filter((g) => (row ? i >= g.r0 && i <= g.r1 : i >= g.c0 && i <= g.c1))
+    const across = new Set(line.map((g) => (row ? Math.min(Math.max(first.c0, g.c0), g.c1) : Math.min(Math.max(first.r0, g.r0), g.r1))))
+    const own = row ? first.c0 : first.r0
+    for (const k of [...across].sort((a, b) => Math.abs(a - own) - Math.abs(b - own))) {
+      const [r, c] = row ? [i, k] : [k, i]
+      const [r2, c2] = place(r, c)
+      const other = at(r, c)
+      if (r1 === null || c1 === null || r2 === null || c2 === null || lost(other.was, other.now)) continue
+      const next = translateFormula(other.now, r1 - r2, c1 - c2)
+      if (!lost(text, next)) return next
+    }
+  }
+  return now
+}
+
 /** an id made from `old` and the move, in the form of a GUID: the same on every copy that makes the move */
 function renewed(old: string, seed: string): string {
   const hex = [1, 2, 3, 4].map((k) => {
@@ -348,7 +417,7 @@ export function rewriteFor(t: Transform): Rewrite {
         const left = list && list.flatMap((g) => outside(g, gone!))
         if (!left || !left.length) return [as(home, next, (f) => same.formula(f, home))]
         const [origin, first] = [originOf(list), originOf(left)]
-        return [as(home, next, (f) => same.formula(writtenFor(f, origin, first), home))]
+        return [as(home, next, (f) => shiftRuleFormula(f, origin, first, left, shift, sheet, home))]
       }
       same.brk = (id, axis, home) => (axis === shift.axis && sameName(home, sheet) ? (shiftIndex(id, shift) ?? shift.at) : id)
       same.source = (on, ref) => ({ sheet: on, ref: (sameName(on, sheet) ? shiftSqref(ref, [shift]) : null) ?? ref })

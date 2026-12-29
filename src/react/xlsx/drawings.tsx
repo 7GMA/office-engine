@@ -6,7 +6,7 @@ import { collapsed, sheetPicture, sheetShapes } from '../../core/xlsx/drawing-el
 import { DiagramView, PicView } from '../pptx/Slide'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import { Icon } from '../edit/Toolbar'
-import type { Strings } from '../strings'
+import { useStrings, type Strings } from '../strings'
 import type { Axis } from './axis'
 
 /** a sheet's drawing with its picture's object URL, where the browser can draw it */
@@ -56,16 +56,19 @@ export function useSheetRead<T>(sheet: number, edits: number, client: DocumentCl
 
 const NONE: ShownDrawing[] = []
 
+/** the drawings of the sheet, each picture with its object URL */
+export async function readDrawings(client: DocumentClient, sheet: number): Promise<ShownDrawing[]> {
+  const drawings = await client.call('xlsx.drawings', sheet)
+  return Promise.all(drawings.map(async (d): Promise<ShownDrawing> => ({ ...d, url: d.target ? await client.mediaUrl(d.target).catch(() => undefined) : undefined })))
+}
+
 /** The pictures, charts and shapes of the sheet (`xlsx.drawings`) */
 export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 0): ShownDrawing[] {
   return useSheetRead(
     sheet,
     edits,
     client,
-    async () => {
-      const drawings = await client.call('xlsx.drawings', sheet)
-      return Promise.all(drawings.map(async (d): Promise<ShownDrawing> => ({ ...d, url: d.target ? await client.mediaUrl(d.target).catch(() => undefined) : undefined })))
-    },
+    () => readDrawings(client, sheet),
     NONE,
     releaseCharts,
   )
@@ -88,8 +91,13 @@ const Shapes = memo(
       </div>
     )
   },
-  (a, b) => a.d === b.d && a.client === b.client && a.style.left === b.style.left && a.style.top === b.style.top && a.style.width === b.style.width && a.style.height === b.style.height,
+  (a, b) => a.d === b.d && a.client === b.client && samePlace(a.style, b.style),
 )
+
+/** whether two places are one: every side either of them names is compared */
+function samePlace(a: CSSProperties, b: CSSProperties): boolean {
+  return Object.keys({ ...a, ...b }).every((k) => a[k as keyof CSSProperties] === b[k as keyof CSSProperties])
+}
 
 /** where something lies on a sheet */
 export type Placed = Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size' | 'flat'>
@@ -152,10 +160,20 @@ export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & {
   const chart = d.chart ?? ''
   const what = d.kind === 'chart' ? (Object.hasOwn(t.charts, chart) ? t.charts[chart as keyof typeof t.charts] : t.chart) : t.picture
   return (
-    <div key={key} className="de-xl-drawing" style={style} title={[what, d.title].filter(Boolean).join(': ')}>
+    <div key={key} className="de-xl-drawing" style={style} title={[what, d.title].filter(Boolean).join(': ')} role="img" aria-label={[what, d.title].filter(Boolean).join(': ')}>
       <Icon name={d.kind === 'chart' ? 'chart' : 'image'} size={24} />
       <strong>{what}</strong>
       {d.title && <span>{d.title}</span>}
     </div>
   )
+}
+
+/**
+ * A drawing of a page that is printed or downloaded. As an element it holds the drawing while the page is mounted: a
+ * chart's picture is let go with its model (`chartUrl`), which may be collected once nothing else holds it.
+ */
+export function PrintedDrawing({ d, style, client }: { d: ShownDrawing; style: CSSProperties & { width: number; height: number }; client?: DocumentClient }) {
+  // (the page is taken down: its charts' pictures are let go now, not whenever their models are collected)
+  useEffect(() => () => releaseCharts([d]), [d])
+  return drawingEl('d', d, style, useStrings(), client)
 }

@@ -124,3 +124,11 @@ test('the fonts a page asks for: those of the scripts its text has', async () =>
   expect([...docxFonts(blocks)].join()).not.toContain('Hebrew')
   expect((blocks[0] as Paragraph).runs).toHaveLength(1)
 })
+
+test('the guide text over a ruby: each letter in the font of its script, in its own size, and those fonts are asked for (#326)', async () => {
+  const ruby = (guide: string, rPr = '') => `<w:r><w:rPr>${FONTS}${rPr}</w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>${guide}</w:t></w:r></w:rt><w:rubyBase>${run('ab', FONTS)}</w:rubyBase></w:ruby></w:r>`
+  expect(await drawn(p(ruby('c中')))).toEqual([['ab', 'Latin', 12], ['c', 'Latin', 6], ['中', 'Chinese', 6]])
+  expect(await drawn(p(ruby('שלום', '<w:szCs w:val="56"/>')))).toEqual([['ab', 'Latin', 12], ['שלום', 'Hebrew', 6]])
+  const { blocks } = await open(p(ruby('中')))
+  expect([...docxFonts(blocks)].join()).toContain('"Chinese"')
+})

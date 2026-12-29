@@ -44,10 +44,10 @@ type Command = (t: Turn) => unknown
 type Method = NonNullable<{ [K in keyof DocxEditor]: DocxEditor[K] extends (...a: never[]) => unknown ? K : never }[keyof DocxEditor]>
 /** what is no command: it asks something, or is a step of one, or what a room and the view call when something was done */
 type NoCommand =
-  | 'all' | 'allSelected' | 'arrow' | 'author' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'onTyped' | 'paraShape' | 'seen' | 'unseen'
-  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'heightAt' | 'hfed' | 'inHistory' | 'join' | 'keepsLines' | 'leaveLines' | 'linkPast'
+  | 'all' | 'allSelected' | 'arrow' | 'author' | 'beyond' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'changesElsewhere' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'onTyped' | 'paraShape' | 'seen' | 'unseen'
+  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'goTo' | 'heightAt' | 'hfed' | 'hold' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast'
   | 'moved' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace'
-  | 'replaceBlocks' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
+  | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
   | 'tracks' | 'unnumbered' | 'widthAt' | 'withRuns' | 'within'
 const PIC = () => new File([PNG], 'p.png', { type: 'image/png' })
 const HTML = [
@@ -74,6 +74,7 @@ const COMMANDS: Record<Exclude<Method, NoCommand>, Command> = {
   pasteKeyFormat: (t) => t.ed.pasteKeyFormat(),
   setPara: (t) => t.ed.setPara(...t.rng.pick([[{ align: 'center' }, { align: 'center' }], [{ line: 2 }, { line: 2, lineRule: 'auto' }], [{ before: 20 }, { before: 20 }], [{ pageBreak: true }]] as Parameters<DocxEditor['setPara']>[])),
   setList: (t) => t.ed.setList(t.rng.pick(['bullet', 'number', null] as const)),
+  restartList: (t) => t.ed.restartList(),
   toggleList: (t) => t.ed.toggleList(t.rng.pick(['bullet', 'number'] as const)),
   setShape: (t) => {
     const at = t.ed.paraShape(t.sel)
@@ -98,6 +99,7 @@ const COMMANDS: Record<Exclude<Method, NoCommand>, Command> = {
   setHeaderFooter: (t) => t.ed.setHeaderFooter({ titlePg: true }),
   setTracking: (t) => t.ed.setTracking(false),
   review: (t) => t.ed.review(t.rng.chance(0.5), t.rng.chance(0.5)),
+  reviewAll: (t) => t.ed.reviewAll(t.rng.chance(0.5)),
   gotoChange: (t) => t.ed.gotoChange(t.rng.pick([1, -1] as const)),
   setLink: (t) => t.ed.setLink(t.rng.pick(['https://example.com/a', '#b101', null])),
   insertImages: (t) => t.ed.insertImages([PIC()]),
@@ -189,6 +191,10 @@ async function check(seed: number, seen: Seen, skip = new Set<number>()): Promis
   const want = await rejected(file)
   const d = await load(file)
   const steps: string[] = []
+  // (an edit the worker refuses is told there, and nowhere else)
+  const told = console.error
+  let failed: string | undefined
+  console.error = (...a: unknown[]) => void (failed ??= a.map(String).join(' '))
   d.ed.author = () => 'Me'
   d.ed.tracking = d.ed.tracksOnly = true
   let clipboard = new Data()
@@ -212,18 +218,20 @@ async function check(seed: number, seen: Seen, skip = new Set<number>()): Promis
     }
     const out = await d.save()
     const got = await rejected(out)
+    if (failed) return { wrong: failed, steps }
     const diff = [...got, ...want].findIndex((_, i) => JSON.stringify(got[i]) !== JSON.stringify(want[i]))
     if (diff < 0) return { steps }
     return { wrong: `block ${diff} of ${want.length} (now ${got.length})\n  was ${JSON.stringify(want[diff])}\n  is  ${JSON.stringify(got[diff])}`, steps }
   } catch (e) {
     return { wrong: e instanceof Error ? (e.stack ?? e.message) : String(e), steps }
   } finally {
+    console.error = told
     d.close()
   }
 }
 
 /** the ones that found something */
-const FOUND = [218, 268, 296, 534, 542, 826, 886, 1155, 1253, 1293, 1339, 1376, 1523, 1541, 1583, 1623, 1780, 1781, 1820, 1839, 1843, 1856, 2051, 2094, 2451]
+const FOUND = [218, 268, 296, 534, 542, 826, 886, 1155, 1253, 1293, 1339, 1376, 1523, 1541, 1583, 1623, 1780, 1781, 1820, 1839, 1843, 1856, 2051, 2094, 2451, 20236, 20633, 30178, 30412, 31425, 50546, 70105, 71324, 100443]
 
 test('whatever is done to a document that takes tracked changes only, rejecting all of it gives the document back', async () => {
   const [from, n] = [Number(process.env.FROM ?? 1), Number(process.env.SEEDS ?? 40)]
@@ -246,7 +254,7 @@ test('whatever is done to a document that takes tracked changes only, rejecting 
   expect(failed.length).toBe(0)
   if (seeds.length < 60) return
   // (what is put in, taken out and carried did happen, in documents that have what may be in the way)
-  for (const name of ['typed', 'enter', 'deleted', 'dragged', 'pasteRich', 'insertText', 'insertImages', 'undo']) expect([name, seen.has(`did ${name}`)]).toEqual([name, true])
+  for (const name of ['typed', 'enter', 'deleted', 'dragged', 'pasteRich', 'insertText', 'insertImages', 'insertTable', 'undo']) expect([name, seen.has(`did ${name}`)]).toEqual([name, true])
   // (what is refused is refused: nothing of these was ever done)
-  for (const name of ['setPara', 'setShape', 'toggleSpace', 'setList', 'indent', 'applyCanon', 'tableOp', 'mergeCells', 'insertTable', 'insertPageBreak', 'setPage']) expect([name, seen.has(`did ${name}`)]).toEqual([name, false])
+  for (const name of ['setPara', 'setShape', 'toggleSpace', 'setList', 'indent', 'applyCanon', 'mergeCells', 'unmergeCell', 'setCellShade', 'setColumnWidths', 'insertPageBreak', 'setPage', 'restartList', 'review', 'reviewAll']) expect([name, seen.has(`did ${name}`)]).toEqual([name, false])
 }, 3_600_000)

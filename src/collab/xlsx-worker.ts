@@ -375,6 +375,11 @@ export class XlsxCollabWorker {
     return (r.x = x)
   }
 
+  /** what the operations `ops` changed, as a `revert` of each says it */
+  records(ops: string[]): Promise<(XRec | null)[]> {
+    return Promise.all(ops.map((op) => this.own(op)).map((r) => (r ? this.record(r) : null)))
+  }
+
   /** of the operations `ops`, those a shared undo can take nothing of back any more: what they changed is gone */
   async lost(ops: string[]): Promise<string[]> {
     const out: string[] = []

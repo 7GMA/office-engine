@@ -9,7 +9,8 @@ import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } f
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
-import { DetailsDialog } from './file/DetailsDialog'
+import { coreXml, DetailsDialog } from './file/DetailsDialog'
+import { givenName } from './unnamed'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
 import { importFile, type Imported } from './file/importFile'
 import { newFile, type NewFileOptions } from '../core/blank'
@@ -33,6 +34,7 @@ import { openAsking, openedFrom, useDocument, type AskPassword } from './useDocu
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
+import { TOO_LARGE } from '../collab/protocol'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
 import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
@@ -366,6 +368,10 @@ function Viewer(props: DocViewerProps) {
       local: 0,
       /** counts the edits of its source: a preview is built from one of them */
       source: 0,
+      /** `docProps/core.xml` of the Office file saved last: what the document's details say from then on */
+      core: undefined as string | undefined,
+      /** the time the last save gave, and the edits it was of */
+      marked: undefined as { of: string; time: Date } | undefined,
       running: null as Running | null,
       next: null as Promise<void> | null,
       /** what was being typed when the last waiting call was made, on its way into the document */
@@ -672,7 +678,7 @@ function Viewer(props: DocViewerProps) {
     try {
       // (it is read to its end before it can be written)
       await built.call('docx.start')
-      return await built.call('save')
+      return await built.call('save', undefined, saveMark())
     } finally {
       built.destroy()
     }
@@ -706,6 +712,16 @@ function Viewer(props: DocViewerProps) {
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */
   const [toldUnprotected] = useState(() => new WeakSet<DocumentClient>())
+  /** what a save says of itself: when its edits were first saved, and who edits, when the host said so (never the "Me" of its comments) */
+  const saveMark = () => {
+    const by = givenName((props.comments || undefined)?.user) ?? givenName(props.collab?.user)
+    // (a save with no edit since the last one gives the same time, so the same file: a host may save on a timer)
+    // (in a room: the last batch of the others, not the revision, which one's own edit acknowledged moves on too)
+    const of = `${saveSession.revision}.${room.current?.context(1)[0]?.seq ?? 0}`
+    if (saveSession.marked?.of !== of) saveSession.marked = { of, time: new Date() }
+    // (a source that was edited: what is built from it is new, though no edit reached the document itself)
+    return { time: saveSession.marked.time, ...(by ? { by } : {}), ...(saveSession.source ? { edited: true } : {}) }
+  }
   /** builds the file and hands it over: rejects when it was not stored */
   const writeFile = async (original: boolean, run: Running, keepTyped: boolean) => {
     // (not an error of the document shown: nothing is said of it)
@@ -727,10 +743,11 @@ function Viewer(props: DocViewerProps) {
           ? { blob: await codeDocx(await sourceText(reading), codeLang) }
           : !original && saveFormat
             ? await textBlob(await sourceText(reading), PLAIN_FILE[saveFormat].mime, saveName)
-            : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save')) }
+            : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save', undefined, saveMark())) }
       if (!saveSession.live) throw closed()
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
+      if (!original && !saveFormat) saveSession.core = await coreXml(blob)
       if (saveSession.live && (!original || !onSave)) {
         saveSession.stored = Math.max(saveSession.stored, revision)
         setUnsigned(signatureGone.current)
@@ -981,6 +998,8 @@ function Viewer(props: DocViewerProps) {
       }),
     [client],
   )
+  // (a workbook's view says why any edit was not made; a picture put in a document or a slide has nobody else to say it)
+  useEffect(() => (client?.kind === 'xlsx' ? undefined : collab.collab?.on('error', (e) => e.message === TOO_LARGE && setToast(tRef.current.collab.tooLarge))), [client, collab.collab, tRef])
   // a protected file is saved without its password: said when it opens, before anything is saved from it
   const unprotects = !!client?.info?.encrypted && canSave
   useEffect(() => {
@@ -1089,7 +1108,7 @@ function Viewer(props: DocViewerProps) {
     office: nativeOdt
       ? async () => {
           await fileOps.current?.flush?.()
-          download(await client!.call('save', 'docx'), `${baseName}.docx`)
+          download(await client!.call('save', 'docx', saveMark()), `${baseName}.docx`)
         }
       : undefined,
     picture: isPicture
@@ -1420,6 +1439,7 @@ function Viewer(props: DocViewerProps) {
               type="button"
               className="de-btn"
               onClick={() => {
+                client.unlocked = true
                 setUnlocked(client)
                 setEditing(true)
               }}
@@ -1528,6 +1548,7 @@ function Viewer(props: DocViewerProps) {
       )}
       {details && client && (
         <DetailsDialog
+          saved={saveSession.core}
           client={client}
           file={[
             [t.details.name, saveName, true],

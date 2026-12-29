@@ -6,7 +6,7 @@ import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
 import type { OpenResult } from '../src/core/worker/protocol'
-import type { Block, Inline, Paragraph } from '../src/core/docx/types'
+import type { Block, Inline, Paragraph, Table } from '../src/core/docx/types'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { RRun, Sel } from '../src/react/edit/rich'
 import { bareDocx, para, table, wordPart } from './docx-builder'
@@ -152,13 +152,36 @@ test('a bookmark stays after Enter at the start of its paragraph and typing over
       opInsert(d.ed, { a: { pa: '0', o: 2 }, f: { pa: '2', o: 2 } }, 'x')
       await d.settle()
       const judge = await d.reopen()
-      judge.ed.review(accept, true)
+      await judge.ed.reviewAll(accept)
       const saved = await judge.reopen()
       expect(saved.blocks.map((b) => (b.t === 'p' ? [b.runs.map((r) => (r.t === 'text' ? r.text : '')).join(''), b.bm] : b.t))).toEqual(
         accept ? [['abxmed', ['here']], ['below', undefined]] : [['above', undefined], ['named', ['here']], ['below', undefined]],
       )
       for (const x of [saved, judge, d]) x.close()
     }
+})
+
+describe('Accept all and Reject all of a protected document, asked for by the host (#296)', () => {
+  for (const edit of ['readOnly', 'comments', 'forms', 'trackedChanges'])
+    test(edit, async () => {
+      const header = wordPart('header', p('<w:ins w:id="9" w:author="Ann"><w:r><w:t>new</w:t></w:r></w:ins>'))
+      const file = await bareDocx(para('Text') + `<w:sectPr><w:headerReference w:type="default" r:id="rIdH" xmlns:r="${REL}"/></w:sectPr>`, {
+        settings: `<w:documentProtection w:edit="${edit}" w:enforcement="1"/>`,
+        files: { 'word/header1.xml': header },
+        rels: `<Relationship Id="rIdH" Type="${REL}/header" Target="header1.xml"/>`,
+        types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+      })
+      const d = await load(file)
+      const doc = d.client
+      expect((await doc.call('docx.changes', true)).all).toBe(1)
+      for (const accept of [true, false]) await expect(doc.call('docx.settle', 'k', accept)).rejects.toThrow('protected')
+      expect([(await doc.call('docx.changes', true)).all, await doc.call('dirty')]).toEqual([1, false])
+      // (what the viewer's "Edit anyway" says)
+      doc.unlocked = true
+      expect((await doc.call('docx.settle', 'k', true))?.count).toBe(1)
+      expect((await doc.call('docx.changes', true)).all).toBe(0)
+      d.close()
+    })
 })
 
 describe('a document that takes tracked changes only (#296)', () => {
@@ -193,6 +216,27 @@ describe('a document that takes tracked changes only (#296)', () => {
     'a picture deleted': (d) => opDelete(d.ed, span('0', 8, '0', 9)),
     'a picture deleted by Backspace': (d) => opBackspace(d.ed, caret('0', 9)),
     'a picture typed over': (d) => opInsert(d.ed, span('0', 6, '0', 11), 'new'),
+    ...Object.fromEntries(
+      (['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol', 'delTable'] as const).map((k) => [
+        `a table changed: ${k}`,
+        (d: Doc) => {
+          d.ed.input.lastSel = caret('2.0.0.0')
+          expect(d.ed.tableOp(k)).toBe(true)
+        },
+      ]),
+    ),
+    'a row added by Tab in the last cell': (d) => {
+      d.ed.input.lastSel = caret('2.1.1.0')
+      d.ed.tab(caret('2.1.1.0'), false)
+    },
+    'a table put in': (d) => {
+      d.ed.input.lastSel = caret('0', 3)
+      d.ed.insertTable(2, 2)
+    },
+    'cells pasted where the table has too few': async (d) => {
+      await carried(d, cells, caret('2.1.1.0'))
+      expect((d.blocks[2] as Table).rows.map((r) => r.cells.length)).toEqual([3, 3])
+    },
     'a picture put in': async (d) => {
       const { rid, path } = (await d.client.call('docx.image', PNG.buffer as ArrayBuffer, 'png')) as { rid: string; path: string }
       opInsertRuns(d.ed, caret('0', 2), [[{ t: 'img', target: path, rid, w: 10, h: 10 } as Inline as RRun]], { label: 'image' })
@@ -254,22 +298,19 @@ describe('a document that takes tracked changes only (#296)', () => {
       // (as another program finds it: from the file)
       const next = await d.reopen()
       expect(next.ed.changeCount()).toBeGreaterThan(0)
-      next.ed.review(false, true)
+      await next.ed.reviewAll(false)
       const end = await next.reopen()
       expect(end.blocks.map(say)).toEqual(was)
       for (const x of [d, next, end]) x.close()
     })
 
   const NOT: Record<string, [Sel, (d: Doc) => unknown]> = {
-    ...Object.fromEntries((['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol', 'delTable'] as const).map((k) => [k, [caret('2.0.0.0'), (d: Doc) => d.ed.tableOp(k)]])),
-    'Tab in the last cell': [caret('2.1.1.0'), (d) => d.ed.tab(caret('2.1.1.0'), false)],
     'cells merged': [cells, (d) => d.ed.mergeCells()],
     'a cell filled': [cells, (d) => d.ed.setCellShade('#ff0000')],
     'cell borders': [cells, (d) => d.ed.setCellBorders('all')],
     'cell alignment': [cells, (d) => d.ed.setCellVAlign('bottom')],
     'columns alike': [cells, (d) => d.ed.distributeColumns()],
     'a column edge dragged': [caret('0'), (d) => d.ed.setColumnWidths(2, [100, 200])],
-    'a table put in': [caret('0', 3), (d) => d.ed.insertTable(2, 2)],
     'a page break': [caret('0', 3), (d) => d.ed.insertPageBreak()],
     'bold': [span('0', 0, '0', 3), (d) => d.ed.toggle('b')],
     'a size': [span('0', 0, '0', 3), (d) => d.ed.setSize(20)],
@@ -302,6 +343,9 @@ describe('a document that takes tracked changes only (#296)', () => {
     'a header': [caret('0'), (d) => d.ed.setHeaderFooter({ titlePg: true })],
     'tracking off': [caret('0'), (d) => d.ed.setTracking(false)],
     'changes accepted': [caret('0'), (d) => d.ed.review(true, true)],
+    'all changes accepted': [caret('0'), (d) => d.ed.reviewAll(true)],
+    'all changes rejected': [caret('0'), (d) => d.ed.reviewAll(false)],
+    'a list that starts again': [caret('5', 0), (d) => d.ed.restartList()],
   }
   for (const [name, [at, act]] of Object.entries(NOT))
     test(`does not take: ${name}`, async () => {

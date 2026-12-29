@@ -1,8 +1,9 @@
 import { DocxDocument } from '../docx/parser'
-import { coreProps } from '../coreprops'
+import { coreProps, markSaved, type SaveMark } from '../coreprops'
 import { cleanLang } from '../docx/structure'
 import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
+import { changesLeft, settleChanges } from '../docx/settle'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
@@ -19,9 +20,10 @@ import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
 import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
 import { readSparklines } from '../xlsx/sparkline-read'
-import { loadDelimited, readFields } from '../xlsx/import'
+import { loadDelimited, readAnew, readFields } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
+import { nameOf, placeOfText } from '../xlsx/named'
 import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, PastedSheetCell, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -62,7 +64,7 @@ import { drawsStored } from '../stored'
 const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
-  'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
+  'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.settle', 'docx.changes', 'docx.convert', 'save',
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.pasteTable', 'xlsx.tableOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
@@ -70,7 +72,7 @@ const WRITES = new Set<string>([
   'xlsx.copy', 'xlsx.formats',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -277,8 +279,11 @@ export class Engine {
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
+    const imp = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) } : null
+    // (an encoding nobody knows is said when the sheet is loaded)
+    const anew = !!imp && (await readAnew(imp).catch(() => false))
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(anew ? { readAnew: true as const } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -298,8 +303,7 @@ export class Engine {
     else if (main.kind === 'xlsx') {
       const wb = (this.xlsx = await XlsxWorkbook.open(pkg, main.path))
       wb.onValues = (p) => this.emit('xlsx:progress', p)
-      if (tabular) {
-        const imp = { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) }
+      if (imp) {
         wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report).then(() => void (wb.form = d.form)))
       }
       res.xlsx = wb.meta()
@@ -396,9 +400,14 @@ export class Engine {
         const doc = this.need(this.docx)
         return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
       }
+      case 'docx.settle':
+        return settleChanges(this.need(this.docx), args[0] as string, args[1] as boolean | null, args[2] as boolean | undefined)
+      case 'docx.changes':
+        return changesLeft(this.need(this.docx), args[0] as boolean)
       case 'docx.notes': {
         const doc = this.need(this.docx)
-        return { foot: await doc.notes('foot', false), end: await doc.notes('end', false) }
+        const marks = args[0] === true
+        return { foot: await doc.notes('foot', marks), end: await doc.notes('end', marks) }
       }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
@@ -409,10 +418,10 @@ export class Engine {
         const c = args[1] === null ? null : checkedComment(args[1])
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
-        return this.comments().put(id, c)
+        return this.comments().put(id, c, args[2] === true)
       }
       case 'save':
-        return this.save(args[0] as 'docx' | undefined).catch((e: unknown) => {
+        return this.save(args[0] as 'docx' | undefined, args[1] as SaveMark | undefined).catch((e: unknown) => {
           throw readable(e, 'save')
         })
       case 'dirty':
@@ -453,7 +462,7 @@ export class Engine {
       case 'xlsx.filterValues':
         return this.xed().filterValues(args[0] as number, args[1] as number, signsOf(args[2]))
       case 'xlsx.format':
-        return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
+        return this.withHistory(this.xed().formatAll(args[0] as number, args[1] as Range | Range[], args[2] as FmtPatch))
       case 'xlsx.sheetOp':
         return this.withHistory(this.sheetOp(args[0] as number, args[1] as SheetOp))
       case 'xlsx.sheetOps':
@@ -493,6 +502,8 @@ export class Engine {
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
+      case 'collab.xlsx.records':
+        return this.xc().records(args[0] as string[])
       case 'collab.xlsx.sequenced':
         return this.xc().sequenced(args[0] as number[])
       case 'fonts.set':
@@ -542,11 +553,17 @@ export class Engine {
       case 'xlsx.hrefs':
         return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
-        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
+        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range | Range[], undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':
         return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
         return this.need(this.xlsx).bookNames(args[0] as number)
+      case 'xlsx.nameOf':
+        return nameOf(this.need(this.xlsx), args[0] as number, args[1] as Range)
+      case 'xlsx.placeOf': {
+        const at = args[2] as { r: number; c: number }
+        return placeOfText(this.need(this.xlsx), args[0] as number, args[1] as string, at.r, at.c)
+      }
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':
@@ -912,27 +929,24 @@ export class Engine {
     return res
   }
 
-  private async save(as?: 'docx'): Promise<Blob> {
+  private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
-    if (this.docx && this.odt) {
-      // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
-      if (as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
+    if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
+    const marked = (file: Blob, from = file) => (mark ? markSaved(file, this.need(this.pkg).zip, mark, from) : file)
+    if (this.docx && (this.odt || this.markdown)) {
+      // (what ties the text to the Markdown file, or the .odt, is of the editor alone: a Word file has none of it)
       const docx = await saveDocx(this.docx)
       const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(docx)))
-      pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
-      return pkg.save(docx.type)
-    }
-    if (this.docx && this.markdown) {
-      // (what ties the text to the Markdown file is of the editor alone: a Word file has none of it)
-      const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(this.docx))))
       const main = await pkg.text(this.docx.mainPath)
-      pkg.setPart(this.docx.mainPath, withoutMdMarks(main))
-      return pkg.save(DOCX_MIME)
+      pkg.setPart(this.docx.mainPath, this.odt ? unmarked(main) : withoutMdMarks(main))
+      return marked(await pkg.save(DOCX_MIME), docx)
     }
-    if (this.docx) return saveDocx(this.docx)
-    if (this.xlsx) return this.xed().save()
-    if (this.pptx) return this.pptx.save()
+    if (this.docx) return marked(await saveDocx(this.docx))
+    if (this.xlsx) return marked(await this.xed().save())
+    if (this.pptx) return marked(await this.pptx.save())
     throw new Error('Saving is not supported for this document yet')
   }
 

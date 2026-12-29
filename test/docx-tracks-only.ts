@@ -4,6 +4,7 @@
  * page (docx-tracks-only-random.test.ts) and with one (e2e/docx-tracks-only.spec.ts).
  */
 import type { Block, Inline } from '../src/core/docx/types'
+import { gridOf } from '../src/react/docx/tables'
 import { bareDocx, para, table, wordPart } from './docx-builder'
 import { field, p, run, sdt } from './docx-holds'
 import { load } from './docx-table-harness'
@@ -167,14 +168,21 @@ export function said(blocks: Block[], notes: Record<string, unknown> = {}): unkn
   return blocks.map((b, i) => {
     if (b.t === 'p') return { ps: b.ps, sid: b.sid, lst: b.lst, ilvl: b.ilvl, marker: b.marker?.text, pb: b.pb, br: !!b.br, end: b.end?.k, sz: b.runs.length ? undefined : b.markSz, ro: b.ro, bm: marks(i), runs: runs(b.runs) }
     if (b.t !== 'tbl') return b.t
-    return { cols: b.cols, rows: b.rows.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, shd: c.shd, vAlign: c.vAlign, borders: c.borders, w: c.w, blocks: said(c.blocks, notes) }))) }
+    // (a width that is the one of its columns is none: a column put in and rejected leaves those written)
+    const wide = (r: number, c: number) => {
+      const { cell, g } = gridOf(b).cells.find((x) => x.ri === r && x.ci === c)!
+      const sum = b.cols.slice(g, g + cell.colSpan).reduce((n, w) => n + w, 0)
+      return cell.w === undefined || Math.abs(cell.w - sum) < 0.1 ? undefined : cell.w
+    }
+    return { cols: b.cols, rows: b.rows.map((r, ri) => r.cells.map((c, ci) => ({ tc: c.tc?.k ?? r.tc?.k, colSpan: c.colSpan, rowSpan: c.rowSpan, shd: c.shd, vAlign: c.vAlign, borders: c.borders, w: wide(ri, ci), blocks: said(c.blocks, notes) }))) }
   })
 }
 
 /** what `file` says when every change in it is rejected, by an editor that is asked for nothing else, and saved */
 export async function rejected(file: Blob): Promise<unknown[]> {
   const d = await load(file)
-  d.ed.review(false, true)
+  d.client.unlocked = true
+  await d.ed.reviewAll(false)
   const next = await d.reopen()
   const { foot } = await next.client.call('docx.notes')
   const out = JSON.parse(JSON.stringify(said(next.blocks, Object.fromEntries([...foot].map(([id, note]) => [`foot,${id}`, said(note)]))))) as unknown[]

@@ -829,7 +829,7 @@ describe('collab docx: ops of other editors', () => {
           // (sent by B, whose editor does not know of it)
           const { transport } = cs[1].collab.session as unknown as { transport: MemoryTransport }
           const send = transport.send.bind(transport)
-          transport.send = (m) => send(m.t === 'ops' ? { ...m, ops: [op, ...m.ops] } : m)
+          transport.send = (m) => send(m.t === 'ops' ? { ...m, ops: [op, ...(m.ops as unknown[])] } : m)
           type(1, 0, 'Z')(cs[1])
           await settle(cs)
           transport.send = send

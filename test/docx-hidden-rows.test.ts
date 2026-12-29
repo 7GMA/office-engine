@@ -358,3 +358,51 @@ test('any commands in any order: the caret is where it is seen, the file has wha
     expect(await both(d)).toEqual(start)
   }
 }, 60_000)
+
+describe('suggesting (#325, #667)', () => {
+  const marks = (d: Doc) => tableAt(d.blocks).rows.map((r) => ({ ins: '+', del: '-' })[r.tc?.k as 'ins'] ?? '.').join('')
+  const decided = async (d: Doc, accept: boolean) => {
+    const again = await d.reopen()
+    docs.push(again)
+    await again.ed.reviewAll(accept)
+    await again.settle()
+    expect(await again.xml()).not.toMatch(/<w:(ins|del) /)
+    return both(again)
+  }
+
+  test('the row put in is the one marked, wherever hidden rows put it', async () => {
+    const d = await open(table('v:m 1', '#^ 2', 'c d') + para('z'))
+    d.ed.tracking = true
+    run(d, '0.0.0.0', 'rowBelow')
+    expect(marks(d)).toBe('..+.')
+    expect(await decided(d, false)).toEqual(['m 1', '#2', 'c d'])
+    expect(await decided(d, true)).toEqual(['m 1', '#2', ' ', 'c d'])
+  })
+
+  test('so are the rows a table grows by when cells are pasted, above the hidden ones at its end', async () => {
+    const d = await open(table('a b', '#h i', '#j k') + para('z'))
+    d.ed.tracking = true
+    await paste(d, '0.0.0.0', '1 2 3', '4 5 6')
+    expect(marks(d)).toBe('.+..')
+    expect(await decided(d, false)).toEqual(['a b', '#h i', '#j k'])
+    expect(await decided(d, true)).toEqual(['1 2 3', '4 5 6', '#h i ', '#j k '])
+  })
+
+  test('a deleted row takes the cell along that goes on in hidden rows only, and its text is struck out', async () => {
+    const d = await open(table('a b', 'v:m 1', '#^ 2', 'c d') + para('z'))
+    d.ed.tracking = true
+    expect(run(d, '0.1.0.0', 'delRow')).toBe('0.3.0.0')
+    expect(marks(d)).toBe('.-..')
+    expect([...(await d.xml()).matchAll(/<w:delText[^>]*>([^<]*)/g)].map((m) => m[1])).toEqual(['m', '1'])
+    expect(await decided(d, true)).toEqual(['a b', '# 2', 'c d'])
+    expect(await decided(d, false)).toEqual(['a b', 'm 1', '#2', 'c d'])
+  })
+
+  test('a hidden row shown for a merged cell stays so when the column of that cell goes', async () => {
+    const d = await open(table('a b', '#v:m 1', '^ 2') + para('z'))
+    d.ed.tracking = true
+    run(d, '0.0.0.0', 'delCol')
+    expect(await decided(d, true)).toEqual(['b', '1', '2'])
+    expect(await decided(d, false)).toEqual(['a b', 'm 1', '2'])
+  })
+})

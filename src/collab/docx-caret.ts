@@ -58,7 +58,7 @@ export function caretPast(d: Place, op: DocxOp, start = false): Place {
   }
   // (an empty cell merged into another)
   const cell = into.get(d.pid)
-  if (cell !== undefined) return at(cell, Infinity)
+  if (cell) return at(cell[1], Infinity)
   const spans = d.k ? [] : moved.filter(([from]) => from === d.pid)
   if (!spans.length) return d
   // (at the cut it stays with the text before it, at the start of the paragraph with the text)

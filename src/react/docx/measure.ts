@@ -4,7 +4,7 @@
  */
 import type { Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
-import type { Lines } from './paginate'
+import type { Lines, NoteMark } from './paginate'
 import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
 
 /** the height of the element `scaleIn` reads (px) */
@@ -189,6 +189,66 @@ export function changedRows(was: Table, now: Table): [number, number] | undefine
   return b - a > Math.max(20, n / 2) ? undefined : [a, b]
 }
 
+/** the marks of footnotes drawn in `el`, with where the middle of each is below `top` */
+function marksIn(el: HTMLElement, top: number, k: number): { mark: Element; y: number }[] {
+  const out: { mark: Element; y: number }[] = []
+  for (const mark of el.querySelectorAll('[data-note^="foot-"]')) {
+    // (a hidden one has no box)
+    const r = mark.getClientRects()[0]
+    if (r?.height) out.push({ mark, y: unscaled((r.top + r.bottom) / 2 - top, k) })
+  }
+  return out
+}
+
+const keyOfMark = (mark: Element) => mark.getAttribute('data-note')!.replace('-', ':')
+
+/** the line or row of `ys` that holds `y` */
+function unitAt(ys: number[], y: number): number {
+  let u = 0
+  while (u + 2 < ys.length && ys[u + 1] <= y) u++
+  return u
+}
+
+/** the marks of footnotes in a measured paragraph (or any block cut at `ys` only), by the line each is on */
+export function paraNotes(el: HTMLElement, ys: number[], k = 1): NoteMark[] | undefined {
+  const out = marksIn(el, el.getBoundingClientRect().top, k).map(({ mark, y }) => {
+    const unit = unitAt(ys, y)
+    return { key: keyOfMark(mark), unit, line: unit }
+  })
+  return out.length ? out : undefined
+}
+
+/**
+ * The marks of footnotes in a measured table (`l`: its lines, from `tableLines`): the row of each, and where the row can
+ * be cut, the cell, block and line it is on, so that a note goes with its line.
+ */
+export function tableNotes(el: HTMLElement, l: Lines, k = 1): NoteMark[] | undefined {
+  const body = el.querySelector('table')?.tBodies[0]
+  if (!body) return undefined
+  const top = el.getBoundingClientRect().top
+  const out = marksIn(el, top, k).map(({ mark, y }) => {
+    let tr: Element = mark
+    while (tr.parentElement && tr.parentElement !== body) tr = tr.parentElement
+    const unit = Math.max(0, Array.prototype.indexOf.call(body.rows, tr))
+    const own = tr as HTMLTableRowElement
+    const at: NoteMark = { key: keyOfMark(mark), unit, line: Math.round(y - l.ys[unit]) }
+    const units = l.rows?.[unit]
+    if (units) {
+      const tds = Array.from(own.cells).filter((td) => td.dataset.ci !== undefined)
+      const c = tds.findIndex((td) => td.contains(mark))
+      const blocks = c < 0 ? [] : Array.from(tds[c].children)
+      const b = blocks.findIndex((x) => x.contains(mark))
+      const x = units.cells[c]?.blocks[b]
+      if (x) {
+        const inBlock = y - unscaled(blocks[b].getBoundingClientRect().top - top, k)
+        at.cell = { c, b, l: unitAt(x.ys.map((v) => v - x.top), inBlock) }
+      }
+    }
+    return at
+  })
+  return out.length ? out : undefined
+}
+
 /**
  * The lines of a table of which the rows [a, b) were measured again, `part`, with a row before and after them when
  * there is one (borders are shared between rows), and its height. The other rows keep their heights.
@@ -207,7 +267,9 @@ export function joinRows(old: Lines, height: number, part: { lines: Lines; heigh
   const keep = [...(old.keep ?? []).filter((k) => k <= a || k >= b), ...(part.lines.keep ?? []).filter((k) => k > a && k < b)]
   // (what a row holds is counted from its own top)
   const rows = old.rows && part.lines.rows && [...old.rows.slice(0, a), ...part.lines.rows.slice(a - from, b - from), ...old.rows.slice(b)]
-  return { l: { ys, head: part.lines.head, keep: keep.length ? keep : undefined, ...(rows ? { rows } : {}) }, h }
+  // (the marks of the rows measured again, in place of what those rows had)
+  const notes = [...(old.notes ?? []).filter((x) => x.unit < a || x.unit >= b), ...(part.lines.notes ?? []).map((x) => ({ ...x, unit: x.unit + from })).filter((x) => x.unit >= a && x.unit < b)]
+  return { l: { ys, head: part.lines.head, keep: keep.length ? keep : undefined, ...(rows ? { rows } : {}), ...(notes.length ? { notes } : {}) }, h }
 }
 
 /**
@@ -282,15 +344,24 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
       runs.push({ o, n: 1, el: sp })
       continue
     }
-    for (let c = sp.firstChild; c; c = c.nextSibling) {
-      if (c.nodeType === 3) {
-        if ((c as Text).length) runs.push({ o, n: (c as Text).length, el: sp, text: c as Text })
+    const within = (el: HTMLElement): boolean => {
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        const n = c.textContent!.length
+        if (c.nodeType === 3) {
+          if (n) runs.push({ o, n, el: sp, text: c as Text })
+        } else if (c.nodeType !== 1) return false
+        // (the tab has no width of its own: it is where the gap before it is)
+        else if ((c as Element).classList.contains('de-tabchar') && c.textContent === '\t') runs.push({ o, n: 1, el: c as HTMLElement })
+        // (an element for a look of the text, see `letters` in render.tsx)
+        else if (c.nodeName === 'SPAN') {
+          if (!within(c as HTMLElement)) return false
+          continue
+        } else return false
+        o += n
       }
-      // (the tab has no width of its own: it is where the gap before it is)
-      else if (c.nodeType === 1 && (c as Element).classList.contains('de-tabchar') && c.textContent === '\t') runs.push({ o, n: 1, el: c as HTMLElement })
-      else return undefined
-      o += c.textContent!.length
+      return true
     }
+    if (!within(sp)) return undefined
   }
   if (!runs.length) return undefined
   const len = runs[runs.length - 1].o + runs[runs.length - 1].n

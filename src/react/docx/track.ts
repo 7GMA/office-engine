@@ -43,6 +43,9 @@ function flatten(paras: Paragraph[]): Tok[] {
   return out
 }
 
+/** `tc`, of something that is deleted under `mark`: a deletion stays whose it is, an insertion is kept in it */
+export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
+
 const alike = (a: Tok, b: Tok) => (a.b || b.b ? !!a.b && !!b.b : a.ch === b.ch)
 const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || (a as { run?: Inline }).run === (b as { run?: Inline }).run)
 /** the reference of a note whose mark is the text after it: it is deleted as that text is */
@@ -179,9 +182,8 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const del: TrackMark =
     (piece ? own(first > 0 ? chars[first - 1] : left, 'del') ?? own(last < chars.length - 1 ? chars[last + 1] : inserted.length ? undefined : right, 'del') : undefined) ??
     { ...mark, k: 'del' }
-  const struckOut = (t: Tok): TrackMark => (t.tc?.k === 'del' ? t.tc : t.tc?.k === 'ins' ? { ...del, ins: t.tc } : del)
   const staysIn = new Set(stays)
-  const kept = removed.flatMap((t) => (staysIn.has(t) ? [{ ...t, tc: struckOut(t) }] : over && anchor(t) ? [t] : []))
+  const kept = removed.flatMap((t) => (staysIn.has(t) ? [{ ...t, tc: deletion(t.tc, del) }] : over && anchor(t) ? [t] : []))
   // (but for the end of a field that what comes in stands behind, a paragraph mark: what is before that is before it too)
   const lead = leads && over ? inserted.findIndex((t) => !anchor(t)) : 0
   const mark0 = kept.findIndex((t) => t.b)
@@ -219,8 +221,9 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   /** the paragraph that says how one ending in the mark of `before[k]` looks, the marks from `from` on having gone */
   const owner = (k: number): Paragraph => {
     const ended = before[k]
-    // (a part after a page break is of the paragraph of the part before it)
-    const first = before.slice(from, k).find((q) => !added(q) && q.pid !== ended.pid)
+    // (a part after a page break is of the paragraph of the part before it: one whose break stays, all of it inserted
+    // or not, has the start of its paragraph before it)
+    const first = before.slice(from, k).find((q, i) => (!added(q) || (!i && !!q.br)) && q.pid !== ended.pid)
     // (what came in may be written as that paragraph already)
     let was = first && !out.some((q) => q.pid === first.pid) ? { ...first, orig: [...origOf(first), ...origOf(ended)] } : ended
     // (whether a page starts there is said by the first: Enter at the start of a paragraph leaves the break above)
@@ -267,7 +270,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     for (const t of removed) {
       if (!isText(t)) continue
       if (anchors.has(t.run)) between.push([])
-      else if (staysIn.has(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
+      else if (staysIn.has(t)) between[between.length - 1].push({ ...t, tc: deletion(t.tc, del) })
     }
   }
   let passed = 0
@@ -301,13 +304,19 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // (one that went without a trace, the author's Enter at the start of a paragraph, gives it to the next that stays)
   const held = new Set(out.flatMap(origOf))
   let homeless: number[] = []
+  let page = false
   for (const b of before) {
     const k = out.findIndex((q) => q.pid === b.pid)
-    if (k < 0) homeless.push(...origOf(b).filter((id) => !held.has(id)))
-    else if (homeless.length) {
-      out[k] = { ...out[k], orig: [...new Set([...homeless, ...origOf(out[k])])], edited: true }
-      homeless = []
+    if (k < 0) {
+      homeless.push(...origOf(b).filter((id) => !held.has(id)))
+      page ||= !!b.pb
+      continue
     }
+    if (homeless.length) out[k] = { ...out[k], orig: [...new Set([...homeless, ...origOf(out[k])])], edited: true }
+    // (and the page break before it, where that one gave it up as the two were parted)
+    if (page && !out[k].pb && out[k].pd?.pageBreak === false) out[k] = { ...out[k], pb: true, pd: { ...out[k].pd, pageBreak: true }, edited: true }
+    homeless = []
+    page = false
   }
 
   // the caret: after the kept text when it was past the removal (typing over a selection, Delete), else where it was
@@ -410,7 +419,7 @@ export function wholeDeleted(blocks: readonly Block[], i: number): boolean {
 }
 
 /** whether nothing of a paragraph, or of a part of one, was there before what was inserted */
-const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br || p.br.tc?.k === 'ins')
+export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br || p.br.tc?.k === 'ins')
 
 /**
  * The changes of the paragraph marks of paragraphs of one container accepted or rejected, those `chosen` (`paras` holds
@@ -437,7 +446,7 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
     }
     const b = out[0]
     // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
-    if (!b && mayGo && !accept && p.end.k === 'ins' && goesWith(p.end, accept) && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
+    if (!b && mayGo && !accept && goesWith(p.end, accept) && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
     if (!b || !goesWith(p.end, accept)) {
       out.unshift({ ...p, end: undefined, edited: true })
       continue

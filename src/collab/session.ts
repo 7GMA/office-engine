@@ -15,9 +15,10 @@
  * sequenced them.
  */
 import { cssColor } from '../core/color'
-import { OPS_REV, PEER_COLORS, REFUSED_OPS, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
+import { encode } from './codec'
+import { OPS_REV, PART, PARTS_LOST, PEER_COLORS, REFUSED_OPS, SMALLEST_PART, TOO_LARGE, pieceId, pieceOf, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
 import type { Transport } from './transport'
-import { arrived, Keeper, moveUp, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
+import { arrived, Keeper, moveUp, placesOf, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
 
 export interface ApplyResult {
   /** whatever `revert` needs to undo the op exactly (local ops only) */
@@ -58,11 +59,19 @@ export interface Adapter<Op> {
   nothing?(op: Op): Op | null
   /**
    * Async work before ops get applied (fetching resources, waiting for IME composition to end…),
-   * so that `revert` / `apply` during a rebase can run without yielding to user input.
+   * so that `revert` / `apply` during a rebase can run without yielding to user input. `later`: our own, applied
+   * already, that come after them all the same.
    */
-  prepare?(ops: Op[]): Promise<void> | void
+  prepare?(ops: Op[], later: Op[]): Promise<void> | void
+  /** ops are about to be applied one after the other: until what it returns is called */
+  hold?(): (() => void) | undefined
   /** applies `op` to the local document */
   apply(op: Op, kind: ApplyKind): Promise<ApplyResult> | ApplyResult
+  /**
+   * What would take back `ops`, one action just applied, as it would be sent (undefined: that is not asked of these). An
+   * action whose undo the hub would not take is not made: it could not be taken back.
+   */
+  undoOf?(ops: Op[]): Promise<Op[]> | undefined
   /** exactly undoes a pending local op (given its `undo` token) */
   revert(undo: unknown): Promise<void> | void
   /**
@@ -138,6 +147,11 @@ export interface Item<Op> {
    * that id by this page or the next, the hub takes it once.
    */
   batch?: string
+  /** the batch it was first named in, and which of its ops it is: they stay, however that batch is cut (see `pieceOf`) */
+  root?: string
+  place?: number
+  /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
+  tied?: true
 }
 
 /** changes of a page before that could not be put back into the document (see `CollabSession.unsent`) */
@@ -165,6 +179,8 @@ export interface SessionEvents {
   diverged: number
   /** whether all that is pending is kept on the device (`kept`), as that changes */
   kept: boolean
+  /** whether what is pending does not get through (`stuck`), as that changes */
+  stuck: boolean
   /** the list of `unsent()` may have changed */
   unsent: void
 }
@@ -190,6 +206,14 @@ export interface SessionOptions {
   unsent?: { store: UnsentStore; kind: string }
 }
 
+/** the batch in flight, and the sites it was sent under: another's under its id is not it */
+interface Batched<Op> {
+  id: string
+  base: number
+  items: Item<Op>[]
+  sites?: number[]
+}
+
 /** what a session hands to the one that takes over its document */
 export interface SessionState<Op = unknown> {
   room: string
@@ -200,10 +224,12 @@ export interface SessionState<Op = unknown> {
   site: number
   /** the key the hub gave with `site` */
   key?: string
+  /** what the hub takes in parts, until the next one says: there may be edits before that, on a connection that is down */
+  most?: number
   joined: boolean
   counter: number
   log: Entry<Op>[]
-  inflight: { id: string; base: number; items: Item<Op>[] } | null
+  inflight: Batched<Op> | null
   buffer: Item<Op>[]
   /** the session had stopped: the document is no longer the room's */
   error?: string
@@ -265,10 +291,11 @@ function beyond<Op>(batch: Op[], mine: Op[]): Op[] {
 /**
  * A batch is cut where its operations pass this size: a server takes messages up to a limit (Bun's WebSocket, which
  * `scripts/collab-server.ts` uses, 16 MB) and says nothing of it beforehand. `record` names the batches at this size,
- * `flush` cuts at twice it at the latest (a named batch is never cut inside), both well under that limit.
+ * `flush` cuts at twice it at the latest (a named batch is never cut inside). One operation that is larger is not cut:
+ * a hub that takes messages in parts is sent it so (see `send`).
  */
 const BATCH_BYTES = 4 * 1024 * 1024
-/** how often the connection may close on a batch of more than a quarter of that before it is taken to be too large */
+/** how often the connection may close on a batch before it is taken not to get through (see `closedOn`) */
 const DROPS = 5
 
 const sizes = new WeakMap<object, number>()
@@ -283,6 +310,12 @@ function wireSize(x: unknown): number {
   else n = Object.entries(x).reduce((a, [k, v]) => a + k.length + 4 + wireSize(v), 2)
   sizes.set(x, n!)
   return n!
+}
+
+/** the same of an op, on which applying it may have written since it was measured */
+function sizeNow(op: unknown): number {
+  if (op && typeof op === 'object') sizes.delete(op)
+  return wireSize(op)
 }
 
 /**
@@ -303,7 +336,7 @@ export class CollabSession<Op = unknown> {
   error?: string
   readonly peers = new Map<number, PeerInfo>()
   private log: Entry<Op>[] = []
-  private inflight: { id: string; base: number; items: Item<Op>[] } | null = null
+  private inflight: Batched<Op> | null = null
   private buffer: Item<Op>[] = []
   /** local ops submitted and not yet made, in order */
   private asked = new Set<() => Promise<void>>()
@@ -327,6 +360,8 @@ export class CollabSession<Op = unknown> {
   private digestTimer?: ReturnType<typeof setTimeout>
   /** the hub compares fingerprints (`welcome.digest`): one that does not is sent none */
   private hubDigests = false
+  /** the characters of a message the hub takes in parts (`welcome.parts`; 0: it takes each as one) */
+  private most = 0
   /** the last `rev` whose fingerprint was reported */
   private digested = -1
   /** the `pending` last told to the listeners */
@@ -340,8 +375,9 @@ export class CollabSession<Op = unknown> {
   private held?: SessionState<Op>
   /** the `link` the batch in flight was last sent by */
   private sentBy = 0
-  /** how often the connection closed on a large batch and it was not acknowledged since (see `closedOn`) */
+  /** how often the connection closed on the batch in flight and it was not acknowledged since (see `closedOn`) */
   private drops = 0
+  private toldStuck = false
   /** a `takeUp` is queued */
   private taking = false
   /** `link` of the last welcome: an error before one is about joining, not about what is pending */
@@ -376,7 +412,11 @@ export class CollabSession<Op = unknown> {
         const batch = this.inflight
         const link = this.link
         // (of a connection that was open: each try to reach a server that is down ends in 'closed' too)
-        if (batch && !this.closed && this.online) this.enqueue(() => this.closedOn(batch, link, why === 'too-big'))
+        if (batch && !this.closed && this.online && this.sentBy === link) {
+          // (counted at once, for how long the transport waits now; an acknowledgement still in the queue takes it back)
+          this.dropped(this.drops + 1)
+          this.enqueue(() => this.closedOn(batch, why === 'too-big'))
+        }
         this.online = false
         this.peers.clear()
         this.emit('peers', [])
@@ -388,6 +428,20 @@ export class CollabSession<Op = unknown> {
 
   private needs(): { needs?: number } {
     return this.opts.needs ? { needs: this.opts.needs } : {}
+  }
+
+  /**
+   * Another's batch came under `id`. An id that says which part of a batch it is can be guessed from the part before:
+   * what was made here and would go under it, or was sent under it (the hub has let that pass by), goes under a new one.
+   */
+  private renamed(id: string) {
+    const { root } = pieceOf(id)
+    const mine = (it: Item<Op> | undefined) => !!it && !it.taken && it.root === root
+    if (this.inflight && mine(this.inflight.items[0]) && (id === this.inflight.id || id === root)) {
+      this.buffer.unshift(...this.inflight.items)
+      this.inflight = null
+    }
+    for (const it of this.buffer) if (mine(it)) it.batch = it.root = it.place = undefined
   }
 
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */
@@ -421,6 +475,7 @@ export class CollabSession<Op = unknown> {
     this.rev = st.rev
     this.site = st.site
     this.key = st.key
+    this.most = st.most ?? 0
     this.joined = st.joined
     this.counter = st.counter
     this.log = st.log
@@ -438,6 +493,8 @@ export class CollabSession<Op = unknown> {
         this.fail('The changes not in the shared copy were taken over by another page of this browser; reopen the document')
         return false
       }
+      // (the store does not say whether another page took them meanwhile: they may come from there)
+      if (this.keeping.keeper.failed) for (const it of [...(this.inflight?.items ?? []), ...this.buffer]) it.taken = true
     }
     return true
   }
@@ -448,7 +505,7 @@ export class CollabSession<Op = unknown> {
    */
   handoff(): SessionState<Op> {
     if (this.held) return this.held
-    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), batch: it.batch })
+    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch, root: it.root, place: it.place })
     return {
       room: this.opts.room,
       user: this.opts.user,
@@ -456,6 +513,7 @@ export class CollabSession<Op = unknown> {
       rev: this.rev,
       site: this.site,
       key: this.key,
+      most: this.most,
       joined: this.joined,
       counter: this.counter,
       log: [...this.log],
@@ -480,49 +538,86 @@ export class CollabSession<Op = unknown> {
 
   /** applies a local op (through the adapter) and shares it; resolves with the adapter's result */
   submit(op: Op): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      // made once: by its own task, or before that by a `prepare` that waits for it (see there)
-      const make = async () => {
-        if (!this.asked.delete(make)) return
-        if (this.status === 'error') return reject(new Error(this.error ?? 'Collaboration stopped'))
-        if (this.closed) return reject(new Error('Collaboration closed'))
-        if (this.adapter.pessimistic?.(op)) {
-          try {
-            await this.adapter.vet?.(op)
-          } catch (e) {
-            return reject(e)
-          }
-          this.buffer.push({ op, applied: false, done: resolve, fail: reject })
-          this.keeping?.keeper.touch()
-        } else {
-          let res: ApplyResult
-          try {
-            res = await this.adapter.apply(op, 'local')
-          } catch (e) {
-            return reject(e)
-          }
-          this.buffer.push({ op, applied: true, undo: res.undo })
-          // (what follows from it is applied before anything else asked of the session, and before its caller goes on)
-          if (res.next) {
+    return new Promise((resolve, reject) => this.ask([op], ([r]) => resolve(r), reject))
+  }
+
+  /**
+   * The same of the ops of one action, made one after the other: they go to the room in one batch, or none of them is
+   * made. What is sent is measured as it is sent: all of them applied, since applying one writes on it what the others
+   * need (formats as content, what an undo took back), and before any of them leaves this copy. (One that waits for the
+   * hub is alone. With a hub that takes no parts they may go in more than one batch: see `together`.)
+   */
+  submitAll(ops: Op[]): Promise<unknown[]> {
+    return new Promise((resolve, reject) => this.ask(ops, resolve, reject))
+  }
+
+  private ask(ops: Op[], resolve: (r: unknown[]) => void, reject: (e: Error) => void) {
+    // made once: by its own task, or before that by a `prepare` that waits for it (see there)
+    const make = async () => {
+      if (!this.asked.delete(make)) return
+      if (this.status === 'error') return reject(new Error(this.error ?? 'Collaboration stopped'))
+      if (this.closed) return reject(new Error('Collaboration closed'))
+      // (shared, it would never arrive, nor anything after it)
+      const refuse = () => {
+        const e = new Error(TOO_LARGE)
+        reject(e)
+        this.emit('error', e)
+      }
+      // (known already of most, and nothing is touched)
+      if (!this.fits(ops)) return refuse()
+      if (this.adapter.pessimistic?.(ops[0])) {
+        try {
+          await this.adapter.vet?.(ops[0])
+        } catch (e) {
+          return reject(e as Error)
+        }
+        this.buffer.push({ op: ops[0], applied: false, done: (r) => resolve([r]), fail: reject })
+        this.keeping?.keeper.touch()
+      } else {
+        const made: Item<Op>[] = []
+        const results: unknown[] = []
+        const takeBack = async () => {
+          if (!made.length) return
+          await this.revertAll(made)
+          this.adapter.settled?.()
+        }
+        try {
+          for (const op of ops) {
+            const res = await this.adapter.apply(op, 'local')
+            made.push({ op, applied: true, undo: res.undo })
+            results.push(res.result)
+            // (what follows from it is applied before anything else asked of the session, and before its caller goes on)
+            if (!res.next) continue
             try {
               const next = res.next as Op
               const more = await this.adapter.apply(next, 'local')
-              this.buffer.push({ op: next, applied: true, undo: more.undo })
+              made.push({ op: next, applied: true, undo: more.undo })
             } catch (e) {
               this.emit('error', e as Error)
             }
           }
-          // (not written yet, and whoever asked goes on now)
-          this.keeping?.keeper.touch()
-          resolve(res.result)
+          // (made later, its ids are some characters longer)
+          const undo = this.most ? await this.adapter.undoOf?.(ops) : undefined
+          if (!this.fits(made.map((it) => it.op as Op)) || (undo && !this.fits(undo, 100))) {
+            await takeBack()
+            return refuse()
+          }
+        } catch (e) {
+          await takeBack()
+          return reject(e as Error)
         }
+        for (const it of made.slice(0, -1)) it.tied = true
+        this.buffer.push(...made)
+        // (not written yet, and whoever asked goes on now)
+        this.keeping?.keeper.touch()
+        resolve(results)
       }
-      this.asked.add(make)
-      this.wake?.()
-      this.enqueue(async () => {
-        await make()
-        await this.flush()
-      })
+    }
+    this.asked.add(make)
+    this.wake?.()
+    this.enqueue(async () => {
+      await make()
+      await this.flush()
     })
   }
 
@@ -574,6 +669,35 @@ export class CollabSession<Op = unknown> {
       if (this.keeping && this.joined) void this.keeping.keeper.keep(this.record())
       this.keeping?.keeper.close()
     })
+  }
+
+  /**
+   * Whether the hub takes a batch of `ops` as they are now, with `spare` characters left, in parts if need be (one that
+   * takes none does not say what it takes)
+   */
+  fits(ops: Op[], spare = 0): boolean {
+    // (`wireSize` is off by the characters JSON escapes, up to six for one)
+    return !this.most || ops.reduce((a, op) => a + sizeNow(op), spare) <= this.most / 8 || encode(ops).length <= this.most - spare
+  }
+
+  /** the hub takes a large change in parts */
+  get parts(): boolean {
+    return this.most > 0
+  }
+
+  /** changes made here do not get through: the connection closed on them again and again. They are still tried, seldom */
+  get stuck(): boolean {
+    return this.most > 0 && this.drops >= DROPS
+  }
+
+  private dropped(n: number) {
+    if (n === this.drops) return
+    this.drops = n
+    this.transport.tries?.(n)
+  }
+
+  private tellStuck() {
+    if (this.stuck !== this.toldStuck) this.emit('stuck', (this.toldStuck = this.stuck))
   }
 
   // ---------------------------------------------------------------- changes kept on the device (see unsent.ts)
@@ -690,6 +814,20 @@ export class CollabSession<Op = unknown> {
   }
 
   /**
+   * The id of the batch of `items`, `next` the op after them. Where they were one batch with that one (the hub takes no
+   * parts now, or they grew), it says which part of it they are: the record on the device may still name the whole, and
+   * the next page takes out of it what arrived, no more and no less.
+   */
+  private named(items: Item<Op>[], next: Item<Op> | undefined): string {
+    const first = items[0]
+    first.batch ??= first.root === undefined ? this.batchId() : pieceId({ root: first.root, from: first.place!, to: Infinity })
+    const { root, from } = pieceOf(first.batch)
+    items.forEach((it, i) => it.root === undefined && Object.assign(it, { root, place: i ? items[i - 1].place! + 1 : 0 }))
+    if (next?.root === root) first.batch = pieceId({ root, from, to: next.place! })
+    return first.batch
+  }
+
+  /**
    * Whether the op after `buffer[i]` must start a batch of its own: nothing new goes into a batch taken up from a
    * record, which the hub may have as the page before sent it.
    */
@@ -708,25 +846,28 @@ export class CollabSession<Op = unknown> {
     const items: UnsentState['items'] = []
     const batches: UnsentState['head']['batches'] = []
     const add = (id: string, list: Item<Op>[]) => {
-      let n = 0
+      const at: number[] = []
       for (const it of list) {
         if (it.op === null || this.adapter.transient?.(it.op)) continue
         items.push({ op: it.op, ...(it.applied ? {} : { wait: true as const }) })
-        n++
+        at.push(it.place!)
       }
-      if (n) batches.push({ id, n })
+      const { from } = pieceOf(id)
+      if (at.length) batches.push({ id, n: at.length, ...(at.some((p, i) => p !== from + i) ? { at } : {}) })
     }
     if (this.inflight) add(this.inflight.id, this.inflight.items)
     for (let from = 0, i = 1, bytes = 0; i <= this.buffer.length; i++) {
       bytes += wireSize(this.buffer[i - 1].op)
-      if (i < this.buffer.length && !this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= BATCH_BYTES) continue
-      add((this.buffer[from].batch ??= this.batchId()), this.buffer.slice(from, i))
+      if (i < this.buffer.length && (this.together(this.buffer[i - 1], this.buffer[i]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
+      const list = this.buffer.slice(from, i)
+      add(this.named(list, this.buffer[i]), list)
       from = i
       bytes = 0
     }
     if (!items.length) {
       k.since = k.refused = undefined
-      k.denied = this.drops = 0
+      k.denied = 0
+      this.dropped(0)
       return undefined
     }
     k.since ??= Date.now()
@@ -760,28 +901,59 @@ export class CollabSession<Op = unknown> {
 
   /**
    * Sends the batch in flight, at once: nothing waits for the device (see `record` for what keeps it from being sent
-   * twice after a reload).
+   * twice after a reload), but for a part of a batch (see `flush`).
    */
   private send() {
+    // (the line was lost while it waited: the next welcome has it sent. A transport that keeps what it is given until it
+    // is open again would have it there before the hello)
+    if (this.closed || !this.online) return
     const batch = this.inflight!
+    const { id, base } = batch
+    const ops = batch.items.map((i) => i.op).filter(notNull)
+    // (each time the connection closed on it, in smaller parts: what is between may take less in a message than the hub)
+    const part = Math.max(PART / 2 ** this.drops, SMALLEST_PART)
+    const whole = !this.most || ops.reduce((a: number, op) => a + sizeNow(op), 0) <= part
+    // (the welcome to come has it sent: once is enough, what this hub takes is known only then, and so is the site a part
+    // of a batch goes under)
+    if (this.behind && (!whole || pieceOf(id).root !== id)) return
     this.sentBy = this.link
-    this.transport.send({ t: 'ops', id: batch.id, base: batch.base, ops: batch.items.map((i) => i.op).filter(notNull) })
+    batch.sites = [...(batch.sites ?? []).filter((s) => s !== this.site), this.site]
+    if (whole) return this.transport.send({ t: 'ops', id, base, ops })
+    const text = encode(ops)
+    // (an edit the caller had applied already, or one that grew as it was moved past others': `submitAll` refuses the rest)
+    if (text.length > this.most) return this.fail('A change is too large to reach the server', 'large')
+    const of = Math.ceil(text.length / part)
+    for (let at = 0; at < of; at++) this.transport.send({ t: 'ops', id, base, ops: { at, of, s: text.slice(at * part, (at + 1) * part) } })
+  }
+
+  /** the batch in flight once more: its ops were rebased onto everything up to `rev` meanwhile, so that is their base now */
+  private sendAgain() {
+    if (!this.inflight) return
+    this.inflight.base = this.rev
+    this.send()
+  }
+
+  private weight(batch: { items: Item<Op>[] }): number {
+    return batch.items.reduce((a, it) => a + wireSize(it.op), 0)
   }
 
   /**
-   * The open connection closed with `batch` sent by it and not acknowledged. Closed because a message was too large
-   * (the server says so), or, where changes are kept, again and again on a large batch: sent once more it would close
-   * it once more, for ever, with everything behind it waiting. The session stops, and what is pending is set aside for
-   * the person to copy, or to try again (`retry`): the count is a guess, which a poor link may give as well.
+   * The open connection closed with `batch` sent by it and not acknowledged. A hub that takes parts is sent it again, for
+   * as long as it takes: it is the link that breaks, or something on the way that takes less than the hub does. After
+   * some closes in a row the person is told (`stuck`: a document that says it is live, with nothing of theirs arriving,
+   * would have them go on for hours), and the tries go on with long waits between them (`Transport.tries`).
+   *
+   * With a hub from before parts it closed because the message was too large (the server says so, and the client hears
+   * it: it may still be sending when the connection goes), or again and again on a large batch: sent once more it would
+   * close it once more, for ever, with everything behind it waiting. The session stops, and what is pending is set aside
+   * for the person to copy, or to try again (`retry`): the count is a guess, which a poor link may give as well. Where
+   * nothing is kept a wrong guess costs more, and it is made only of a batch that can be past the 16 MB of `BATCH_BYTES`,
+   * at three bytes for a character.
    */
-  private closedOn(batch: { items: Item<Op>[] }, link: number, tooBig: boolean) {
-    if (this.inflight !== batch || this.sentBy !== link || this.status === 'error') return
-    if (!tooBig) {
-      if (!this.keeping) return
-      if (batch.items.reduce((a, it) => a + wireSize(it.op), 0) <= BATCH_BYTES / 4) return
-      this.drops++
-      if (this.drops < DROPS) return
-    }
+  private closedOn(batch: { items: Item<Op>[] }, tooBig: boolean) {
+    if (this.inflight !== batch || this.status === 'error') return
+    if (this.most) return this.tellStuck()
+    if (!tooBig && (this.drops < DROPS || this.weight(batch) <= (this.keeping ? BATCH_BYTES / 4 : BATCH_BYTES))) return
     this.fail('A change is too large to reach the server', 'large')
   }
 
@@ -849,7 +1021,7 @@ export class CollabSession<Op = unknown> {
           try {
             moved = moveUp(
               record,
-              this.log.filter((e) => e.seq > head.rev),
+              this.log,
               (ops, prior) => this.over(ops, prior, true),
               (op, prior) => this.adapter.transform(op, prior),
               (op) => this.adapter.nothing?.(op) ?? null,
@@ -863,7 +1035,13 @@ export class CollabSession<Op = unknown> {
         if (moved) {
           const items: Item<Op>[] = moved.items.map((it) => ({ op: it.op, applied: false, taken: true, ...(it.wait ? { done: () => {}, fail: (e: Error) => this.emit('error', e) } : {}) }))
           // (an operation the others' left nothing of keeps its place: it is where a batch starts, and counts in it)
-          for (let at = 0, b = 0; b < moved.batches.length; at += moved.batches[b++].n) if (items[at]) items[at].batch = moved.batches[b].id
+          // and it is sent as the batch it was, whole
+          for (let at = 0, b = 0; b < moved.batches.length; at += moved.batches[b++].n) {
+            const { root } = pieceOf(moved.batches[b].id)
+            const places = placesOf(moved.batches[b])
+            if (items[at]) items[at].batch = moved.batches[b].id
+            items.slice(at, at + places.length).forEach((it, i) => Object.assign(it, { root, place: places[i] }, i < places.length - 1 && { tied: true }))
+          }
           const live = items.some((it) => it.op !== null) ? items : []
           // (counted before it is tried: what takes the page down with it is set aside in the end)
           await patient(store.write({ ...record.head, tries: head.tries + 1 }))
@@ -889,7 +1067,8 @@ export class CollabSession<Op = unknown> {
             this.buffer.unshift(...live)
             k.since = head.time
             k.denied = head.denied ?? 0
-            this.drops = head.drops ?? 0
+            // (with a hub that takes parts they are counted anew, see `closedOn`)
+            this.dropped(this.most ? 0 : head.drops ?? 0)
             gone()
             const state = this.record()
             if (state && !(await k.keeper.take(state, id!))) {
@@ -1061,6 +1240,7 @@ export class CollabSession<Op = unknown> {
         this.site = m.site
         this.key = m.key
         this.hubDigests = m.digest === true
+        this.most = typeof m.parts === 'number' ? m.parts : 0
         this.joined = true
         if (first) {
           this.log = (m.ctx ?? []) as Entry<Op>[]
@@ -1086,14 +1266,17 @@ export class CollabSession<Op = unknown> {
         // (all that was sequenced is here: the changes of a page before are moved past it, then sent as ours)
         await this.takeUp()
         if (this.inflight) {
-          // not sequenced before the connection dropped: its ops were rebased onto everything up to
-          // `rev` meanwhile, so that is their base now (the hub ignores it if the first send arrived)
-          this.inflight.base = this.rev
-          this.send()
+          // not sequenced before the connection dropped (the hub ignores it if the first send arrived)
+          this.sendAgain()
         }
         await this.flush()
+        // (what was to be sent was more than this hub takes)
+        if (this.statusNow() === 'error') return
         if (this.presence !== undefined) this.transport.send({ t: 'presence', data: this.presence })
-        this.setStatus('live')
+        // (what is sent now may be what the connection closes on: said to be live once that is through, see `ack`)
+        // (nor is it, where the connection closed again while the welcome was gone through)
+        if (!this.online || link !== this.link) this.setStatus('offline')
+        else if (!this.most || this.drops < 2) this.setStatus('live')
         this.scheduleDigest()
         return
       }
@@ -1118,6 +1301,8 @@ export class CollabSession<Op = unknown> {
       case 'error':
         // (before the welcome it is about joining, not about what is pending)
         if (this.welcomed !== link) return this.fail(m.message)
+        // (let go while this end was asleep, say: nothing is wrong with what is pending)
+        if (m.message === PARTS_LOST) return this.sendAgain()
         // only what is refused for what it is is set aside: sent again, it would be refused again
         if (REFUSED_OPS.includes(m.message)) return this.fail(m.message, 'failed')
         this.stoppedWith()
@@ -1158,10 +1343,20 @@ export class CollabSession<Op = unknown> {
   private async onBatch(b: Batch) {
     if (b.seq <= this.rev) return
     if (b.seq !== this.rev + 1) return this.fail(`Missed operations (${this.rev + 1}…${b.seq - 1})`)
-    // (a batch a page before had sent, sequenced only now: ours by its id, taken up and not sent from here yet)
-    const first = this.buffer[0]
-    if (!this.inflight && first?.taken && first.batch === b.id) this.inflight = { id: b.id, base: this.rev, items: this.buffer.splice(0, this.cut()) }
-    if (this.inflight && b.id === this.inflight.id) {
+    // (a batch a page before had sent, sequenced only now: ours by its id, taken up, and not sent from here yet or cut)
+    const waiting = [...(this.inflight?.items ?? []), ...this.buffer]
+    if (b.id !== undefined && b.id !== this.inflight?.id && waiting[0]?.taken) {
+      const sent = pieceOf(b.id)
+      const past = waiting.findIndex((it) => it.root !== sent.root || it.place! < sent.from || it.place! >= sent.to)
+      const n = past < 0 ? waiting.length : past
+      if (n > 0 && n >= waiting.length - this.buffer.length) {
+        this.inflight = { id: b.id, base: this.rev, items: waiting.slice(0, n) }
+        this.buffer = waiting.slice(n)
+      }
+    }
+    // (an id that nobody could guess is ours, whatever the site: it may have been sent before that was known)
+    const ours = this.inflight?.items[0]?.taken || pieceOf(b.id ?? '').root === b.id || this.inflight?.sites?.includes(b.site)
+    if (this.inflight && b.id === this.inflight.id && ours) {
       // that page may have put more into it than its record heard of: applied as anyone's
       let more: Op[] = []
       const head = this.inflight.items[0]
@@ -1181,6 +1376,7 @@ export class CollabSession<Op = unknown> {
       await this.remote(ops)
       this.adapter.arrived?.(Array.isArray(b.ops) ? (b.ops as Op[]) : [])
       this.log.push({ seq: b.seq, site: b.site, ops, id: b.id })
+      if (b.id !== undefined) this.renamed(b.id)
     }
     this.rev = b.seq
     const max = this.opts.logWindow ?? 5000
@@ -1300,9 +1496,9 @@ export class CollabSession<Op = unknown> {
    * processed would block the room for good: everyone replays it): `apply` then fails for the op concerned and only
    * that op is lost.
    */
-  private async prepare(ops: Op[]) {
+  private async prepare(ops: Op[], later: Item<Op>[] = []) {
     try {
-      const work = this.adapter.prepare?.(ops)
+      const work = this.adapter.prepare?.(ops, later.filter((it) => it.applied && it.op).map((it) => it.op as Op))
       if (!work) return
       let over = false
       const done = work.finally(() => {
@@ -1327,7 +1523,16 @@ export class CollabSession<Op = unknown> {
   }
 
   private async remote(ops: Op[]) {
-    await this.prepare(ops)
+    await this.prepare(ops, [...(this.inflight?.items ?? []), ...this.buffer])
+    const done = this.adapter.hold?.()
+    try {
+      await this.merge(ops)
+    } finally {
+      done?.()
+    }
+  }
+
+  private async merge(ops: Op[]) {
     const pending = [...(this.inflight?.items ?? []), ...this.buffer]
     if (!pending.length) {
       this.adapter.follow?.(ops)
@@ -1371,7 +1576,9 @@ export class CollabSession<Op = unknown> {
     const items = this.inflight!.items
     this.inflight = null
     if (this.keeping) this.keeping.denied = 0
-    this.drops = 0
+    this.dropped(0)
+    this.tellStuck()
+    if (this.status === 'offline' && this.online && !this.behind) this.setStatus('live')
     const hole = items.findIndex((it) => it.op && !it.applied)
     const answers: (() => void)[] = []
     if (hole >= 0) {
@@ -1379,7 +1586,7 @@ export class CollabSession<Op = unknown> {
       // them, and are moved past them before they are replayed and sent (a row typed in while a row insert above it
       // waited went to the row below it: the one the insert had pushed down to where it was typed)
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
-      await this.prepare(waited)
+      await this.prepare(waited, [...items.slice(hole), ...this.buffer])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
       const tail = [...items.slice(hole), ...this.buffer]
       await this.revertAll(tail)
@@ -1417,9 +1624,25 @@ export class CollabSession<Op = unknown> {
       const next = this.buffer[i + 1]
       bytes += wireSize(it.op)
       // (nor does it go past where the record on the device says another batch starts)
-      return this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > 2 * BATCH_BYTES)
+      return !this.together(it, next) && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
     })
     return at >= 0 ? at + 1 : this.buffer.length
+  }
+
+  /**
+   * Whether the op after `it` must be in its batch. A hub that takes no parts gets a batch as one message, and what is
+   * between may take 16 MB in one: two halves that are too large together and not each go one by one there, cut where any
+   * batch is. Should the second be refused then, the others have the first alone (cells cut, and pasted nowhere): the
+   * session stops and says so, and this copy holds both. (Named as two batches for such a hub, they stay two: the record
+   * on the device may still say so, and the next page would send the second again.)
+   */
+  private together(it: Item<Op>, next: Item<Op> | undefined): boolean {
+    return !!it.tied && this.most > 0 && !next?.batch
+  }
+
+  /** a batch of several edits is no larger than `bytes`, nor than what the hub takes for sure (see `fits`) */
+  private atMost(bytes: number): number {
+    return this.most ? Math.min(bytes, this.most / 8) : bytes
   }
 
   private get sendable(): boolean {
@@ -1449,8 +1672,11 @@ export class CollabSession<Op = unknown> {
     // are moved past it (`ack`) before they are sent — sent in its batch, they went to the room as made, wrong
     // (nor does it go past where the record on the device says another batch starts)
     const items = this.buffer.splice(0, this.cut())
-    const id = items[0].batch ?? this.batchId()
+    const id = this.named(items, this.buffer[0])
     this.inflight = { id, base: this.rev, items }
+    // (a part of a batch goes once the record names it so, or the store does not answer: an editor from before parts of
+    // batches would take the whole it finds there for not sent)
+    if (this.keeping && pieceOf(id).root !== id) await this.keeping.keeper.keep(this.record())
     this.send()
   }
 }

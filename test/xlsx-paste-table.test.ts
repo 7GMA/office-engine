@@ -1,7 +1,9 @@
 /** a table pasted from another program: its cells by their values, its formats as content (#620, #362) */
 import { describe, expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
+import { getLocalHistory } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
+import { TOO_LARGE } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import { openSource } from '../src/core/source'
@@ -185,8 +187,7 @@ describe('xlsx.pasteTable', () => {
     expect((await (await b.save()).text('xl/worksheets/sheet1.xml'))!).not.toContain('<mergeCell ')
   })
 
-  const room = async (blob: Blob) => {
-    const hub = new CollabHub()
+  const room = async (blob: Blob, hub = new CollabHub()) => {
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
     const client = await DocumentClient.open(blob, { worker: false })
     await client.call('xlsx.load', 0)
@@ -248,6 +249,108 @@ describe('xlsx.pasteTable', () => {
     await x.settle()
     expect(await x.values()).toEqual(before)
     x.close()
+  })
+
+  describe('what could be redone still can, where nothing of them is made', () => {
+    /** a room in which one edit was undone; `steps`: what there is to undo and to redo */
+    const undone = async () => {
+      const x = await room(await book({ sheets: [{ name: 'S', rows: rows([['a', 'b'], [1, 2]]) }] }))
+      await x.client.call('xlsx.set', 0, [{ r: 5, c: 3, input: 'again' }])
+      await x.client.call('xlsx.undo')
+      await x.settle()
+      return { ...x, before: await x.values(), steps: () => getLocalHistory(x.client) }
+    }
+    const redone = async (x: Awaited<ReturnType<typeof undone>>) => {
+      await x.settle()
+      expect([await x.values(), x.steps()]).toEqual([x.before, { undo: 0, redo: 1 }])
+      await x.client.call('xlsx.redo')
+      await x.settle()
+      expect([await x.values(), x.steps()]).toEqual([[...x.before, '5,3=again'], { undo: 1, redo: 0 }])
+      x.close()
+    }
+    /** the last of them is refused once the others are made */
+    const range = { r0: 0, c0: 0, r1: 1, c1: 1 }
+    const late: any[] = [{ op: 'paste', range: { r0: 3, c0: 0, r1: 3, c1: 0 }, cells: [[[1, 'new', 0]]], from: { sheet: '', r0: 3, c0: 0 } }, { op: 'merge', range: { ...range, r0: 1 } }, { op: 'sort', range, col: 0 }]
+
+    for (const [what, table, most] of [
+      ['a pasted table too large for the room, and its merged cells', MERGED, 40],
+      ['a pasted table too large for the room, whose merged cells are not', [[{ text: 'long '.repeat(400) }, null], ...MERGED], 1000],
+      ['a pasted table without merged cells', [[{ text: 'long '.repeat(400) }]], 1000],
+    ] as const)
+      test(what, async () => {
+        const x = await undone()
+        ;(x.collab.session as unknown as { most: number }).most = most
+        await expect(x.client.call('xlsx.pasteTable', 0, { r: 2, c: 0 }, table as unknown as (PastedSheetCell | null)[][], {})).rejects.toThrow(TOO_LARGE)
+        ;(x.collab.session as unknown as { most: number }).most = 0
+        await redone(x)
+      })
+
+    test('operations of which a later one is refused only once those before it are made', async () => {
+      const x = await undone()
+      await expect(x.client.call('xlsx.sheetOps', 0, late)).rejects.toThrow()
+      await redone(x)
+    })
+
+    test('rows deleted before the one that is refused stay deleted, and no older step is taken back for them', async () => {
+      const x = await room(await book({ sheets: [{ name: 'S', rows: rows([['a', 'b'], [1, 2], [3, 4]]) }] }))
+      await x.client.call('xlsx.set', 0, [{ r: 5, c: 3, input: 'mine' }])
+      await x.client.call('xlsx.set', 0, [{ r: 5, c: 2, input: 'undone' }])
+      await x.client.call('xlsx.undo')
+      await expect(x.client.call('xlsx.sheetOps', 0, [{ op: 'deleteRows', at: 2, n: 1 }, ...late.slice(1)])).rejects.toThrow()
+      await x.settle()
+      expect([await x.values(), getLocalHistory(x.client)]).toEqual([['0,0=a', '0,1=b', '1,0=1', '1,1=2', '4,3=mine'], { undo: 1, redo: 0 }])
+      x.close()
+    })
+
+    test('but not where something else was done meanwhile', async () => {
+      const x = await undone()
+      const refused = x.client.call('xlsx.sheetOps', 0, late).then(() => 'made', () => 'refused')
+      while (x.steps()!.undo < 2) await Promise.resolve()
+      await x.client.call('xlsx.set', 0, [{ r: 6, c: 3, input: 'new' }])
+      expect(await refused).toBe('refused')
+      await x.settle()
+      expect([await x.values(), x.steps()]).toEqual([[...x.before, '6,3=new'], { undo: 1, redo: 0 }])
+      x.close()
+    })
+
+    test('nor where Undo was pressed meanwhile: Redo makes the step again that it took back', async () => {
+      const x = await room(await book({ sheets: [{ name: 'S', rows: rows([['a', 'b'], [1, 2]]) }] }))
+      const before = await x.values()
+      for (const [c, input] of [[2, 'older'], [3, 'undone']] as const) await x.client.call('xlsx.set', 0, [{ r: 5, c, input }])
+      await x.client.call('xlsx.undo')
+      await x.settle()
+      ;(x.collab.session as unknown as { most: number }).most = 1000
+      const table = [[{ text: 'long '.repeat(400), span: [1, 2] }, null]] as (PastedSheetCell | null)[][]
+      const refused = x.client.call('xlsx.pasteTable', 0, { r: 2, c: 0 }, table, {}).then(() => 'made', () => 'refused')
+      while (getLocalHistory(x.client)!.undo < 2) await Promise.resolve()
+      // (the paste, and the step before it)
+      await Promise.all([x.client.call('xlsx.undo'), x.client.call('xlsx.undo')])
+      expect(await refused).toBe('refused')
+      ;(x.collab.session as unknown as { most: number }).most = 0
+      await x.settle()
+      expect(await x.values()).toEqual(before)
+      await x.client.call('xlsx.redo')
+      await x.settle()
+      expect(await x.values()).toEqual([...before, '5,2=older'])
+      x.close()
+    })
+
+    test('and not where rows moved meanwhile: a row put in again would go to where it was before', async () => {
+      const [hub, file] = [new CollabHub(), await book({ sheets: [{ name: 'S', rows: rows([['a', 'b'], [1, 2], [3, 4]]) }] })]
+      const [x, other] = [await room(file, hub), await room(file, hub)]
+      await x.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 2, n: 1 })
+      await x.client.call('xlsx.undo')
+      await x.settle()
+      // (rows put in wait for the hub: those of the other come in before)
+      const moved = other.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 2 })
+      await expect(x.client.call('xlsx.sheetOps', 0, [{ op: 'insertRows', at: 6, n: 1 }, { op: 'merge', range: { r0: 0, c0: 0, r1: 0, c1: 1 } }, { op: 'sort', range, col: 0 }])).rejects.toThrow()
+      await moved
+      for (const c of [x, other]) await c.settle()
+      expect(getLocalHistory(x.client)).toEqual({ undo: 0, redo: 0 })
+      expect(await x.client.call('xlsx.redo')).toBeNull()
+      for (const c of [x, other]) expect(await c.values()).toEqual(['2,0=a', '2,1=b', '3,0=1', '3,1=2', '4,0=3', '4,1=4'])
+      for (const c of [x, other]) c.close()
+    })
   })
 })
 

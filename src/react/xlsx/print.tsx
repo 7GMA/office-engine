@@ -1,5 +1,7 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
 import { byCell, sparklineEl } from './sparklines'
+import { drawingBox, PrintedDrawing, readDrawings, type ShownDrawing } from './drawings'
+import { rotated, tilted } from './turned'
 import type { DocumentClient } from '../../core/worker/client'
 import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
@@ -9,7 +11,7 @@ import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
-import { fontOf, lineWidth, runCss, wrapHeights } from './measure'
+import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
 import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
@@ -18,6 +20,8 @@ import { findLinks, openHref } from '../../core/url'
 import { type Strings } from '../strings/en'
 
 export interface SheetLayout {
+  /** the columns run from the right */
+  rtl?: boolean
   rows: number
   cols: number
   rowAxis: Axis
@@ -33,6 +37,10 @@ export interface SheetLayout {
 
 const CHUNK = 2000
 const MAX_PRINT_ROWS = 20_000
+/** how far the table of a web page goes past the cells used to lie under a drawing: empty cells, rows and columns */
+const DRAWN_CELLS = 20_000
+const DRAWN_ROWS = 1000
+const DRAWN_COLS = 200
 /** Rows per `<table>`: Chrome paginates one long table in worse than linear time; short tables stay linear. */
 const TABLE_ROWS = 100
 /** printable width (px) of portrait / landscape paper after margins (A4 and Letter) */
@@ -214,20 +222,59 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
   }
 }
 
-/** Shown values of the sheet as CSV / TSV (UTF-8 BOM for CSV so Excel reads accents). */
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
+/** the index in [0, `max`] of the row or column the place `px` is in */
+function lineAt(axis: Axis, px: number, max: number): number {
+  let lo = 0
+  let hi = max
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (axis.pos(mid) <= px) lo = mid
+    else hi = mid - 1
+  }
+  return lo
+}
+
+/** the first of `shown` (in order) at or after `i`, else the last */
+function shownFrom(shown: number[], i: number): number | undefined {
+  let lo = 0
+  let hi = shown.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (shown[mid] < i) lo = mid + 1
+    else hi = mid
+  }
+  return shown[Math.min(lo, shown.length - 1)]
+}
+
+/** the cells with a thread that is not resolved, by cell (row * 16384 + column): those the grid marks */
+async function markedCells(client: DocumentClient, path: string | undefined): Promise<number[]> {
+  if (!path) return []
+  return (await client.call('comments.list')).flatMap((c) => (!c.parent && !c.done && c.at && 'sheet' in c.at && c.at.sheet === path && c.at.r < MAX_PRINT_ROWS ? [c.at.r * 16384 + c.at.c] : []))
+}
+
 /**
- * The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. `web`: for a web page,
- * whose cells are links where the sheet's are.
+ * The web page of a sheet: a table of its cells (used range, hidden rows / columns left out), with its pictures, charts
+ * and shapes over them, each in the cell it starts in, so that it stays with it in whatever font the rows are set.
+ * Printed from a browser, it is fitted to the paper width.
  */
-export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns, web = false): Promise<Printable> {
+export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   // (the rows that did not arrive would be gone from the file made, without a word)
   if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
-  const hrefs = web ? await sheetHrefs(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS)) : undefined
+  const hrefs = await sheetHrefs(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
   const sparks = byCell(await client.call('xlsx.sparklines', sheet()))
+  // what stands over the cells is left out where it cannot be read, and said to be: the cells are the page all the same
+  let unread = false
+  const without = (e: Error): never[] => {
+    console.warn('[office-engine] left out of the web page:', e.message)
+    unread = true
+    return []
+  }
+  const marks = await markedCells(client, meta.sheets[sheet()]?.path).catch(without)
+  const drawings: ShownDrawing[] = await readDrawings(client, sheet()).catch(without)
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
@@ -240,6 +287,21 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     }
   }
   for (const s of sparks.list) if (s.r < MAX_PRINT_ROWS) (lastR = Math.max(lastR, s.r)), (lastC = Math.max(lastC, s.c))
+  const boxes = drawings.flatMap((d) => {
+    const box = drawingBox(d, l.colAxis, l.rowAxis)
+    return box ? [{ d, box }] : []
+  })
+  // cells under the drawings and the marks of comments, as far as they are not too many: a drawing further out hangs
+  // from the last cell, a mark further out is left out
+  const maxC = lastC + Math.max(1, Math.min(DRAWN_COLS, Math.floor(DRAWN_CELLS / Math.max(1, lastR + 1))))
+  const near = marks.filter((at) => at % 16384 <= maxC)
+  let endC = boxes.reduce((n, { box }) => Math.max(n, lineAt(l.colAxis, box.x + Math.max(0, box.w - 0.5), MAX_COL)), -1)
+  endC = near.reduce((n, at) => Math.max(n, at % 16384), endC)
+  lastC = Math.max(lastC, Math.min(endC, maxC))
+  const maxR = Math.min(MAX_PRINT_ROWS - 1, lastR + Math.max(1, Math.min(DRAWN_ROWS, Math.floor(DRAWN_CELLS / (lastC + 1)))))
+  let endR = boxes.reduce((n, { box }) => Math.max(n, lineAt(l.rowAxis, box.y + Math.max(0, box.h - 0.5), MAX_ROW)), -1)
+  endR = near.reduce((n, at) => (at < (maxR + 1) * 16384 ? Math.max(n, Math.floor(at / 16384)) : n), endR)
+  lastR = Math.max(lastR, Math.min(endR, maxR))
   const merges = l.merges.filter((m) => m.r0 <= lastR && m.c0 <= lastC)
   for (const m of merges) {
     lastR = Math.max(lastR, Math.min(m.r1, MAX_PRINT_ROWS - 1))
@@ -248,7 +310,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   const cols: number[] = []
   for (let c = 0; c <= lastC; c++) if (l.colAxis.size(c) > 0) cols.push(c)
   const anchors = new Map<number, Merge>()
-  const covered = new Set<number>()
+  /** the places a merged cell covers, and where it is written */
+  const covered = new Map<number, number>()
   const key = (r: number, c: number) => r * 16384 + c
   // a row may start a new table unless a merge runs across it
   const across = new Int32Array(lastR + 2)
@@ -261,7 +324,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     // (written where it begins to show: its first row or column may be hidden)
     const at = key(firstShown(l.rowAxis, m.r0, r1), firstShown(l.colAxis, m.c0, Math.min(m.c1, lastC)))
     anchors.set(at, m)
-    for (let r = m.r0; r <= r1; r++) for (let c = m.c0; c <= m.c1; c++) if (key(r, c) !== at) covered.add(key(r, c))
+    for (let r = m.r0; r <= r1; r++) for (let c = m.c0; c <= m.c1; c++) if (key(r, c) !== at) covered.set(key(r, c), at)
     if (r1 > m.r0) {
       across[m.r0 + 1]++
       across[r1 + 1]--
@@ -271,6 +334,46 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     let n = 0
     for (let i = a; i <= b; i++) if (axis.size(i) > 0) n++
     return Math.max(1, n)
+  }
+
+  // what stands over a cell (drawings, the mark of a comment), by the `<td>` it is written in
+  const over = new Map<number, ReactNode[]>()
+  const put = (at: number, node: ReactNode) => {
+    const td = covered.get(at) ?? at
+    const had = over.get(td)
+    if (had) had.push(node)
+    else over.set(td, [node])
+  }
+  const rows: number[] = []
+  for (let r = 0; r <= lastR; r++) if (l.rowAxis.size(r) > 0) rows.push(r)
+  boxes.forEach(({ d, box }, i) => {
+    const r = shownFrom(rows, d.from?.r ?? lineAt(l.rowAxis, box.y, MAX_ROW))
+    const c = shownFrom(cols, d.from?.c ?? lineAt(l.colAxis, box.x, MAX_COL))
+    if (r === undefined || c === undefined) return
+    const td = covered.get(key(r, c)) ?? key(r, c)
+    const size = { width: box.w, height: box.h }
+    // (a chart's picture of its own: drawn for this page, it leaves the one on screen as it is)
+    const shown: ShownDrawing = d.model ? { ...d, model: { ...d.model, key: undefined } } : d
+    put(
+      td,
+      <div
+        key={'d' + i}
+        className="de-print-drawing"
+        // (from the side column A is at; said outright, as the cell it hangs from reads left to right)
+        style={{ [l.rtl ? 'right' : 'insetInlineStart']: box.x - l.colAxis.pos(td % 16384), top: box.y - l.rowAxis.pos(Math.floor(td / 16384)), zIndex: i + 1, ...size }}
+        {...(d.els && d.title ? { role: 'img', 'aria-label': d.title } : {})}
+      >
+        {/* (its insides read left to right, also in a sheet that is mirrored) */}
+        <div style={{ direction: 'ltr', position: 'relative', ...size }}><PrintedDrawing d={shown} style={{ left: 0, top: 0, ...size }} client={client} /></div>
+      </div>,
+    )
+  })
+  for (const at of new Set(marks)) {
+    const r = Math.floor(at / 16384)
+    const c = at % 16384
+    // (one on a hidden cell is hidden with it)
+    if (!covered.has(at) && !(l.rowAxis.size(r) && l.colAxis.size(c))) continue
+    put(at, <span key={'m' + at} className="de-print-mark" role="img" aria-label={t.xlsx.cellComment} style={{ zIndex: boxes.length + 1 }} />)
   }
 
   const colStyle = Array.from({ length: lastC + 1 }, (_, c) => l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] ?? 0)
@@ -302,11 +405,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
-      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: 0, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
+      const rot = Number(textRotate ?? 0)
+      const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
       const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)
@@ -316,7 +421,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const inRuns = !!parts && look?.text === undefined && !!text
       if (inRuns) content = parts.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>)
       if (fitted?.squeeze) content = <span style={{ whiteSpace: 'pre', ...(shrinkToFit ? { fontSize: `${fitted.squeeze}em` } : { display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }) }}>{text}</span>
-      if (fill && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
+      if (fill && !rot && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
           <span className="de-spread">
             <span>{text.slice(0, fill[0])}</span>
@@ -328,22 +433,24 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const rtl = readsRtl(own, kind, raw)
       const align = cellAlign(own, kind, raw)
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
-      const next = cols[k + 1]
       /** nothing is in the way of a text there */
       const free = (at: number) => !cells.get(at)?.[1] && !covered.has(key(r, at)) && !anchors.has(key(r, at))
-      let spill = !!text && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || free(next))
-      // (a right-to-left one at the right runs over an empty neighbour before it)
-      const prev = cols[k - 1]
-      if (rtl && align === 'right') spill = !!text && !m && !whiteSpace && prev !== undefined && free(prev)
+      // (the columns it runs towards as the sheet counts them: the other way about in a sheet from the right)
+      const step = (rtl ? -1 : 1) * (l.rtl ? -1 : 1)
+      const beside = cols[k + step]
+      // (a right-to-left one at the right runs to the left, but not past where the table begins)
+      const spills = !!text && !rot && !m && !whiteSpace && align === (rtl ? 'right' : 'left')
+      let spill = spills && (beside === undefined ? step > 0 : free(beside))
       // (as far as they are empty: what it is cut at, `fitText`, to the left under 0; past the first or last column it runs on)
-      let over: number | undefined
+      let past: number | undefined
       if (spill) {
-        let j = rtl ? k - 1 : k + 1
-        while (j >= 0 && j < cols.length && free(cols[j])) j += rtl ? -1 : 1
-        if (cols[j] !== undefined) over = rtl ? l.colAxis.pos(cols[j] + 1) - l.colAxis.pos(c) : l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
+        let j = k + step
+        while (j >= 0 && j < cols.length && free(cols[j])) j += step
+        // (under 0: to the left, as it is seen)
+        if (cols[j] !== undefined) past = (rtl ? -1 : 1) * (step > 0 ? l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1) : l.colAxis.pos(c) - l.colAxis.pos(cols[j] + 1))
       }
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
-      if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
+      if (text && !rot && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
         let end = c
         if (!m && !taken && mayRunOver(own, kind)) {
           let last = c
@@ -353,22 +460,37 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
         const times = fillTimes(lineWidth(text, own, base, basePx), room)
         spill = end > c
-        over = undefined
+        past = undefined
         if (times > 1) content = inRuns ? Array.from({ length: times }, (_, n) => <Fragment key={n}>{content}</Fragment>) : text.repeat(times)
+        // (from the right, the cells the copies run over are to the left: they start at the left of the last of them)
+        if (l.rtl && end > c) content = <span style={{ position: 'relative', left: w - (l.colAxis.pos(end + 1) - l.colAxis.pos(c)) }}>{content}</span>
       }
-      const href = text ? hrefs?.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
+      const href = text ? hrefs.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
       if (href) content = <a href={href}>{content}</a>
-      else if (hrefs && kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, own.color !== undefined || !!color)
+      else if (kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, own.color !== undefined || !!color)
       // "Distributed": every line to both edges, a lone word in the middle
       const lone = !!distributed && !/\s/.test(text)
-      if (distributed) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
+      if (distributed && !rot) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
       // vertical Justify and Distributed: wrapped lines over the whole height, as in the grid
-      if (text && valignSpread && whiteSpace) {
+      if (text && !rot && valignSpread && whiteSpace) {
         const line = fontPx(own.fontSize, basePx) * 1.2
         const [high] = wrapHeights([{ text, css: own, width: w - taken - indentOf(rest) - 6 }], base, basePx)
-        const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
         const pitch = spreadPitch(tall - 1, line, Math.round((high - 1) / line))
         if (pitch !== undefined) content = <span style={{ display: 'block', lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }}>{content}</span>
+      }
+      // turned and stacked text: a box as high as the cell, set as the grid sets it
+      if (text && rot) {
+        const line = fontPx(own.fontSize, basePx) * 1.2
+        const tilt = Math.abs(rot) < 90 && !whiteSpace && align === 'left'
+        const turned = tilt ? tilted(rot, line) : rotated(rot, () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined), line)
+        // (a row of no height of its own grows for it, as the grid's does once it is seen)
+        const high = !m && h === l.rowAxis.def ? Math.max(h, rotatedHeight(text, own, base, basePx, rot)) : tall
+        const side = align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
+        content = (
+          <div style={{ display: 'flex', height: high - 1, alignItems: (alignItems as string) ?? 'flex-end', justifyContent: side, overflow: tilt ? 'visible' : 'hidden' }}>
+            <span style={{ display: 'inline-block', ...turned }}>{content}</span>
+          </div>
+        )
       }
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
@@ -392,24 +514,63 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         }
         const line = style.borderBottom !== undefined && style.borderBottom !== 'none'
         for (let i = c; i <= end; i++) under[i] = line
+        // (the side towards column A is at the right where the columns run from there)
+        if (l.rtl) {
+          const { borderLeft, borderRight } = style
+          delete style.borderLeft
+          delete style.borderRight
+          if (borderLeft !== undefined) style.borderRight = borderLeft
+          if (borderRight !== undefined) style.borderLeft = borderRight
+        }
       }
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
       if (taken) style.paddingLeft = taken + 2
       const spark = sparks.rows.get(m?.r0 ?? r)?.get(m?.c0 ?? c)
       if (spark) style.position = 'relative'
+      let body: ReactNode = (
+        <>
+          {decor}
+          {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: Math.max(1, w - 1), height: Math.max(1, tall - 1) }, t)}
+          {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
+        </>
+      )
+      let cut: Record<string, unknown> = text && !rot && (!spill || past !== undefined) ? { 'data-de-fit': kind === 1 ? '#' : inRuns ? 'runs' : '', 'data-de-over': past || undefined } : {}
+      const on = over.get(key(r, c))
+      if (on) {
+        // (a clip or a direction of the `<td>` would cut or mirror what stands over it: the text takes them)
+        const { direction: reads, paddingLeft = 3, paddingRight = 3 } = style
+        delete style.direction
+        style.position = 'relative'
+        // (the text's element takes the cell's padding too: it is cut where the text of any other cell is)
+        if (text) {
+          delete style.paddingLeft
+          delete style.paddingRight
+          style.padding = 0
+        }
+        body = (
+          <>
+            {text ? (
+              <span className="de-print-text" style={{ paddingLeft, paddingRight, direction: reads }} {...cut}>
+                {body}
+              </span>
+            ) : (
+              body
+            )}
+            {on}
+          </>
+        )
+        cut = {}
+      }
       tds.push(
         <td
           key={c}
           style={style}
-          data-de-fit={text && (!spill || over !== undefined) ? (kind === 1 ? '#' : inRuns ? 'runs' : '') : undefined}
-          data-de-over={text && over ? over : undefined}
+          {...cut}
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
-          {decor}
-          {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: Math.max(1, w - 1), height: Math.max(1, (m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h) - 1) }, t)}
-          {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
+          {body}
         </td>,
       )
     })
@@ -422,8 +583,11 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   if (trs.length || !tables.length) tables.push(trs)
 
   const width = cols.reduce((w, c) => w + l.colAxis.size(c), 0)
-  const landscape = width > PORTRAIT_W
-  const fit = Math.max(0.35, Math.min(1, (landscape ? LANDSCAPE_W : PORTRAIT_W) / Math.max(1, width)))
+  // room for what reaches past the table (below it no row grows, so it stays as far past)
+  const right = boxes.reduce((n, { box }) => Math.max(n, box.x + box.w - width), 0)
+  const bottom = boxes.reduce((n, { box }) => Math.max(n, box.y + box.h - l.rowAxis.pos(lastR + 1)), 0)
+  const landscape = width + right > PORTRAIT_W
+  const fit = Math.max(0.35, Math.min(1, (landscape ? LANDSCAPE_W : PORTRAIT_W) / Math.max(1, width + right)))
   const className = l.gridLines ? 'de-print-table de-print-grid' : 'de-print-table'
   const tableStyle = { width, ...(meta.baseFont as CSSProperties) }
   const colgroup = (
@@ -434,19 +598,24 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     </colgroup>
   )
   const node = (
-    <div className="de-print-sheet de-print-fit" style={{ '--de-fit': fit } as CSSProperties}>
-      {tables.map((rows, i) => (
-        <table key={i} className={className} style={tableStyle}>
-          {colgroup}
-          <tbody>{rows}</tbody>
-        </table>
-      ))}
+    // (`dir` puts column A of each table at the right of it, and the tables at the right of the page)
+    <div className="de-print-sheet de-print-fit" dir={l.rtl ? 'rtl' : undefined} style={{ '--de-fit': fit } as CSSProperties}>
+      <div style={right || bottom ? { paddingInlineEnd: right || undefined, paddingBottom: bottom || undefined } : undefined}>
+        {tables.map((rows, i) => (
+          <table key={i} className={className} style={tableStyle}>
+            {colgroup}
+            <tbody>{rows}</tbody>
+          </table>
+        ))}
+      </div>
     </div>
   )
   return {
     node,
+    ...(l.rtl ? { dir: 'rtl' as const } : {}),
+    sharePictures: true,
     size: landscape ? 'landscape' : 'auto',
     margin: '12mm',
-    notice: l.rows > MAX_PRINT_ROWS ? t.xlsx.printOnlyFirst(MAX_PRINT_ROWS, t.locale) : undefined,
+    notice: [l.rows > MAX_PRINT_ROWS && t.xlsx.printOnlyFirst(MAX_PRINT_ROWS, t.locale), unread && t.xlsx.webPageWithoutDrawings].filter(Boolean).join('. ') || undefined,
   }
 }

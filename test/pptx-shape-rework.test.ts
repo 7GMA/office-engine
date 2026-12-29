@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
 import { decode, encode } from '../src/collab/codec'
-import { CollabHub } from '../src/collab/hub'
+import { CollabHub, type HubOptions } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { wellFormed } from '../src/core/pptx/clip'
 import type { ShapeClip, ShapeOp, SlideModel } from '../src/core/pptx/types'
@@ -141,8 +141,8 @@ const deck = () =>
     types: {},
   } as unknown as Deck)
 
-async function room() {
-  const hub = new CollabHub()
+async function room(opts: HubOptions = {}) {
+  const hub = new CollabHub(opts)
   const file = await deck()
   const join = async (name: string) => {
     const client = await DocumentClient.open(file, { worker: false, name: 'a.pptx' })
@@ -163,7 +163,7 @@ async function room() {
     const zip = await ZipArchive.open(new BlobSource(await c.client.call('save')))
     return { zip, slide: await zip.text('ppt/slides/slide1.xml'), rels: await zip.text('ppt/slides/_rels/slide1.xml.rels') }
   }
-  return { a: all[0], b: all[1], all, join, settle, xml, close: () => all.forEach((c) => (c.collab.close(), c.client.destroy())) }
+  return { hub, a: all[0], b: all[1], all, join, settle, xml, close: () => all.forEach((c) => (c.collab.close(), c.client.destroy())) }
 }
 
 describe('in a room', () => {
@@ -239,15 +239,26 @@ describe('in a room', () => {
     close()
   })
 
-  test('a paste too large for one message is refused before it is sent', async () => {
-    const { a, settle, close } = await room()
-    const clip = (await a.client.call('pptx.copy', 0, [5]))!
-    clip.parts[0].data = new Uint8Array(12 * 1024 * 1024)
-    await expect(a.client.call('pptx.shapes', 0, [{ op: 'paste', clip }])).rejects.toThrow('cannot be shared')
-    await settle()
-    expect(a.collab.status).toBe('live')
-    close()
-  })
+  for (const parts of [true, false]) {
+    test(`a paste too large for one message ${parts ? 'goes in parts, and is taken back' : 'is refused before it is sent, where the server takes no parts'}`, async () => {
+      const { hub, a, b, settle, close } = await room({ parts })
+      const were = topsOf(await a.client.call('pptx.slide', 0))
+      const clip = (await a.client.call('pptx.copy', 0, [5]))!
+      clip.parts[0].data = new Uint8Array(12 * 1024 * 1024)
+      const pasted = a.client.call('pptx.shapes', 0, [{ op: 'paste', clip }])
+      if (!parts) await expect(pasted).rejects.toThrow('cannot be shared')
+      else {
+        await pasted
+        await settle()
+        expect(topsOf(await b.client.call('pptx.slide', 0)).length).toBe(were.length + 1)
+        await a.client.call('pptx.undo')
+      }
+      await settle()
+      for (const c of [a, b]) expect([c.collab.status, topsOf(await c.client.call('pptx.slide', 0))]).toEqual(['live', were])
+      expect(hub.rooms.get('r')!.log.length).toBe(parts ? 2 : 0)
+      close()
+    })
+  }
 })
 
 test('a group the file keeps in two versions is named as one that is not taken apart', async () => {

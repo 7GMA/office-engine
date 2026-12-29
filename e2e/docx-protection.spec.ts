@@ -114,9 +114,9 @@ test('tracked changes only: what cannot be tracked is off, in the toolbar, the m
   const was = await xmlOf(v)
   for (const name of ['Page setup', 'Header & footer', 'Bulleted list', 'Center']) expect([name, await v.btn(name).isDisabled()]).toEqual([name, true])
   await v.selectText('c')
-  expect(await v.page.getByRole('button', { name: 'Table', exact: true }).count()).toBe(0)
+  expect(await v.page.getByRole('button', { name: 'Merge cells' }).count()).toBe(0)
   await v.page.locator('.de-page td', { hasText: 'c' }).click({ button: 'right' })
-  for (const name of ['Delete row', 'Delete column', 'Insert row below']) expect([name, await v.page.getByRole('menuitem', { name }).isDisabled()]).toEqual([name, true])
+  for (const name of ['Delete row', 'Delete column', 'Insert row below', 'Distribute columns evenly']) expect([name, await v.page.getByRole('menuitem', { name }).isDisabled()]).toEqual([name, name.startsWith('Distribute')])
   await v.page.keyboard.press('Escape')
   expect(await v.page.locator('.de-col-resize, .de-hf-zone').count()).toBe(0)
   await v.selectText('agreed')
@@ -132,14 +132,14 @@ test('tracked changes only: what cannot be tracked is off, in the toolbar, the m
   })
   await v.page.waitForFunction(() => document.querySelector('.de-page')?.textContent?.includes('tail'))
   const xml = await xmlOf(v)
-  expect(xml.split('<w:tbl>').length).toBe(2)
+  expect(xml.split('<w:tbl>').length).toBe(3)
   // (without what was put in, the paragraph marks that came with it too, it is the document there was)
   const texts = (x: string) => x.replace(/<w:ins [^>]*[^/]>[\s\S]*?<\/w:ins>/g, '').match(/<w:t[ >][^<]*/g)
   expect(texts(xml)).toEqual(texts(was))
   expect(v.errors).toEqual([])
 })
 
-test('tracked changes only: paragraphs and a table copied, cut or dragged within the document go in as text (#296)', async () => {
+test('tracked changes only: paragraphs and a table copied, cut or dragged within the document go in (#296)', async () => {
   const v = await open(protect('trackedChanges'), {}, '<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>Middle</w:t></w:r></w:p>' + table([['a', 'b'], ['c', 'd']]) + para('after it'))
   await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
   const was = await xmlOf(v)
@@ -164,9 +164,29 @@ test('tracked changes only: paragraphs and a table copied, cut or dragged within
   await v.page.mouse.up()
   await v.page.locator('.de-page td', { hasText: 'text' }).waitFor()
   const xml = await xmlOf(v)
-  expect([xml.split('<w:tbl>').length, xml.split('<w:jc w:val="center"/>').length]).toEqual([2, 2])
+  expect([xml.split('<w:tbl>').length, xml.split('<w:jc w:val="center"/>').length]).toEqual([3, 2])
   const texts = (x: string) => x.replace(/<w:ins [^>]*[^/]>[\s\S]*?<\/w:ins>/g, '').replace(/w:delText/g, 'w:t').match(/<w:t[ >][^<]*/g)!.map((t) => t.replace(/^[^>]*>/, '')).join('')
   expect(texts(xml)).toBe(texts(was))
+  expect(v.errors).toEqual([])
+})
+
+test('tracked changes only: rows and columns are put in and deleted as changes, a column under a merged cell is not (#296)', async () => {
+  const wide = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>wide</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>left</w:t></w:r></w:p></w:tc><w:tc><w:tcPr/><w:p><w:r><w:t>right</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+  const v = await open(protect('trackedChanges'), {}, table([['a', 'b'], ['c', 'd']]) + para('between') + wide + para('after'))
+  const act = async (cell: string, name: string) => {
+    await v.selectText(cell)
+    await v.page.locator('.de-page td', { hasText: cell }).first().click({ button: 'right' })
+    await v.page.getByRole('menuitem', { name }).click()
+  }
+  const was = await xmlOf(v)
+  await act('left', 'Delete column')
+  await v.page.getByText('this change cannot be tracked').waitFor()
+  expect(await xmlOf(v)).toBe(was)
+  await act('left', 'Delete row')
+  await act('c', 'Insert row below')
+  await act('c', 'Delete column')
+  const xml = await xmlOf(v)
+  expect(['<w:cellDel ', '<w:cellIns ', '<w:trPr><w:ins ', '<w:trPr><w:del '].map((x) => xml.split(x).length - 1)).toEqual([3, 0, 1, 1])
   expect(v.errors).toEqual([])
 })
 

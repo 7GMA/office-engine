@@ -81,7 +81,7 @@ describe('accept and reject over a selection that holds tables', () => {
       expect(d.ed.changeCount()).toBeGreaterThan(0)
       selectAll(d)
       expect(d.ed.review(accept)).toBeGreaterThan(0)
-      expect(await saved(d)).toEqual(accept ? [['', ''], '', [''], '', ['']] : all)
+      expect(await saved(d)).toEqual(accept ? [''] : all)
       expect(d.ed.changeCount()).toBe(0)
       await unmarked(d)
       d.ed.undo()
@@ -95,7 +95,8 @@ describe('accept and reject over a selection that holds tables', () => {
     opDelete(d.ed, selectAll(d))
     await d.settle()
     d.ed.input.lastSel = { a: { pa: '1', o: 0 }, f: { pa: '3', o: 3 } }
-    expect(d.ed.review(false)).toBe(3)
+    // (the three texts, the mark of the first paragraph and the row)
+    expect(d.ed.review(false)).toBe(5)
     await d.settle()
     const xml = await d.xml()
     for (const word of ['one', 'mid', 'two']) expect(xml).not.toContain(`>${word}</w:delText>`)
@@ -108,7 +109,8 @@ describe('accept and reject over a selection that holds tables', () => {
     opDelete(d.ed, selectAll(d))
     await d.settle()
     d.ed.input.lastSel = { a: { pa: '0.0.0.0', o: 0 }, f: { pa: '0.0.1.0', o: 5 } }
-    expect(d.ed.review(false)).toBe(2)
+    // (all of a row: the row too)
+    expect(d.ed.review(false)).toBe(3)
     await d.settle()
     expect((await d.xml()).match(/<w:delText/g)).toHaveLength(4)
     d.close()

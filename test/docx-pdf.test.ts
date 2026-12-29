@@ -112,6 +112,131 @@ async function broken(p: Paragraph, width: number): Promise<{ text: string[]; li
   return { text, lines: ls }
 }
 
+describe('rarer character formats (#326)', () => {
+  const r = (text: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`
+  const page = async (runs: string, parts: DocxParts = {}) => (await layout(`<w:p>${runs}</w:p>${para('next')}`, parts))[0]
+  /** the paths drawn after the page itself: the box of each, with the color of its line or fill */
+  const paths = (p: Page) =>
+    p.items.slice(1).flatMap((it) => {
+      if (it.t !== 'path') return []
+      const [xs, ys] = [it.d.flatMap((s) => ('x' in s ? [s.x] : [])), it.d.flatMap((s) => ('y' in s ? [s.y] : []))]
+      const paint = it.fill ?? it.stroke!.paint
+      return [{ x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)], color: paint.t === 'color' ? [paint.color.r, paint.color.g, paint.color.b] : [] }]
+    })
+  const BOX = '<w:bdr w:val="single" w:sz="8" w:space="0" w:color="00FF00"/>'
+
+  test('an underline has its own color, the line through the text that of the text', async () => {
+    const p = await page(r('ab', '<w:u w:val="single" w:color="FF0000"/><w:strike/>') + r('cd', '<w:u w:val="single" w:color="auto"/>'))
+    expect(paths(p).map((x) => x.color)).toEqual([[255, 0, 0], [0, 0, 0], [0, 0, 0]])
+  })
+
+  test('one box around neighbours that have the same; text stands where it does without it', async () => {
+    const p = await page(r('a') + r('bc', BOX) + r('de', `${BOX}<w:b/>`) + r('f') + r('g', BOX))
+    // (four lines each, half a line of 1 pt outside the text)
+    const ps = paths(p)
+    expect(ps.length).toBe(8)
+    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16 - 1, 96 + 5 * 16 + 1])
+    expect(ps[4].x.map((x) => Math.round(x))).toEqual([96 + 6 * 16 - 1, 96 + 7 * 16 + 1])
+    expect(ps.every((x) => x.color.join() === '0,255,0')).toBe(true)
+    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 })
+    // (not where a style's is taken off)
+    const styles = `<w:style w:type="character" w:styleId="K"><w:name w:val="K"/><w:rPr>${BOX}</w:rPr></w:style>`
+    expect(paths(await page(r('a', '<w:rStyle w:val="K"/>'), { styles })).length).toBe(4)
+    expect(paths(await page(r('a', '<w:rStyle w:val="K"/><w:bdr w:val="nil"/>'), { styles })).length).toBe(0)
+  })
+
+  test('raised and lowered text make their line higher', async () => {
+    const at = async (v: string) => {
+      const p = await page(r('a') + r('b', `<w:position w:val="${v}"/>`))
+      const y = (t: string) => texts(p.items).find((x) => x.text === t)!.y
+      return [y('b') - y('a'), y('next') - y('a')].map((x) => Math.round(x * 10) / 10)
+    }
+    expect(await at('0')).toEqual([0, 16])
+    expect(await at('12')).toEqual([-8, 16])
+    expect(await at('-12')).toEqual([8, 24])
+    // (not one of an exact height, whose text stands where it does without them: the same for marks)
+    const exact = async (rPr: string) => {
+      const p = (await layout(`<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr>${r('a')}${r('b', rPr)}</w:p>${para('next')}`))[0]
+      return ['a', 'next'].map((t) => texts(p.items).find((x) => x.text.startsWith(t))!.y)
+    }
+    const plain = await exact('<w:b/>')
+    for (const rPr of ['<w:position w:val="12"/>', '<w:position w:val="-12"/>', '<w:em w:val="dot"/>', '<w:em w:val="underDot"/>']) expect([rPr, ...(await exact(`<w:b/>${rPr}`))]).toEqual([rPr, ...plain])
+    const p = await page(r('b', '<w:position w:val="12"/>'))
+    expect(texts(p.items).find((x) => x.text === 'next')!.y - texts(p.items)[0].y).toBeCloseTo(24, 1)
+  })
+
+  test('an emphasis mark over each letter, none over spaces and punctuation', async () => {
+    const p = await page(r('ab c,', '<w:em w:val="dot"/>'))
+    expect(paths(p).map((x) => (x.x[0] + x.x[1]) / 2)).toEqual([96 + 8, 96 + 24, 96 + 32 + 8 + 8])
+    expect(paths(p)[0].y[1]).toBeLessThan(lines(p)[0].y - 12)
+    const under = await page(r('ab', '<w:em w:val="underDot"/>'))
+    expect(paths(under)[0].y[0]).toBeGreaterThan(lines(under)[0].y)
+    expect(paths(await page(r('ab', '<w:em w:val="none"/>'))).length).toBe(0)
+  })
+
+  test('the letters under an effect are no text to copy', async () => {
+    const p = await page(r('ab', '<w:emboss/>') + r('cd', '<w:outline/>'))
+    const ts = texts(p.items).filter((x) => x.text !== 'next')
+    expect(ts.map((x) => [x.text, !!x.echo, !!x.outline])).toEqual([['ab', true, false], ['ab', true, false], ['ab', false, false], ['cd', false, true]])
+    // (letters of the color of the paper, but not where they have one)
+    expect(ts[2].fill).toMatchObject({ r: 255, g: 255, b: 255 })
+    expect(texts((await page(r('ab', '<w:emboss/><w:color w:val="FF0000"/>'))).items)[2].fill).toMatchObject({ r: 255, g: 0, b: 0 })
+  })
+
+  for (const [kind, font] of [['a font in the file', undefined], ['a standard font', []]] as const)
+    test(`who searches or copies the PDF finds text with an effect once: ${kind}`, async () => {
+      const { input } = await open(['shadow', 'emboss', 'imprint', 'outline'].map((fx) => `<w:p>${r(`Secret ${fx}`, `<w:${fx}/>`)}</w:p>`).join(''))
+      const pages = await docxPages(input, { fonts: font ? new FontBook([]) : fonts(), part: async () => null })
+      expect(texts(pages[0].items).filter((x) => x.echo).length).toBeGreaterThanOrEqual(5)
+      const pdf = await writePdf(pages)
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      const doc = await pdfjs.getDocument({ data: pdf, useSystemFonts: false, isEvalSupported: false }).promise
+      const page1 = await doc.getPage(1)
+      const read = (await page1.getTextContent()).items.map((x) => ('str' in x ? x.str + (x.hasEOL ? '\n' : '') : '')).join('')
+      // (what is under the letters is drawn all the same: a pattern each)
+      const { fnArray, argsArray } = await page1.getOperatorList()
+      const patterns = fnArray.filter((f, i) => f === pdfjs.OPS.setFillColorN && argsArray[i][0] === 'TilingPattern').length
+      await doc.destroy()
+      expect(read.split('\n').map((l) => l.trim())).toEqual(['Secret shadow', 'Secret emboss', 'Secret imprint', 'Secret outline'])
+      expect(patterns).toBe(texts(pages[0].items).filter((x) => x.echo).length)
+    })
+
+  test('ruby: the guide text stands over the middle of its base, the wider one takes the room', async () => {
+    const ruby = (base: string, rt: string) => `<w:r><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>${rt}</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>${base}</w:t></w:r></w:rubyBase></w:ruby></w:r>`
+    const p = await page(r('a') + ruby('BB', 'kk') + r('c') + ruby('D', 'kkkk') + r('e'))
+    const at = Object.fromEntries(texts(p.items).map((x) => [x.text, x]))
+    // (the guide text is 6 pt: 8 px a letter)
+    expect([at.BB.x, at.kk.x, at.c.x, at.D.x, at.kkkk.x, at.e.x]).toEqual([112, 120, 144, 168, 160, 192])
+    expect(at.kk.size).toBe(8)
+    expect(at.kk.y).toBeLessThan(at.BB.y - 12)
+    expect(at.next.y - at.a.y).toBeCloseTo(16, 3)
+    expect(at.a.y - 96).toBeGreaterThan(16)
+  })
+
+  test('raised, lowered or small text has its guide with it, as far over it as over other text', async () => {
+    // (Word sets a format on the runs of the guide too)
+    const drawn = async (rPr: string, guide = rPr) => {
+      const p = await page(r('a') + `<w:r><w:rPr>${rPr}</w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:rPr>${guide}</w:rPr><w:t>kk</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BB</w:t></w:r></w:rubyBase></w:ruby></w:r>`)
+      return Object.fromEntries(texts(p.items).map((x) => [x.text, x]))
+    }
+    const plain = await drawn('')
+    const gap = plain.BB.y - plain.kk.y
+    for (const [rPr, up] of [['<w:position w:val="12"/>', 8], ['<w:position w:val="-12"/>', -8]] as const) {
+      const at = await drawn(rPr)
+      expect((await drawn(rPr, '')).kk.y).toBeCloseTo(at.kk.y, 3)
+      expect(at.a.y - at.BB.y).toBeCloseTo(up, 3)
+      expect(at.BB.y - at.kk.y).toBeCloseTo(gap, 3)
+      // (the line has the room for it, and no more)
+      expect(at.a.y - plain.a.y).toBeCloseTo(up, 3)
+      expect(at.next.y - at.a.y).toBeCloseTo(plain.next.y - plain.a.y + Math.max(0, -up), 3)
+    }
+    // (the guide of a superscript is no superscript of its own)
+    const sup = await drawn('<w:vertAlign w:val="superscript"/>')
+    expect(sup.kk.size).toBe(plain.kk.size)
+    expect(sup.BB.y - sup.kk.y).toBeCloseTo(gap, 3)
+  })
+})
+
 describe('the color of the pages (#763)', () => {
   const back = async (el: string, settings = '<w:displayBackgroundShape/>') => {
     const body = para('Invitation') + table([['cell']], { tcPr: () => '<w:shd w:val="clear" w:fill="FFFFFF"/>' })
@@ -1734,6 +1859,16 @@ describe('alignment tabs', () => {
     // the leader of the last one
     expect(texts(page.items).some((x) => /^\.+$/.test(x.text))).toBe(true)
   })
+
+  test("the three columns of a header of Word stand at their places (#184)", async () => {
+    const columns = `<w:p><w:r>${t('Left')}</w:r><w:r>${ptab('center')}</w:r><w:r>${t('mid')}</w:r><w:r>${ptab('right')}</w:r><w:r>${t('Page ')}</w:r>${fld('PAGE')}</w:p>`
+    const [page] = await layout(para('body'), { files: { 'word/header1.xml': HDR('header', columns) }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` })
+    const at = Object.fromEntries(texts(page.items).map((x) => [x.text, x.x]))
+    expect(at.Left).toBe(96)
+    expect(at.mid).toBeCloseTo((96 + 720) / 2 - 24, 1)
+    expect(at['Page ']).toBeCloseTo(720 - 16 - (4 * 16 + 8), 1)
+    expect(Math.round(lines(page).find((l) => l.text.includes('mid'))!.end)).toBe(720)
+  })
 })
 
 describe('lines under and through spaces', () => {
@@ -1795,6 +1930,14 @@ describe('headers, footers and fields', () => {
     const body = para('a') + `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>${sect()}</w:sectPr></w:pPr></w:p>` + many(60)
     const pages = await layout(body, parts)
     expect(pages.map((p) => lines(p)[0]?.text ?? '')).toEqual(['HDR', '', 'FIRST', 'HDR'])
+  })
+
+  test('rows put in and deleted as tracked changes are tinted over the fill of their cells', async () => {
+    const row = (t: string, pr = '') => `<w:tr>${pr}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${t === 'b' ? '<w:shd w:val="clear" w:fill="FFFF00"/>' : ''}</w:tcPr>${para(t)}</w:tc></w:tr>`
+    const change = (k: string, id: number) => `<w:trPr><w:${k} w:id="${id}" w:author="Ann"/></w:trPr>`
+    const [page] = await layout(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${row('a')}${row('b', change('del', 1))}${row('c', change('ins', 2))}</w:tbl>${para('z')}`)
+    const fills = page.items.flatMap((i) => (i.t === 'path' && i.fill?.t === 'color' ? [Object.values(i.fill.color).join()] : [])).slice(1)
+    expect(fills).toEqual(['255,255,0,1', '217,48,37,0.13', '26,115,232,0.12'])
   })
 
   test('the empty page before a section on an odd page has no page border, even with borders on the first page only', async () => {
