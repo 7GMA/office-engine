@@ -77,8 +77,8 @@ test('a sheet: a link that is too long, and one more than a sheet takes, are ref
   await v.page.keyboard.press('Enter')
   await v.waitShown('A4', 'www.site.test')
   expect((await savedLinks(v, SHEET)).filter((x) => !x.startsWith('F'))).toEqual([])
-  // (each refusal is a line of the console, too)
-  expect(v.errors.filter((x) => !/too long|Too many links/.test(x))).toEqual([])
+  // (what the worker refuses is a line of the console, too)
+  expect(v.errors.filter((x) => !x.includes('Too many links'))).toEqual([])
 })
 
 test('a sheet: the menu and the toolbar; an empty cell gets the address as its text; one that cannot be used is refused', async () => {
