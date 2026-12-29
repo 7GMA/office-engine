@@ -9,6 +9,7 @@ import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
 import { namedColor } from './color'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
+import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
 import { hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
@@ -267,7 +268,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
   const mk = base.paste ? el.getAttribute('data-oe-mk') : null
-  if (mk && /^[\da-f]+\.\d+(~[\da-z]+)?( [\da-f]+\.\d+(~[\da-z]+)?)*$/.test(mk)) s.mk = mk
+  if (mk && mk.split(' ').every((id) => /^[\da-f]+\.\d+(~[\da-z]+)?$/.test(id) || titleMarks(id).length)) s.mk = mk
   switch (el.tagName) {
     case 'B':
     case 'STRONG':

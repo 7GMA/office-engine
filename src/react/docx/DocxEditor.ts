@@ -20,6 +20,7 @@ import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref, type TextLink } from '../../core/url'
+import { titleMarks } from '../../core/markdown/titles'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture, PictureError } from '../edit/picture'
 import { holdsParas, lookOver, lookTyped, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -2608,6 +2609,20 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   private clips = new Clipboard()
 
+  /** what is copied from a Markdown file, with the titles of its links and pictures (see markdown/titles) */
+  private withTitles(blocks: Block[]): Block[] {
+    const titles = this.client.info?.titles
+    if (!titles) return blocks
+    const of = (r: Inline): Inline => {
+      if ((r.t !== 'text' && r.t !== 'img') || !r.mk) return r
+      const said = r.mk.split(' ').flatMap((id) => titles[id.split('~', 1)[0]] ?? [])
+      return said.length ? { ...r, mk: `${r.mk} ${said.join(' ')}` } : r
+    }
+    return blocks.map((b) =>
+      b.t === 'p' ? { ...b, runs: b.runs.map(of) } : b.t === 'tbl' ? { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: this.withTitles(c.blocks) })) })) } : b,
+    )
+  }
+
   /** the words of what is selected, and the notes it calls (see `count.ts`); undefined: nothing is */
   count(sel: Sel, known: WeakMap<Block, Count>): Count | undefined {
     if (collapsed(sel)) return undefined
@@ -2704,7 +2719,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...b, runs, copied: { style: styleName } } as Paragraph & Copied
       })
     const blocks = clip.closed ? clip.blocks.slice(0, -1) : clip.blocks
-    const html = docxBodyHtml(dressed(blocks), undefined, 'clipboard', true)
+    const html = docxBodyHtml(dressed(this.withTitles(blocks)), undefined, 'clipboard', true)
     // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
     const part = clip.blocks.length === 1 && !clip.whole
     const text = docxToText(blocks).replace(/\n$/, '')
@@ -3634,7 +3649,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const field = (n: number) => fields.get(n) ?? (fields.set(n, -this.nextPid++), fields.get(n)!)
     // (a copy of text read from Markdown gets marks of its own: beside the one it was copied from, it is a second one)
     const paste = Math.random().toString(36).slice(2, 8)
-    const again = (mk: string) => mk.split(' ').map((id) => `${id.split('~', 1)[0]}~${paste}`).join(' ')
+    // (not of a title that came with a paste: it says itself what it is)
+    const again = (mk: string) => mk.split(' ').map((id) => (titleMarks(id).length ? id : `${id.split('~', 1)[0]}~${paste}`)).join(' ')
     const there = (key: string) => (has.get(key) ?? 0) > 0 || brought.has(key)
     return (p: Paragraph): Inline[] => {
       let runs = p.runs as RRun[]
@@ -3773,7 +3789,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     const paste = Math.random().toString(36).slice(2, 8)
     // (a tracked paste: its text is marked by what compares the paragraphs, which marks no picture)
     const inserted = this.tracking ? { tc: this.mark() } : {}
-    const again = (mk: string) => mk.split(' ').map((id) => `${id.split('~', 1)[0]}~${paste}`).join(' ')
+    // (a title goes along as it is: but not beside the mark it is the title of, which says it in this file)
+    const titles = this.client.info?.titles
+    const again = (mk: string) => {
+      const ids = mk.split(' ')
+      const said = titles ? ids.map((id) => titles[id.split('~', 1)[0]]) : []
+      return ids.filter((id) => !said.includes(id)).map((id) => (titleMarks(id).length ? id : `${id.split('~', 1)[0]}~${paste}`)).join(' ')
+    }
     for (const [p, room] of all) {
       for (const r of p.runs) if (r.t === 'text' && r.mk) r.mk = again(r.mk)
       const runs: Inline[] = []
