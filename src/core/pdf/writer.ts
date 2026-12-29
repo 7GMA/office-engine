@@ -7,12 +7,13 @@
 import type { Font } from '../font/font'
 import { isCidKeyed, subsetFont, toUnicodeCMap, type FontSubset } from '../font/subset'
 import { decodeGif, decodePng, jpegInfo, sniffImage, type Pixels } from '../draw/image'
+import { pictureInfo } from '../picture'
 import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
 import { isHidden } from '../font/text'
 import { isRtlCp } from '../bidi'
-import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StdFont, Stop } from '../draw/types'
+import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Rgba, type Seg, type StdFont, type Stop } from '../draw/types'
 
 export interface PdfOptions {
   /** the document's title (the file's metadata) */
@@ -25,6 +26,13 @@ export interface PdfOptions {
   outline?: boolean
   /** told of what could not be drawn as it is (a picture of a format that is not read, a font that may not be embedded) */
   onWarning?: (text: string) => void
+  /**
+   * A JPEG is drawn with its EXIF turn done, as a browser shows it: for the pages of a Markdown or HTML file or a mail.
+   * Office does not do it, and it is not done unless asked.
+   */
+  turnPhotos?: boolean
+  /** told of a font file that is not embedded after all (its license, or a damaged file): its text is in Helvetica */
+  onRefused?: (font: Font) => void
 }
 
 /** px (1/96 in) to points */
@@ -189,6 +197,7 @@ class PdfWriter {
       } catch (e) {
         // a damaged font (or one that cannot be embedded whole) takes its text to Helvetica, not the file down
         this.refused.add(font)
+        this.opts.onRefused?.(font)
         this.warn(`The font ${font.names.family} could not be embedded (${(e as Error).message}): its text is set in Helvetica`)
       }
     }
@@ -302,8 +311,13 @@ class PdfWriter {
       if (it.t === 'group') this.collect(it.items)
       else if (it.t === 'text' && typeof it.font !== 'string') {
         const font = it.font
+        if (isPlatformFont(font)) {
+          this.warn(`Text in a font of the platform (${font.css}) cannot be embedded: it is set in Helvetica`)
+          continue
+        }
         if (!this.refused.has(font) && (!font.embeddable || font.fsType & 0x0200)) {
           this.refused.add(font)
+          this.opts.onRefused?.(font)
           this.warn(`The font ${font.names.family} may not be embedded${font.embeddable ? ' but as bitmaps' : ''}: its text is set in Helvetica`)
         }
         if (this.refused.has(font)) continue
@@ -631,7 +645,7 @@ class PdfWriter {
   private text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
     const { texts, ...it } = seen(item)
     if (!it.glyphs.length || (it.fill.a <= 0 && !it.outline && !it.paint)) return
-    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it, texts), ctx)
+    if (typeof it.font !== 'string' && (isPlatformFont(it.font) || this.refused.has(it.font))) return this.stdText(asStd(it, texts), ctx)
     if (typeof it.font === 'string') return this.stdText(it as StdText, ctx)
     const use = this.fonts.get(it.font)!
     const ref = this.fontRef(use.name)
@@ -726,14 +740,14 @@ class PdfWriter {
     ctx.res.add(`X ${xo.name} ${xo.ref}`)
     ctx.ops.push('q')
     if (it.opacity !== undefined && it.opacity < 1) this.alpha(ctx, it.opacity, it.opacity)
-    ctx.ops.push(`${nm(it.w)} 0 0 ${nm(-it.h)} ${nm(it.x)} ${nm(it.y + it.h)} cm`, `/${xo.name} Do`, 'Q')
+    ctx.ops.push(`${placed(it, xo.turn).map(nm).join(' ')} cm`, `/${xo.name} Do`, 'Q')
   }
 
-  private async xobject(img: ImageData): Promise<{ name: string; ref: number } | null> {
+  private async xobject(img: ImageData): Promise<{ name: string; ref: number; turn?: number } | null> {
     const key = img.key ?? img.bytes
     const known = this.images.get(key)
     if (known !== undefined) return known
-    let out: { name: string; ref: number } | null = null
+    let out: { name: string; ref: number; turn?: number } | null = null
     const kind = sniffImage(img.bytes)
     try {
       if (kind === 'jpeg') {
@@ -744,7 +758,7 @@ class PdfWriter {
           const decode = info.components === 4 && info.adobe ? '/Decode[1 0 1 0 1 0 1 0]' : ''
           await this.stream(ref, `/Type/XObject/Subtype/Image/Width ${info.w}/Height ${info.h}/ColorSpace/${cs}/BitsPerComponent 8${decode}/Filter/DCTDecode`, img.bytes, false)
           // (DCTDecode named in the dictionary: the bytes are the JPEG as it is)
-          out = { name: `Im${this.images.size + 1}`, ref }
+          out = { name: `Im${this.images.size + 1}`, ref, ...(this.opts.turnPhotos ? { turn: pictureInfo(img.bytes)?.orientation } : {}) }
         }
       } else if (kind === 'png' || kind === 'gif') {
         const px = kind === 'png' ? await decodePng(img.bytes) : decodeGif(img.bytes)
@@ -769,6 +783,22 @@ class PdfWriter {
     await this.stream(ref, `/Type/XObject/Subtype/Image/Width ${px.w}/Height ${px.h}/ColorSpace/${px.channels === 1 ? 'DeviceGray' : 'DeviceRGB'}/BitsPerComponent 8${smask}`, px.color)
     return ref
   }
+}
+
+/**
+ * The matrix that puts an image (the unit square, its first row at the top) into the box of `it`: as stored, or with the
+ * EXIF orientation `turn` done.
+ */
+function placed(it: { x: number; y: number; w: number; h: number }, turn = 1): number[] {
+  /** where the stored point at `u` across, `v` down is seen, as shares of the box */
+  const seen = (u: number, v: number): [number, number] =>
+    ([[u, v], [1 - u, v], [1 - u, 1 - v], [u, 1 - v], [v, u], [1 - v, u], [1 - v, 1 - u], [v, 1 - u]] as [number, number][])[turn - 1] ?? [u, v]
+  const at = ([x, y]: [number, number]) => [it.x + x * it.w, it.y + y * it.h]
+  // (the unit square's origin is the image's bottom left)
+  const o = at(seen(0, 1))
+  const right = at(seen(1, 1))
+  const up = at(seen(0, 0))
+  return [right[0] - o[0], right[1] - o[1], up[0] - o[0], up[1] - o[1], o[0], o[1]]
 }
 
 /**
@@ -832,9 +862,9 @@ function seen(it: Extract<DrawItem, { t: 'text' }>): Extract<DrawItem, { t: 'tex
   return { ...it, glyphs: kept(it.glyphs), advances: kept(it.advances), clusters: kept(it.clusters), ...(it.dx ? { dx: kept(it.dx) } : {}), ...(it.dy ? { dy: kept(it.dy) } : {}), texts: kept(texts) }
 }
 
-/** text of a font that may not be embedded, set in Helvetica: each cluster's characters where its glyphs were */
+/** text of a font that is not embedded, set in Helvetica: each cluster's characters where its glyphs were */
 function asStd(it: Extract<DrawItem, { t: 'text' }>, texts: string[]): StdText {
-  const font = it.font as Font
+  const font = it.font as Font | PlatformFont
   const std = font.weight >= 600 ? (font.italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : font.italic ? 'Helvetica-Oblique' : 'Helvetica'
   const bold = isBold(std)
   const glyphs: number[] = []

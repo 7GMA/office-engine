@@ -2,7 +2,7 @@ import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAtt
 import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
 import { crc32, rebuildZip, type PartData } from './zipwrite'
-import { decodeXml, kids, parseXml, utf8Declaration, type XEl } from './xml'
+import { decodeXml, kids, parseXml, SLIDE_UNDERSTOOD, utf8Declaration, type XEl } from './xml'
 import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
 
@@ -723,9 +723,14 @@ export class OpcPackage {
     return p
   }
 
+  /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
+  async xmlFor(path: string, understood: ReadonlySet<string>): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined
+  }
+
   /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */
   async slideXml(path: string): Promise<XEl | undefined> {
-    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, undefined, true) : undefined
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, SLIDE_UNDERSTOOD, true) : undefined
   }
 
   rels(part: string): Promise<Rels> {

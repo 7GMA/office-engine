@@ -13,7 +13,8 @@ export type Fill =
    */
   | { t: 'grad'; css: string; rect?: [number, number, number, number] }
   /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
-  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; fx?: PicFx }
+  /** `at`: where a stretched picture lies when not exactly over the box, in fractions of it (see `stretched`) */
+  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; at?: [number, number, number, number]; fx?: PicFx }
   | { t: 'none' }
 
 /** how a picture's colors are changed (the effects of its `a:blip`) */
@@ -240,7 +241,9 @@ export type SlideEl = (
    */
   | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; /** a custom geometry's, for its text rectangle (see textframe.ts) */ frame?: GeomDef; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow; effects?: Effects
       /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
-      unseen?: boolean }
+      unseen?: boolean
+      /** the frame of a picture that is linked and not embedded, and its address (see `linked.ts`) */
+      linked?: string }
   /** `geom`, `adj`, `paths`: the outline the picture is cut to */
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
@@ -256,6 +259,8 @@ export type SlideEl = (
 ) & {
   top?: number
   action?: ClickAction
+  /** the alternative text the file gives (`descr`) a picture, a chart, a table, a diagram or a group */
+  alt?: string
   /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
   framed?: true
 }

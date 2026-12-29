@@ -203,3 +203,12 @@ describe('duplicate of a placeholder that takes its place from the layout (#881)
     expect(await d.saved()).toBe(before)
   })
 })
+
+test('an operation that names no shape changes nothing: not the header of the shape tree', async () => {
+  const d = await open(sp(2))
+  const before = await d.saved()
+  const box = { x: 10, y: 20, w: 30, h: 40 }
+  // (as a room could send it)
+  await d.run({ op: 'xfrm', box } as ShapeOp, { op: 'delete' } as ShapeOp, { op: 'order', to: 'front' } as ShapeOp, { op: 'duplicate' } as ShapeOp)
+  expect(await d.saved()).toBe(before)
+})

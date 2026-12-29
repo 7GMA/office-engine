@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fileBase } from '../../core/names'
 import type { DocKind } from '../../core/opc'
 import type { FileKind } from '../../core/worker/protocol'
@@ -72,6 +72,8 @@ export interface FileActions {
   options: DropOption<string>[]
   busy: boolean
   run: (action: string) => void
+  /** pages for paper are being made, and take long enough to be said: gives them up */
+  cancel?: () => void
 }
 
 /** "Attachments", or for an attached message's: "Attachments › its subject" (of a long way down, its end) */
@@ -79,6 +81,9 @@ function attachmentsHead(word: string, path: string[] = []): string {
   const short = path.slice(-2).map((s) => (s.length > 40 ? `${s.slice(0, 39).replace(/[\ud800-\udbff]$/, '')}…` : s))
   return [word, ...(path.length > 2 ? ['…'] : []), ...short].join(' › ')
 }
+
+/** how long pages may take to be made before this is said, with a way to give them up */
+const SAID_AFTER = 600
 
 /** actions that open a picker / dialog right away (no busy state) */
 const QUICK = /^(new:|open$|import$|rename$|details$|close$|extra:)/
@@ -88,6 +93,10 @@ export function useFileActions(o: FileActionsOptions): FileActions {
   const t = useStrings()
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
+  const [preparing, setPreparing] = useState<AbortController | null>(null)
+  // (the viewer gone: nothing is printed any more)
+  const making = useRef<AbortController | null>(null)
+  useEffect(() => () => making.current?.abort(), [])
   const opts = useRef(o)
   opts.current = o
   const kind = o.kind
@@ -197,12 +206,30 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       return
     }
     if (action === 'print' && ops.print) return ops.print()
-    if ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable) {
-      c.notify(action === 'pdf' ? t.file.preparingPdf : t.file.preparing)
-      const p = await ops.printable()
-      if (p.notice) c.notify(p.notice)
-      if (action === 'html') download(await exportHtml(p, c.base, t), c.base + '.html')
-      else await printDocument(p, c.base, t)
+    const paper = action === 'pdf' || action === 'print' ? ops.paper : undefined
+    if (paper || ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable)) {
+      if (!paper) {
+        c.notify(action === 'pdf' ? t.file.preparingPdf : t.file.preparing)
+        const p = await ops.printable!()
+        if (p.notice) c.notify(p.notice)
+        if (action === 'html') download(await exportHtml(p, c.base, t), c.base + '.html')
+        else await printDocument(p, c.base, t)
+        return
+      }
+      const give = (making.current = new AbortController())
+      const said = setTimeout(() => setPreparing(give), SAID_AFTER)
+      try {
+        const p = await paper(action === 'pdf', c.base, give.signal)
+        // the view wrote the PDF file itself
+        if (p instanceof Blob) return download(p, c.base + '.pdf')
+        if (p.notice) c.notify(p.notice)
+        await printDocument(p, c.base, t, give.signal)
+      } catch (e) {
+        if (!give.signal.aborted) throw e
+      } finally {
+        clearTimeout(said)
+        setPreparing(null)
+      }
     }
   }
 
@@ -223,7 +250,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       })
   }
 
-  return { options, busy, run }
+  return { options, busy, run, ...(preparing ? { cancel: () => preparing.abort() } : {}) }
 }
 
 export function FileMenu({ actions }: { actions: FileActions }) {
