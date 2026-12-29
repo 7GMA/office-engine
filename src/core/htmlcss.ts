@@ -1,6 +1,6 @@
 /**
- * The little of CSS the HTML reader takes besides an element's look (see html.ts): what a browser would not show, and
- * where a paragraph of a file stands.
+ * The little of CSS the HTML reader takes besides an element's look (see html.ts): what a browser would not show, where
+ * a paragraph of a file stands, and which rules of a style sheet are for an element of a paste.
  */
 
 /** what the reading needs of an element */
@@ -72,8 +72,54 @@ function rulesOf(css: string, each: (selectors: string, body: string, inAt: bool
   }
 }
 
+/** how exact a selector of one element is, before its place in the page: ids, then classes, then the tag */
+const exact = (tag: string | undefined, parts: string[]) => parts.reduce((n, p) => n + (p[0] === '#' ? 1e8 : 1e6), tag ? 1e5 : 0)
+
 /** what an element is found by: its id, a class, or its tag */
 const keyOf = (compound: string): string | undefined => /[.#][\w-]+/.exec(compound)?.[0] ?? /^[A-Za-z][\w-]*/.exec(compound)?.[0].toUpperCase()
+
+/** what the selectors of one element can find an element by: its tag, '' (any), its classes and its id */
+function keys(el: Styled): string[] {
+  const out = [el.tagName, '']
+  for (const c of (el.getAttribute('class') ?? '').split(/\s+/)) if (c) out.push('.' + c)
+  const id = el.getAttribute('id')
+  if (id) out.push('#' + id)
+  return out
+}
+
+/**
+ * The rules of a paste's style sheets that are for an element, by tag, classes and id: what they say (the text between
+ * the braces), the one that counts most last. Undefined when the sheets hold no such rule. Those in a `@` rule, and
+ * those whose selector asks more than the element itself can answer, are left out.
+ */
+export function rulesFor(sheets: string[]): ((el: Styled) => string[]) | undefined {
+  const rules = new Map<string, { tag?: string; parts: string[]; body: string; weight: number }[]>()
+  let order = 0
+  for (const css of sheets) {
+    rulesOf(css, (selectors, body, inAt) => {
+      if (inAt || !body.trim()) return
+      order++
+      for (const selector of selectors.split(',')) {
+        const text = selector.trim()
+        const s = SIMPLE.exec(text)
+        if (!s || !text) continue
+        const tag = s[1] && s[1] !== '*' ? s[1].toUpperCase() : undefined
+        const parts = s[2].match(/[.#][\w-]+/g) ?? []
+        const key = parts[0] ?? tag ?? ''
+        const rule = { tag, parts, body, weight: exact(tag, parts) + order }
+        const had = rules.get(key)
+        if (had) had.push(rule)
+        else rules.set(key, [rule])
+      }
+    })
+  }
+  if (!rules.size) return undefined
+  return (el) => {
+    const has = new Set(keys(el))
+    const found = [...has].flatMap((key) => (rules.get(key) ?? []).filter((r) => (!r.tag || r.tag === el.tagName) && r.parts.every((p) => has.has(p))))
+    return found.sort((a, b) => a.weight - b.weight).map((r) => r.body)
+  }
+}
 
 /**
  * Whether an element of the page is shown, by its attributes and the page's style sheets: what is surely not shown is
@@ -101,8 +147,7 @@ export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
         if (s && text && !inAt) {
           const tag = s[1] && s[1] !== '*' ? s[1].toUpperCase() : undefined
           const parts = s[2].match(/[.#][\w-]+/g) ?? []
-          const ids = parts.filter((p) => p[0] === '#').length
-          const spec = ids * 1e8 + (parts.length - ids) * 1e6 + (tag ? 1e5 : 0) + order
+          const spec = exact(tag, parts) + order
           add(rules, parts[0] ?? tag ?? '', { tag, parts, said: said.map((x) => ({ ...x, weight: x.weight + spec })) })
           continue
         }
@@ -111,13 +156,6 @@ export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
         for (const x of shows) add(may, key, x)
       }
     })
-  }
-  const keys = (el: Styled) => {
-    const out = [el.tagName, '']
-    for (const c of (el.getAttribute('class') ?? '').split(/\s+/)) if (c) out.push('.' + c)
-    const id = el.getAttribute('id')
-    if (id) out.push('#' + id)
-    return out
   }
   /** what each property comes to for the element */
   const styleOf = (el: Styled): Map<Prop, Said> => {

@@ -3502,6 +3502,13 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   private async pasteItems(sel: Sel, items: PastedPara[]) {
     await this.resolvePasted(sel, items)
+    // (a heading stays one: a document without the style gets it, as from the style menu)
+    const [from, to] = ordered(this, sel)
+    const whole = !from.o && (to.o === plen((this.para(to.pa)?.runs ?? []) as RRun[]) || (!to.o && to.pa !== from.pa))
+    if (items.length > 1 || (whole && this.takesKind(sel, items[0]))) {
+      const same = this.keepsLook(sel, items.length)
+      for (const n of new Set(items.map((p, i) => (same(i) ? undefined : p.heading)))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
+    }
     // a table needs the paragraph split where it goes: the selection is deleted first
     let tail: number | undefined
     if (items.some((p) => p.table) && !collapsed(sel)) {
@@ -3532,11 +3539,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
-  /** the heading style of the document a pasted heading gets */
-  private headingId(p: PastedPara | undefined): string | undefined {
-    return p?.heading ? this.styles.find((s) => s.name.toLowerCase() === `heading ${p.heading}`)?.id : undefined
-  }
-
   /**
    * One paragraph pasted alone into the empty one at `sel`: whether that one becomes the list item or the heading it is.
    * Not an item (it stays one of its own list), nor a heading made an item; not a part a page break cuts a paragraph
@@ -3552,20 +3554,44 @@ export class DocxEditor implements RichHost<Paragraph> {
     return !samePara(c.list[c.at - 1], p) && !samePara(c.list[c.at + 1], p)
   }
 
+  /** the document's style for headings of that level */
+  private headingId = (n: number) => this.styles.find((s) => s.canon === `h${n}` || s.name.toLowerCase() === `heading ${n}`)?.id
+
+  /** the one a pasted heading gets, if the document has it */
+  private headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
+
+  /** the paragraph with the alignment the pasted text has in its page (a Markdown file has none to give) */
+  private aligned(p: Paragraph, align: PastedPara['align']): Paragraph {
+    if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left')) || this.client.info?.imported === 'markdown') return p
+    return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
+  }
+
+  /**
+   * Which of `n` pasted paragraphs become part of one that is there, and leave its look alone: none, but while changes
+   * are tracked. Formatting is not tracked, so a paste that is rejected would leave the look of the paragraph that stays
+   * (see `resolveMarks`): the one pasted into at its start, else the first one.
+   */
+  private keepsLook(sel: Sel, n: number): (i: number) => boolean {
+    if (!this.tracking) return () => false
+    const [s] = ordered(this, sel)
+    const last = !s.o && !!this.para(s.pa)?.runs.some((r) => r.tc?.k !== 'ins')
+    return (i) => (i === 0 && !(last && collapsed(sel))) || (i === n - 1 && (last || !collapsed(sel)))
+  }
+
   private pasteParas(sel: Sel, paras: PastedPara[]) {
     const lines = paras.map((p) => p.runs as RRun[])
-    const headingOf = (p: PastedPara | undefined) => this.headingId(p)
     const at = this.para(ordered(this, sel)[0].pa)
     const into = at?.sid
     const alone = paras.length === 1 && this.takesKind(sel, paras[0])
+    const same = this.keepsLook(sel, paras.length)
     const props = paras.map((p, i) => {
       if (paras.length === 1 && !alone) return undefined
       // a paragraph after a list item is split from it and would stay an item
       const leaves = !p.list && i > 0 && !!paras[i - 1].list
-      const h = headingOf(p)
+      const h = this.headingOf(p)
       // one after a heading is split from it too, and would be one: it has the style of the paragraph pasted into, unless
       // the heading's style says which one follows
-      const over = h || i === 0 ? undefined : headingOf(paras[i - 1])
+      const over = h || i === 0 ? undefined : this.headingOf(paras[i - 1])
       // (of another document of ours: see core/docx/own-para.ts)
       const own = p.own
       const named = own?.style ? this.styles.find((s) => s.name === own.style)?.id : undefined
@@ -3575,11 +3601,19 @@ export class DocxEditor implements RichHost<Paragraph> {
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
       // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
       const back = under === undefined && !!paras[i - 1]?.under
-      if (!h && !p.list && !leaves && !over && !own && !past && !back && under === undefined) return undefined
+      // (nor is one after a centered one centered: it stands as the paragraph pasted into. What our own copy says is above)
+      const align = own || same(i) ? undefined : p.align
+      const straight = !paras[i - 1]?.own && !!paras[i - 1]?.align && align !== paras[i - 1].align
+      if (!h && !p.list && !leaves && !over && !own && !past && !back && under === undefined && !align && !straight) return undefined
       // (an empty line that ends what is pasted over paragraphs selected whole is the paragraph after them: nothing is
       // made of it, or it would stand there as one more)
       if (i === paras.length - 1 && !p.runs.length && !p.list && !h && under === undefined && typedOver(this, sel).next !== undefined) return undefined
       return (q: Paragraph) => {
+        if (straight) {
+          const { align: _of, ...pd } = q.pd ?? {}
+          q = { ...q, pd: at?.pd?.align === undefined ? pd : { ...pd, align: at.pd.align }, ps: { ...q.ps, align: at?.ps.align } }
+        }
+        q = this.aligned(q, align)
         const plain = over !== undefined && q.sid === over
         const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
         // (a heading after a heading is not the second half of it: its style says whether it starts a page)
@@ -3635,9 +3669,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         .map((q) => {
           const e = mk()
           if (!kept) return { ...e, runs: q.runs, edited: true }
-          const h = this.headingId(q)
+          const h = this.headingOf(q)
           const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined } : q.list ? { ...e.pd, list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) } : e.pd!
-          return { ...e, runs: q.runs, pd, ...(h ? { sid: h } : {}), edited: true }
+          return this.aligned({ ...e, runs: q.runs, pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
         })
     const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
