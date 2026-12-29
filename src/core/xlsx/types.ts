@@ -293,9 +293,10 @@ export interface CellLink {
  * What an input was read as where it was typed. `'n'`: the number, and the number format typing gives a cell of the
  * General format ('' for none). `'b'`: TRUE or FALSE. `'e'`: the error value. `'s'`: the input is the text. `"'"`: the
  * input is the text, typed after an apostrophe (which the input no longer has). `'f'`: the input is the formula, with
- * its "=" (its format: `CellInput.fmt`).
+ * its "=" (its format: `CellInput.fmt`); then the order whoever typed it reads dates in, where a date in its texts
+ * leaves that open.
  */
-export type CellReading = ['n', number, string] | ['b', boolean] | ['e', string] | ['s'] | ["'"] | ['f']
+export type CellReading = ['n', number, string] | ['b', boolean] | ['e', string] | ['s'] | ["'"] | ['f', ('day' | 'month')?]
 
 export interface CellInput {
   r: number
@@ -327,7 +328,8 @@ export interface CellInput {
 export interface SetOptions {
   /**
    * BCP 47 tag the numbers were typed in: its decimal and grouping separators (`1,5` and `1.234,5` in `de-DE`).
-   * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
+   * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale; the first
+   * whose dates may be read in two orders (`"05/12/2026"`) sets the locale's for the workbook (see `date-order.ts`).
    */
   locale?: string
   /**

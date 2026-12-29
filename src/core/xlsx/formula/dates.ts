@@ -123,12 +123,15 @@ function dateSerial(y: number, m: number, d: number): number | null {
   return s < 0 ? null : s
 }
 
+/** a condition without its operator */
+const dateIn = (text: string) => text.replace(/^\s*(?:<=|>=|<>|<|>|=)?\s*/, '').trimEnd()
+
 /**
  * The order a text written in a formula (a condition with its operator too: `<=31/12/2026`) shows by being a full date in
  * that one only: `25/12/2026` the day first, `12/25/2026` the month. Undefined for one that is a date in both, or in none.
  */
 export function writtenOrder(text: string): 'day' | 'month' | undefined {
-  const m = MD_RE.exec(text.replace(/^\s*(?:<=|>=|<>|<|>|=)?\s*/, '').trimEnd())
+  const m = MD_RE.exec(dateIn(text))
   if (!m || m[3].length !== 4 || (m[4] !== undefined && parseTime(m[4]) === null)) return undefined
   const [y, a, b] = [Number(m[3]), Number(m[1]), Number(m[2])]
   const day = dateSerial(y, b, a) !== null
@@ -165,6 +168,16 @@ export function parseDateText(s: string): number | null {
   if (rest === undefined) return day
   const t = parseTime(rest)
   return t === null ? null : day + t
+}
+
+/** whether a text written in a formula is another day, or none, in the other order: what `writtenOrder` cannot say of `05/12/2026` */
+export function eitherOrder(text: string): boolean {
+  const t = dateIn(text)
+  if (!MD_RE.test(t)) return false
+  const order = dayFirst
+  const [day, month] = [true, false].map((v) => ((dayFirst = v), parseDateText(t)))
+  dayFirst = order
+  return day !== month
 }
 
 /** Serial of an ISO date / date-time as a `t="d"` cell holds it (`2024-01-15`, `2024-01-15T06:00:00Z`, `12:30:00`); null when it is not one. */

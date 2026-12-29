@@ -1,0 +1,306 @@
+/**
+ * The order of day and month in the texts of formulas that leave it open (`">=01/12/2026"` alone): the first such formula
+ * typed says it for the workbook, by the locale of whoever types it, and every copy and the file saved hold it.
+ */
+import { describe, expect, test } from 'bun:test'
+import { compact, startCollab, type Collab } from '../src/collab'
+import { decode, encode } from '../src/collab/codec'
+import { CollabHub } from '../src/collab/hub'
+import type { Snapshot } from '../src/collab/protocol'
+import { MemoryTransport } from '../src/collab/transport'
+import { BlobSource } from '../src/core/source'
+import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
+import { book, rows, unzip, type BookSpec } from './xlsx-builder'
+
+const PART = 'docProps/custom.xml'
+/** 15 January, 5 December, 20 December and 12 May 2026 beside an amount */
+const DATA = [[46037, 100], [46361, 1000], [46376, 2000], [46154, 50]]
+const source = (more: Partial<BookSpec> = {}, extra: (string | { f: string; v: number })[] = []) =>
+  book({ sheets: [{ name: 'S', rows: rows([...DATA, ...extra.map((x) => [x])]) }, { name: 'T', rows: rows([[1]]) }], ...more })
+const FORMULAS = ['=SUMIF(A1:A4,">=01/12/2026",B1:B4)', '=SUMIF(A1:A4,"05/12/2026",B1:B4)', '=TEXT(DATEVALUE("05/12/2026"),"yyyy-mm-dd")', '=COUNTIF(A1:A4,">=01/12/2026")']
+const DAY = ['3000', '1000', '2026-12-05', '2']
+const MONTH = ['3150', '50', '2026-05-12', '4']
+
+const open = async (src: Blob) => {
+  const c = await DocumentClient.open(src, { worker: false })
+  // (reads every sheet)
+  await c.direct('collab.digest')
+  return c
+}
+/** types `inputs` down column D of sheet `sheet`, from row `r` */
+const type = (c: DocumentClient, inputs: string[], locale?: string, r = 0, sheet = 0) => c.call('xlsx.set', sheet, inputs.map((input, i) => ({ r: r + i, c: 3, input })), locale ? { locale } : undefined)
+const value = async (c: DocumentClient, r: number, k = 3, sheet = 0) => (await c.call('xlsx.cell', sheet, r, k))?.value
+const values = (c: DocumentClient, n = 4, r = 0) => Promise.all(Array.from({ length: n }, (_, i) => value(c, r + i)))
+const customOf = async (c: DocumentClient) => {
+  const zip = await unzip(await c.call('save'))
+  return zip.has(PART) ? zip.text(PART) : undefined
+}
+/** the parts of a saved file */
+const parts = async (b: Blob) => {
+  const zip = await ZipArchive.open(new BlobSource(b))
+  return Object.fromEntries(await Promise.all(zip.list().map(async (e) => [e.name, await zip.text(e.name)]))) as Record<string, string>
+}
+
+describe('alone', () => {
+  for (const [locale, want] of [['en-GB', DAY], ['de-DE', DAY], [undefined, DAY], ['en-US', MONTH]] as const)
+    test(`typed with ${locale ?? 'no locale'}, and in the file saved, opened by anybody and computed again`, async () => {
+      const a = await open(await source())
+      await type(a, FORMULAS, locale)
+      expect(await values(a)).toEqual([...want])
+      const file = await a.call('save')
+      const b = await open(file)
+      await b.call('xlsx.set', 0, [{ r: 0, c: 1, input: '101' }, { r: 3, c: 1, input: '51' }, { r: 0, c: 0, input: '46038' }], { locale: 'en-US' })
+      expect(await values(b)).toEqual(want === DAY ? DAY : ['3152', '51', '2026-05-12', '4'])
+      expect(await customOf(b)).toBe(await customOf(a))
+      expect(Object.keys(await parts(file)).includes(PART)).toBe(want === DAY)
+      for (const c of [a, b]) c.destroy()
+    })
+
+  test('what the formula says of itself goes before, and nothing else is read otherwise', async () => {
+    const a = await open(await source({}, ['05/12/2026']))
+    await type(a, ['=MONTH("12/25/2026")', '=DAY("05/12/2026")', '=DAY("5/12/26")', '=DAY("25/12/26")', '=DAY(A5)', '=DAY("2026-12-05")', '=DAY("12/25/2026")+DAY("05/12/2026")'], 'en-GB')
+    expect(await values(a, 7)).toEqual(['12', '5', '5', '25', '12', '5', '37'])
+    a.destroy()
+  })
+
+  test('a formula without such a date marks no workbook, nor does what nobody typed', async () => {
+    const a = await open(await source())
+    await type(a, ['=SUM(B1:B4)', '=DATEVALUE("2026-12-05")', '=MONTH("25/12/2026")', '="due 05/12/2026"', '=DAY("05/05/2026")', "'=DAY(\"05/12/2026\")", '05/12/2026', '=12/5/2026'], 'en-GB')
+    expect(await customOf(a)).toBeUndefined()
+    // (a value of a list, a text file: `year` 0; a formula Replace makes; then one by hand)
+    await a.call('xlsx.set', 0, [{ r: 9, c: 3, input: '=DAY("05/12/2026")' }], { locale: 'en-GB', year: 0 })
+    await a.call('xlsx.set', 0, [{ r: 9, c: 3, input: '' }, { r: 10, c: 3, input: '=DAY("2026-12-05")' }], { locale: 'en-GB' })
+    await a.call('xlsx.replace', 0, '2026-12-05', '05/12/2026', { formulas: true })
+    expect(await value(a, 10)).toBe('12')
+    expect(await customOf(a)).toBeUndefined()
+    a.destroy()
+  })
+
+  test('a workbook that has such formulas goes on reading them as it did, on any sheet and also one typed over', async () => {
+    const f = { f: 'DAY("05/12/2026")', v: 12 }
+    const a = await open(await book({ sheets: [{ name: 'S', rows: rows(DATA) }, { name: 'T', rows: rows([[null, null, null, f]]) }] }))
+    await type(a, FORMULAS, 'en-GB')
+    expect(await values(a)).toEqual(MONTH)
+    await type(a, ['=DAY("05/12/2026")+0'], 'en-GB', 0, 1)
+    expect(await value(a, 0, 3, 1)).toBe('12')
+    expect(await customOf(a)).toBeUndefined()
+    a.destroy()
+    // the same the other way round: an en-US hand in a workbook read day first
+    const b = await open(await source())
+    await type(b, [FORMULAS[0]], 'en-GB')
+    await type(b, FORMULAS, 'en-US')
+    expect(await values(b)).toEqual(DAY)
+    // and once none is left, the next one says
+    await type(b, ['', '', '', ''])
+    await type(b, FORMULAS, 'en-US')
+    expect(await values(b)).toEqual(MONTH)
+    expect(await customOf(b)).toBeUndefined()
+    b.destroy()
+  })
+
+  test('Undo and Redo take the order with the formula', async () => {
+    const a = await open(await source({}, [{ f: 'DAY("05/12/2026")', v: 12 }]))
+    await a.call('xlsx.set', 0, [{ r: 4, c: 0, input: '' }])
+    await type(a, FORMULAS, 'en-GB')
+    expect(await values(a)).toEqual(DAY)
+    await a.call('xlsx.undo')
+    expect(await customOf(a)).toBeUndefined()
+    await a.call('xlsx.undo')
+    await a.call('xlsx.set', 1, [{ r: 0, c: 0, input: '2' }])
+    expect(await value(a, 4, 0)).toBe('12')
+    await a.call('xlsx.set', 0, [{ r: 4, c: 0, input: '' }])
+    await type(a, FORMULAS, 'en-GB')
+    await a.call('xlsx.undo')
+    await a.call('xlsx.redo')
+    expect(await values(a)).toEqual(DAY)
+    expect(await customOf(a)).toContain('dmy')
+    a.destroy()
+  })
+
+  test('a sheet duplicated, the formula filled and copied read alike', async () => {
+    const a = await open(await source())
+    await type(a, [FORMULAS[0].replace(/([AB])(\d)/g, '$$$1$$$2')], 'en-GB')
+    await a.call('xlsx.sheetOp', 0, { op: 'fill', dir: 'down', range: { r0: 0, c0: 3, r1: 2, c1: 3 } } as never)
+    await a.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
+    expect(await values(a, 3)).toEqual(['3000', '3000', '3000'])
+    // (the copy stands after its original)
+    expect(await value(a, 2, 3, 1)).toBe('3000')
+    a.destroy()
+  })
+})
+
+describe('the file', () => {
+  const PROPS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<op:Properties xmlns:op="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="7" name="Client"><vt:lpwstr>A &amp; B</vt:lpwstr></op:property></op:Properties>'
+  const OWN = '<op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="8" name="FormulaDateOrder"><vt:lpwstr xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">dmy</vt:lpwstr></op:property>'
+  const withProps = (xml = PROPS) =>
+    source({
+      types: '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>',
+      parts: {
+        [PART]: xml,
+        '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>',
+      },
+    })
+
+  test('the property is a part of its own, named by the package, and saving twice writes it once', async () => {
+    const a = await open(await source())
+    await type(a, FORMULAS, 'en-GB')
+    await a.call('save')
+    const p = await parts(await a.call('save'))
+    expect(p[PART].match(/<property /g)).toHaveLength(1)
+    expect(p[PART]).toContain('pid="2" name="FormulaDateOrder"')
+    expect(p['_rels/.rels'].match(/relationships\/custom-properties" Target="docProps\/custom.xml"/g)).toHaveLength(1)
+    expect(p['[Content_Types].xml'].match(/PartName="\/docProps\/custom.xml" ContentType="application\/vnd.openxmlformats-officedocument.custom-properties\+xml"/g)).toHaveLength(1)
+    a.destroy()
+  })
+
+  test('the properties a file has stay, whether ours comes or goes', async () => {
+    const a = await open(await withProps())
+    await type(a, FORMULAS, 'en-GB')
+    expect(await customOf(a)).toBe(PROPS.replace('</op:Properties>', `${OWN}</op:Properties>`))
+    const b = await open(await a.call('save'))
+    expect(await values(b)).toEqual(DAY)
+    await type(b, ['', '', '', ''])
+    await type(b, FORMULAS, 'en-US')
+    expect(await values(b)).toEqual(MONTH)
+    expect(await customOf(b)).toBe(PROPS)
+    for (const c of [a, b]) c.destroy()
+  })
+
+  test('a file that does not use it is saved as before: no part, no relationship, its properties byte for byte', async () => {
+    for (const src of [await source(), await withProps(), await withProps('<Properties')]) {
+      const before = await parts(src)
+      const a = await open(src)
+      await type(a, ['=SUM(B1:B4)', FORMULAS[0]], 'en-US')
+      const after = await parts(await a.call('save'))
+      expect(Object.keys(after).sort()).toEqual(Object.keys(before).sort())
+      for (const p of ['_rels/.rels', '[Content_Types].xml', PART]) expect([p, after[p]]).toEqual([p, before[p]])
+      a.destroy()
+    }
+  })
+})
+
+describe('in a room', () => {
+  type Copy = { client: DocumentClient; collab: Collab; transport: MemoryTransport }
+  const join = async (hub: CollabHub, name: string, src: Blob, base = 0): Promise<Copy> => {
+    const client = await open(src)
+    const transport = new MemoryTransport(hub, () => 1)
+    const collab = startCollab(client, { transport, room: 'r', user: { name }, base })
+    for (let i = 0; i < 300 && collab.status !== 'live'; i++) await new Promise((r) => setTimeout(r, 5))
+    return { client, collab, transport }
+  }
+  const settle = async (copies: Copy[]) => {
+    for (let i = 0; i < 600; i++) {
+      await new Promise((r) => setTimeout(r, 5))
+      await Promise.all(copies.map((c) => c.collab.session.idle()))
+      if (copies.every((c) => c.collab.pending === 0) && new Set(copies.map((c) => c.collab.session.rev)).size === 1) return
+    }
+    throw new Error('did not settle')
+  }
+  /** every copy, one that joins now, a server's and one that joins from its snapshot hold the same; what the first shows */
+  const alike = async (hub: CollabHub, src: Blob, copies: Copy[], n: number) => {
+    await settle(copies)
+    const late = await join(hub, 'late', src)
+    const server = await open(src)
+    const snap = decode<Snapshot>(encode(await compact(server, { batches: hub.rooms.get('r')!.log })))
+    const file = await server.call('save')
+    expect(hub.snapshot('r', snap)).toBe(true)
+    const joined = await join(hub, 'joined', file, snap.seq)
+    await settle([...copies, late, joined])
+    const all = [...copies.map((c) => c.client), late.client, server, joined.client]
+    const state = await Promise.all(all.map(async (c) => [await c.direct('collab.digest'), await values(c, n), !!(await customOf(c))]))
+    for (const s of state) expect(s).toEqual(state[0])
+    // the server's file, opened alone and computed again
+    const alone = await open(file)
+    await alone.call('xlsx.set', 0, [{ r: 0, c: 1, input: '100' }])
+    expect(await values(alone, n)).toEqual(state[0][1] as string[])
+    for (const c of [late, joined]) (c.collab.close(), c.client.destroy())
+    for (const c of [server, alone]) c.destroy()
+    return state[0][1] as string[]
+  }
+  const room = async (src: Blob) => {
+    const hub = new CollabHub()
+    return { hub, a: await join(hub, 'a', src), b: await join(hub, 'b', src) }
+  }
+  const close = (...copies: Copy[]) => copies.forEach((c) => (c.collab.close(), c.client.destroy()))
+
+  test('the one who types first says it, for the other locale too', async () => {
+    const src = await source()
+    for (const [first, second, want] of [['en-GB', 'en-US', DAY], ['en-US', 'en-GB', MONTH]] as const) {
+      const { hub, a, b } = await room(src)
+      await type(a.client, [FORMULAS[0], FORMULAS[1]], first)
+      await settle([a, b])
+      await type(b.client, [FORMULAS[2], FORMULAS[3]], second, 2)
+      expect(await alike(hub, src, [a, b], 4)).toEqual([...want])
+      close(a, b)
+    }
+  }, 60_000)
+
+  test('typed on both sides at once in cells apart, the one the room takes first says it', async () => {
+    const src = await source()
+    for (const gbFirst of [true, false]) {
+      const { hub, a, b } = await room(src)
+      const [first, second] = gbFirst ? [a, b] : [b, a]
+      // (the second is out of reach while it types: it has computed its own by its own order)
+      second.transport.drop()
+      await type(b.client, [FORMULAS[0], FORMULAS[1]], 'en-US', 2)
+      const other = type(a.client, [FORMULAS[0], FORMULAS[1]], 'en-GB')
+      await other
+      expect([await values(a.client, 2), await values(b.client, 2, 2)]).toEqual([DAY.slice(0, 2), MONTH.slice(0, 2)])
+      await settle([first])
+      second.transport.connect()
+      const want = (gbFirst ? DAY : MONTH).slice(0, 2)
+      expect(await alike(hub, src, [a, b], 4)).toEqual([...want, ...want])
+      close(a, b)
+    }
+  }, 60_000)
+
+  test('the last formula of the other order taken away at the same moment, by any edit', async () => {
+    const src = await source({}, [{ f: 'DAY("05/12/2026")', v: 12 }])
+    const A5 = { r0: 4, c0: 0, r1: 4, c1: 0 }
+    for (const gone of [
+      (c: DocumentClient) => c.call('xlsx.set', 0, [{ r: 4, c: 0, input: '' }]),
+      (c: DocumentClient) => c.call('xlsx.sheetOp', 0, { op: 'clear', range: A5 }),
+      (c: DocumentClient) => c.call('xlsx.replace', 0, '05/12/2026', '2026-12-05', { formulas: true }, { r: 4, c: 0 }),
+      (c: DocumentClient) => c.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 4, n: 1 }),
+    ])
+      for (const goneFirst of [true, false]) {
+        const { hub, a, b } = await room(src)
+        const [first, second] = goneFirst ? [b, a] : [a, b]
+        second.transport.drop()
+        const edits = [gone(b.client), type(a.client, FORMULAS, 'en-GB')]
+        await edits[goneFirst ? 0 : 1]
+        await settle([first])
+        second.transport.connect()
+        await Promise.all(edits)
+        expect(await alike(hub, src, [a, b], 4)).toEqual(goneFirst ? DAY : MONTH)
+        close(a, b)
+      }
+  }, 90_000)
+
+  test('Undo and Redo, by the one who typed it, in every copy', async () => {
+    const src = await source({}, [{ f: 'DAY("05/12/2026")', v: 12 }])
+    const { hub, a, b } = await room(src)
+    const undo = async (n: number, what: 'xlsx.undo' | 'xlsx.redo' = 'xlsx.undo') => {
+      for (let i = 0; i < n; i++) await a.client.call(what)
+      await settle([a, b])
+    }
+    await a.client.call('xlsx.set', 0, [{ r: 4, c: 0, input: '' }])
+    await type(a.client, FORMULAS, 'en-GB')
+    expect(await alike(hub, src, [a, b], 4)).toEqual(DAY)
+    await undo(2)
+    // (the file's own formula is back, and read as it was)
+    await b.client.call('xlsx.set', 0, [{ r: 5, c: 3, input: '=A5+0' }])
+    await settle([a, b])
+    expect([await value(a.client, 5), await value(b.client, 5)]).toEqual(['12', '12'])
+    expect((await alike(hub, src, [a, b], 6))[5]).toBe('12')
+    await undo(2, 'xlsx.redo')
+    expect((await alike(hub, src, [a, b], 6)).slice(0, 4)).toEqual(DAY)
+    // others are read by it since: it stays when the first is taken back
+    await type(b.client, [FORMULAS[0]], 'en-US', 7)
+    await settle([a, b])
+    await undo(1)
+    expect((await alike(hub, src, [a, b], 8))[7]).toBe('3000')
+    close(a, b)
+  }, 60_000)
+})

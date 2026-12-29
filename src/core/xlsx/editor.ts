@@ -18,7 +18,8 @@ import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
-import { readDateTime, shownSigns } from './typed-date'
+import { writeDateOrder } from './date-order'
+import { dateSyntax, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
@@ -31,7 +32,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -152,6 +153,8 @@ export interface Change {
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
   /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
   filtered?: boolean
+  /** the change typed the formula that says how the workbook reads the dates such formulas leave open: the day first, or not (it was the other) */
+  dayFirst?: boolean
   /** what the circles this change computed held before, given back when it is rolled back (not at Undo); kept only while it can be */
   circles?: CircleCell[]
 }
@@ -185,6 +188,7 @@ export interface XRec {
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
   filtered?: boolean
+  dayFirst?: boolean
   styles: Record<number, XfSpec>
 }
 
@@ -605,9 +609,14 @@ function replacedNumber(text: string, s: ShownSigns): string | null {
   return m && (m[2] || m[3]) ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
 }
 
+/** whether whoever types formula `f` reads dates with the day first; undefined: it has none that leave it open, or was not typed (`SetOptions.year`) */
+function orderTyped(f: string | undefined, opts: SetOptions): boolean | undefined {
+  return f !== undefined && opts.year !== 0 && dateOrderOpen(f) ? dateSyntax(opts.locale).dayFirst : undefined
+}
+
 /** an input as a shared edit says it: the input and what it was read as */
-function reading(input: string, p: Parsed): { input: string; read: CellReading } {
-  if (p.f !== undefined) return { input: `=${p.f}`, read: ['f'] }
+function reading(input: string, p: Parsed, dayFirst?: boolean): { input: string; read: CellReading } {
+  if (p.f !== undefined) return { input: `=${p.f}`, read: dayFirst === undefined ? ['f'] : ['f', dayFirst ? 'day' : 'month'] }
   if (p.quote) return { input: String(p.e![1]), read: ["'"] }
   switch (p.e?.[0]) {
     case T_NUM:
@@ -1670,7 +1679,7 @@ export class XlsxEditor {
       const { value: _, ...cell } = x
       out.push({
         ...cell,
-        ...reading(x.input, p),
+        ...reading(x.input, p, orderTyped(p.f, opts)),
         ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
         // (a formula's format is that of the cells it reads here)
         ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f) ?? '' } : {}),
@@ -1947,6 +1956,7 @@ export class XlsxEditor {
     const fonts = new Map<number, number>()
     const lists = listCache()
     const isHeader = this.headerCells(sheet)
+    let dayFirst: boolean | undefined
     for (const x of inputs) {
       const { r, c, fmt } = x
       let input = x.input
@@ -1968,6 +1978,7 @@ export class XlsxEditor {
         p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
       }
       const { e, f, want: typed, quote } = p
+      if (f !== undefined) dayFirst ??= carried ? ({ day: true, month: false } as const)[x.read![1] as 'day' | 'month'] : opts.given ? undefined : orderTyped(f, opts)
       // (the text a formula or a quoted input is entered as: a line break in it wraps the cell)
       if (quote && e) input = String(e[1])
       // a formula typed into a cell without a format shows as what it computes: a date, or as the cell it is (as resolved
@@ -1996,12 +2007,24 @@ export class XlsxEditor {
       range.r1 = Math.max(range.r1, r)
       range.c1 = Math.max(range.c1, c)
     }
+    // The first formula with such a date says how the workbook reads them. Where another is there, it is computed by the
+    // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
+    if (dayFirst === this.wb.dayFirst || (dayFirst !== undefined && this.datesOpen())) dayFirst = undefined
+    this.wb.dayFirst = dayFirst ?? this.wb.dayFirst
     this.apply(d, changes, 'next')
     const styles = ed ? this.restyled(ed, xfs.length) : undefined
     const res = this.record(sheet, changes, inputs.length || !unlink ? range : unlink.range, rowsBefore && layoutDelta({ rowAttrs: rowsBefore }, { rowAttrs: layoutState(d).rowAttrs }))
-    await this.relink(sheet, this.undoStack[this.undoStack.length - 1], links)
+    const ch = this.undoStack[this.undoStack.length - 1]
+    ch.dayFirst = dayFirst
+    await this.relink(sheet, ch, links)
     if (styles?.length) res.styles = styles
     return res
+  }
+
+  /** whether a cell holds a formula whose dates are read as the workbook says (but the cells `but` of `on`) */
+  private datesOpen(on?: SheetData, but?: Set<number>): boolean {
+    for (const d of this.wb.sheetsData.values()) for (const [key, f] of d.formulas) if (dateOrderOpen(f) && !(d === on && but!.has(key))) return true
+    return false
   }
 
   /**
@@ -2747,6 +2770,7 @@ export class XlsxEditor {
     const d = this.sheet(ch.sheet)
     this.lastRecalc = []
     this.lastGrown = undefined
+    if (ch.dayFirst !== undefined) this.wb.dayFirst = ch.dayFirst === (which === 'next')
     const tables = this.wb.tables
     if (ch.full) restore(d, which === 'prev' ? ch.full.before : ch.full.after)
     // (what followed the columns renamed was made after the rest: taken back before it, made again after it)
@@ -2930,6 +2954,8 @@ export class XlsxEditor {
       sort: ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort),
       cm: cm?.length ? { before: cm.map(([id]) => [id, this.wb.comments.get(id) ?? null]), after: cm } : undefined,
     }
+    // (the order of dates goes back with the formula that set it, unless others are read by it since)
+    if (ch.dayFirst !== undefined && !this.datesOpen(d, new Set(cells.map((c) => c.key)))) counter.dayFirst = ch.dayFirst === (which === 'next')
     const res = this.step(counter, 'next')
     await this.relink(ch.sheet, counter, links)
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
@@ -3027,6 +3053,7 @@ export class XlsxEditor {
     if (ch.moved) out.moved = ch.moved
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
+    if (ch.dayFirst !== undefined) out.dayFirst = ch.dayFirst
     if (ch.sheetwide) out.sheetwide = true
     return out
   }
@@ -3244,6 +3271,7 @@ export class XlsxEditor {
       ch.cm = { before: was, after: now }
     }
     if (x.filtered) ch.filtered = true
+    if (typeof x.dayFirst === 'boolean') ch.dayFirst = x.dayFirst
     if (x.sheetwide) ch.sheetwide = true
     if (!ok) return undefined
     return { ch, ...(this.wb.styles.xfs.length !== before || [...map.values()].some((k) => k >= before) ? { styles: this.restyled(ed, before) } : {}) }
@@ -5062,6 +5090,7 @@ export class XlsxEditor {
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     await this.linkStyles(pkg)
+    await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)
   }
 

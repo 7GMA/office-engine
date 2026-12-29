@@ -1,5 +1,5 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
+import { eitherOrder, getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
 import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
@@ -673,22 +673,40 @@ function eachText(a: Ast, on: (text: string) => void): void {
   }
 }
 
-const orders = new WeakMap<Ast, boolean>()
+const orders = new WeakMap<Ast, 'day' | 'month' | 'open'>()
 
 /**
  * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
  * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
- * second says what the first means. It goes by the formula alone, never by who looks at it: every copy of a shared
- * workbook computes for itself, and all have to come to the same value.
+ * second says what the first means. Where nothing written in it says (`>=01/12/2026` alone), the order is `open`, and
+ * the workbook's (`EvalContext.dayFirst`). It never goes by who looks at it: every copy of a shared workbook computes for
+ * itself, and all have to come to the same value.
  */
-function dayFirst(ast: Ast): boolean {
-  let day = orders.get(ast)
-  if (day === undefined) {
+function orderOf(ast: Ast): 'day' | 'month' | 'open' {
+  let order = orders.get(ast)
+  if (order === undefined) {
     const found = new Set<'day' | 'month' | undefined>()
-    eachText(ast, (text) => found.add(writtenOrder(text)))
-    orders.set(ast, (day = found.has('day') && !found.has('month')))
+    let open = false
+    eachText(ast, (text) => {
+      found.add(writtenOrder(text))
+      open ||= eitherOrder(text)
+    })
+    orders.set(ast, (order = found.has('month') ? 'month' : found.has('day') ? 'day' : open ? 'open' : 'month'))
   }
-  return day
+  return order
+}
+
+/** a text that may be a date with two numbers before its year, in the text of a formula: most have none and are not parsed */
+const MAY_BE_OPEN = /["\s<>=]\d{1,2}[-/]\d{1,2}[-/](?:\d{4}|\d{2})["\s]/
+
+/** whether the workbook says in which order the dates in the texts of `formula` are read: they are not the same in both, and nothing in it says */
+export function dateOrderOpen(formula: string): boolean {
+  if (!MAY_BE_OPEN.test(formula)) return false
+  try {
+    return orderOf(parseFormula(formula)) === 'open'
+  } catch {
+    return false
+  }
 }
 
 /** the date system and the order of day and month `ast` is evaluated with; what is given back puts back those before */
@@ -696,7 +714,8 @@ function readDates(ast: Ast, ctx: EvalContext): () => void {
   const system = getDate1904()
   const order = getDayFirst()
   setDate1904(!!ctx.provider.date1904)
-  setDayFirst(dayFirst(ast))
+  const written = orderOf(ast)
+  setDayFirst(written === 'open' ? !!ctx.dayFirst : written === 'day')
   return () => {
     setDate1904(system)
     setDayFirst(order)
