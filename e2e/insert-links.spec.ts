@@ -2,6 +2,7 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { bareDocx, para } from '../test/docx-builder'
 import { book, rows } from '../test/xlsx-builder'
 import { SAMPLES, useBrowser, viewer, type Params, type Viewer } from './harness'
 
@@ -34,7 +35,7 @@ const card = (v: Viewer) => v.page.locator('.de-linkcard')
 test('a sheet: Ctrl+K puts a link in, edits it and takes it off; the keys are the grid’s again; Undo', async () => {
   const v = await openSheet()
   await v.clickCell('A1')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'site.test/a')
   await card(v).waitFor()
   expect(await card(v).locator('a').getAttribute('href')).toBe('https://site.test/a')
@@ -46,7 +47,7 @@ test('a sheet: Ctrl+K puts a link in, edits it and takes it off; the keys are th
   await answer(v, '#Other!A2')
   await card(v).locator('.de-linkcard-goto').waitFor()
   expect(await savedLinks(v, SHEET)).toEqual(['A1 Other!A2'])
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   expect(await field(v).inputValue()).toBe('#Other!A2')
   await v.page.locator('.de-dialog button', { hasText: 'Remove' }).click()
   await card(v).waitFor({ state: 'detached' })
@@ -66,10 +67,10 @@ test('a sheet: a link that is too long, and one more than a sheet takes, are ref
   const v = await viewer({ src: 'gen/full.xlsx', name: 'full.xlsx', editable: true, onSave: true }, { viewport: { width: 1500, height: 600 }, setup: (v) => v.ctx.route('**/gen/*', (r) => r.fulfill({ body })) })
   const long = 'https://site.test/'.padEnd(3000, 'a')
   await v.clickCell('A1')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, long)
   expect(await v.toast()).toBe('This link is too long: Excel takes 2,079 characters at most')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'site.test')
   await v.page.waitForFunction(() => document.querySelector('.de-toast')?.textContent?.includes('Too many links: a sheet takes 65,530 at most'))
   await v.clickCell('A4')
@@ -93,7 +94,7 @@ test('a sheet: the menu and the toolbar; an empty cell gets the address as its t
   await v.page.locator('.de-ctx button', { hasText: 'Insert link…' }).click()
   await answer(v, 'javascript:alert(1)')
   expect(await v.toast()).toContain('cannot be used')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await field(v).waitFor()
   await v.page.keyboard.press('Escape')
   await field(v).waitFor({ state: 'detached' })
@@ -121,7 +122,7 @@ test('a sheet: several ranges get the link together and lose it together, each o
     await v.page.keyboard.up('Control')
   }
   await pick()
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'site.test')
   expect((await savedLinks(v, SHEET)).sort()).toEqual(['A1 https://site.test', 'C1 https://site.test'])
   await v.page.keyboard.press('Control+z')
@@ -129,7 +130,7 @@ test('a sheet: several ranges get the link together and lose it together, each o
   await v.page.keyboard.press('Control+y')
   expect((await savedLinks(v, SHEET)).length).toBe(2)
   await pick()
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await v.page.locator('.de-dialog button', { hasText: 'Remove' }).click()
   expect(await savedLinks(v, SHEET)).toEqual([])
   await v.page.keyboard.press('Control+z')
@@ -157,7 +158,7 @@ test('a sheet: an address typed into a cell is saved as its link; not one after 
 test('a sheet that is read has no such command; its keys stay the browser’s', async () => {
   const v = await openSheet({ editable: false })
   await v.clickCell('A1')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await v.page.waitForTimeout(150)
   expect(await field(v).count()).toBe(0)
 })
@@ -189,7 +190,7 @@ test('a slide: the selected text gets a link, a caret in it means all of it, and
   await v.page.keyboard.down('Shift')
   for (let i = 0; i < 8; i++) await v.page.keyboard.press('ArrowRight')
   await v.page.keyboard.up('Shift')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'site.test')
   expect(await savedLinks(v, SLIDE)).toEqual(['https://site.test'])
   // the caret in the link: its address, the whole of it changed
@@ -198,7 +199,7 @@ test('a slide: the selected text gets a link, a caret in it means all of it, and
   expect(await field(v).inputValue()).toBe('https://site.test')
   await answer(v, 'https://new.test')
   expect(await savedLinks(v, SLIDE)).toEqual(['https://new.test'])
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await v.page.locator('.de-dialog button', { hasText: 'Remove' }).click()
   expect(await savedLinks(v, SLIDE)).toEqual([])
   await v.page.keyboard.press('Control+z')
@@ -211,10 +212,10 @@ test('the address it has already, given again, is no step of Undo, and typing go
   const v = await openDeck(p(run('See our site')))
   await v.page.keyboard.press('End')
   await v.page.keyboard.press('Control+a')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'site.test')
   await v.page.keyboard.press('End')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'https://site.test')
   await v.page.waitForFunction(() => !!document.activeElement?.closest('.de-txt-edit') && getSelection()!.anchorOffset > 0)
   await v.page.keyboard.press('Control+z')
@@ -224,13 +225,13 @@ test('the address it has already, given again, is no step of Undo, and typing go
   const x = await openSheet()
   await x.clickCell('B2')
   await x.page.keyboard.press('Control+Space')
-  await x.page.keyboard.press('Control+k')
+  await x.page.keyboard.press('ControlOrMeta+k')
   await answer(x, 'site.test')
   expect(await x.toast()).toContain('10,000')
   expect(await savedLinks(x, SHEET)).toEqual([])
   await x.clickCell('A1')
   for (const text of ['site.test', 'https://site.test']) {
-    await x.page.keyboard.press('Control+k')
+    await x.page.keyboard.press('ControlOrMeta+k')
     await answer(x, text)
   }
   await card(x).waitFor()
@@ -241,14 +242,14 @@ test('the address it has already, given again, is no step of Undo, and typing go
 test('a slide: with nothing selected the address is put in, and what is typed after it is no link; one refused says why', async () => {
   const v = await openDeck(p(run('Mail: ')))
   await v.page.keyboard.press('End')
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'ann@mail.test')
   await v.page.keyboard.type(' or call')
   expect((await text(v)).trim()).toBe('Mail: ann@mail.test or call')
   expect(await savedLinks(v, SLIDE)).toEqual(['mailto:ann@mail.test'])
   const z = unzipSync(new Uint8Array((await v.save()).bytes))
   expect(strFromU8(z[SLIDE])).toMatch(/<a:rPr[^>]*(?:\/>|>(?:(?!hlinkClick).)*?<\/a:rPr>)<a:t[^>]*> or call</)
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'javascript:alert(1)')
   expect(await v.toast()).toContain('cannot be used')
   expect(v.errors).toEqual([])
@@ -261,7 +262,7 @@ test('a slide: a link to another slide has no address to show; left as it is it 
   await v.page.keyboard.press('Home')
   await v.page.keyboard.press('ArrowRight')
   for (const [key, typed] of [['Enter', 'X'], ['Escape', 'Y']]) {
-    await v.page.keyboard.press('Control+k')
+    await v.page.keyboard.press('ControlOrMeta+k')
     expect(await field(v).inputValue()).toBe('')
     await v.page.keyboard.press(key)
     await field(v).waitFor({ state: 'detached' })
@@ -269,12 +270,106 @@ test('a slide: a link to another slide has no address to show; left as it is it 
     await v.page.keyboard.type(typed)
   }
   expect(await xml()).toMatch(/hlinkshowjump.*<a:t>JXYump there</)
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'docs/plan.pdf')
   expect(await savedLinks(v, SLIDE)).toEqual(['docs/plan.pdf'])
-  await v.page.keyboard.press('Control+k')
+  await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, '')
   expect(await savedLinks(v, SLIDE)).toEqual([])
   expect(await xml()).toContain('JXYump there')
   expect(v.errors).toEqual([])
+})
+
+/** links of a file with targets that read as something else when they are typed */
+const TARGETS = ['files.old/report.xlsx', 'sub.dir/a.pdf', 'v1.2/plan.docx', '../x.xlsx', '\\\\server\\share\\x.xlsx', 'mailto:ann@site.test?subject=two%20words', 'https://site.test/my page', 'https://site.test/'.padEnd(3000, 'a'), 'javascript:alert(1)']
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
+
+test('a sheet: Apply without a change leaves every link of the file as it is, and is no step of Undo', async () => {
+  const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${TARGETS.map((t, i) => `<Relationship Id="rId${i + 1}" Type="${REL}" Target="${t}" TargetMode="External"/>`).join('')}</Relationships>`
+  const tail = `<hyperlinks>${TARGETS.map((_, i) => `<hyperlink ref="A${i + 1}" r:id="rId${i + 1}" tooltip="tip" display="shown"/>`).join('')}<hyperlink ref="A10" location="Other!A2"/></hyperlinks>`
+  const file = await book({ sheets: [{ name: 'Data', rows: rows(Array.from({ length: 10 }, (_, i) => ['t' + i])), tail }, { name: 'Other', rows: rows([[1], [2]]) }], parts: { 'xl/worksheets/_rels/sheet1.xml.rels': relsXml } })
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true, onSave: true }, { viewport: { width: 1500, height: 800 } })
+  const undo = v.btn('Undo (Ctrl+Z)')
+  for (let i = 0; i < 10; i++) {
+    await v.page.keyboard.press('Escape')
+    await v.clickCell('C1')
+    await v.page.keyboard.press('ArrowLeft')
+    await v.page.keyboard.press('ArrowLeft')
+    for (let k = 0; k < i; k++) await v.page.keyboard.press('ArrowDown')
+    await v.page.keyboard.press('ControlOrMeta+k')
+    await field(v).waitFor()
+    expect(await field(v).inputValue()).toBe(TARGETS[i] ?? '#Other!A2')
+    await v.page.keyboard.press('Enter')
+    await field(v).waitFor({ state: 'detached' })
+  }
+  // two cells with different links: the first one's address is not spread over the other
+  await v.clickCell('C1')
+  await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.press('Shift+ArrowDown')
+  await v.page.keyboard.press('ControlOrMeta+k')
+  await field(v).waitFor()
+  await v.page.keyboard.press('Enter')
+  await field(v).waitFor({ state: 'detached' })
+  expect(await undo.isDisabled()).toBe(true)
+  // another file in the folder stays a file; the tip and the `display` of the link stay
+  await v.clickCell('C1')
+  await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.press('ControlOrMeta+k')
+  await answer(v, 'files.old/report2.xlsx')
+  const z = unzipSync(new Uint8Array((await v.save()).bytes))
+  const xml = strFromU8(z[SHEET])
+  const rels = strFromU8(z['xl/worksheets/_rels/sheet1.xml.rels'])
+  expect(xml).toMatch(/<hyperlink ref="A1"[^>]*(tooltip="tip"[^>]*display="shown"|display="shown"[^>]*tooltip="tip")/)
+  expect(rels).toContain('Target="files.old/report2.xlsx"')
+  for (const t of TARGETS.slice(1)) expect(rels).toContain(`Target="${t}"`)
+  expect(v.errors).toEqual([])
+})
+
+test('a slide: Apply without a change leaves the link of a file as it is; the dialog does not come back once the text was left', async () => {
+  const z = unzipSync(new Uint8Array(deck(p(run('Report', '<a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId900" tooltip="tip"/>') + run(' text')))))
+  const rels = 'ppt/slides/_rels/slide1.xml.rels'
+  z[rels] = strToU8(strFromU8(z[rels]).replace('</Relationships>', `<Relationship Id="rId900" Type="${REL}" Target="files.old/report.xlsx" TargetMode="External"/></Relationships>`))
+  const v = await viewer({ src: 'gen/links.pptx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/links.pptx', (r) => r.fulfill({ body: Buffer.from(zipSync(z)) })) })
+  await v.page.locator('.de-slide-frame[data-slide="1"] [data-top="2"]').click({ position: { x: 20, y: 14 } })
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.press('ControlOrMeta+k')
+  expect(await field(v).inputValue()).toBe('files.old/report.xlsx')
+  await v.page.keyboard.press('Enter')
+  await field(v).waitFor({ state: 'detached' })
+  expect(await v.btn('Undo (Ctrl+Z)').isDisabled()).toBe(true)
+  await v.page.keyboard.press('ControlOrMeta+k')
+  await answer(v, 'files.old/report2.xlsx')
+  expect(await savedLinks(v, SLIDE)).toEqual(['files.old/report2.xlsx'])
+  expect(v.errors).toEqual([])
+})
+
+test('a document: Apply without a change is no step of Undo', async () => {
+  const link = `<w:p><w:hyperlink r:id="rId900"><w:r><w:t>Report</w:t></w:r></w:hyperlink></w:p>`
+  const z = unzipSync(new Uint8Array(await (await bareDocx(link + para('end'))).arrayBuffer()))
+  const rels = 'word/_rels/document.xml.rels'
+  z[rels] = strToU8((z[rels] ? strFromU8(z[rels]) : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>').replace('</Relationships>', `<Relationship Id="rId900" Type="${REL}" Target="files.old/report.xlsx" TargetMode="External"/></Relationships>`))
+  const v = await viewer({ src: 'gen/links.docx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/links.docx', (r) => r.fulfill({ body: Buffer.from(zipSync(z)) })) })
+  await v.selectText('Repo', 'end')
+  await v.page.keyboard.press('ControlOrMeta+k')
+  expect(await field(v).inputValue()).toBe('files.old/report.xlsx')
+  await v.page.keyboard.press('Enter')
+  await field(v).waitFor({ state: 'detached' })
+  await v.page.waitForTimeout(300)
+  expect(await v.btn('Undo (Ctrl+Z)').isDisabled()).toBe(true)
+  expect(strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))[rels])).toContain('Target="files.old/report.xlsx"')
+  expect(v.errors).toEqual([])
+})
+
+test('a CSV file: the dialog says that the file keeps no links', async () => {
+  const v = await viewer({ src: 'data:text/csv,Site,Two', name: 'a.csv', editable: true, onSave: true })
+  await v.clickCell('A1')
+  await v.page.keyboard.press('ControlOrMeta+k')
+  await field(v).waitFor()
+  expect(await v.page.locator('.de-dialog').innerText()).toContain('keeps no links')
+  await answer(v, 'site.test')
+  await card(v).waitFor()
 })

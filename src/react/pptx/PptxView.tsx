@@ -407,6 +407,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
   useEffect(() => {
     editor.onChange = bump
+    editor.onHeldGone = () => {
+      setLinkAsk(null)
+      setToast(str.edit.linkGone)
+    }
     // (what is typed is written a moment later: until then it counts as being typed, the room has not heard of it)
     editor.onDirty = () => {
       viewer.setTyping(true)
@@ -459,7 +463,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   })
   useEffect(() => () => viewer.setTyping(false), [viewer.setTyping])
   useEffect(() => {
-    if (!viewer.editable) stopEditing()
+    if (!viewer.editable) {
+      // (a link asked for is let go of: its dialog does not come back)
+      editor.letGo()
+      setLinkAsk(null)
+      stopEditing()
+    }
     return () => editor.end()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, viewer.editable])
@@ -481,27 +490,29 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   })
 
   const askLink = () => {
-    // (the selection now: the dialog takes the focus)
-    const at = editor.input.sel()
-    if (!at) return
-    const had = editor.state(at)?.link
+    // (the selection now, which goes with what others write from here on: the dialog takes the focus)
+    if (!editor.holdLink()) return
+    const had = editor.state()?.link
+    // (nothing changed: the caret goes back to where it was, once the dialog is gone)
+    const back = () => {
+      const at = editor.letGo()
+      if (at) setTimeout(() => editor.active && editor.input.restore(at))
+    }
     const set = (url: string | null) => {
       try {
-        if (!editor.setLink(url, at)) back()
+        if (editor.setLink(url)) return void editor.letGo()
       } catch {
         setToast(str.edit.badLink)
-        back()
       }
+      back()
     }
-    // (nothing changed: the caret goes back to where it was, once the dialog is gone)
-    const back = () => void setTimeout(() => editor.active && editor.input.restore(at))
     setLinkAsk({
       title: had === undefined ? str.edit.link : str.edit.editLink,
       placeholder: str.edit.linkPlaceholder,
       initial: had,
       ok: str.common.apply,
-      // (a link to a slide has no address: left empty, it stays)
-      onOk: (v) => (v.trim() ? set(v) : had ? set(null) : back()),
+      // (a link given back as it was stays; so does one to a slide, which has no address, left empty)
+      onOk: (v) => (v === had ? back() : v.trim() ? set(v) : had ? set(null) : back()),
       onCancel: back,
       extra: had === undefined ? undefined : { label: str.common.remove, run: () => set(null) },
     })

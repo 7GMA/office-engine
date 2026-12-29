@@ -5,7 +5,7 @@
  */
 import { joinRuns, overlaps, within, without } from '../../core/xlsx/areas'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
-import type { Range } from '../../core/xlsx/types'
+import type { Range, XlsxEditResult } from '../../core/xlsx/types'
 
 export interface Area {
   /** the active cell: the corner the range was begun at, or where Enter and Tab went within it since (`from`) */
@@ -120,6 +120,74 @@ export function withoutDeleted(s: Selection, axis: 'row' | 'col', at: number, n:
   // (`areasOf` makes the current one anew: it is not found by itself)
   const was = kept >= 0 ? kept : left.findIndex((a) => a.ar === s.ar && a.ac === s.ac && a.fr === s.fr && a.fc === s.fc)
   return ofAreas(left, was >= 0 ? was : left.length - 1)
+}
+
+/** `[a, b]` after `n` lines from `at` were put in (`n` > 0) or deleted; undefined: all of it was */
+function runAfter(a: number, b: number, at: number, n: number): [number, number] | undefined {
+  if (n >= 0) return [a >= at ? a + n : a, b >= at ? b + n : b]
+  const end = at - n
+  const [x, y] = [a < at ? a : a < end ? at : a + n, b < at ? b : b < end ? at - 1 : b + n]
+  return y < x ? undefined : [x, y]
+}
+
+/**
+ * Where the cells `list` of the sheet at `path` are after a change, for a command that was begun on them and is given
+ * later (a dialog is open): they follow rows and columns put in and deleted, rows sorted and cells moved. Undefined: none
+ * is left, or it is not known where they went.
+ */
+export function heldAfter(list: Range[], res: Pick<XlsxEditResult, 'relocated' | 'sorted' | 'keptRow'>, path: string | undefined): Range[] | undefined {
+  const x = res.relocated
+  if (!x) return list
+  let out = list
+  if (x.kind === 'shift' && x.sheet === path) {
+    const rows = x.axis === 'row'
+    // (the last data row of a table stays, emptied: what was in it is gone as well)
+    const first = res.keptRow && rows ? x.at - 1 : x.at
+    const end = (rows ? MAX_ROWS : MAX_COL) - 1
+    out = list.flatMap((g) => {
+      const [a, b] = rows ? [g.r0, g.r1] : [g.c0, g.c1]
+      if (a <= 0 && b >= end) return [g]
+      if (x.n < 0 && a >= first && b < x.at - x.n) return []
+      const to = runAfter(a, b, x.at, x.n)
+      if (!to || to[0] > end) return []
+      return [rows ? { ...g, r0: to[0], r1: Math.min(end, to[1]) } : { ...g, c0: to[0], c1: Math.min(end, to[1]) }]
+    })
+  } else if (x.kind === 'sort' && x.sheet === path) {
+    const at = x.range
+    let to: number[] | undefined
+    out = []
+    for (const g of list) {
+      if (!overlaps(g, at)) {
+        out.push(g)
+        continue
+      }
+      const [r0, r1, c0, c1] = [Math.max(g.r0, at.r0), Math.min(g.r1, at.r1), Math.max(g.c0, at.c0), Math.min(g.c1, at.c1)]
+      // (all rows of it: whatever their order, they are the same cells)
+      if (r0 === at.r0 && r1 === at.r1) {
+        out.push(g)
+        continue
+      }
+      if (!res.sorted) return undefined
+      if (!to) {
+        to = []
+        for (const [i, was] of res.sorted.entries()) to[was] = i
+      }
+      const runs: [number, number][] = []
+      for (let r = r0; r <= r1; r++) {
+        const now = at.r0 + (to[r - at.r0] ?? r - at.r0)
+        runs.push([now, now])
+      }
+      out.push(...without(g, { r0, c0, r1, c1 }), ...joinRuns(runs).map(([a, b]) => ({ r0: a, r1: b, c0, c1 })))
+    }
+  } else if (x.kind === 'move' && x.from === path) {
+    out = list.flatMap((g) => {
+      if (!overlaps(g, x.range)) return [g]
+      const t = { r0: Math.max(g.r0, x.range.r0), c0: Math.max(g.c0, x.range.c0), r1: Math.min(g.r1, x.range.r1), c1: Math.min(g.c1, x.range.c1) }
+      // (cells moved to another sheet are not the ones of this one)
+      return [...without(g, x.range), ...(x.to === path ? [{ r0: t.r0 + x.dr, r1: t.r1 + x.dr, c0: t.c0 + x.dc, c1: t.c1 + x.dc }] : [])]
+    })
+  }
+  return out.length ? out : undefined
 }
 
 /** the rows (or columns) of these ranges, as runs */

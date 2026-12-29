@@ -112,10 +112,11 @@ describe('a link put in', () => {
 
 describe('a link edited and taken off', () => {
   test('a new address keeps the look the cell was given since, and the tip of the file', async () => {
-    const o = await openBook(await book({ sheets: sheets({ tail: '<hyperlinks><hyperlink ref="A1" location="B2" tooltip="Read me"/></hyperlinks>' }) }))
+    const o = await openBook(await book({ sheets: sheets({ tail: '<hyperlinks><hyperlink ref="A1" location="B2" tooltip="Read me" display="Shown"/></hyperlinks>' }) }))
     await o.engine.call('xlsx.format', [0, range('A1'), { color: '#ff0000' }])
     await link(o, 'A1', { to: 'https://new.test' })
     expect(await links(o, 'A1')).toEqual([{ from: 'file', href: 'https://new.test', tooltip: 'Read me' }])
+    expect((await saved(o)).xml).toContain('display="Shown"')
     expect(await look(o, 'A1')).toBe('#ff0000 -')
   })
 

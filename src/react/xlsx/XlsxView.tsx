@@ -55,7 +55,7 @@ import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
-import { addArea, addsRange, areasOf, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type Selection } from './selection'
+import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
@@ -1893,6 +1893,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const [ruleFor, setRuleFor] = useState<{ range: Range; ranges: Range[]; had?: CellValidation } | null>(null)
   /** the address of the selected cells' link is asked for */
   const [linkAsk, setLinkAsk] = useState<PromptSpec | null>(null)
+  /**
+   * The cells a link is asked for, and those the menu was opened on: where they are now, whatever others do in the
+   * sheet meanwhile. Undefined once they are gone.
+   */
+  const linkHeld = useRef<{ dialog?: { cells?: Range[] }; menu?: { cells?: Range[] } }>({})
+  const linkGone = str.edit.linkGone
   const afterDrag = useRef<(() => void) | null>(null)
   /** the fill handle being dragged: the cells it started from, and the cell it is over */
   const fillRef = useRef<{ src: Range; to?: { r: number; c: number } } | null>(null)
@@ -2008,6 +2014,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     store.watching.add(drop)
     return () => void store.watching.delete(drop)
   }, [store, meta, sheet])
+  useEffect(() => {
+    const watch = (res: XlsxEditResult) => {
+      // (`rebased`: an edit made again around a collaborator's, which moves nothing anew)
+      if (res.rebased) return
+      const { dialog, menu } = linkHeld.current
+      for (const held of [dialog, menu]) if (held?.cells) held.cells = heldAfter(held.cells, res, meta.sheets[sheet]?.path)
+      if (!dialog || dialog.cells) return
+      linkHeld.current.dialog = undefined
+      setLinkAsk(null)
+      setToast(linkGone)
+    }
+    store.watching.add(watch)
+    return () => void store.watching.delete(watch)
+  }, [store, meta, sheet, linkGone]) // eslint-disable-line react-hooks/exhaustive-deps
+  // (the sheet was deleted with the dialog open, or the file is only read from now on)
+  useEffect(() => () => void (linkHeld.current.dialog && store.indexOf(sid) < 0 && setToast(linkGone)), []) // eslint-disable-line react-hooks/exhaustive-deps
   const cm = useCommentsCtl()
   const cmState = useCommentsState(cm)
   const cmCells = useMemo(() => commentCells(cm, meta.sheets[sheet]?.path, cmState.active), [cm, cmState, meta.sheets, sheet])
@@ -5139,40 +5161,57 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const first = await client.call('xlsx.cell', place(), range.r0, range.c0).catch(() => undefined)
     setRuleFor({ range, ranges: many ? areasOf(sel).map(meantOf) : [range], had: first?.validation })
   }
-  /** gives the cells selected now, of each range, this link; null takes theirs off */
-  const linkOn = () => {
-    const ranges = many ? areasOf(sel).map(meantOf) : [fmtRange()]
-    return (link: LinkHeld | null, text?: string) => {
-      const ops = ranges.map((range): SheetOp => ({ op: 'link', range, link, ...(text ? { text } : {}) }))
-      void (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))
-    }
+  /** the selected cells, of each range, for `setLink` */
+  const linkedCells = () => ({ cells: many ? areasOf(sel).map(meantOf) : [fmtRange()] as Range[] | undefined })
+  /** gives the cells of `held` this link, where they are now; null takes theirs off */
+  const setLink = (held: { cells?: Range[] }, link: LinkHeld | null, text?: string) => {
+    // (cells somebody merged into another are gone, too)
+    const ranges = held.cells?.filter((g) => !s.merges.some((m) => g.r0 >= m.r0 && g.r1 <= m.r1 && g.c0 >= m.c0 && g.c1 <= m.c1 && (g.r0 > m.r0 || g.c0 > m.c0)))
+    // (rows sorted apart are more ranges than one command takes)
+    if (!ranges?.length || ranges.length > MAX_JOINED) return setToast(str.edit.linkGone)
+    const ops = ranges.map((range): SheetOp => ({ op: 'link', range, link, ...(text ? { text } : {}) }))
+    void (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))
   }
+  useEffect(() => {
+    linkHeld.current.menu = ctx ? linkedCells() : undefined
+  }, [ctx]) // eslint-disable-line react-hooks/exhaustive-deps
+  // (only read from now on: a dialog that was open does not come back with the right to edit)
+  useEffect(() => {
+    if (editable) return
+    linkHeld.current.dialog = undefined
+    setLinkAsk(null)
+  }, [editable])
   /**
    * The link of the selected cells: an address (as typed: `site.test` too), or `#` and a place in the workbook. What it
-   * starts from is the link of the active cell, else the address its text is.
+   * starts from is the link of the active cell, else the address its text is. A link given back as it was changes
+   * nothing. `held`: the cells it is for, where they were taken before (the menu).
    */
-  const askLink = async () => {
-    const set = linkOn()
+  const askLink = async (held: { cells?: Range[] } = linkedCells()) => {
+    if (!held.cells) return setToast(str.edit.linkGone)
+    linkHeld.current.dialog = held
     // (at once where the cell is known: what is typed next is for the dialog)
     const links = (detailReady ? detail : await client.call('xlsx.cell', place(), act.r, act.c).catch(() => undefined))?.links
-    if (!editableNow.current) return
+    if (linkHeld.current.dialog !== held) return
+    if (!editableNow.current) return void (linkHeld.current.dialog = undefined)
     const had = links?.find((l) => l.from === 'file')
     const from = had ?? links?.find((l) => l.from === 'text')
+    const initial = from && (from.href ?? `#${from.location}`)
     setLinkAsk({
       title: had ? str.edit.editLink : str.edit.link,
       placeholder: str.edit.linkPlaceholder,
-      initial: from && (from.href ?? `#${from.location}`),
-      note: str.xlsx.linkNote,
+      initial,
+      note: client.info.imported ? `${str.xlsx.linkNote}. ${str.xlsx.linkPlain}` : str.xlsx.linkNote,
       ok: str.common.apply,
       onOk: (v) => {
         const text = v.trim()
-        if (!text) return void (had && set(null))
-        const to = typedHref(text)
+        if (had && v === initial) return
+        if (!text) return void (had && setLink(held, null))
+        const to = typedHref(text, had?.href)
         if (!safeHref(to) || to === '#') return setToast(str.edit.badLink)
         if (to.replace(/^#/, '').length > MAX_LINK) return setToast(str.xlsx.linkLong)
-        set(to[0] === '#' ? { at: to.slice(1) } : { to }, to[0] === '#' ? to.slice(1) : text)
+        setLink(held, to[0] === '#' ? { at: to.slice(1) } : { to }, to[0] === '#' ? to.slice(1) : text)
       },
-      extra: had ? { label: str.common.remove, run: () => set(null) } : undefined,
+      extra: had ? { label: str.common.remove, run: () => setLink(held, null) } : undefined,
     })
   }
   // the selection holds merged cells (it always covers them whole): Unmerge / toggle unmerges them all
@@ -5582,8 +5621,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const forCols = whole !== 'row' && !!linesFor('col')
     const items: (MenuItem | false)[] = [
       ...comment,
-      { label: onLink ? str.edit.editLinkMenu : str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: () => void askLink() },
-      onLink && { label: str.edit.removeLink, icon: 'unlink', run: () => linkOn()(null) },
+      { label: onLink ? str.edit.editLinkMenu : str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: () => void askLink(linkHeld.current.menu) },
+      onLink && { label: str.edit.removeLink, icon: 'unlink', run: () => setLink(linkHeld.current.menu ?? linkedCells(), null) },
       { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), sep: true, run: () => document.execCommand('cut') },
       { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), run: () => document.execCommand('copy') },
       {
@@ -6543,6 +6582,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         <PromptDialog
           spec={linkAsk}
           onClose={() => {
+            linkHeld.current.dialog = undefined
             setLinkAsk(null)
             focusGrid()
           }}

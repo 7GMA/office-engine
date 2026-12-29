@@ -470,6 +470,17 @@ const linked = (r: RRun, href: string, lk: string): RRun => ({ ...r, href, lk, s
 /** the fonts of code, as a save of Markdown tells them */
 const CODE_FONT = /courier|mono|consolas|menlo|fira code|source code/i
 
+/**
+ * What a link is asked for while its dialog has the focus (`DocxEditor.holdLink`), where it is now: the caret or the
+ * selection, and the text the link is for (none: a caret beside links). `said`: that text. `gone`: none of it is left.
+ */
+export interface LinkHeld {
+  sel: Sel
+  text?: Sel
+  said: string
+  gone?: boolean
+}
+
 export class DocxEditor implements RichHost<Paragraph> {
   readonly input: RichInput
   private pendSel: Sel | null = null
@@ -527,6 +538,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   onPainter?: (on: boolean) => void
   /** pictures of a paste that only are an address, left out */
   onPicturesLeft?: (n: number) => void
+  /** what links are asked for: in a room it goes with what others change meanwhile (`collab/docx.ts`) */
+  readonly linkHolds = new Set<LinkHeld>()
+  /** what a link was asked for is gone */
+  onHeldGone?: (held: LinkHeld) => void
   /** what is changed as it is typed: addresses to links, quotes, dashes and signs to those of the language `lang` (see autoformat.ts) */
   autoFormat: { links: boolean; typography: boolean; lang?: string } = { links: true, typography: false }
   /** every model change, after it was mirrored to the worker (collaboration hook) */
@@ -3680,22 +3695,51 @@ export class DocxEditor implements RichHost<Paragraph> {
     })
   }
 
-  /** `at`: the selection the link is for (the dialog takes the focus, and the page's selection may not be known by then) */
-  async setLink(url: string | null, at: Sel | null = this.input.sel()) {
-    let sel = at
+  /** the paragraphs of a selection */
+  pasOf(sel: Sel): string[] {
+    return this.selectedParas(sel)?.pas ?? []
+  }
+
+  /** the text from one place to another, a line for each paragraph */
+  textOf(sel: Sel): string {
+    const r = this.selectedParas(sel)
+    return (r?.pas ?? [])
+      .map((pa, i, pas) => runsText((this.para(pa)?.runs ?? []) as RRun[]).slice(i ? 0 : r!.s.o, i < pas.length - 1 ? undefined : r!.e.o))
+      .join('\n')
+  }
+
+  /** Holds the selection for a link that is asked for (`setLink`); let go of with `linkHolds.delete`. Undefined: there is none. */
+  holdLink(): LinkHeld | undefined {
+    const sel = this.input.sel()
+    if (!sel) return undefined
+    const { pa, o } = sel.a
+    const link = collapsed(sel) ? linkSpan((this.para(pa)?.runs ?? []) as RRun[], o) : null
+    const text = link ? { a: { pa, o: link[0] }, f: { pa, o: link[1] } } : collapsed(sel) ? undefined : sel
+    const held: LinkHeld = { sel, text, said: text ? this.textOf(text) : '' }
+    this.linkHolds.add(held)
+    return held
+  }
+
+  /** `at`: the selection the link is for; `held`: what it was asked for, where that is by then */
+  async setLink(url: string | null, at: Sel | null = this.input.sel(), held?: LinkHeld) {
+    const was = at && this.state(at)?.link
+    const href = !url ? undefined : url === was ? url : typedHref(url, was ?? undefined)
+    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
+    const lk = href === undefined ? undefined : await this.client.call('docx.link', href)
+    if (held?.gone) return
+    // (a collaborator may have written before it while the worker answered)
+    let sel = held ? held.sel : at
     if (!sel) return
     // a caret inside a link: the whole link is meant (Remove, a new address), the caret stays where it is
     const caret = sel
-    const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
-    if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
+    const span = !held && collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
+    const inLink = span ? { a: { pa: sel.a.pa, o: span[0] }, f: { pa: sel.a.pa, o: span[1] } } : held?.text
+    if (inLink) sel = inLink
     if (!collapsed(sel)) sel = this.wholeFieldLinks(sel)
-    if (!url) {
+    if (!url || href === undefined || lk === undefined) {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
-    const href = typedHref(url)
-    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
-    const lk = await this.client.call('docx.link', href)
     const style: RunSet = { ...LINK_LOOK }
     if (collapsed(sel) && !inLink) {
       const near = runAt((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o)

@@ -294,17 +294,44 @@ const flat = (paras: EPara[]) => paras.map((p) => p.runs.map((r) => (r.t === 'fl
 function movedPoint(at: Sel['a'], was: EPara[], now: EPara[]): Sel['a'] {
   const a = flat(was)
   const b = flat(now)
-  const before = was.slice(0, Number(at.pa))
-  const off = before.reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
+  const off = placeIn(was, at)
   const most = Math.min(a.length, b.length)
   let head = 0
   while (head < most && a[head] === b[head]) head++
   let tail = 0
   while (tail < most - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
-  let to = off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail
+  return pointAt(now, off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail)
+}
+
+/** a point as its place in the text of all paragraphs, and back */
+const placeIn = (paras: EPara[], at: Sel['a']) => paras.slice(0, Number(at.pa)).reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
+function pointAt(paras: EPara[], to: number): Sel['a'] {
   let pa = 0
-  while (pa < now.length - 1 && to > plen(now[pa].runs)) to -= plen(now[pa++].runs) + 1
-  return { pa: String(pa), o: Math.max(0, Math.min(to, plen(now[pa].runs))) }
+  while (pa < paras.length - 1 && to > plen(paras[pa].runs)) to -= plen(paras[pa++].runs) + 1
+  return { pa: String(pa), o: Math.max(0, Math.min(to, plen(paras[pa].runs))) }
+}
+
+/**
+ * The text from `a` to `f` of the paragraphs `was` in the paragraphs `now`: what is put in before or after it is no part
+ * of it, what is put in within it is. Undefined: none of it is left.
+ */
+function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
+  const [x, y] = [flat(was), flat(now)]
+  const [from, to] = [placeIn(was, a), placeIn(was, f)]
+  const most = Math.min(x.length, y.length)
+  let head = 0
+  while (head < most && x[head] === y[head]) head++
+  let tail = 0
+  while (tail < most && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
+  const by = y.length - x.length
+  // (written over as a whole, it is another text)
+  const kept = Math.min(tail, most - head)
+  if (from >= head && to <= x.length - kept) return undefined
+  // what reads the same from there to the end, or from the start to there, is the same text
+  const start = from >= x.length - tail ? from + by : from <= head ? from : y.length - kept
+  // (all of it reads the same both ways, among equal letters: one of the two, for both ends)
+  const end = from >= x.length - tail && to <= head ? to + by : to <= head ? to : to >= x.length - tail ? to + by : head
+  return start < end && y.slice(start, end).replaceAll('\n', '') ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined
 }
 
 /**
@@ -428,6 +455,13 @@ export class PptxEditor implements RichHost<EPara> {
   cell?: [number, number]
   pendingSel: Sel | null = null
   pendingNoRefocus = false
+  /**
+   * What a link is asked for while its dialog has the focus: the caret or the selection (`sel`), and the text the link is
+   * for (`text`; none: a caret beside links, where the address is put in). It goes with what others write meanwhile.
+   */
+  private held: { sel: Sel; text?: Sel } | null = null
+  /** the text a link is asked for is gone, with its box or without */
+  onHeldGone?: () => void
   private history: Entry[] = []
   private future: Entry[] = []
   private pend: (Patch & { at: { pa: string; o: number } }) | null = null
@@ -533,6 +567,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.waiting = this.unwritten || this.input.isComposing
     if (this.waiting) return
     const body = textOf(model, this.sid, this.cell)
+    if (!body) this.letGo(true)
     if (!body || said(body) === this.known) return
     const was = this.paras
     // (one not yet drawn from the last time it was taken: the page still shows the paragraphs before those)
@@ -550,6 +585,12 @@ export class PptxEditor implements RichHost<EPara> {
       if (this.pend) this.pend = { ...this.pend, at: movedPoint(this.pend.at, was, this.paras) }
       this.pendingSel = this.input.lastSel = to
       this.pendingNoRefocus = true
+    }
+    if (this.held) {
+      const { sel: was0, text } = this.held
+      const now = text && movedText(text, was, this.paras)
+      if (text && !now) this.letGo(true)
+      else this.held = { sel: collapsed(was0) || !now ? { a: movedPoint(was0.a, was, this.paras), f: movedPoint(was0.f, was, this.paras) } : now, text: now }
     }
     this.onChange?.()
     this.emitState(this.state())
@@ -578,6 +619,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   end() {
     clearTimeout(this.timer)
+    this.letGo(true)
     if (this.sid >= 0) {
       if (this.changedSinceCommit) this.commitInBackground()
       if (this.forgetUndone()) this.commitInBackground()
@@ -1314,29 +1356,53 @@ export class PptxEditor implements RichHost<EPara> {
     }
   }
 
+  /** Holds the selection for a link that is asked for: `setLink` puts it there. False: there is none. */
+  holdLink(): boolean {
+    const sel = this.input.sel()
+    if (!sel || this.sid < 0) return false
+    const [a, f] = ordered(this, sel)
+    this.held = { sel, text: collapsed(sel) ? this.linkAt(sel.a) : { a, f } }
+    return true
+  }
+
+  /** The link is not asked for any more; the caret goes back to where it was (`back`). `gone`: what it was for is no more. */
+  letGo(gone?: boolean) {
+    const { held } = this
+    this.held = null
+    if (gone && held) this.onHeldGone?.()
+    return held?.sel
+  }
+
+  /** the text of the link at a caret */
+  private linkAt(at: Sel['a']): Sel | undefined {
+    const { runs } = this.para(at.pa)
+    const span = spanAt(runs, at.o)
+    if (!span) return undefined
+    const o = plen(runs.slice(0, span[0]))
+    return { a: { pa: at.pa, o }, f: { pa: at.pa, o: o + plen(span.map((i) => runs[i])) } }
+  }
+
   /**
    * Links the selected text to `url` (as typed: `site.test` too), or takes its links off (null). A caret in a link means
-   * all of that link; elsewhere the address is put in as text. `at`: the selection it is for, a dialog having the focus. False: nothing
-   * changed (the text has this link already).
+   * all of that link; elsewhere the address is put in as text. While a dialog asks for it, the text is the one held
+   * (`holdLink`). False: nothing changed (the text has this link already).
    */
-  setLink(url: string | null, at: Sel | null = this.input.sel()): boolean {
+  setLink(url: string | null): boolean {
+    const held = this.held
+    const at = held?.sel ?? this.input.sel()
     if (!at || this.sid < 0 || !this.para(at.a.pa) || !this.para(at.f.pa)) return false
-    const to = url === null ? null : typedHref(url)
+    const was = this.state(held?.text ?? at)?.link
+    const to = url === null ? null : url === was ? url : typedHref(url, was)
     if (to !== null && (!safeHref(to) || to[0] === '#')) throw new Error('This link cannot be used: a presentation takes web, mail and phone links, and files by a relative path')
-    let [a, b] = ordered(this, at)
-    if (collapsed(at)) {
-      const p = this.para(a.pa)
-      const span = spanAt(p.runs, a.o)
-      if (!span) {
-        if (to === null) return false
-        const there = lookTyped(this, a) ?? this.mark(p)
-        opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
-        return true
-      }
-      const start = p.runs.slice(0, span[0]).reduce((n, r) => n + rlen(r), 0)
-      a = { pa: a.pa, o: start }
-      b = { pa: a.pa, o: start + span.reduce((n, i) => n + rlen(p.runs[i]), 0) }
+    const text = held ? held.text : collapsed(at) ? this.linkAt(at.a) : at
+    if (!text) {
+      if (to === null) return false
+      const p = this.para(at.a.pa)
+      const there = lookTyped(this, at.a) ?? this.mark(p)
+      opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
+      return true
     }
+    const [a, b] = ordered(this, text)
     const pas = this.span(a.pa, b.pa)
     let changed = false
     const next = pas.map((pa, i) => {

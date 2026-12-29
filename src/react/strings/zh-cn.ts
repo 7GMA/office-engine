@@ -279,6 +279,7 @@ export const zhCn: Strings = {
     editLink: '编辑链接',
     linkPlaceholder: 'https://…',
     badLink: '无法使用此链接：可以使用网页、邮件和电话链接，以及相对路径的文件',
+    linkGone: '链接未更改：所选内容已不存在',
     openLink: '打开链接',
     copyLink: '复制链接',
     linkCopied: '链接已复制',
@@ -648,6 +649,7 @@ export const zhCn: Strings = {
     /** data validation: the list of values cells take, its dialog, the dropdown of a cell */
     validation: '数据验证…',
     linkNote: '工作簿中的位置以 # 开头，例如 #Sheet2!A1',
+    linkPlain: 'CSV 或文本文件不保留链接：请另存为 XLSX',
     linkLong: '链接太长：Excel 最多接受 2,079 个字符',
     linksFull: '链接过多：一个工作表最多 65,530 个',
     validationTitle: '数据验证',

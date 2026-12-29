@@ -3502,7 +3502,7 @@ export class XlsxEditor {
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
-    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /**
@@ -4429,8 +4429,8 @@ export class XlsxEditor {
     const changes = [...keys].flatMap((key): LinkChange[] => {
       const prev = read(links?.at(key))
       const own = covered.has(key) ? null : next
-      // (the tip of a link that is edited is the file's own, and stays)
-      const to = own && prev?.tip !== undefined && own.tip === undefined ? { ...own, tip: prev.tip } : own
+      // (what the file says of a link that is edited, its tip and its `display`, stays)
+      const to = own && prev ? { ...own, ...(own.tip === undefined && prev.tip !== undefined ? { tip: prev.tip } : {}), ...(own.show === undefined && prev.show !== undefined ? { show: prev.show } : {}) } : own
       return sameLink(prev, to) ? [] : [{ key, prev, next: to }]
     })
     // (in a room others may have filled the sheet meanwhile: then it does nothing, in every copy, see `conflictsX`)

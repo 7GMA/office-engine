@@ -287,6 +287,7 @@ export const en = {
     editLink: 'Edit link',
     linkPlaceholder: 'https://…',
     badLink: 'This link cannot be used: web, mail and phone links can, and files by a relative path',
+    linkGone: 'The link was not changed: what was selected is no longer there',
     openLink: 'Open link',
     copyLink: 'Copy link',
     linkCopied: 'Link copied',
@@ -660,6 +661,7 @@ export const en = {
     validation: 'Data validation…',
     /** under the address of a link */
     linkNote: 'A place in the workbook starts with #, as in #Sheet2!A1',
+    linkPlain: 'A CSV or text file keeps no links: save the sheet as XLSX to keep them',
     linkLong: 'This link is too long: Excel takes 2,079 characters at most',
     linksFull: 'Too many links: a sheet takes 65,530 at most',
     validationTitle: 'Data validation',
