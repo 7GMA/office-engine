@@ -1759,7 +1759,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (!sc || !root) return
     const box = sc.getBoundingClientRect()
     const seen = (r: DOMRect | undefined) => (r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right ? r : undefined)
-    const sel = isEditing ? editor.input.lastSel : null
+    // (as the page has it: a click just made is not told of yet)
+    const sel = isEditing ? editor.input.sel() : null
     const of = JSON.stringify([sel?.f, find.open && find.q && find.idx, jumpBi])
     if (was?.y !== undefined && was.of === of && Math.abs(scroll.now() - was.y) <= 1) return { ...was, y: undefined, tries: 0 }
     // what the reader is at, when it is in view: the caret, else the match of Find, else the heading gone to
