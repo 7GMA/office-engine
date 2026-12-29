@@ -2,6 +2,7 @@ import { familyKey, fontFamilies, type FontSource } from '../fonts'
 import { FontError } from './container'
 import { Font } from './font'
 import { composedAt, isHidden, layoutText, type GlyphRun, type Inexact, type RunOptions, type Shaper } from './text'
+import { around, type Around } from './joining'
 
 /**
  * The font files a host declares (`FontSource`, the list DocViewer's `fonts` takes), read to measure text: which
@@ -34,6 +35,10 @@ export interface TextSpec {
   ligatures?: boolean
   /** added after every character, in the unit of `size` */
   letterSpacing?: number
+  /** the text stands right to left (see `RunOptions.rtl`) */
+  rtl?: boolean
+  /** what stands next to the text in other runs (see `RunOptions.around`) */
+  around?: Around
 }
 
 /** a piece of measured text that one font file serves */
@@ -232,7 +237,7 @@ export class FontBook {
         pieces.push({ from, to, family: '', font: null, run: null, width: 0 })
       } else {
         const scale = spec.size / f.font.unitsPerEm
-        const opts: RunOptions = { kerning: spec.kerning, ligatures: spec.ligatures, letterSpacing: spec.letterSpacing ? spec.letterSpacing / scale : 0, shaper: this.opts.shaper }
+        const opts: RunOptions = { kerning: spec.kerning, ligatures: spec.ligatures, letterSpacing: spec.letterSpacing ? spec.letterSpacing / scale : 0, shaper: this.opts.shaper, rtl: spec.rtl, around: around(text, from, to, spec.around) }
         const run = layoutText(f.font, text.slice(from, to), opts)
         for (const r of run.inexact) unsure.add(r)
         if ((weight >= 600 && f.face.max < 600) || (italic && f.face.style === 'normal')) unsure.add('synthetic')
