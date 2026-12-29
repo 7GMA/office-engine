@@ -445,6 +445,34 @@ async function leaders(env: Env, s: RunStyle, size: number): Promise<TextSeg['le
   return out
 }
 
+const rooms = new WeakMap<readonly string[], Map<string, number>>()
+
+/** `segs` of run `x`, as wide as the widest of what it may come to show (`hold`): the rest is left empty after it */
+async function roomed(env: Env, x: Extract<Inline, { t: 'text' | 'ref' }>, segs: TextSeg[]): Promise<TextSeg[]> {
+  const last = segs[segs.length - 1]
+  if (!x.hold || !last) return segs
+  const width = (list: TextSeg[]) => list.reduce((w, s) => w + s.adv.reduce((a, b) => a + b, 0), 0)
+  let byLook = rooms.get(x.hold)
+  if (!byLook) rooms.set(x.hold, (byLook = new Map()))
+  const look = JSON.stringify(x.s)
+  let room = byLook.get(look)
+  if (room === undefined) {
+    room = 0
+    for (const text of x.hold) room = Math.max(room, width(await measureText(env, text, x.s, {})))
+    byLook.set(look, room)
+  }
+  const more = room - width(segs)
+  const piece = last.pieces[last.pieces.length - 1]
+  if (more <= 0 || !piece) return segs
+  const adv = last.adv.slice()
+  let i = adv.length - 1
+  while (i > 0 && !last.starts[i]) i--
+  adv[i] += more
+  const advances = piece.advances.slice()
+  advances[advances.length - 1] += more
+  return [...segs.slice(0, -1), { ...last, adv, pieces: [...last.pieces.slice(0, -1), { ...piece, advances }] }]
+}
+
 /** the text a field shows, with the values of where it is */
 export function fieldText(x: Extract<Inline, { t: 'field' }>, f: FieldValues): string {
   if (x.kind === 'PAGE') return f.page(x.instr)
@@ -459,6 +487,8 @@ export function fieldText(x: Extract<Inline, { t: 'field' }>, f: FieldValues): s
 function lateTexts(p: Paragraph, f: FieldValues): Map<number, string> {
   const out = new Map<number, string>()
   const runs = p.runs
+  // (the fields worked out already: what stands between two runs of one does not make it show twice)
+  const done = new Set<string>()
   for (let i = 0; i < runs.length; ) {
     const x = runs[i]
     if (x.t !== 'text' || !x.fld) {
@@ -469,7 +499,10 @@ function lateTexts(p: Paragraph, f: FieldValues): Map<number, string> {
     while (end < runs.length && runs[end].t === 'text' && (runs[end] as typeof x).fld === x.fld && (runs[end] as typeof x).fn === x.fn) end++
     const parts = runs.slice(i, end) as (typeof x)[]
     const value = f.late(x.fld, parts.map((r) => r.text).join(''))
-    parts.forEach((r, k) => out.set(i + k, value === undefined ? r.text : k ? '' : value))
+    const key = `${x.fn}\0${x.fld}`
+    const shown = x.fn !== undefined && done.has(key)
+    if (value !== undefined) done.add(key)
+    parts.forEach((r, k) => out.set(i + k, value === undefined ? r.text : k || shown ? '' : value))
     i = end
   }
   return out
@@ -739,7 +772,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         // (text in a symbol font read as Unicode, from an RTF file: the font's own glyphs, where its file is there)
         const sym = symbolFontOf(x.s.font)
-        const measure = async () => measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base })
+        const measure = async () => roomed(env, x, await measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base }))
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text, x.s))
         break
@@ -765,7 +798,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || !!x.eq
-        const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base })
+        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)

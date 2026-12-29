@@ -1,6 +1,7 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
+import { isPageRun } from '../../core/docx/page-values'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
@@ -68,7 +69,9 @@ const plain = (runs: Inline[], cited?: Cited) =>
 
 /** the runs of a header line without what stands between its tabs beside a page's number: "Report⇥⇥Page 3" is "Report" */
 function unpaged(runs: Inline[]): Inline[] {
-  if (!runs.some((r) => r.t === 'field')) return runs
+  // (a page number, or a field worked out from one or from what the page holds)
+  const paged = (r: Inline) => r.t === 'field' || isPageRun(r)
+  if (!runs.some(paged)) return runs
   const parts: Inline[][] = [[]]
   for (const r of runs) {
     if ((r.t !== 'text' && r.t !== 'ref') || !r.text.includes('\t')) parts[parts.length - 1].push(r)
@@ -78,7 +81,7 @@ function unpaged(runs: Inline[]): Inline[] {
         if (text) parts[parts.length - 1].push({ ...r, text })
       })
   }
-  const kept = parts.map((part) => (part.some((r) => r.t === 'field') ? part.filter((r) => r.t === 'box') : part)).filter((part) => part.length)
+  const kept = parts.map((part) => (part.some(paged) ? part.filter((r) => r.t === 'box') : part)).filter((part) => part.length)
   return kept.flatMap((part, i) => (i ? [{ t: 'text', text: '\t', s: {} } as Inline, ...part] : part))
 }
 
@@ -305,10 +308,23 @@ export function docxToText(blocks: Block[], around?: Around): string {
   if (!around) return textLines(blocks).join('\n') + '\n'
   /** an endnote whose mark a footnote has is told apart */
   const used = new Set<string>()
+  /** the marks each kind has used, and where the count of each repeated one stands */
+  const had = { foot: new Set<string>(), end: new Set<string>() }
+  const next = new Map<string, number>()
   const cited = new Cited(around.notes, (kind, _n, r) => {
-    let label = r.own || r.text
-    if (used.has(label)) label = (kind === 'end' ? 'e' : 'f') + label
+    const own = r.own || r.text
+    let label = own
+    // (an endnote whose mark a footnote has is told apart by its kind)
+    if (used.has(label) && !had[kind].has(own)) label = (kind === 'end' ? 'e' : 'f') + own
+    // (numbers that start again in a section or on a page: by one count, in a form no number has)
+    if (used.has(label)) {
+      let k = next.get(own) ?? 2
+      while (used.has(`${own}#${k}`)) k++
+      label = `${own}#${k}`
+      next.set(own, k + 1)
+    }
     used.add(label)
+    had[kind].add(own)
     return label
   })
   const body = textLines(blocks, cited)

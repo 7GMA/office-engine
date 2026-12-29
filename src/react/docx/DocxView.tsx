@@ -27,6 +27,9 @@ import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type Spot, type Story } from './walk'
 import { notesList } from './NotesList'
+import { numbered as numberedBlocks, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
+import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } from '../../core/docx/page-values'
+import { notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { saveMarkdown } from '../../core/markdown/save'
@@ -339,6 +342,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     return !was || was.width === now.width ? now : { ...now, box: was.box, evenBox: was.evenBox, avail: was.avail, width: was.width, cols: was.cols }
   }
   const boxes = numbered.map((_, i) => sectionAt(i).box)
+  // the paragraphs the headers and footers show by their style (STYLEREF), by the page each begins on
+  const shownStyles = useMemo(() => stylesShown(meta?.parts?.values() ?? []), [meta])
+  // the numbers of footnotes and endnotes where sections or pages set them
+  const noteNums = useMemo(() => notesOnPages(st.blocks, secs, meta?.notePr, pages, st.lines), [st.blocks, st.lines, secs, meta, pages, version])
+  // (`pages` is another list when the document was laid out again; an edit that moves nothing changes `version`)
+  const styled = useMemo(() => styledOnPages(st.blocks, shownStyles, pages), [st.blocks, shownStyles, pages, version])
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
   const pageW = boxes.reduce((a, b) => Math.max(a, b.w * PX), 0)
   const pageH = boxes.reduce((a, b) => Math.max(a, b.h * PX), 0)
@@ -952,7 +961,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       for (const { blocks: part } of headerFooters(st.blocks, meta)) {
         if (!hfShown.has(part)) continue
         eachParagraph(part, (p) => {
-          for (const [a, b] of scan(p)) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
+          // (a field each page shows its own result of is one object, as on the page)
+          for (const [a, b] of scan(pageObjects(p, () => undefined))) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
         }, skip)
       }
     return out
@@ -1067,7 +1077,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       const notes = (await client.call('docx.notes')) as Notes
       return {
-        after: notesList(st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle),
+        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle),
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
@@ -1080,7 +1090,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           const tall = h > box.h * PX
           return (
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: names.size > 1 ? names.get(sizes[i]) : undefined }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} />
+              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} />
             </div>
           )
         }),
@@ -1089,9 +1099,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     text: async (format, base) => {
       if (!done) throw new Error(str.common.stillLoading)
       // (the document as it is at the call: the pictures are read before the text is made, typing goes on)
-      const blocks = st.blocks.slice()
+      let blocks = st.blocks.slice()
       // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
       const around = base === undefined && !client.info?.imported ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
+      // (with the numbers of notes the pages show)
+      if (around && noteNums) {
+        blocks = numberedBlocks(blocks, noteNums)
+        around.notes = { foot: numberedNotes(around.notes.foot, 'foot', noteNums), end: numberedNotes(around.notes.end, 'end', noteNums) }
+      }
       if (format === 'txt') return docxToText(blocks, around)
       const rest = around ? [...headerFooters(blocks, meta, true), ...noteStories(around.notes)].flatMap((s) => s.blocks) : []
       const images = await pictureData([...blocks, ...rest], (t) => client.call('part', t) as Promise<Blob>)
@@ -1737,6 +1752,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 blocks={st.blocks}
                 meta={meta}
                 at={numbered[i]}
+                styled={styled}
+                noteNums={noteNums}
                 section={sectionAt(i)}
                 top={tops[i] - scrollOffset}
                 left={leftOf(boxes[i])}
@@ -1860,6 +1877,8 @@ interface PageViewProps {
   meta: DocxMeta | null
   /** the page's number and kind, and the section it takes its setup and headers from */
   at: ViewPage
+  styled: StyledPages
+  noteNums?: NoteNumbers
   section: ViewSection
   top: number
   left: number
@@ -1880,7 +1899,7 @@ interface PageViewProps {
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const { avail } = section
@@ -1898,7 +1917,10 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
-  const { header, footer, hk, fk, editHeader, editFooter } = pageHF(meta ?? undefined, { hfKind: at.hfKind, refs: section.hf })
+  const { header: headerPart, footer: footerPart, hk, fk, editHeader, editFooter } = pageHF(meta ?? undefined, { hfKind: at.hfKind, refs: section.hf })
+  const where: PageAt = { page: number, fmt, pages: (count && docPages) || 1, sectionPages: (count && sectionPages) || 1, section: at.sec + 1, styled: (id, last) => styledOn(styled, index, id, last) }
+  const header = headerPart && pageBlocks(headerPart, where)
+  const footer = footerPart && pageBlocks(footerPart, where)
   // a double click edits only a part it shows: another section's cannot be changed here
   const onHeader = onHF && editHeader ? () => onHF(hk) : undefined
   const onFooter = onHF && editFooter ? () => onHF(fk) : undefined
@@ -1929,7 +1951,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         <BlockView
           // a part that starts or ends elsewhere is a new element (the caret is put back in it)
           key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}`}
-          block={b}
+          block={noteNums ? numberedBlock(b, noteNums) : b}
           ctx={ctx}
           pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
           sp={contextual(b, blocks[i - 1], blocks[i + 1])}
