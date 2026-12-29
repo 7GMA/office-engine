@@ -48,6 +48,12 @@ export const ZIP_LIMITS = {
   run: 2 ** 29 - 24,
 }
 
+/**
+ * A web page saved as one file (MHTML) names a picture as often as it likes, and an HTML file has to hold it each time:
+ * the characters that pictures may take where they are used again. Past it they stand once, and a message says so.
+ */
+export const PAGE_LIMITS = { again: 32 * MIB }
+
 /** What is read of the calendar files of a mail message into its header (the files themselves are saved whole). */
 export const CALENDAR_LIMITS = {
   /** bytes of a calendar that is read */

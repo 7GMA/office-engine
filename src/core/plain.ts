@@ -187,38 +187,6 @@ export const decodeText = (b: Uint8Array, type?: string, encoding?: string, onWa
 /** a web page saved as one file (MHTML: a MIME message whose parts are the HTML and its pictures) */
 export const isMhtml = (text: string) => /^\s*(?:(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n)+/i.test(text) && /^Content-Type:\s*(?:multipart\/related|text\/html)/im.test(text.slice(0, 2048))
 
-/** The HTML part of an MHTML file (decoded from quoted-printable or base64), or the text when it has none. */
-export function mhtmlToHtml(text: string): string {
-  const lf = text.replace(/\r\n?/g, '\n')
-  const header = (h: string, name: string) => new RegExp(`^${name}:\\s*([^\\n]*(?:\\n[ \\t][^\\n]*)*)`, 'im').exec(h)?.[1].replace(/\n[ \t]+/g, ' ')
-  const boundary = /boundary="?([^"\s;]+)"?/i.exec(lf.slice(0, lf.indexOf('\n\n') < 0 ? 2048 : lf.indexOf('\n\n')))?.[1]
-  const parts = boundary ? lf.split(`--${boundary}`).slice(1) : [lf]
-  for (const part of parts) {
-    const cut = part.indexOf('\n\n')
-    if (cut < 0) continue
-    const head = part.slice(0, cut)
-    if (!/^\s*text\/html/i.test(header(head, 'Content-Type') ?? '') && boundary) continue
-    let body = part.slice(cut + 2)
-    const how = (header(head, 'Content-Transfer-Encoding') ?? '').trim().toLowerCase()
-    const charset = /charset="?([^"\s;]+)/i.exec(header(head, 'Content-Type') ?? '')?.[1] ?? 'utf-8'
-    let bytes: Uint8Array
-    if (how === 'base64') {
-      const bin = atob(body.replace(/[^A-Za-z0-9+/=]/g, ''))
-      bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0))
-    } else if (how === 'quoted-printable') {
-      const raw = body.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0))
-    } else bytes = new TextEncoder().encode(body)
-    try {
-      body = new TextDecoder(charset).decode(bytes)
-    } catch {
-      body = new TextDecoder().decode(bytes)
-    }
-    return body
-  }
-  return text
-}
-
 /** extensions that do not tell what a text is, and those of web pages that are not in PLAIN_EXT: the content decides */
 const UNTOLD_EXT = new Set(['dat', 'data', 'prn', 'tmp', 'shtml', 'xht', 'mht', 'mhtml'])
 

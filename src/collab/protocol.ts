@@ -177,8 +177,10 @@
  *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
  * - 79: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
  *   workbook: that of the locale it was typed in
+ * - 80: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
  */
-export const OPS_REV = 79
+export const OPS_REV = 80
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -190,7 +192,7 @@ export const MARKDOWN_REV = 77
 export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 77
+export const HTML_REV = 80
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
