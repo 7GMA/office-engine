@@ -220,6 +220,21 @@ describe('the commands of the table menu', () => {
     d.close()
   })
 
+  test('a table in a cell or row the file has as deleted stays as the file has it: all decided and undone, it is the same file', async () => {
+    const [mark, inner] = [`w:id="9" ${BY}`, table(1, row(['in'])) + para('')]
+    const d = await open(table(2, row(['a', cell(inner, `<w:cellDel ${mark}/>`)]), row([cell(inner), 'b'], `<w:del ${mark}/>`)) + para('z'))
+    const was = await d.xml()
+    for (const accept of [true, false]) {
+      await d.ed.reviewAll(accept)
+      await d.settle()
+      expect(await d.xml()).not.toBe(was)
+      d.ed.undo()
+      await d.settle()
+      expect(await d.xml()).toBe(was)
+    }
+    d.close()
+  })
+
   test('a table in a merged cell goes with the last row of the cell; one deleted already stays as it is', async () => {
     const inner = table(1, row(['in']))
     const d = await open(para('a') + table(2, row([cell(inner + para('under'), '<w:vMerge w:val="restart"/>'), 'b1']), row([cell('', '<w:vMerge/>'), 'b2']), row(['c', 'b3'])) + para('z'))

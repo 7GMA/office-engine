@@ -3593,7 +3593,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const vm = cell.rowSpan > 1 ? 'restart' : undefined
       // (the element of a cell that stays: what it declares, its content need not)
       const element = mine && moved(mine, scopeOf(doc, mine), inRow)
-      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, goneWith(spec.rows, ri, cell))
+      // (deleted in the file already: its tables are as that has them)
+      const had = kidOf(kidOf(mine, 'tcPr'), 'cellDel') || (mine && rowPrs[source.get(mine)!.row].some((p) => kidOf(p, 'del')))
+      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, had ? undefined : goneWith(spec.rows, ri, cell))
       const home = mine && rows[source.get(mine)!.row]
       // (else a merged cell that moved down a row, or a new one: in the place of the one that went on from it)
       const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))
