@@ -134,6 +134,7 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
+ * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
  * - 58: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
  */
 export const OPS_REV = 58
