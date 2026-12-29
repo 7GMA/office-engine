@@ -780,6 +780,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+/* the collaborators who are on a slide, or a sheet: a mark in the color of each */
+.de-peers-at { display: flex; gap: 2px; pointer-events: auto; }
+.de-peers-at > span { width: 8px; height: 8px; border-radius: 50%; box-shadow: 0 0 0 1px var(--de-chrome); }
+.de-thumb > .de-peers-at { position: absolute; left: 6px; top: 18px; width: 18px; flex-wrap: wrap; justify-content: flex-end; }
+.de-tab > .de-peers-at { display: inline-flex; margin-left: 6px; vertical-align: middle; }
 .de-thumb .de-slide { outline: 1px solid var(--de-border); }
 .de-thumb[aria-current='true'] .de-slide { outline: 2px solid var(--de-accent); }
 .de-slide {

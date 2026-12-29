@@ -57,6 +57,7 @@ import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread }
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
 import { cssColor, cssPaint } from '../../core/color'
+import { PeersAt } from '../PeersAt'
 import { cssFont } from '../../core/fonts'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
@@ -1153,6 +1154,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
               }}
             >
               {s.name}
+              <PeersAt client={client} prop="sheet" part={s.path} />
             </button>
           )
         })}

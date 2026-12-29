@@ -877,12 +877,18 @@ export function DiagramView({ el, client, live, own }: { el: Extract<SlideEl, { 
 
 /** elements one over the other, each with what a click on it does in a slide show */
 function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
+  /** how many there were so far of each top-level element of the slide: a group is several */
+  const seen = new Map<number | undefined, number>()
   return els.map((el, i) => {
-    const view = own && own.at === i && el.t === 'pic' ? <PicView key={i} el={el} client={client} live={live} own={own.key} /> : <ElView key={i} el={el} client={client} live={live} editing={editing} />
+    // (by the element, not by its place: the text open in one stays open, and keeps the keyboard, when one before it goes)
+    const n = seen.get(el.top) ?? 0
+    seen.set(el.top, n + 1)
+    const key = `${el.top}:${n}`
+    const view = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <ElView key={key} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)
     return data ? (
-      <div key={i} style={{ display: 'contents' }} {...data}>
+      <div key={key} style={{ display: 'contents' }} {...data}>
         {view}
       </div>
     ) : (
