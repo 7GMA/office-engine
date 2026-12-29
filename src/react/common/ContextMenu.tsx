@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Icon, type IconName } from '../edit/Toolbar'
-import { isApple } from './keys'
+import { langOf, useStrings } from '../strings'
 
 export interface MenuItem {
   label: string
+  /** the label is a name of the document's own (a style), not a text of the viewer */
+  own?: boolean
   /** what picking the item does (an item with `items` opens them instead) */
   run?: () => void
   disabled?: boolean
@@ -49,7 +51,7 @@ function Rows(props: { items: MenuItem[]; hi: number; open?: number; onHover: (i
             onClick={() => props.onPick(i)}
           >
             <span className="de-ctx-icon">{it.icon && <Icon name={it.icon} size={16} />}</span>
-            <span className="de-ctx-label">{it.label}</span>
+            <span className="de-ctx-label" lang={it.own ? '' : undefined}>{it.label}</span>
             {it.hint && <span className="de-ctx-hint">{it.hint}</span>}
             {it.items && (
               <span className="de-ctx-more">
@@ -162,9 +164,10 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     }
   })
 
+  const lang = langOf(useStrings())
   const anchor = sub ? rows.current[sub.at] : null
   return (
-    <div ref={ref} className="de-ctx" style={pos} role="menu" onMouseDown={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={ref} className="de-ctx" lang={lang} style={pos} role="menu" onMouseDown={(e) => e.preventDefault()} onContextMenu={(e) => e.preventDefault()}>
       <Rows
         items={items}
         hi={hi}
@@ -187,6 +190,3 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     </div>
   )
 }
-
-/** platform modifier label for shortcut hints */
-export const MOD = isApple() ? '⌘' : 'Ctrl+'

@@ -110,6 +110,7 @@ describe('a Markdown file', () => {
     ['a paragraph', 'one\x1dtwo\n\nend\n', 'one\x1dtwo\n\nend!\n'],
     ['Ctrl+Z at the end', 'one\x1dtwo\n\nend\n\x1a', 'one\x1dtwo\n\nend!\n\x1a'],
     ['a list, code and a table before it', '- a\x01\n- b\n\n```\nc\x1dd\n```\n\n| x |\n|--|\n| y\x1f |\n\nend\n', '- a\x01\n- b\n\n```\nc\x1dd\n```\n\n| x |\n|--|\n| y\x1f |\n\nend!\n'],
+    ['a form feed between two pages, at the start of a line and on its own, and a vertical tab', 'one\ftwo\n\fthree\n\n\f\n# H\f\n\n- a\x0bb\n\nend\n', 'one\ftwo\n\fthree\n\n\f\n# H\f\n\n- a\x0bb\n\nend!\n'],
     ['an escape sequence', '\x1b[1mbold\n\nend\n', '\x1b[1mbold\n\nend!\n'],
   ]
   for (const [name, md, want] of cases) {

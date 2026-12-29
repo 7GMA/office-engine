@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl, releaseChart } from '../common/chart'
-import type { SheetDrawing } from '../../core/xlsx/drawings'
+import { sheetPicture, type SheetDrawing } from '../../core/xlsx/drawings'
+import { PicView } from '../pptx/Slide'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import { Icon } from '../edit/Toolbar'
 import type { Strings } from '../strings'
@@ -58,11 +59,14 @@ function releaseCharts(list: ShownDrawing[]) {
   for (const d of list) releaseChart(d.model)
 }
 
+/** where something lies on a sheet */
+export type Placed = Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size'>
+
 /**
  * Where a drawing lies on the sheet, px from its top left: anchored to cells it moves and grows with their rows and
  * columns (a hidden one is 0 wide); given by a size it keeps that size.
  */
-export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
+export function drawingBox<D extends Placed>(d: D, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
   let x: number
   let y: number
   if (d.from) {
@@ -78,7 +82,7 @@ export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number
 }
 
 /** How many rows and columns the sheet needs to reach every drawing (a drawing given by a size taken over default-sized cells) */
-export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { rows: number; cols: number } {
+export function drawingExtent<D extends Placed>(list: D[], cols: Axis, rows: Axis): { rows: number; cols: number } {
   let r = 0
   let c = 0
   for (const d of list) {
@@ -99,11 +103,18 @@ export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { r
  * A drawing as shown: the picture itself, a chart drawn at its size, or a box of its size saying what is there (a chart
  * of a kind not drawn or that could not be drawn, a picture the browser cannot draw).
  */
-export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & { width: number; height: number }, strings: Strings): ReactNode {
+export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & { width: number; height: number }, strings: Strings, client?: DocumentClient): ReactNode {
+  // (turned, mirrored or cut: as a slide draws such a picture)
+  if (d.url && d.look && client)
+    return (
+      <div key={key} className="de-xl-pic" style={style}>
+        <PicView el={sheetPicture(d, style.width, style.height)} client={client} live />
+      </div>
+    )
   if (d.url) return <img key={key} className="de-xl-pic" src={d.url} alt={d.title} style={style} draggable={false} />
   const t = strings.xlsx.drawings
   const drawn = d.model && chartUrl(d.model, style.width, style.height)
-  if (drawn) return <img key={key} className="de-xl-pic de-xl-chart" src={drawn} alt={d.title || t.chart} style={style} draggable={false} />
+  if (drawn) return <img key={key} className="de-xl-pic de-xl-chart" src={drawn} alt={d.alt || d.title || t.chart} style={style} draggable={false} />
   const chart = d.chart ?? ''
   const what = d.kind === 'chart' ? (Object.hasOwn(t.charts, chart) ? t.charts[chart as keyof typeof t.charts] : t.chart) : t.picture
   return (

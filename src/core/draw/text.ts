@@ -12,7 +12,7 @@ import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
 import { stdAdvance, stdCode, stdFont } from './stdfont'
 import { rectPath } from './path'
-import type { DrawItem, Paint, Rgba, Seg, StdFont, ImageData } from './types'
+import type { DrawItem, Paint, PlatformFont, Rgba, Seg, StdFont, ImageData } from './types'
 
 export interface RunStyle {
   /** a CSS font-family list (`cssFont()`) */
@@ -93,13 +93,13 @@ export interface LayoutOptions {
    * left (without it, every such line starts at the left)
    */
   spill?: boolean
-  /** told of text no font file serves (set in Helvetica) */
+  /** told of text set in Helvetica: no font file serves it, and the font book has no platform measurer */
   onMissing?: (font: string) => void
 }
 
 /** a measured piece of a run: glyphs from one font, positions in px, clusters in the run's text */
 interface Piece {
-  font: Font | StdFont
+  font: Font | StdFont | PlatformFont
   glyphs: number[]
   advances: number[]
   dx?: number[]
@@ -206,6 +206,15 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
         ascent: line.ascent * k,
         descent: line.descent * k,
       })
+    } else if (book.platform) {
+      // no file, and the platform paints the page: its own characters, in its own fonts
+      const platform: PlatformFont = { css: st.font, weight, italic: !!st.italic }
+      const pm = await book.platform({ text: text.slice(p.from, p.to), font: platform.css, size, weight, italic: platform.italic })
+      const clusters = pm.clusters.map((c) => c + p.from)
+      clusters.forEach((c, i) => ((adv[c] += pm.advances[i]), (starts[c] = 1)))
+      // (a run some file serves keeps that file's line)
+      if (!m.ascent && !m.descent) (ascent = Math.max(ascent, pm.ascent)), (descent = Math.max(descent, pm.descent))
+      pieces.push({ font: platform, glyphs: clusters.map(() => 0), advances: pm.advances, clusters, from: p.from, to: p.to, order: 'asc', ascent: pm.ascent, descent: pm.descent })
     } else {
       // no file: Helvetica, one code per character
       const font = stdFont(st.bold, st.italic)
@@ -604,11 +613,12 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     const dx: number[] = []
     const dy: number[] = []
     let px = x
+    let stretched = false
     for (const i of indices) {
       const c = p.clusters[i]
       const ch = r.text[c]
       let adv = ch === '\t' ? r.adv[c] : p.advances[i]
-      if (just.spaces > 0 && ch === ' ') (adv += just.stretch), just.spaces--
+      if (just.spaces > 0 && ch === ' ') (adv += just.stretch), just.spaces--, (stretched = true)
       x += adv
       if (ch === '\t') {
         // a tab moves the pen and draws nothing (its glyph would be a box, or a question mark)
@@ -637,6 +647,8 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
         text,
         clusters,
         fill: st.hollow ? { ...st.color, a: 0 } : st.color,
+        ...(rtl ? { rtl } : {}),
+        ...(stretched ? { stretched } : {}),
         ...(st.outline ? { outline: st.outline } : {}),
         ...(p.synthetic ? { synthetic: p.synthetic } : {}),
       })

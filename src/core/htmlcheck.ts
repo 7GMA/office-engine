@@ -4,6 +4,7 @@
  * What a later editor learns to change is told of here until the save writes it.
  */
 import { headingRun } from './convert'
+import { latinLook } from './docx/scripts'
 import type { Block, Inline, Paragraph, Table } from './docx/types'
 import { firstWords, mergeSource, type SavedHtml } from './plainmerge'
 import { matchItems } from './textfile'
@@ -37,7 +38,8 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
     if ('cm' in r && r.cm?.length && !(r.t === 'text' && r.tc?.k === 'del')) chars.push('[comment]')
     if (r.t === 'text' || r.t === 'ref') {
       if (r.tc?.k === 'del' || r.s.vanish) continue
-      const look = plain(r.s, usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
+      // (a web page has one font and one size for all scripts, and what is set here is set for all of them)
+      const look = plain(latinLook(r.s), usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
       // (a link's blue and line are the link's, however they are given)
       const said = r.t === 'text' && r.href ? look.replace(/(?:color=[^;>]*|u=[^;>]*);?/g, '') : look
       for (const c of r.t === 'ref' && r.math ? [`$${r.math.tex}$`] : r.text) {

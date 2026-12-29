@@ -153,6 +153,8 @@ export interface DocSetup {
   facing: boolean
   mirror: boolean
   deftab: number
+  /** the larger of the spaces of two paragraphs is between them (`\htmautsp`); absent: both, added up */
+  htmlSpace?: boolean
   trackRevisions?: boolean
   hyphenate?: boolean
   /** what the document is protected against (`\formprot`, `\annotprot`, `\revprot`; `\protlevel`) */

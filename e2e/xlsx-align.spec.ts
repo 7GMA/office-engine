@@ -70,25 +70,11 @@ describe('Fill, Distributed and vertical Justify (#736)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('in the print view', async () => {
+  test('in the web page', async () => {
     const v = await open()
-    await v.page.evaluate(() => {
-      const out = window as unknown as { __printed?: string }
-      new MutationObserver((list) => {
-        for (const m of list)
-          for (const n of m.addedNodes) {
-            if ((n as HTMLElement).tagName !== 'IFRAME') continue
-            const w = (n as HTMLIFrameElement).contentWindow!
-            w.print = () => void (out.__printed = w.document.documentElement.outerHTML)
-            w.document.execCommand = () => false
-          }
-      }).observe(document.body, { childList: true })
-    })
-    await v.menu('Print')
-    await v.page.waitForFunction(() => (window as unknown as { __printed?: string }).__printed)
-    const html = await v.page.evaluate(() => (window as unknown as { __printed: string }).__printed)
+    const { text } = await v.downloadAs('Web page (current sheet)')
     const page = await v.page.context().newPage()
-    await page.setContent(`<!doctype html>${html}`)
+    await page.setContent(text)
     const at = (row: number, col = 0) => page.evaluate(measure, `.de-print-table tr:nth-child(${row}) td:nth-child(${col + 1})`)
     const filled = await at(1)
     expect(filled.words[0].word.length).toBeGreaterThan(30)
@@ -99,7 +85,7 @@ describe('Fill, Distributed and vertical Justify (#736)', () => {
     expect(lines.words[0].top).toBeLessThan(5)
     expect(lines.words.at(-1)!.bottom).toBeGreaterThan(lines.height - 6)
     expect(lines.words.at(-1)!.bottom).toBeLessThanOrEqual(lines.height)
-    if (process.env.LOOK) await page.screenshot({ path: `${process.env.LOOK}/736-print.png` })
+    if (process.env.LOOK) await page.screenshot({ path: `${process.env.LOOK}/736-web.png` })
     await page.close()
     expect(v.errors).toEqual([])
   })

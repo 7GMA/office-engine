@@ -213,7 +213,9 @@ describe('character formatting', () => {
     expect(run(p, 'sup').s.va).toBe('sup')
     expect(run(p, 'sub').s.va).toBe('sub')
     expect(run(p, 'wide').s.spacing).toBe(1)
-    expect(run(p, 'plain').s).toEqual({ font: expect.stringContaining('Times New Roman'), sz: 12 })
+    // (the same for East Asian text and complex scripts)
+    const times = expect.stringContaining('Times New Roman')
+    expect(run(p, 'plain').s).toEqual({ font: times, fontEa: times, fontCs: times, sz: 12, szCs: 12 })
     const xml = await part(doc(String.raw`\pard {\up6 up}{\dn4 down}{\v hidden}{\outl o}\par`))
     expect(xml).toContain('<w:position w:val="6"/>')
     expect(xml).toContain('<w:position w:val="-4"/>')
@@ -1203,6 +1205,11 @@ describe('settings of the document and the page', () => {
     expect(await settings('\\enforceprot1\\protlevel3')).toContain('w:edit="readOnly" w:enforcement="1"')
     // what Word writes for an unprotected document
     expect(await settings('\\enforceprot0\\protlevel0\\hyphauto0')).not.toMatch(/documentProtection|autoHyphenation|trackRevisions/)
+  })
+
+  test('the spaces of two paragraphs are added up unless the file says otherwise (#665)', async () => {
+    expect(await settings('')).toContain('<w:compat><w:doNotUseHTMLParagraphAutoSpacing/><w:compatSetting ')
+    expect(await settings('\\htmautsp')).not.toContain('doNotUseHTML')
   })
 
   test('the page colour (#874)', async () => {

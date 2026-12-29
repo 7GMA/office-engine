@@ -12,8 +12,12 @@ export type Fill =
    * colors and centre, and both renderers draw the sides themselves (`rectGradient`)
    */
   | { t: 'grad'; css: string; rect?: [number, number, number, number] }
-  /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
-  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; fx?: PicFx }
+  /**
+   * `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from;
+   * `at`: where a stretched picture lies when not exactly over the box, in fractions of it (see `stretched`);
+   * `still`: it is not to turn or flip with its shape
+   */
+  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; at?: [number, number, number, number]; fx?: PicFx; still?: boolean }
   | { t: 'none' }
 
 /** how a picture's colors are changed (the effects of its `a:blip`) */
@@ -240,7 +244,9 @@ export type SlideEl = (
    */
   | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; /** a custom geometry's, for its text rectangle (see textframe.ts) */ frame?: GeomDef; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow; effects?: Effects
       /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
-      unseen?: boolean }
+      unseen?: boolean
+      /** the frame of a picture that is linked and not embedded, and its address (see `linked.ts`) */
+      linked?: string }
   /** `geom`, `adj`, `paths`: the outline the picture is cut to */
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
@@ -256,12 +262,48 @@ export type SlideEl = (
 ) & {
   top?: number
   action?: ClickAction
+  /** the alternative text the file gives (`descr`) a picture, a chart, a table, a diagram or a group */
+  alt?: string
   /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
   framed?: true
 }
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */
 export type ShapeKind = 'text' | 'line' | 'image' | (string & {})
+
+/**
+ * What a copied relationship leads to: an address, a part of the clip, or a slide of the deck it was copied from (told by
+ * `mark`, so that no slide of another deck is taken for it).
+ */
+export type ClipRel = { type: string; url: string } | { type: string; part: number } | { type: string; slide: string; mark: string }
+export interface ClipPart {
+  /** content type */
+  type: string
+  /** the part it was in the deck it was copied from */
+  name: string
+  data: Uint8Array
+  rels: [string, ClipRel][]
+}
+/** shapes copied: their XML, the namespaces it is written in, and what it names (see `clip.ts`) */
+export interface ShapeClip {
+  v: 1
+  shapes: string[]
+  ns: Record<string, string>
+  /** by the relationship id the shapes name */
+  rels: Record<string, ClipRel>
+  parts: ClipPart[]
+  /** of the copying deck: the shapes (index in `shapes`, id on the slide) a paste could not bring back whole */
+  stays?: [number, number][]
+}
+
+/** a layout a slide can have */
+export interface LayoutInfo {
+  /** its part */
+  path: string
+  name: string
+  /** `p:sldLayout@type` (`title`, `obj`, `blank`…) */
+  type: string
+}
 
 export type ShapeOp =
   /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
@@ -273,13 +315,36 @@ export type ShapeOp =
   | { op: 'duplicate'; top: number; dx?: number; dy?: number }
   /** vertical text anchor of a text shape (by shape id), or of the cell [row, column] of table `sid` */
   | { op: 'anchor'; sid: number; anchor: 't' | 'ctr' | 'b'; cell?: [number, number] }
+  /** the shapes `tops` become one group, where the frontmost of them was (no table or placeholder goes in) */
+  | { op: 'group'; tops: number[] }
+  /** the shapes of a group go back to the slide, each where it was seen */
+  | { op: 'ungroup'; top: number }
+  /** shapes from a clipboard, `dx`, `dy` px from where they were */
+  | { op: 'paste'; clip: ShapeClip; dx?: number; dy?: number }
+  /** the slide gets another layout: its placeholders are matched with the layout's */
+  | { op: 'layout'; layout: string }
+  /**
+   * Formats all the text of a shape: of a group each it holds, of a table every cell. `set`: what every run and every
+   * paragraph mark gets; `step`: one size larger or smaller, each from its own; `para`: what every paragraph gets
+   */
+  | { op: 'format'; top: number; set?: PRunSet; step?: 1 | -1; para?: ParaSet }
   /** slide background color (null = follow layout) */
   | { op: 'bg'; color: string | null }
   | { op: 'insert'; kind: ShapeKind; box: Box; text?: string; rid?: string }
 
+/** a paragraph command on all the text of a shape; `lvlBy`: a level deeper or back */
+export interface ParaSet {
+  algn?: 'left' | 'center' | 'right' | 'justify'
+  bullet?: 'none' | 'bullet' | 'number'
+  lnPct?: number
+  lvlBy?: 1 | -1
+}
+
 export type SlideOp =
-  | { op: 'add'; after: number; layout?: 'title' | 'content' | 'blank' }
-  | { op: 'duplicate'; index: number }
+  /** `layout`: a kind, or the part of a layout; not said: that of the slide before (after a title slide, title and content) */
+  | { op: 'add'; after: number; layout?: string }
+  /** `after`: the slide the copy goes after (-1: first); beside the one copied when not said */
+  | { op: 'duplicate'; index: number; after?: number }
   | { op: 'delete'; index: number }
   | { op: 'move'; from: number; to: number }
   | { op: 'hide'; index: number; hidden: boolean }
@@ -312,12 +377,16 @@ export interface SlideModel {
    * what moving or sizing the group changes. (What it holds is drawn where the group puts it, each element turned.)
    */
   groups?: Record<number, Box>
+  /** the ids of the groups that are not taken apart: written inside `mc:AlternateContent` */
+  wrapped?: number[]
   /** the ids of its graphic frames (tables, charts, diagrams, objects): they are not turned or flipped */
   frames?: number[]
   notes?: string
   hidden?: boolean
   /** the text of its title placeholder */
   title?: string
+  /** in the answer to a paste that could not bring all of what was copied */
+  pasteLeft?: true
 }
 
 export interface PresentationMeta {

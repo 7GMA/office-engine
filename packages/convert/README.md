@@ -60,7 +60,7 @@ A PDF file is not converted (it is shown as it is): the service tells this from 
 
 A password-protected .docx, .xlsx, .pptx, .doc, .xls or .ppt is converted when its password is given (the `password` option or field, `--password-file`; one for all the files of a request or a command, and files without protection ignore it). **What is written has no password.** Other protected files (OpenDocument, Pages…) are not opened, with or without one.
 
-The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8.
+The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8. A CSV converted to CSV (or a TSV to TSV) keeps its own form: separator, decimal mark, quotes, line breaks, encoding.
 
 ## HTTP service
 

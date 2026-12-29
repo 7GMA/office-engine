@@ -74,12 +74,12 @@ test('underline color, box, raised text, marks and effects are drawn, and the te
 test('ruby: the guide text is over its base, the two are one object, and the file keeps them (#326)', async () => {
   const v = await serve(p(run('one ') + RUBY + run(' two')) + para('next'), { editable: true, onSave: true })
   const [base, guide] = [await box(v, 'BASE'), await guideBox(v)]
-  expect(guide.b).toBeLessThanOrEqual(base.y + 2)
+  expect(guide.b).toBeLessThanOrEqual(base.y + 0.5)
   expect(Math.abs((guide.x + guide.r) / 2 - (base.x + base.r) / 2)).toBeLessThan(1.5)
   expect(guide.w).toBeGreaterThan(15)
-  // the End key goes to the end of the line, not of the ruby
+  // the end of the line, for the browser, is not that of the ruby (its own command: the End key does something else on a Mac)
   await v.selectText('one ', 'start')
-  await v.page.keyboard.press('Shift+End')
+  await v.page.evaluate(() => getSelection()!.modify('extend', 'forward', 'lineboundary'))
   await v.page.waitForTimeout(150)
   expect(await v.page.evaluate(() => getSelection()!.toString())).toBe('one BASE two')
   await v.selectText('one ', 'end')
@@ -127,6 +127,28 @@ test('in a right-to-left paragraph a box over two runs is open between them, and
   expect(v.errors).toEqual([])
 })
 
+test('text of two scripts keeps its marks in a line of an exact height, and a guide text has the font of its script (#326)', async () => {
+  const F = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="MS Mincho"/>'
+  const v = await serve(`<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr>${run('ab\u6f22\u5b57 cd', `${F}<w:em w:val="dot"/>`)}</w:p>` + p(RUBY.replace('<w:r>', `<w:r><w:rPr>${F}</w:rPr>`).replace('kana guide', '\u304b\u3093\u3058')))
+  const seen = await v.page.evaluate(() => {
+    const marks = [...document.querySelectorAll('.de-page .de-em')]
+    return [marks.map((e) => e.textContent).join(''), getComputedStyle(marks[2]).fontFamily.split(',')[0], getComputedStyle(document.querySelector('.de-page rt')!).fontFamily.split(',')[0]]
+  })
+  expect(seen).toEqual(['ab\u6f22\u5b57cd', '"MS Mincho"', '"MS Mincho"'])
+  expect(v.errors).toEqual([])
+})
+
+test('raised text of a ruby has its guide over it, on screen as far as over other text (#326)', async () => {
+  const v = await serve(p(run('a ') + RUBY) + p(run('a ') + RUBY.replace('<w:r>', '<w:r><w:rPr><w:position w:val="12"/></w:rPr>')))
+  const gaps = await v.page.evaluate(() => [...document.querySelectorAll('.de-page ruby')].map((e) => {
+    const r = document.createRange()
+    r.selectNode(document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode()!)
+    return r.getBoundingClientRect().top - e.querySelector('rt')!.getBoundingClientRect().bottom
+  }))
+  for (const gap of gaps) expect(Math.abs(gap)).toBeLessThan(1)
+  expect(v.errors).toEqual([])
+})
+
 test('copied or dragged text has the base of a ruby, not the guide over it (#326)', async () => {
   const cell = (runs: string) => `<w:tc><w:p>${runs}</w:p></w:tc>`
   const v = await serve(p(run('a ') + RUBY + run(' b')) + para('end') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell(run('left ') + RUBY)}${cell(run('right'))}</w:tr></w:tbl><w:p/>`, { editable: true, onSave: true })
@@ -159,6 +181,8 @@ test('copied or dragged text has the base of a ruby, not the guide over it (#326
   const from = await box(v, 'BASE')
   await v.page.mouse.move((from.x + from.r) / 2, (from.y + from.b) / 2)
   await v.page.mouse.down()
+  // (on a Mac a drag begins when the button has been held for a moment)
+  await v.page.waitForTimeout(300)
   await v.page.mouse.move(from.x + 60, from.y + 40, { steps: 5 })
   expect(await v.page.evaluate(() => (window as unknown as { dragged?: string }).dragged)).toBe('a BASE b')
   await v.page.keyboard.press('Escape')
@@ -167,6 +191,9 @@ test('copied or dragged text has the base of a ruby, not the guide over it (#326
   await v.page.keyboard.press('ControlOrMeta+v')
   await v.page.waitForTimeout(300)
   expect(await v.page.locator('.de-page .de-p').nth(1).innerText()).toBe('enda BASE b')
+  // (in the same document it is the ruby there was, guide and all, in the file too)
+  expect(await v.page.locator('.de-page .de-p').nth(1).locator('rt').getAttribute('data-guide')).toBe('kana guide')
+  expect((await documentXml(v)).split('<w:t>kana guide</w:t>')).toHaveLength(4)
   await select('left ', 'right')
   expect(await copied()).toEqual(['left BASE\tright', 'left BASEright'])
   expect(v.errors).toEqual([])

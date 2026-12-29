@@ -64,11 +64,15 @@ export interface CellProvider {
   /** sheet exists? (unknown sheet -> #REF!) optional */
   hasSheet?(name: string): boolean
   date1904?: boolean
+  /** the order of the workbook for the dates in texts that nothing in the formula says the order of (`05/12/2026`): the day first */
+  dayFirst?: boolean
   now?(): Date
   /** the names of the sheets, in the order of the workbook (SHEET, SHEETS, 3-D references `First:Last!A1`) */
   sheetNames?(): string[]
   /** the formula of a cell, without its `=` (FORMULATEXT, ISFORMULA); undefined when it holds none */
   formula?(sheet: string | undefined, r: number, c: number): string | undefined
+  /** a protected sheet hides the formula of the cell */
+  formulaHidden?(sheet: string | undefined, r: number, c: number): boolean
   /**
    * A defined name: what it stands for, parsed. `sheet` is where the formula using it is (a name local to that sheet
    * comes before one of the workbook); a name written `Sheet!Name` is asked with that sheet and `local`. `r`, `c`: the

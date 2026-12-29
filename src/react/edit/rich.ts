@@ -188,7 +188,7 @@ export function rebaseRuns<R extends RRun>(cur: R[], from: R[], to: R[]): { runs
 }
 
 /** what takes no room and shows nothing: a field's mark, its instruction, markup only carried along (DOCX) */
-const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
+export const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
 
 /** how many fields inside one another a caret is moved out of */
 const MAX_NESTED = 64

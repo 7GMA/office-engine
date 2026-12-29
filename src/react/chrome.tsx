@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import { useViewerState, type ViewerController } from './controller'
 import { Btn, Sep, SizeBox, ToolbarRow } from './edit/Toolbar'
-import { formatNumber, useStrings } from './strings'
+import { formatNumber, langOf, useStrings } from './strings'
 
 // Controls for a headless viewer, each driven by its controller alone: a host places them where it likes, around a
 // `<DocViewer controller={ctl} headless />`. They render through the host's components, icons, texts and theme
@@ -21,7 +21,7 @@ export function ZoomBar({ controller: ctl, className, style }: Props) {
   if (!zoom) return null
   const fit = zoom.value === 'fit'
   return (
-    <div className={'de-ctl-zoom' + (className ? ` ${className}` : '')} style={style} role="group" aria-label={t.zoom.group}>
+    <div className={'de-ctl-zoom' + (className ? ` ${className}` : '')} style={style} role="group" lang={langOf(t)} aria-label={t.zoom.group}>
       <Btn icon="zoomOut" title={t.zoom.out} onClick={() => ctl.zoomOut()} />
       <Btn wide title={fit ? t.zoom.fitTitle : t.zoom.toFit} label={fit ? t.zoom.fit : formatNumber(t, zoom.effective, { style: 'percent' })} onClick={() => ctl.setZoom(fit ? 1 : 'fit')} />
       <Btn icon="zoomIn" title={t.zoom.in} onClick={() => ctl.zoomIn()} />
@@ -78,8 +78,9 @@ export function SheetTabs({ controller: ctl, className, style }: Props) {
 /** The view's status line: "Page 2 of 7 · 1,204 words", "Slide 3 of 12". */
 export function StatusText({ controller: ctl, className, style }: Props) {
   const { status } = useViewerState(ctl)
+  const t = useStrings()
   return (
-    <span className={'de-ctl-status' + (className ? ` ${className}` : '')} style={style} aria-live="polite">
+    <span className={'de-ctl-status' + (className ? ` ${className}` : '')} style={style} aria-live="polite" lang={langOf(t)}>
       {status}
     </span>
   )

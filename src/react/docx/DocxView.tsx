@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
-import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { beside } from '../../core/docx/spacing'
+import { borderCss } from '../../core/docx/styles'
 import { registerHost } from '../../collab/hosts'
+import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
+import { pictureInfo, printedSize } from '../../core/picture'
+import { SAVES_SOURCE } from '../../core/plain'
+import { photoTurn } from '../edit/picture'
+import { turnedSize } from '../../core/docx/shapes'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useLatest, useSize } from '../common/hooks'
 import { useDropPictures, useFileOps, useFind, useSelectAll, useViewer } from '../common/Slots'
@@ -19,7 +26,7 @@ import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
-import { COMMENT_KEYS } from '../comments/CommentsPanel'
+import { commentKeys } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
 import { FindBar, type Match } from './FindBar'
 import { findLive } from './track'
@@ -36,17 +43,18 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, contextual, type RenderCtx } from './render'
+import { BlockView, frameOf, joinsOf, inkOver, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
-import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
+import { columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type LineNo, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
 import { useDocFonts } from '../common/fonts'
 import { countBlocks } from './count'
 import { cmd, keyOf, shortcut } from '../common/keys'
+import { textCommand, type TextCommand } from '../edit/text-keys'
 
 const PX = 4 / 3
 const GAP = 16
@@ -94,6 +102,23 @@ interface Box {
 }
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
 
+/**
+ * The frame of the selected picture: the box on screen; of a turned picture, its own frame, turned, in the middle of that
+ * box (which is the room the turned frame takes)
+ */
+function selStyle(box: Box, img: FormatState['img'] | null): CSSProperties {
+  if (!img?.rot) return { left: box.x, top: box.y, width: box.w, height: box.h }
+  const k = box.w / Math.max(1, turnedSize(img.w, img.h, img.rot).w)
+  const [w, h] = [img.w * k, img.h * k]
+  return { left: box.x + (box.w - w) / 2, top: box.y + (box.h - h) / 2, width: w, height: h, transform: `rotate(${img.rot}deg)` }
+}
+
+/** the pointer of a resize handle, turned with its picture */
+function handleCursor(d: (typeof HANDLES)[number], rot: number) {
+  const at = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].indexOf(d)
+  return ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize'][((Math.round(at + rot / 45) % 4) + 4) % 4]
+}
+
 /** heading entries for the outline panel */
 function outlineOf(blocks: Block[], titleId: string | undefined) {
   const out: { bi: number; lvl: number; text: string }[] = []
@@ -124,7 +149,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const viewer = useViewer()
   const str = useStrings()
   // (`measuredIn`: the section setup each block was measured in)
-  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection>; spaced: WeakMap<Block, Space>; framed: WeakMap<Block, string> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), framed: new WeakMap(), dirty: new Set(), frontier: 0 }).current
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
@@ -181,11 +206,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
-  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number }>({ open: false, q: '', idx: 0, tick: 0 })
-  const openFind = () => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))
+  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number; replace?: boolean }>({ open: false, q: '', idx: 0, tick: 0 })
+  const openFind = (replace = false) => setFind((f) => ({ ...f, open: true, replace, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  useEffect(() => {
+    editor.refusedPictures = (formats) => setToast(str.edit.pictureRefused([...new Set(formats)].join(', ')))
+  }, [editor, str])
   // (what a refused command says: in the language of now)
   const strNow = useLatest(str)
   const [outline, setOutline] = useState(false)
@@ -198,7 +226,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   useEffect(() => {
     editor.onRefused = (why) => setToast(strNow.current.docx.pictureHeld[why])
-    editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held ? p : x))
+    editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
     editor.onPage = (pg, sects) => {
@@ -252,6 +280,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const now = viewSections(st.blocks, metaRef.current)
       return now[sectionOf(now, bi)].width
     }
+    editor.heightAt = (bi) => {
+      const now = viewSections(st.blocks, metaRef.current)
+      return now[sectionOf(now, bi)].avail * 0.75
+    }
   }, [editor, st])
 
   // ---- measurement (see below, once the pages shown are known) ----
@@ -261,7 +293,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   /** the pages are laid out again before this render is painted: what depends on where things are waits for that */
   const relayout = useRef(false)
   const measureRef = useRef<HTMLDivElement>(null)
-  const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}`
+  const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}|${meta?.addSpace}`
   const lastKey = useRef(fontKey)
   if (lastKey.current !== fontKey) {
     lastKey.current = fontKey
@@ -293,16 +325,38 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (found.length <= 10) for (const i of found) st.dirty.add(st.blocks[i])
     stale.current = { secs, from: found[0] ?? 0, left: found.length > 10 }
   }
+  /** the space around block `i` of the body */
+  const spaceIn = (i: number) => spaceAround(st.blocks[i], beside(st.blocks, i, -1), beside(st.blocks, i, 1), meta?.addSpace)
+  /** the paragraph beside block `i` is measured again when that one leaves it another space than it was measured with */
+  const respaced = (i: number, d: 1 | -1) => {
+    const b = beside(st.blocks, i, d)
+    const was = b && st.spaced.get(b)
+    if (!was || queued.has(b)) return
+    const at = d < 0 ? st.blocks.lastIndexOf(b, i) : st.blocks.indexOf(b, i)
+    const now = spaceIn(at)
+    if (now.above !== was.above || now.below !== was.below) enqueue(b, at, true)
+    }
+  // (a paragraph with borders, when one beside it has come into its box or left it: its lines above and below are others)
+  for (let i = 0; i < Math.min(st.frontier, total); i++) {
+    const was = st.framed.get(st.blocks[i])
+    if (was && was !== joinsOf(st.blocks, i)) st.dirty.add(st.blocks[i])
+  }
   for (const b of st.dirty) {
     if (queue.length >= 50) break
     const i = st.blocks.indexOf(b)
     if (i < 0) st.dirty.delete(b)
-    else enqueue(b, i, true)
+    else {
+      enqueue(b, i, true)
+      respaced(i, -1)
+      respaced(i, 1)
+    }
   }
   const edited = queue.length
   // A few edited blocks (typing) are measured again before this render is painted, and the pages cut again then (see
   // the measure effect): until that, the pages stay as they were cut. Else they are cut again on every update.
   const soon = edited > 0 && edited <= 10
+  // (the last block measured, when what follows it has just been read)
+  if (st.frontier < total) respaced(st.frontier, -1)
   // (found here, before what asks whether any are left)
   if (stale.current.left) {
     const end = Math.min(st.frontier, total)
@@ -335,6 +389,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   // ---- layout ----
   const numbered = numberPages(pages, secs, meta)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lineNos = useMemo(() => lineNumbers(pages, st.blocks, st.heights, st.lines, secs), [pages, st, secs, version])
   /** the section page `pi` shows, with the setup the page was cut with */
   const sectionAt = (pi: number): ViewSection => {
     const now = secs[numbered[pi].sec]
@@ -659,7 +715,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     return rows && { rows, lines: l!, height: was.height }
   })
   const renderStart = performance.now()
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false }), [client])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace }), [client, meta?.addSpace])
 
   // the tabs of the pages drawn go to their tab stops: after every render (typing before a tab moves it), and before
   // the caret is put back
@@ -672,6 +728,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (!el || !queue.length || !meta || !fontsReady) return
     // (tab stops change where the lines break: laid out before the lines are read)
     layoutTabs(el)
+    const spaces = queue.map((q) => spaceIn(q.i))
     const res = queue.map((q, k) => {
       const c = el.children[k]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
@@ -700,6 +757,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       queue.forEach((q, k) => {
         st.heights.set(q.b, res[k].h)
         st.measuredIn.set(q.b, q.at)
+        st.spaced.set(q.b, spaces[k])
+        const frame = joinsOf(st.blocks, q.i)
+        if (frame) st.framed.set(q.b, frame)
+        else st.framed.delete(q.b)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
         if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
@@ -805,7 +866,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     else if (pagesRef.current) getSel(pagesRef.current)?.selectAllChildren(pagesRef.current)
   })
 
-  useFind(openFind)
+  useFind(() => openFind())
   const closeFind = () => {
     setFind((f) => ({ ...f, open: false, idx: 0 }))
     // the keyboard goes back to where it was in the document (a caret on a page not shown stays there, without a scroll)
@@ -832,8 +893,46 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (at && !editor.input.restore({ a: at, f: at })) editor.pendingSel = { a: at, f: at }
   }, [isEditing, rendered]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** a command given with one of Word's keys */
+  const onCommand = (c: TextCommand) => {
+    switch (c) {
+      case 'replace': return openFind(true)
+      case 'left': case 'center': case 'right': case 'justify': {
+        // (pressed again it is taken off, as in Word)
+        const align = editor.state()?.align === c ? 'left' : c
+        return editor.setPara({ align }, { align })
+      }
+      case 'single': case 'double': case 'oneAndHalf': {
+        const line = c === 'single' ? 1 : c === 'double' ? 2 : 1.5
+        return editor.setPara({ line }, { line, lineRule: 'auto' })
+      }
+      case 'indent': return editor.indent(1)
+      case 'outdent': return editor.indent(-1)
+      case 'normal': return void editor.applyCanon('normal')
+      case 'bullets': return editor.toggleList('bullet')
+      // (Word's Font dialog: here the list of fonts, where the toolbar shows it)
+      case 'font': {
+        const bar = pagesRef.current?.closest('.de-root')?.querySelectorAll<HTMLElement>('.de-ebar button')
+        return [...(bar ?? [])].find((b) => b.title === str.edit.font)?.click()
+      }
+      case 'larger': return editor.growFont(1)
+      case 'smaller': return editor.growFont(-1)
+      case 'sub': case 'sup': return editor.toggleScript(c)
+      case 'clear': return editor.clearFormat()
+      case 'copyFormat': return editor.copyKeyFormat()
+      case 'pasteFormat': return editor.pasteKeyFormat()
+      case 'nbsp': return editor.insertText('\u00a0')
+      case 'nbHyphen': return editor.insertText('\u2011')
+    }
+  }
+
   useEffect(() => {
     editor.shortcut = (e: KeyboardEvent) => {
+      const command = textCommand(e)
+      if (command) {
+        onCommand(command)
+        return true
+      }
       const mod = cmd(e)
       const k = keyOf(e)
       if (mod && k === 's') {
@@ -868,7 +967,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       return false
     }
-  }, [editor, viewer]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [editor, viewer, str]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useIsoLayoutEffect(() => {
     if (relayout.current) {
@@ -1054,11 +1153,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const docStyle = {
     fontFamily: meta?.font,
     fontSize: meta ? `${meta.sz}pt` : undefined,
+    imageOrientation: photoTurn(client.info),
     '--docx-font': meta?.font,
     '--docx-size': meta ? `${meta.sz}pt` : undefined,
     '--docx-tab': meta?.tab ? `${meta.tab}pt` : undefined,
     '--docx-decimal': meta?.decimal ? `"${meta.decimal}"` : undefined,
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
+    ...inkOver(meta?.back),
   } as CSSProperties
 
   // a document built here from a plain file or a message has no language of its own: the one written into it is ours
@@ -1077,22 +1178,25 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       const notes = (await client.call('docx.notes')) as Notes
       return {
-        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle),
+        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle, meta?.back),
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
         lang,
-        node: pages.map((p, i) => {
+        node: pages.flatMap((p, i) => {
           const box = boxes[i]
+          const paper = names.size > 1 ? names.get(sizes[i]) : undefined
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
           // browser cuts it into sheets: nothing is clipped at the sheet's edge
           const h = heightOf(p, box)
           const tall = h > box.h * PX
-          return (
-            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: names.size > 1 ? names.get(sizes[i]) : undefined }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} />
-            </div>
-          )
+          return [
+            // (the sheet left empty for a section to begin on an odd or even page)
+            numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
+            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
+              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} />
+            </div>,
+          ]
         }),
       }
     },
@@ -1135,7 +1239,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         return text
       }
       if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
-      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang })
+      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, back: meta?.back, asStored: photoTurn(client.info) === 'none' })
     },
     stats: () => {
       let chars = 0
@@ -1158,6 +1262,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       ]
     },
   })
+
+  editor.onPicturesLeft = (n) => setToast(str.docx.picturesLeft(n))
 
   // ---- dialogs / clipboard ----
   const askLink = () => {
@@ -1204,11 +1310,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const text = await navigator.clipboard.readText()
       if (text && editingNow.current) opInsert(editor, sel, text)
     } catch {
-      setToast(str.edit.clipboardBlocked(shortcut('mod+v')))
+      setToast(str.edit.clipboardBlocked(shortcut('mod+v', str)))
     }
   }
   const copyCut = (cmd: 'copy' | 'cut') => {
-    if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x')))
+    if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x', str)))
   }
   // (a picker or the clipboard answers later: the document may be read-only by then)
   const editingNow = useLatest(isEditing)
@@ -1219,10 +1325,21 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const el = imgEl()
       // (a picture cut, grouped or with shapes beside it is in a frame: its own `<img>` is the one with its key)
       const own = el?.tagName === 'IMG' ? el : el?.querySelector<HTMLImageElement>('img[data-oe-own]')
-      if (own?.naturalWidth) editor.imageOriginal(own.naturalWidth, own.naturalHeight)
-      else if (img)
-        // (a picture that fills a shape of a group has no `<img>`: read from the file)
-        void (client.call('part', img.target) as Promise<Blob>).then(createImageBitmap).then((b) => editor.imageOriginal(b.width, b.height), () => {})
+      // (what the file says of its size comes first: a resolution, a turn. A picture that fills a shape of a group has
+      // no `<img>`: it is read from the file in any case)
+      if (!img) return
+      void (client.call('part', img.target) as Promise<Blob>)
+        .then(async (blob) => {
+          const is = pictureInfo(new Uint8Array(await blob.arrayBuffer()))
+          if (is?.w && (is.dpiX || is.orientation > 1) && !(client.info?.imported && SAVES_SOURCE.has(client.info.imported))) {
+            const size = printedSize(is, false)
+            return editor.imageOriginal(size.w, size.h)
+          }
+          if (own?.naturalWidth) return editor.imageOriginal(own.naturalWidth, own.naturalHeight)
+          const bitmap = await createImageBitmap(blob)
+          editor.imageOriginal(bitmap.width, bitmap.height)
+        })
+        .catch(() => {})
     },
     replace: () => {
       // (said before a file is asked for)
@@ -1283,8 +1400,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     e.stopPropagation()
     const el = imgEl()
     if (!img || !imgBox || !el || editor.refused(img, 'size')) return
-    const { w: w0, h: h0, x: x0, y: y0 } = imgBox
-    const ptPerPx = img.w / Math.max(1, w0)
+    const rot = img.rot ?? 0
+    const room = turnedSize(img.w, img.h, rot)
+    const ptPerPx = room.w / Math.max(1, imgBox.w)
+    // the drag is measured along the picture's own sides; `imgBox` is the frame on screen, turned with it
+    const [w0, h0] = rot ? [img.w / ptPerPx, img.h / ptPerPx] : [imgBox.w, imgBox.h]
+    const [x0, y0] = [imgBox.x, imgBox.y]
+    const [cos, sin] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180)]
     const sx = e.clientX
     const sy = e.clientY
     let w = w0
@@ -1292,8 +1414,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     resizing.current = true
     resizeRatio.current = ptPerPx
     const move = (ev: MouseEvent) => {
-      const dx = ev.clientX - sx
-      const dy = ev.clientY - sy
+      const [px, py] = [ev.clientX - sx, ev.clientY - sy]
+      const dx = px * cos + py * sin
+      const dy = py * cos - px * sin
       let nw = w0 + (dir.includes('e') ? dx : dir.includes('w') ? -dx : 0)
       let nh = h0 + (dir.includes('s') ? dy : dir.includes('n') ? -dy : 0)
       if (dir.length === 2 && !ev.shiftKey) {
@@ -1304,9 +1427,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const maxW = (editor.widthAt(Number(img.pa.split('.')[0])) / ptPerPx) * 1.0
       w = Math.max(8, Math.min(nw, maxW * 2))
       h = Math.max(8, nh)
-      el.style.width = `${w * ptPerPx}pt`
-      el.style.height = `${h * ptPerPx}pt`
-      setImgBox({ x: x0, y: y0, w, h })
+      const took = turnedSize(w, h, rot)
+      el.style.width = `${took.w * ptPerPx}pt`
+      el.style.height = `${took.h * ptPerPx}pt`
+      setImgBox({ x: x0, y: y0, ...took })
     }
     const up = () => {
       window.removeEventListener('mousemove', move)
@@ -1326,7 +1450,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const sel = editor.input.sel()
     const ranged = !!sel && (sel.a.pa !== sel.f.pa || sel.a.o !== sel.f.o)
     const items: MenuItem[] = []
-    if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start(), disabled: !s })
+    if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start(), disabled: !s })
     if (s?.img) {
       items.push(
         { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', run: imageActions.original },
@@ -1338,10 +1462,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       )
     }
     items.push(
-      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x'), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
-      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c'), disabled: !ranged, run: () => copyCut('copy') },
-      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v'), run: () => void paste(false) },
-      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v'), run: () => void paste(true) },
+      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
+      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
+      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), run: () => void paste(false) },
+      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), run: () => void paste(true) },
       { label: str.common.delete, icon: 'trash', disabled: !ranged || !!s?.img, run: () => editor.deleteSelection() },
     )
     if (s?.link) {
@@ -1354,10 +1478,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       items.push(
         { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href && !anchor, run: open },
-        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k'), run: askLink },
+        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: askLink },
         { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
       )
-    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), sep: true, run: askLink, disabled: !s })
+    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
     if (s?.inTable) {
       const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
       items.push(
@@ -1376,7 +1500,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       items.push(
         { label: str.edit.imageMenu, icon: 'image', sep: true, run: pickImage, disabled: !s },
         { label: str.table.insert, icon: 'table', run: () => editor.insertTable(3, 3), disabled: !s },
-        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵'), run: () => editor.insertPageBreak(), disabled: !s },
+        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
       )
     }
     // the style takes the look of the selection; every paragraph of that style follows
@@ -1391,10 +1515,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         icon: 'styleMatch',
         sep: true,
         disabled: !s || !!s.img,
-        items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
+        items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, own: !o.k, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
       },
-      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\'), run: () => editor.clearFormat(), disabled: !s },
-      { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a'), run: () => editor.selectAll() },
+      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => editor.clearFormat(), disabled: !s },
+      { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a', str), run: () => editor.selectAll() },
     )
     return items
   }
@@ -1684,7 +1808,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                     <BlockView
                       block={b}
                       ctx={measureCtx}
-                      sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
+                      {...spaceIn(i)}
+                      frame={frameOf(st.blocks, i)}
                       from={rows && Math.max(0, rows[0] - 1)}
                       to={rows && rows[1] + 1}
                     />
@@ -1765,15 +1890,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 colResize={colResize}
                 onHF={isEditing && done && !nativeOdt ? openHF : undefined}
                 lines={st.lines}
+                lineNos={lineNos?.[i]}
               />
             ),
           )}
           {skeleton > 0 && <div className="de-page-skeleton" contentEditable={false} style={{ top: acc - scrollOffset, left: leftOf(lastBox), width: lastBox.w * PX * z, height: lastBox.h * PX * z }} />}
         </div>
         {imgBox && (
-          <div className="de-img-sel" style={{ left: imgBox.x, top: imgBox.y, width: imgBox.w, height: imgBox.h }}>
+          <div className="de-img-sel" style={selStyle(imgBox, img)}>
             {HANDLES.map((d) => (
-              <span key={d} className={`de-img-h de-img-${d}`} onMouseDown={(e) => startResize(d, e)} />
+              <span key={d} className={`de-img-h de-img-${d}`} style={img?.rot ? { cursor: handleCursor(d, img.rot) } : undefined} onMouseDown={(e) => startResize(d, e)} />
             ))}
             {resizeRatio.current && (
               <span className="de-img-size">
@@ -1785,7 +1911,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       </div>
       {outline && !headless && (
         <nav className="de-outline" aria-label={str.docx.outline}>
-          <div className="de-outline-head">
+          <div className="de-outline-head" lang={langOf(str)}>
             <span>{str.docx.outlineHead}</span>
             <button type="button" className="de-tb" title={str.docx.closeOutline} aria-label={str.docx.closeOutline} onClick={() => setOutline(false)}>
               <Icon name="close" size={16} />
@@ -1798,7 +1924,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               </button>
             ))
           ) : (
-            <div className="de-outline-empty">{str.docx.outlineEmpty}</div>
+            <div className="de-outline-empty" lang={langOf(str)}>{str.docx.outlineEmpty}</div>
           )}
         </nav>
       )}
@@ -1814,8 +1940,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             setFind((f) => ({ ...f, open: true, q, idx: 0, page: undefined }))
           }}
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
+          onFirst={() => gotoMatch(0)}
           onClose={closeFind}
           tick={find.tick}
+          replace={find.replace}
           onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}
           onReplace={(text, all) => {
             if (!matches.length) return
@@ -1838,7 +1966,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         <DocxToolbar
           editor={editor}
           styles={meta?.styles ?? []}
-          onFind={openFind}
+          onFind={() => openFind()}
           outline={outline}
           onOutline={headless ? undefined : () => setOutline((o) => !o)}
           painter={painter}
@@ -1851,7 +1979,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         />
       )}
       {!isEditing && done && !headless && (
-        <button type="button" className={outline ? 'de-outline-toggle on' : 'de-outline-toggle'} title={str.docx.outline} onClick={() => setOutline((o) => !o)}>
+        <button type="button" lang={langOf(str)} className={outline ? 'de-outline-toggle on' : 'de-outline-toggle'} title={str.docx.outline} onClick={() => setOutline((o) => !o)}>
           <Icon name="outline" />
         </button>
       )}
@@ -1894,12 +2022,14 @@ interface PageViewProps {
   onHF?: (k: HFKind) => void
   /** where the blocks' lines / rows are */
   lines: WeakMap<Block, Lines>
+  /** the numbers of its lines, where its section numbers them */
+  lineNos?: LineNo[]
 }
 
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const { avail } = section
@@ -1912,8 +2042,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, web, colResize: editing ? colResize : undefined, t: str }
-  }, [client, index, count, number, sectionPages, docPages, fmt, editing, web, colResize, str])
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, web, colResize: editing ? colResize : undefined, t: str }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, web, colResize, str])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
@@ -1954,7 +2084,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           block={noteNums ? numberedBlock(b, noteNums) : b}
           ctx={ctx}
           pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
-          sp={contextual(b, blocks[i - 1], blocks[i + 1])}
+          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
+          frame={frameOf(blocks, i)}
           from={from || undefined}
           to={to}
           head={head}
@@ -1967,21 +2098,46 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   const nCols = page.cols && page.cols > 1 ? page.cols : 1
   const gap = nCols > 1 ? (page.colGap ?? 36) : 0
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
+  // (the text of a section that has it in the middle or at the bottom of the page)
+  const drop = dropOf(section.sx, height / zoom - (page.mt + page.mb) * PX - slice.used)
+  const bodyTop = drop > 0 ? `calc(${page.mt}pt + ${drop}px)` : `${page.mt}pt`
+  const box = borderBox(section.sx, at, page)
+  const pb = section.sx?.borders
+  const half = (w: number | undefined) => (w ?? 0) / 2
   return (
-    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
+    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, '--docx-past': `${own.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
-        {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
-        {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
+        {onHeader && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
+        {onFooter && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, header[i - 1], header[i + 1], ctx.addSpace)} frame={frameOf(header, i)} />
             ))}
+          </div>
+        )}
+        {box && pb && (
+          <div
+            className="de-page-lines"
+            contentEditable={false}
+            style={{
+              left: `${box[0] - half(pb.left?.w)}pt`, top: `${box[1] - half(pb.top?.w)}pt`, width: `${box[2] - box[0] + half(pb.left?.w) + half(pb.right?.w)}pt`, height: `${box[3] - box[1] + half(pb.top?.w) + half(pb.bottom?.w)}pt`,
+              borderTop: borderCss(pb.top), borderRight: borderCss(pb.right), borderBottom: borderCss(pb.bottom), borderLeft: borderCss(pb.left),
+            }}
+          />
+        )}
+        {!!lineNos?.length && (
+          <div className="de-line-nos" contentEditable={false} aria-hidden style={{ top: bodyTop }}>
+            {lineNos.map(({ col, y, h, n, size }) => {
+              // (as pseudo text: neither copied nor found; on the line of the text, which is at the foot of a high one)
+              const high = `min(${h}px, ${size ? `${2.5 * size}px` : '2.5em'})`
+              return <span key={`${col}:${n}:${y}`} data-n={n} style={{ top: `calc(${y + h}px - ${high})`, lineHeight: high, ...(size ? { transform: `translateY(calc(${size}px * 0.34 - 0.34em))` } : {}), right: `calc(100% - ${page.ml + col * (colW + gap) - lineNumberGap(section.sx?.lineNumbers ?? { by: 1, first: 1, restart: 'newPage' }, nCols)}pt)` }} />
+            })}
           </div>
         )}
         <div
           className={nCols > 1 ? 'de-page-body de-page-cols' : 'de-page-body'}
-          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...pastCss(section, page), ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
+          style={{ position: 'absolute', top: bodyTop, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...pastCss(section, page), ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
         >
           {nCols > 1
             ? columns.map((items, c) => (
@@ -1994,7 +2150,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {footer && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, footer[i - 1], footer[i + 1], ctx.addSpace)} frame={frameOf(footer, i)} />
             ))}
           </div>
         )}
