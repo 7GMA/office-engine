@@ -4951,8 +4951,8 @@ export class XlsxEditor {
     let added: string | undefined
     let copied: { original: RNode; node: RNode; formula: (text: string) => string } | undefined
     let lacks: NotCopied[] = []
-    /** the copy is of a sheet read from a text file */
-    let exact = false
+    /** where the copy is of a sheet read from a text file: that sheet's columns */
+    let columns: ColInfo[] | undefined
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
@@ -4989,7 +4989,7 @@ export class XlsxEditor {
         this.denyCopy(op.index)
         // the sheet as it is now: its XML with the edits made here written in (what a save would write)
         const sd = this.wb.sheetsData.get(op.index)
-        exact = !!sd?.fromText
+        if (sd?.fromText) columns = sd.colInfo.map((c) => ({ ...c }))
         // (its dynamic array formulas name a record of the workbook's metadata: there before they are written)
         if (sd?.dynamic.size) await this.linkDynamic(pkg, true)
         const source = sd && needsWrite(sd) ? await new Response(this.rewrite(src.path, sd)).text() : (this.newSheets.get(src.path) ?? (await pkg.text(src.path)))
@@ -5122,8 +5122,13 @@ export class XlsxEditor {
       // what reads sheets by their order reads others now; a copy of a sheet is read first, to be among them
       // (not the rows of a file being imported: they come in on their own, those of a long one over many seconds)
       if (!rows) await this.ready()
-      // (its numbers have every digit the text file gave them, in an export of the copy too)
-      if (exact && op.op === 'duplicate') this.wb.sheetsData.get(op.index + 1)!.fromText = true
+      if (columns && op.op === 'duplicate') {
+        const made = this.wb.sheetsData.get(op.index + 1)!
+        // (its numbers have every digit the text file gave them, in an export of the copy too)
+        made.fromText = true
+        // (with the texts a view measures the columns for, which no file says)
+        made.colInfo = columns
+      }
       // (a text that named the sheet by its old name, INDIRECT's, names none now)
       if (op.op === 'rename') this.wb.calc.invalidate()
       recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]

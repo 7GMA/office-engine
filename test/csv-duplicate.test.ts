@@ -39,6 +39,13 @@ describe('the sheet of a CSV', () => {
     }
     expect(await cols(1)).toEqual(await cols(0))
     expect((await cols(1)).length).toBeGreaterThan(0)
+    // (two columns of one width have a text to measure each, one of the default width too)
+    const even = await open(csv('0123456789,abcdefghij,12345678\n'))
+    await even.op({ op: 'duplicate', index: 0 })
+    const seen: any[] = []
+    for (const i of [0, 1]) await (even.engine as any).xlsx.loadSheet(i, (p: any) => p.colInfo && seen.push(p.colInfo))
+    expect(seen[0].map((c: any) => c.fit)).toEqual(['0123456789', 'abcdefghij', '12345678'])
+    expect(seen[1]).toEqual(seen[0])
   })
 
   test('is duplicated also before it was shown, and while its rows still come in', async () => {
