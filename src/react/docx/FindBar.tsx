@@ -29,7 +29,7 @@ export function FindBar(props: {
   options?: ReactNode
   /** open with the replace row visible */
   replace?: boolean
-  /** a new value puts the keyboard in the field again (Ctrl/⌘+F with the bar open) */
+  /** a new value puts the keyboard in the field again (Ctrl/⌘+F with the bar open); 0: the bar is put back, unasked */
   tick?: number
 }) {
   const ref = useRef<HTMLInputElement>(null)
@@ -39,6 +39,7 @@ export function FindBar(props: {
   const [rep, setRep] = useState('')
   const [showRep, setShowRep] = useState(!!props.replace)
   useEffect(() => {
+    if (props.tick === 0) return
     ref.current?.focus()
     ref.current?.select()
     if (props.replace) setShowRep(true)

@@ -12,6 +12,7 @@ import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel } from '../edit/input'
 import { plen } from '../edit/rich'
+import { copyText } from './viewCopy'
 import { PptxEditor } from './PptxEditor'
 import { PptxToolbar, type AlignTo, type Arrange, type Rotate, type SlideCmd } from './PptxToolbar'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
@@ -361,7 +362,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       // (also what was taken out of the history, see `pptx.forget`)
       syncHist()
     }
-    editor.onCellMove = (d) => moveCell(d)
+    editor.onCellMove = (d, caret, row) => moveCell(d, caret, row)
     editor.onPast = (redo) => void (past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)))
     editor.shape = (slide, sid) => cacheFor(client).models.get(slide)?.els.find((e): e is Extract<typeof e, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
     editor.onCommitted = (slide, m) => {
@@ -539,20 +540,30 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   /** Tab / Shift+Tab in a table cell: the next / previous cell that holds text (no row is added past the last one) */
-  const moveCell = (d: 1 | -1) => {
+  const moveCell = (d: 1 | -1, caret: 'start' | 'end', row?: boolean) => {
     const { slide, sid, cell } = editor
     const t = modelOf(slide)?.els.find((e) => e.t === 'table' && e.sid === sid)
     if (!cell || t?.t !== 'table') return
-    const all: [number, number][] = []
-    t.rows.forEach((r, ri) => r.cells.forEach((c, ci) => c.text && !c.hidden && all.push([ri, ci])))
-    const i = all.findIndex((x) => x[0] === cell[0] && x[1] === cell[1])
-    const to = all[i + d]
+    let to: [number, number] | undefined
+    if (row) {
+      // (the cell that covers the column of this one, past its own rows)
+      const at = d > 0 ? cell[0] + Math.max(1, t.rows[cell[0]].cells[cell[1]].rowSpan) : cell[0] - 1
+      for (let r = at; r >= 0 && !to && t.rows[at]; r--) {
+        for (let c = cell[1]; c >= 0 && !to; c--) {
+          const x = t.rows[r].cells[c]
+          if (x && !x.hidden && x.text && r + Math.max(1, x.rowSpan) > at && c + Math.max(1, x.colSpan) > cell[1]) to = [r, c]
+        }
+      }
+    } else {
+      const all: [number, number][] = []
+      t.rows.forEach((r, ri) => r.cells.forEach((c, ci) => c.text && !c.hidden && all.push([ri, ci])))
+      to = all[all.findIndex((x) => x[0] === cell[0] && x[1] === cell[1]) + d]
+    }
     if (!to) return
     beginText(slide, sid, 0, 0, to)
-    // the caret goes to the end of the cell's text
     caretAt.current = null
-    const k = editor.paras.length - 1
-    const at = { pa: String(k), o: plen(editor.paras[k].runs) }
+    const k = caret === 'end' ? editor.paras.length - 1 : 0
+    const at = { pa: String(k), o: caret === 'end' ? plen(editor.paras[k].runs) : 0 }
     editor.pendingSel = { a: at, f: at }
   }
 
@@ -1273,7 +1284,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         </div>
       )}
       <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-        <div ref={scrollRef} className="de-scroll" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} onMouseDown={(e) => e.target === e.currentTarget && stopEditing()}>
+        <div
+          ref={scrollRef}
+          className="de-scroll"
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          // (the box being edited has put its own on the clipboard already)
+          onCopy={(e) => !e.defaultPrevented && copyText(e.currentTarget, e.clipboardData) && e.preventDefault()}
+          style={{ outline: 'none' }}
+          onMouseDown={(e) => e.target === e.currentTarget && stopEditing()}
+        >
           <div ref={slidesRef} style={{ position: 'relative', height: totalH, width: totalW }} onMouseDown={(e) => e.target === e.currentTarget && stopEditing()}>
             {slots}
           </div>

@@ -11,6 +11,7 @@ import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
 import { isHidden } from '../font/text'
+import { isRtlCp } from '../bidi'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StdFont, Stop } from '../draw/types'
 
 export interface PdfOptions {
@@ -83,12 +84,23 @@ const latin1 = (s: string): Uint8Array => {
   return b
 }
 
+/** a glyph drawn for `chars`; `at`: the number of its first copy in the subset */
+interface Split {
+  glyph: number
+  chars: string[]
+  at: number
+}
+
 interface FontUse {
   name: string
   /** embedded whole (the license allows no subset): named without a subset's tag */
   whole?: boolean
   /** glyph → the text it stands for (the first glyph of a cluster carries it) */
   glyphs: Map<number, string>
+  /** right-to-left glyphs that stand for several characters, set with a glyph for each (see `splitKey`) */
+  split: Map<string, Split>
+  /** the widths of the copies made for those (1000 to the em), in the order of the copies */
+  copied?: number[]
   /** the subset, once every page's glyphs are known */
   sub?: FontSubset
 }
@@ -153,12 +165,27 @@ class PdfWriter {
     for (const [font, use] of this.fonts) {
       if (this.refused.has(font)) continue
       try {
+        // a right-to-left glyph of several characters, then a blank one for every further character of it. Where no copies
+        // can be made (the whole font, or one without a space), such a glyph keeps all its characters
+        const blank = font.fsType & 0x0100 ? 0 : font.glyphOf(0x20)
+        if (!blank) {
+          for (const { glyph, chars } of use.split.values()) if (!use.glyphs.get(glyph)) use.glyphs.set(glyph, chars.join(''))
+          use.split.clear()
+        }
         if (font.fsType & 0x0100) {
           // the license allows the whole font only: its glyphs as they are
           if (isCidKeyed(font)) throw new Error('it may not be subset, and its glyphs are not its characters')
-          use.sub = { bytes: font.sfnt(), glyphs: new Map([0, ...use.glyphs.keys()].map((g) => [g, g])), outlines: font.outlines }
+          use.sub = { bytes: font.sfnt(), glyphs: new Map([0, ...use.glyphs.keys()].map((g) => [g, g])), copies: 0, outlines: font.outlines }
           use.whole = true
-        } else use.sub = subsetFont(font, use.glyphs.keys())
+        } else {
+          const copies = [...use.split.values()].flatMap(({ glyph, chars }) => [glyph, ...Array<number>(chars.length - 1).fill(blank)])
+          use.sub = subsetFont(font, copies.length ? [...use.glyphs.keys(), blank] : use.glyphs.keys(), [], copies)
+          use.copied = []
+          for (const entry of use.split.values()) {
+            entry.at = use.sub.copies + use.copied.length
+            for (let i = 0; i < entry.chars.length; i++) use.copied.push((font.advanceOf(entry.glyph) * (1000 / font.unitsPerEm)) / entry.chars.length)
+          }
+        }
       } catch (e) {
         // a damaged font (or one that cannot be embedded whole) takes its text to Helvetica, not the file down
         this.refused.add(font)
@@ -281,10 +308,17 @@ class PdfWriter {
         }
         if (this.refused.has(font)) continue
         let use = this.fonts.get(font)
-        if (!use) this.fonts.set(font, (use = { name: `F${this.fonts.size + this.std.size + 1}`, glyphs: new Map() }))
+        if (!use) this.fonts.set(font, (use = { name: `F${this.fonts.size + this.std.size + 1}`, glyphs: new Map(), split: new Map() }))
         // the first glyph of a cluster stands for its characters (several for a ligature), the others for none
         const { glyphs, texts } = seen(it)
         glyphs.forEach((g, i) => {
+          const chars = severalRtl(texts[i])
+          if (chars) {
+            use.split.set(splitKey(g, texts[i]), { glyph: g, chars, at: 0 })
+            // (in the subset, with no text of its own: a text drawn with it elsewhere gives it one)
+            if (!use.glyphs.has(g)) use.glyphs.set(g, '')
+            return
+          }
           // (a soft hyphen that is drawn is the glyph of the hyphen: it stands for that one in the rest of the text)
           if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i] === '\u00ad' ? '-' : texts[i])
         })
@@ -357,6 +391,10 @@ class PdfWriter {
       )
       // widths of the subset's glyphs, in order
       const widths: [number, number][] = [...sub.glyphs].map(([old, now]) => [now, font.advanceOf(old) * k] as [number, number]).sort((a, b) => a[0] - b[0])
+      /** the texts of the copies: of a split glyph's, the last character first, as they are seen from the left */
+      const copied: [number, string][] = []
+      for (const { chars, at } of use.split.values()) for (let i = 0; i < chars.length; i++) copied.push([at + i, chars[chars.length - 1 - i]])
+      for (const [i] of copied) widths.push([i, use.copied![i - sub.copies]])
       const W: string[] = []
       for (let i = 0; i < widths.length; ) {
         let j = i
@@ -370,7 +408,8 @@ class PdfWriter {
         `<</Type/Font/Subtype/${cff ? 'CIDFontType0' : 'CIDFontType2'}/BaseFont${pdfName(base)}/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor ${desc} 0 R/DW ${n(font.advanceOf(0) * k)}/W[${W.join('')}]${cff ? '' : '/CIDToGIDMap/Identity'}>>`,
       )
       const toUni = this.alloc()
-      await this.stream(toUni, '', latin1(unescape(encodeURIComponent(toUnicodeCMap([...use.glyphs].map(([g, text]) => [sub.glyphs.get(g)!, text] as [number, string]))))))
+      const texts = [...use.glyphs].map(([g, text]) => [sub.glyphs.get(g)!, text] as [number, string])
+      await this.stream(toUni, '', latin1(unescape(encodeURIComponent(toUnicodeCMap([...texts, ...copied])))))
       this.set(ref, `<</Type/Font/Subtype/Type0/BaseFont${pdfName(base)}/Encoding/Identity-H/DescendantFonts[${cid} 0 R]/ToUnicode ${toUni} 0 R>>`)
     }
     for (const [font, use] of this.std) {
@@ -601,9 +640,17 @@ class PdfWriter {
     const k = it.size / font.unitsPerEm
     // a glyph stands for one text in the whole file: where this text has it stand for another (a ligature of the font
     // and the one character U+FB01), the text is given as it is
-    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
+    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => !use.split.has(splitKey(g, texts[i])) && use.glyphs.get(g) !== texts[i])
     if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
-    this.glyphText(it, ctx, use.name, (g) => (use.sub!.glyphs.get(g) ?? 0).toString(16).padStart(4, '0'), (g) => font.advanceOf(g) * k)
+    // (the split glyphs are numbers below zero from here on: each copy its own)
+    const set = use.split.size ? parted(it, texts, use.split) : it
+    this.glyphText(
+      set,
+      ctx,
+      use.name,
+      (g) => (g < 0 ? -1 - g : (use.sub!.glyphs.get(g) ?? 0)).toString(16).padStart(4, '0'),
+      (g) => (g < 0 ? (use.copied![-1 - g - use.sub!.copies] * it.size) / 1000 : font.advanceOf(g) * k),
+    )
     if (actual) ctx.ops.push('EMC')
   }
 
@@ -722,6 +769,40 @@ class PdfWriter {
     await this.stream(ref, `/Type/XObject/Subtype/Image/Width ${px.w}/Height ${px.h}/ColorSpace/${px.channels === 1 ? 'DeviceGray' : 'DeviceRGB'}/BitsPerComponent 8${smask}`, px.color)
     return ref
   }
+}
+
+/**
+ * The characters of a glyph that stands for several of a right-to-left script (the lam-alef ligature, a letter with its
+ * mark composed). Readers do not agree on the order of such a text: one that reorders what it reads (pdf.js) turns the
+ * characters of one glyph round with the line, one that places glyphs (PDFKit) does not. A glyph for each character,
+ * each a share of the width, reads the same in both.
+ */
+function severalRtl(text: string): string[] | undefined {
+  const chars = [...text]
+  return chars.length > 1 && isRtlCp(chars[0].codePointAt(0)!) ? chars : undefined
+}
+
+const splitKey = (glyph: number, text: string) => `${glyph} ${text}`
+
+/** `it` with each split glyph as its copies: the drawn one first, the blank ones after it. A copy is -1 - its number in the subset */
+function parted(it: Extract<DrawItem, { t: 'text' }>, texts: string[], split: FontUse['split']): Extract<DrawItem, { t: 'text' }> {
+  const glyphs: number[] = []
+  const advances: number[] = []
+  const clusters: number[] = []
+  const dx: number[] = []
+  const dy: number[] = []
+  it.glyphs.forEach((g, i) => {
+    const entry = split.get(splitKey(g, texts[i]))
+    const n = entry?.chars.length ?? 1
+    for (let k = 0; k < n; k++) {
+      glyphs.push(entry ? -1 - (entry.at + k) : g)
+      advances.push(it.advances[i] / n)
+      clusters.push(it.clusters[i])
+      dx.push(it.dx?.[i] ?? 0)
+      dy.push(it.dy?.[i] ?? 0)
+    }
+  })
+  return { ...it, glyphs, advances, clusters, ...(it.dx ? { dx } : {}), ...(it.dy ? { dy } : {}) }
 }
 
 type StdText = Extract<DrawItem, { t: 'text' }> & { font: StdFont }
