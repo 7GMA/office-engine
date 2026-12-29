@@ -3007,7 +3007,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** Enter enters what is typed (`=Rate`, not a function it is the start of), but for a function the keys went to in the list */
   const keyed = sugAt?.key === sugKey && sugAt.keyed
   const setSugIdx = (idx: number, by?: 'keys') => setSugAt({ key: sugKey, idx, keyed: by === 'keys' || keyed })
-  useEffect(() => setSugAt(null), [sugKey])
+  // (the list opened with the keys is over cells: another sheet is shown to click in it)
+  useEffect(() => setSugAt(null), [sugKey, sid])
 
   const naming = !!fctx
   const nameSheet = edit?.sheet
@@ -4582,11 +4583,25 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   // autocomplete list / argument hint under the active input
   let assist: ReactNode = null
-  if (edit && (sugg.length || hint)) {
+  // The functions offered as a formula begins, which nobody asked for: in the formula bar, beside the "=". Under the cell
+  // they would lie over cells, and a cell is what is clicked next most often. Alt+Down opens the list itself there.
+  let offer: ReactNode = null
+  if (edit && begun && sugIdx < 0) {
+    offer = (
+      <div className="de-foffer" role="listbox" aria-label={str.xlsx.functions}>
+        {sugg.map((f) => (
+          // (the field keeps the keyboard)
+          <div key={f.name} role="option" aria-selected={false} className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
+            <span className="de-fsug-name">{f.name}</span>
+          </div>
+        ))}
+      </div>
+    )
+  } else if (edit && (sugg.length || hint)) {
     const slot = hint && fctx?.call ? argSlot(hint, fctx.call.arg) : -1
     assist = sugg.length ? (
       <div
-        className={'de-fassist' + (begun ? ' de-fbegin' : '') + (sugIdx < 0 ? ' de-fidle' : '')}
+        className={'de-fassist' + (begun ? ' de-fbegin' : '')}
         role="listbox"
         // the field keeps the keyboard, and the list is not the cells under it: a click picks a function, it does not point at a cell or end the edit
         onMouseDown={(e) => {
@@ -4597,8 +4612,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         {sugg.map((f, i) => {
           const on = i === sugIdx
           return (
-            // (while the keys are not in the list, the pointer over it does not take them there: Enter still enters the cell)
-            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
+            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} onMouseEnter={() => setSugIdx(i)} onClick={() => accept(f)}>
               <span className="de-fsug-name">{f.name}</span>
               {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
               {on && <div className="de-fsug-desc">{f.desc}</div>}
@@ -4834,6 +4848,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {fx}
           </div>
         )}
+        {offer}
         {edit && !inCell && assist && <div className="de-fassist-at" style={{ left: 88, top: 30 }}>{assist}</div>}
       </div>
       <div
