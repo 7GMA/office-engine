@@ -198,6 +198,14 @@ export interface SessionOptions {
   unsent?: { store: UnsentStore; kind: string }
 }
 
+/** the batch in flight, and the sites it was sent under: another's under its id is not it */
+interface Batched<Op> {
+  id: string
+  base: number
+  items: Item<Op>[]
+  sites?: number[]
+}
+
 /** what a session hands to the one that takes over its document */
 export interface SessionState<Op = unknown> {
   room: string
@@ -213,7 +221,7 @@ export interface SessionState<Op = unknown> {
   joined: boolean
   counter: number
   log: Entry<Op>[]
-  inflight: { id: string; base: number; items: Item<Op>[] } | null
+  inflight: Batched<Op> | null
   buffer: Item<Op>[]
   /** the session had stopped: the document is no longer the room's */
   error?: string
@@ -320,7 +328,7 @@ export class CollabSession<Op = unknown> {
   error?: string
   readonly peers = new Map<number, PeerInfo>()
   private log: Entry<Op>[] = []
-  private inflight: { id: string; base: number; items: Item<Op>[] } | null = null
+  private inflight: Batched<Op> | null = null
   private buffer: Item<Op>[] = []
   /** local ops submitted and not yet made, in order */
   private asked = new Set<() => Promise<void>>()
@@ -414,6 +422,20 @@ export class CollabSession<Op = unknown> {
     return this.opts.needs ? { needs: this.opts.needs } : {}
   }
 
+  /**
+   * Another's batch came under `id`. An id that says which part of a batch it is can be guessed from the part before:
+   * what was made here and would go under it, or was sent under it (the hub has let that pass by), goes under a new one.
+   */
+  private renamed(id: string) {
+    const { root } = pieceOf(id)
+    const mine = (it: Item<Op> | undefined) => !!it && !it.taken && it.root === root
+    if (this.inflight && mine(this.inflight.items[0]) && (id === this.inflight.id || id === root)) {
+      this.buffer.unshift(...this.inflight.items)
+      this.inflight = null
+    }
+    for (const it of this.buffer) if (mine(it)) it.batch = it.root = it.place = undefined
+  }
+
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */
   private async adopt(st: SessionState<Op>): Promise<boolean> {
     if (this.closed || this.status === 'error') return false
@@ -463,6 +485,8 @@ export class CollabSession<Op = unknown> {
         this.fail('The changes not in the shared copy were taken over by another page of this browser; reopen the document')
         return false
       }
+      // (the store does not say whether another page took them meanwhile: they may come from there)
+      if (this.keeping.keeper.failed) for (const it of [...(this.inflight?.items ?? []), ...this.buffer]) it.taken = true
     }
     return true
   }
@@ -785,7 +809,7 @@ export class CollabSession<Op = unknown> {
     const first = items[0]
     first.batch ??= first.root === undefined ? this.batchId() : pieceId({ root: first.root, from: first.place!, to: Infinity })
     const { root, from } = pieceOf(first.batch)
-    items.forEach((it, i) => it.root === undefined && Object.assign(it, { root, place: i ? items[i - 1].place! + 1 : from }))
+    items.forEach((it, i) => it.root === undefined && Object.assign(it, { root, place: i ? items[i - 1].place! + 1 : 0 }))
     if (next?.root === root) first.batch = pieceId({ root, from, to: next.place! })
     return first.batch
   }
@@ -873,9 +897,11 @@ export class CollabSession<Op = unknown> {
     // (each time the connection closed on it, in smaller parts: what is between may take less in a message than the hub)
     const part = Math.max(PART / 2 ** this.drops, SMALLEST_PART)
     const whole = !this.most || ops.reduce((a: number, op) => a + sizeNow(op), 0) <= part
-    // (the welcome to come has it sent: once is enough, and what this hub takes is known only then)
-    if (!whole && this.behind) return
+    // (the welcome to come has it sent: once is enough, what this hub takes is known only then, and so is the site a part
+    // of a batch goes under)
+    if (this.behind && (!whole || pieceOf(id).root !== id)) return
     this.sentBy = this.link
+    batch.sites = [...(batch.sites ?? []).filter((s) => s !== this.site), this.site]
     if (whole) return this.transport.send({ t: 'ops', id, base, ops })
     const text = encode(ops)
     // (an edit the caller had applied already, or one that grew as it was moved past others': `submitAll` refuses the rest)
@@ -1312,7 +1338,9 @@ export class CollabSession<Op = unknown> {
         this.buffer = waiting.slice(n)
       }
     }
-    if (this.inflight && b.id === this.inflight.id) {
+    // (an id that nobody could guess is ours, whatever the site: it may have been sent before that was known)
+    const ours = this.inflight?.items[0]?.taken || pieceOf(b.id ?? '').root === b.id || this.inflight?.sites?.includes(b.site)
+    if (this.inflight && b.id === this.inflight.id && ours) {
       // that page may have put more into it than its record heard of: applied as anyone's
       let more: Op[] = []
       const head = this.inflight.items[0]
@@ -1332,6 +1360,7 @@ export class CollabSession<Op = unknown> {
       await this.remote(ops)
       this.adapter.arrived?.(Array.isArray(b.ops) ? (b.ops as Op[]) : [])
       this.log.push({ seq: b.seq, site: b.site, ops, id: b.id })
+      if (b.id !== undefined) this.renamed(b.id)
     }
     this.rev = b.seq
     const max = this.opts.logWindow ?? 5000
@@ -1615,11 +1644,7 @@ export class CollabSession<Op = unknown> {
     this.inflight = { id, base: this.rev, items }
     // (a part of a batch goes once the record names it so, or the store does not answer: an editor from before parts of
     // batches would take the whole it finds there for not sent)
-    if (this.keeping && pieceOf(id).root !== id) {
-      await this.keeping.keeper.keep(this.record())
-      // (closed or connected again meanwhile: the welcome has it sent)
-      if (this.closed || !this.online || this.behind) return
-    }
+    if (this.keeping && pieceOf(id).root !== id) await this.keeping.keeper.keep(this.record())
     this.send()
   }
 }

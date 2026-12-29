@@ -284,7 +284,8 @@ export class Keeper {
   /** the next session on the same document goes on with the record; false: another page took it meanwhile */
   async resume(pending: boolean): Promise<boolean> {
     await this.chain
-    if (!this.stored) return true
+    // (a store that is given up says nothing of it: the session goes on without)
+    if (this.off || !this.stored) return true
     try {
       this.locked = patient(this.store.lock(this.id))
       if (!(await this.locked)) return false

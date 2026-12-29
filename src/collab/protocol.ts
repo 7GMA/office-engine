@@ -394,9 +394,9 @@ export type HubMsg =
 
 export const PEER_COLORS = ['#1a73e8', '#e8710a', '#188038', '#d93025', '#9334e6', '#c5221f', '#007b83', '#b06000', '#3f51b5', '#e52592']
 
-/** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
 /** a batch came once more from a client that had it from the room already, and did not see that it is its own */
 export const ALREADY = 'This change is in the shared document already; reopen the document'
+/** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
 export const TOO_OLD = 'Operation is too old to merge; reopen the document'
 export const MALFORMED = 'Malformed message'
 export const REFUSED_OPS: readonly string[] = [TOO_OLD, MALFORMED]
