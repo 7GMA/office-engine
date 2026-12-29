@@ -54,6 +54,16 @@ export const ZIP_LIMITS = {
  */
 export const PAGE_LIMITS = { again: 32 * MIB }
 
+/** What is read of the calendar files of a mail message into its header (the files themselves are saved whole). */
+export const CALENDAR_LIMITS = {
+  /** bytes of a calendar that is read */
+  bytes: 16 * MIB,
+  /** events shown in a message's header; the number of the others is said */
+  events: 5,
+  /** characters of a title, a place, a name */
+  text: 1000,
+}
+
 /** a file refused for its size: the message is for the user */
 export class LimitError extends Error {}
 

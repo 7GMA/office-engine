@@ -7,6 +7,7 @@ import { HexSink } from './lexer'
 import { type Field, type HfKind, type Item, type Shape, type State, Story } from './model'
 import { pictImage, type Image, type Pict } from './pictures'
 import type { Chp } from './props'
+import { isoDate } from '../props'
 import type { CommentOut } from '../word'
 import { dttm, type RtfReader } from './reader'
 import { inlinePicture, shapeEnd, shows } from './shapes'
@@ -388,7 +389,9 @@ export function infoDate(info: string): { day: string; time: string } | undefine
     const [y, mo, dy, h, min] = [n('yr'), n('mo'), n('dy'), n('hr') || 0, n('min') || 0]
     if (!(y > 0 && mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31 && h < 24 && min < 60)) continue
     const two = (v: number) => String(v).padStart(2, '0')
-    return { day: `${y}-${two(mo)}-${two(dy)}`, time: `${two(h)}:${two(min)}` }
+    const day = `${y}-${two(mo)}-${two(dy)}`
+    // (the 31st of February is no date)
+    if (isoDate(`${String(y).padStart(4, '0')}-${two(mo)}-${two(dy)}`)) return { day, time: `${two(h)}:${two(min)}` }
   }
 }
 

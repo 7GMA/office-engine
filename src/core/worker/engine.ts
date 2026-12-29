@@ -16,7 +16,7 @@ import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { signsOf } from '../xlsx/numfmt'
-import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
+import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
 import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
@@ -57,7 +57,7 @@ const WRITES = new Set<string>([
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
-  'xlsx.copy',
+  'xlsx.copy', 'xlsx.formats',
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
@@ -274,8 +274,9 @@ export class Engine {
       }
       case 'mail.attachment': {
         const a = this.mail?.attachments[args[0] as number]
-        if (!a?.data) throw new Error('No such attachment')
-        return new Blob([a.data as BlobPart], { type: a.type || 'application/octet-stream' })
+        const data = a?.data ?? a?.file?.write()
+        if (!a || !data) throw new Error('No such attachment')
+        return new Blob([data as BlobPart], { type: a.type || 'application/octet-stream' })
       }
       case 'docx.start': {
         const doc = this.need(this.docx)
@@ -363,6 +364,8 @@ export class Engine {
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
+      case 'xlsx.formats':
+        return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
         return this.xed().region(args[0] as number, args[1] as Range)
       case 'xlsx.filterValues':
@@ -445,7 +448,9 @@ export class Engine {
       case 'xlsx.cell':
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
-        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range)
+        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
+      case 'xlsx.figures':
+        return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
         return this.need(this.xlsx).bookNames(args[0] as number)
       case 'xlsx.fillTarget':
@@ -455,7 +460,9 @@ export class Engine {
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':
-        return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions)
+        return (await this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, { first: true })).matches
+      case 'xlsx.findPart':
+        return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, args[3] as FindPart)
       case 'xlsx.text':
         return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined)
       case 'pptx.setText':

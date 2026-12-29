@@ -6,7 +6,7 @@
  * nothing in a record: sheets are named by their parts.)
  */
 import { MAX_RESTYLED, packRuns, unpackRuns, type Grown, type XEntry, type XRec } from '../core/xlsx/editor'
-import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, type ColumnRename } from '../core/xlsx/formula'
+import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, wholeColumns, type ColumnRename } from '../core/xlsx/formula'
 import { samePanes, shiftPanes } from '../core/xlsx/panes'
 import { shiftCols, shiftedFilter, shiftMerges } from '../core/xlsx/structure'
 import { mapValidations, shiftValidations, type DataValidation } from '../core/xlsx/validation'
@@ -45,6 +45,8 @@ export function shiftSpan(a: number, b: number, at: number, n: number): [number,
 }
 
 export function shiftRange(r: Range, axis: 'row' | 'col', at: number, n: number): Range | null {
+  // (whole columns stay whole ones, whatever rows come or go in them)
+  if (axis === 'row' && wholeColumns(r)) return r
   const s = axis === 'row' ? shiftSpan(r.r0, r.r1, at, n) : shiftSpan(r.c0, r.c1, at, n)
   if (!s) return null
   return axis === 'row' ? { ...r, r0: s[0], r1: s[1] } : { ...r, c0: s[0], c1: s[1] }

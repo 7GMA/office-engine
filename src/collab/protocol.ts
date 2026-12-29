@@ -137,10 +137,21 @@
  * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
- * - 60: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ * - 59: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
+ * - 60: a whole column stays one when rows are inserted or deleted in it meanwhile
+ * - 61: a fill counts the numbered texts of a mixed block on; a change of what a cell asks of its row takes away a
+ *   height the file gave without saying it was set by hand; two lines typed in a cell write no row height; a paint format
+ *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
+ * - 62: a link of a sheet whose relationship names a place in the workbook (`#Other!A1`) follows the changes of sheets,
+ *   rows and columns as one with that `location`
+ * - 63: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
+ * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
+ *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
+ *   changed with the field
+ * - 69: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
  *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
  */
-export const OPS_REV = 60
+export const OPS_REV = 69
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -148,8 +159,8 @@ export const OPS_REV = 60
  */
 export const MARKDOWN_REV = 10
 
-/** the same for the document an HTML file opens as (49 and 60 changed it, with no release between them) */
-export const HTML_REV = 60
+/** the same for the document an HTML file opens as (49 and 69 changed it, with no release between them) */
+export const HTML_REV = 69
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
