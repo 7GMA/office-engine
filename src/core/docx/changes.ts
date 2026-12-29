@@ -2,7 +2,7 @@
  * The tracked changes of WordprocessingML accepted or rejected in the XML itself: what the editor's model does not hold.
  * The model has the changes of the text, the paragraph marks, the rows and the cells one can edit (see `resolveRuns`,
  * `resolveMarks`, `resolveTable`): `shallow` leaves those alone, and takes what is inside them that the model does not
- * have: changes of format, text boxes, equations, changes with nothing to see in them. `deep` takes everything: headers,
+ * have: changes of format, text boxes, equations, ruby, changes with nothing to see in them. `deep` takes everything: headers,
  * notes, comments, a table in a cell, a paragraph inside a field over several.
  */
 import { clone, el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, removeKids, setAttr, setOrdered, walkOoxml, type RChild, type RNode } from '../raw'
@@ -324,9 +324,9 @@ export class ChangeSettler {
         if (table) out.push(table)
         continue
       }
-      // (text in a box is not edited, nor what an equation holds, or a field that is one thing to the editor)
+      // (text in a box is not edited, nor what an equation or a ruby holds, or a field that is one thing to the editor)
       const item = k === 'numPr' && !!kidOf(c, 'ins')
-      this.walk(c, deep || k === 'txbxContent' || k === 'oMath' || k === 'oMathPara' || (k === 'fldSimple' && partlyChanged(c)) || (k === 'p' && !!this.o.readOnly?.(c)), cell)
+      this.walk(c, deep || k === 'txbxContent' || k === 'oMath' || k === 'oMathPara' || k === 'ruby' || (k === 'fldSimple' && partlyChanged(c)) || (k === 'p' && !!this.o.readOnly?.(c)), cell)
       if (item && !c.c.length) moved = true
       else out.push(c)
     }

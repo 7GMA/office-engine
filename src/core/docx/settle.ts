@@ -34,7 +34,7 @@ interface Step {
 const stepsOf = new WeakMap<DocxDocument, Map<string, Step>>()
 
 /** the changes of a paragraph written by the editor that are not of its text: they came with the runs of the file */
-const CARRIED = /<(?:[\w.-]+:)?(?:\w+Change|(?:moveFrom|moveTo)Range\w+|txbxContent|oMath|fldSimple)[\s/>]|<(?:[\w.-]+:)?numPr>(?:(?!numPr>)[^])*?<(?:[\w.-]+:)?ins[\s/]/
+const CARRIED = /<(?:[\w.-]+:)?(?:\w+Change|(?:moveFrom|moveTo)Range\w+|txbxContent|oMath|ruby|fldSimple)[\s/>]|<(?:[\w.-]+:)?numPr>(?:(?!numPr>)[^])*?<(?:[\w.-]+:)?ins[\s/]/
 /** the parts beside the body that hold text */
 const TEXT_PART = /\/(header|footer|footnotes|endnotes|comments)$/
 

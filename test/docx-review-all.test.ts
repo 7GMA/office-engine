@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'bun:test'
 import { MAY_CHANGE } from '../src/core/docx/changes'
-import type { Paragraph, Table } from '../src/core/docx/types'
+import type { Block, Paragraph, Table } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
@@ -579,6 +579,40 @@ test('a field that is one thing to the editor: all of what it shows is a change,
     await e.settle()
     expect((await e.xml()).match(/<w:(ins|del) /g)).toHaveLength(4)
     e.close()
+  }
+})
+
+test('a ruby: changes in its guide text and in the text under it, also where its paragraph was split or copied here', async () => {
+  const ruby = (rt: string, base: string) => `<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="21"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt>${rt}</w:rt><w:rubyBase>${base}</w:rubyBase></w:ruby></w:r>`
+  const both = ruby(run('ka') + ins('n') + del('m'), run('漢') + ins('字') + del('時'))
+  const body = p(run('a') + both + run('b')) + tbl(cell(p(both)) + cell(para('x'))) + para('z')
+  /** text and guide text of each ruby, in the order of the document */
+  const rubies = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.t === 'p' ? b.runs.flatMap((r) => (r.t === 'ref' && r.ruby ? [`${r.text}/${r.ruby.text}`] : [])) : b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => rubies(c.blocks))) : []))
+  for (const [accept, now] of [[true, '漢字/kan'], [false, '漢時/kam']] as const) {
+    const { done, blocks } = await decided(accept, body)
+    expect(done).toBe(8)
+    expect(rubies(blocks)).toEqual([now, now])
+
+    const d = await load(await bareDocx(body))
+    opEnter(d.ed, caret('0', 1))
+    await d.settle()
+    const was = rubies(d.blocks)
+    const clip = new Map<string, string>()
+    const data = { files: [], setData: (k: string, v: string) => clip.set(k, v), getData: (k: string) => clip.get(k) ?? '' } as unknown as DataTransfer
+    d.ed.copy({ a: { pa: '1', o: 0 }, f: { pa: '1', o: 2 } }, data, false)
+    d.ed.pasteRich(caret('3', 0), data)
+    await d.settle()
+    expect(rubies(d.blocks)).toEqual([...was, was[0]])
+    expect((await d.ed.reviewAll(accept)).left).toBe(0)
+    expect(rubies(d.blocks)).toEqual([now, now, now])
+    expect(await d.xml()).not.toMatch(MAY_CHANGE)
+    const again = await d.reopen()
+    expect(rubies(again.blocks)).toEqual([now, now, now])
+    again.close()
+    d.ed.undo()
+    await d.settle()
+    expect(rubies(d.blocks)).toEqual([...was, was[0]])
+    d.close()
   }
 })
 
