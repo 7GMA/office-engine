@@ -19,7 +19,7 @@ import type { SrcRef, Block, DocxSettled, HFSetResult, Inline, PageSetResult, Pa
 import { moveVerdict, resolveRuns } from '../react/docx/track'
 import type { DocumentClient } from '../core/worker/client'
 import type { CallsOf, Methods } from '../core/worker/protocol'
-import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
+import type { DocState, DocxCommit, DocxEditor, LinkHeld } from '../react/docx/DocxEditor'
 import { blocksOverParas, blocksOverText, goesInto, isWithin, movedIn, withoutEmpty, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
 import { both, isOfBoth, withTheirs } from './docx-both'
@@ -28,7 +28,7 @@ import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mapByDiff, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
-import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
+import { collapsed, fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, textDiff, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, isCommentUndo, type CommentOp } from './comments'
@@ -587,6 +587,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** … which are done one after the other */
   private turn: Promise<unknown> = Promise.resolve()
   private snap: { a: Place; f: Place; focused: boolean; all: boolean } | null = null
+  /** and what links are asked for (`DocxEditor.linkHolds`): the ends of the selection and of the text */
+  private holds: { held: LinkHeld; sel: Place[]; text?: Place[]; pids: number[] }[] | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
   private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
@@ -1580,13 +1582,21 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   /** remembers the selection (by paragraph id + text) before the model changes */
   private capture() {
-    if (this.snap || !this.host) return
-    const focused = this.ed.input.focused && !!this.ed.input.readSel()
-    const sel = focused ? this.ed.input.sel() : this.ed.input.lastSel
+    if (!this.host) return
     const place = (pos: Pos | undefined): Place | null => {
       const d = pos && this.toD(pos)
       return d ? { ...d, text: runsText(this.ed.para(pos.pa)!.runs as RRun[]) } : null
     }
+    this.holds ??= [...this.ed.linkHolds].flatMap((held) => {
+      const [a, f, x, y] = [held.sel.a, held.sel.f, held.text?.a, held.text?.f].map(place)
+      if (!a || !f || (held.text && (!x || !y))) return []
+      const back = held.text && (this.ed.cmp(held.text.a.pa, held.text.f.pa) || held.text.a.o - held.text.f.o) > 0
+      const pids = held.text ? this.ed.pasOf(held.text).flatMap((pa) => this.ed.para(pa)?.pid ?? []) : []
+      return [{ held, sel: [a, f], ...(x && y ? { text: back ? [y, x] : [x, y] } : {}), pids }]
+    })
+    if (this.snap) return
+    const focused = this.ed.input.focused && !!this.ed.input.readSel()
+    const sel = focused ? this.ed.input.sel() : this.ed.input.lastSel
     const [a, f] = [place(sel?.a), place(sel?.f)]
     if (!a || !f) return
     // a select-all held while a host's control has the focus: lastSel is only the pages shown, the selection is everything
@@ -1597,6 +1607,15 @@ export class DocxCollab implements Adapter<DocxOp> {
   follow(ops: DocxOp[]) {
     // (`prepare` stops at an operation it refuses)
     this.capture()
+    for (const op of ops)
+      for (const h of this.holds ?? []) {
+        try {
+          h.sel = [caretPast(h.sel[0], op), caretPast(h.sel[1], op)]
+          if (h.text) h.text = [caretPast(h.text[0], op, true), caretPast(h.text[1], op)]
+        } catch {
+          // (as below)
+        }
+      }
     const s = this.snap
     if (!s) return
     const sel = this.sel()
@@ -1616,14 +1635,53 @@ export class DocxCollab implements Adapter<DocxOp> {
     const fallback = { pa: '0', o: 0 }
     if (!s) return this.ed.input.lastSel ?? { a: fallback, f: fallback }
     const map = (d: Place): Pos => {
-      const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
       // (the row was taken away, and the next one may be hidden)
       const last = this.ed.input.lastSel?.f
-      if (!l) return this.near(last && this.ed.seen(last)) ?? fallback
-      const now = runsText(l.p.runs as RRun[])
-      return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
+      return this.now(d) ?? this.near(last && this.ed.seen(last)) ?? fallback
     }
     return { a: map(s.a), f: map(s.f) }
+  }
+
+  /** a remembered place in the current model; undefined: its paragraph is gone */
+  private now(d: Place): Pos | undefined {
+    const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
+    if (!l) return undefined
+    const now = runsText(l.p.runs as RRun[])
+    return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
+  }
+
+  /** what links are asked for, where it is now; told of where nothing is left of it */
+  private rehold() {
+    const { holds } = this
+    this.holds = null
+    for (const { held, sel, text, pids } of holds ?? []) {
+      if (!this.ed.linkHolds.has(held)) continue
+      const [a, f] = sel.map((d) => this.now(d))
+      if (!text && a && f) {
+        held.sel = { a, f }
+        continue
+      }
+      if (text) {
+        // (a paragraph at an end was deleted: the text is what is left between)
+        const paras = pids.flatMap((pid) => this.locate(pid))
+        const last = paras[paras.length - 1]
+        const from = this.now(text[0]) ?? (paras[0] && { pa: paras[0].pa, o: 0 })
+        const to = this.now(text[1]) ?? (last && { pa: last.pa, o: plen(last.p.runs as RRun[]) })
+        const now = from && to && (this.ed.cmp(from.pa, to.pa) || from.o - to.o) < 0 ? { a: from, f: to } : undefined
+        // (written over as a whole, it is another text)
+        const left = now ? this.ed.textOf(now) : ''
+        const d = textDiff(held.said, left)
+        if (now && left.replaceAll('\n', '') && !(d && d.del === held.said.length)) {
+          held.sel = collapsed(held.sel) && a ? { a, f: a } : now
+          held.text = now
+          held.said = left
+          continue
+        }
+      }
+      held.gone = true
+      this.ed.linkHolds.delete(held)
+      this.ed.onHeldGone?.(held)
+    }
   }
 
   /** `pos`; is no paragraph there any more (the last row of a table went), the end of the one before it, or the start of the first */
@@ -1641,6 +1699,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     const touched = this.touchedModel
     this.touchedModel = false
     if (!this.host) return
+    this.rehold()
     if (!s) {
       // nobody was editing: don't let the collaborators' edits focus the document
       if (touched) this.ed.pendingSel = null

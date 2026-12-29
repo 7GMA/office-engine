@@ -244,8 +244,10 @@
  *   of a cell takes those they left for that cell (`cellsFollow`): the cell no longer gets its old text back
  * - 115: a tracked move is reviewed as one change, made in the hub's order by every copy from the document it has
  *   then (`review` ops); a save takes out the ranges of a move that was reviewed
+ * - 116: a web or mail address typed into a cell is saved as its link, with the look of one
+ *   (`CellInput.link`), and a sheet has the operation `link`
  */
-export const OPS_REV = 115
+export const OPS_REV = 116
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

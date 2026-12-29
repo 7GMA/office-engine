@@ -1627,17 +1627,31 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   // ---- dialogs / clipboard ----
   const askLink = () => {
-    // the selection now: the dialog takes the focus
-    const at = editor.input.sel()
-    const cur = editor.state(at)?.link
-    setPrompt({
+    // the selection now, which goes with what others write from here on: the dialog takes the focus
+    const held = editor.holdLink()
+    if (!held) return
+    const cur = editor.state(held.sel)?.link
+    const set = (url: string | null) =>
+      void editor
+        .setLink(url, held.sel, held)
+        .catch((e: Error) => setToast(e.message))
+        .finally(() => editor.linkHolds.delete(held))
+    const drop = () => void editor.linkHolds.delete(held)
+    editor.onHeldGone = (gone) => {
+      if (gone === held) setPrompt((p) => (p === spec ? null : p))
+      setToast(str.edit.linkGone)
+    }
+    const spec: PromptSpec = {
       title: cur ? str.edit.editLink : str.edit.link,
       placeholder: str.edit.linkPlaceholder,
       initial: cur,
       ok: str.common.apply,
-      onOk: (v) => void editor.setLink(v.trim() || null, at).catch((e: Error) => setToast(e.message)),
-      extra: cur ? { label: str.common.remove, run: () => void editor.setLink(null, at) } : undefined,
-    })
+      // (a link given back as it was stays)
+      onOk: (v) => (cur && v === cur ? drop() : set(v.trim() || null)),
+      onCancel: drop,
+      extra: cur ? { label: str.common.remove, run: () => set(null) } : undefined,
+    }
+    setPrompt(spec)
   }
   const askAlt = () => {
     const cur = editor.state()?.img

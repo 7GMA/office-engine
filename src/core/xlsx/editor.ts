@@ -47,11 +47,12 @@ import { tokenize } from './formula/lexer'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
-import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, typedAddress } from './cellholds'
+import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
+import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
-import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   followColumns,
   parseRange,
@@ -60,7 +61,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_PART, MAX_JOINED, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -135,6 +136,8 @@ export interface Change {
    */
   links?: LinkChange[]
   relinked?: { ref: Extract<RefChange, { kind: 'sections' }>; parts: PartEdit[] }
+  /** of a change that put links in or took them off by themselves: how many the sheet had before it (its Undo brings no more back, see `restored`) */
+  entries?: number
   /** what follows the rows of the sheets changed besides what `ref` says: tables gone, or their columns renamed */
   sections?: Extract<RefChange, { kind: 'sections' }>
   /** the change wrote header cells of tables: the columns named by them, also those that keep their name */
@@ -184,6 +187,7 @@ export interface XRec {
   sheetwide?: boolean
   cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean; prevA?: Range; nextA?: Range; x?: CellChange['x'] }[]
   links?: LinkChange[]
+  entries?: number
   lay?: LayoutDelta
   rules?: { sheet: string; range?: Range; byRule?: boolean; before: DataValidation[]; after: DataValidation[] }[]
   /** what changed in parts besides the sheets, and after their rows (a range moved, a sort) */
@@ -278,6 +282,27 @@ export const MAX_RESTYLED = MAX_CELLS_AT_ONCE * 2
 
 const HYPERLINK_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
 const RELATIONSHIPS = [HYPERLINK_REL.slice(0, -'/hyperlink'.length), 'http://purl.oclc.org/ooxml/officeDocument/relationships']
+const BAD_LINK = 'This link cannot be used: a sheet takes web, mail and phone links, files by a relative path, and places in the workbook (#Sheet2!A1)'
+/** the look a cell gets with its link */
+const LINK_LOOK = { color: '#0563c1', u: true } as const
+
+/** a link over more cells than a link is split into is changed whole, or not at all: `keys` that would part one are refused */
+function partsNone(links: SheetLinks, keys: Set<number>) {
+  for (const g of links.large()) {
+    let n = 0
+    for (const key of keys) {
+      const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+      if (r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) n++
+    }
+    if (n && n < (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)) throw new Error(LINK_PART)
+  }
+}
+/** whether giving the cells of `sets` their links brings the sheet over what a file for Excel may have (one that came with more gets no further ones) */
+function full(links: SheetLinks, sets: Map<number, unknown>, most = MAX_SPLIT): boolean {
+  const n = links.sizeWith(sets)
+  return n > most && n > links.size
+}
+
 const sameLink = (a: LinkHeld | null, b: LinkHeld | null) => a?.to === b?.to && a?.at === b?.at && a?.tip === b?.tip && a?.show === b?.show
 
 /** the cell a copied one is pasted as: its value checked (the cells of a paste may come from anywhere), with format `st` */
@@ -1489,6 +1514,9 @@ export class XlsxEditor {
       // (a protected sheet has no flag that allows it: Excel takes Data Validation away on one)
       case 'validate':
         return this.denySheet(d, 'dataValidation', 'changing the data validation')
+      case 'link':
+        this.denySheet(d, 'insertHyperlinks', 'changing links')
+        return rowsLeft(wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
       case 'filterBy':
         return this.denySheet(d, 'autoFilter', 'filtering')
       case 'table':
@@ -1580,7 +1608,7 @@ export class XlsxEditor {
    * In a room it goes to the others so, and every copy writes the same cells, whatever it filters at that moment.
    */
   private leavingOut(d: SheetData, op: SheetOp): SheetOp {
-    if (op.op !== 'clear' && op.op !== 'fill' && op.op !== 'paste') return op
+    if (op.op !== 'clear' && op.op !== 'fill' && op.op !== 'paste' && op.op !== 'link') return op
     // (cells cut go all, and are pasted as the one block they are)
     if ((op.op === 'clear' && op.hidden) || (op.op === 'paste' && (op.moved || op.kept))) return op.skip === undefined ? op : { ...op, skip: undefined }
     if (isRuns(op.skip, d.rowLimit)) return op
@@ -2094,8 +2122,8 @@ export class XlsxEditor {
     }
   }
 
-  /** gives the cells of `links` their links, as a part of the change `ch` of `sheet` */
-  private async relink(sheet: number, ch: Change, links: LinkChange[]) {
+  /** gives the cells of `links` their links, as a part of the change `ch` of `sheet`; `own`: one that is about links (see `Change.entries`) */
+  private async relink(sheet: number, ch: Change, links: LinkChange[], own = false) {
     if (!links.length) return
     const info = this.wb.sheets[sheet]
     const tail = await this.tailOf(info.path)
@@ -2112,7 +2140,9 @@ export class XlsxEditor {
       const rel = id === undefined ? '' : `${r ? '' : ` xmlns:r="${RELATIONSHIPS[0]}"`} ${r ?? 'r'}:id="${escAttr(id)}"`
       sets.set(key, next && { link: next, rel })
     }
-    const edit = new SheetLinks(this.tailEntry(info, tail)).edit(sets, info.path, prefix)
+    const now = new SheetLinks(this.tailEntry(info, tail))
+    if (own) ch.entries = now.size
+    const edit = now.edit(sets, info.path, prefix)
     const after = await rels()
     ch.links = links
     if (!edit) return
@@ -2542,6 +2572,7 @@ export class XlsxEditor {
     await this.prepare(sheet, d, inputs)
     // (first: a link that may not be parted refuses the whole edit)
     const links = await this.typedLinks(sheet, inputs, unlink?.areas)
+    const fresh = new Set(links.flatMap((l) => (l.next && !l.prev ? [l.key] : [])))
     const changes: CellChange[] = []
     const range = { r0: Infinity, c0: Infinity, r1: -1, c1: -1 }
     // text with line breaks: the cell wraps and its row grows to show every line (as Excel does)
@@ -2603,6 +2634,8 @@ export class XlsxEditor {
           setRowHeight(d, r, r, Math.max(need, font))
         }
       }
+      // (a cell that gets its first link looks like one)
+      if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       const had = d.xtra.size ? d.xtra.get(key) : undefined
       // (what is typed has the decimal mark of the text file, also where the same number had the other one)
       changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark ? { x: { prev: had } } : {}) })
@@ -2620,9 +2653,17 @@ export class XlsxEditor {
     const res = this.record(sheet, changes, inputs.length || !unlink ? range : unlink.range, rowsBefore && layoutDelta({ rowAttrs: rowsBefore }, { rowAttrs: layoutState(d).rowAttrs }))
     const ch = this.undoStack[this.undoStack.length - 1]
     ch.dayFirst = dayFirst
-    await this.relink(sheet, ch, links)
+    await this.relink(sheet, ch, links, fresh.size > 0)
     if (styles?.length) res.styles = styles
     return res
+  }
+
+  /** which of `inputs` makes a link of its own: an address typed by hand, not after an apostrophe, where links may be put in */
+  private linksTyped(sheet: number, inputs: CellInput[]): (x: CellInput) => boolean {
+    const { protection } = this.sheet(sheet)
+    if (inputs.length > MAX_LINKED || (protection && protection.insertHyperlinks !== '0' && protection.insertHyperlinks !== 'false')) return () => false
+    const isHeader = this.headerCells(sheet)
+    return ({ r, c, input, link }) => link === true && input[0] !== "'" && !!typedAddress(input) && !isHeader(r, c)
   }
 
   /** the cell `datesOpen` found last: with it, the formulas typed against the order of the workbook do not look for one each time */
@@ -2651,16 +2692,19 @@ export class XlsxEditor {
 
   /**
    * What typing `inputs` (and clearing `areas`) does to links: a cell emptied loses its link, an address typed over a
-   * linked cell becomes its link, anything else keeps it.
+   * linked cell becomes its link, anything else keeps it. An address entered by hand (`CellInput.link`) becomes the link
+   * of a cell without one too. An address that a file for Excel cannot have, or that the sheet has no room for, is text.
    */
   private async typedLinks(sheet: number, inputs: CellInput[], areas?: Range[]): Promise<LinkChange[]> {
-    const links = await this.sheetLinks(sheet)
+    const own = this.linksTyped(sheet, inputs)
+    const links = await this.sheetLinks(sheet, inputs.some(own))
     if (!links) return []
     const sets = new Map<number, LinkHeld | null>()
     if (areas) for (const key of links.within(areas, MAX_CELLS_AT_ONCE)) sets.set(key, null)
     else {
       const merges = new Map(this.sheet(sheet).merges.map((m) => [m.r0 * MAX_COL + m.c0, m]))
-      for (const { r, c, input } of inputs) {
+      for (const x of inputs) {
+        const { r, c, input } = x
         const key = r * MAX_COL + c
         if (input === '') {
           // (a merged cell emptied: the link may be on all it covers)
@@ -2668,20 +2712,16 @@ export class XlsxEditor {
           if (m) for (const k of links.within([m], MAX_CELLS_AT_ONCE)) sets.set(k, null)
           else if (links.at(key)) sets.set(key, null)
         } else {
-          const to = links.at(key) && typedAddress(input)
-          if (to) sets.set(key, { to })
+          const had = links.at(key)
+          const to = (had || own(x)) && typedAddress(input)
+          // (over a linked cell, too: the link it had would lead elsewhere than its text says)
+          if (to && (had || to.length <= MAX_LINK)) sets.set(key, to.length <= MAX_LINK ? { to } : null)
         }
       }
     }
+    if (full(links, sets)) for (const key of [...sets.keys()]) if (!links.at(key)) sets.delete(key)
     if (!sets.size) return []
-    for (const g of links.large()) {
-      let n = 0
-      for (const key of sets.keys()) {
-        const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
-        if (r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) n++
-      }
-      if (n && n < (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)) throw new Error(LINK_PART)
-    }
+    partsNone(links, new Set(sets.keys()))
     const read = await this.linkReader(sheet)
     return [...sets].flatMap(([key, next]) => {
       const prev = read(links.at(key))
@@ -3706,7 +3746,7 @@ export class XlsxEditor {
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
-    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /**
@@ -3844,6 +3884,8 @@ export class XlsxEditor {
         const [left, to] = which === 'prev' ? [l.next, l.prev] : [l.prev, l.next]
         if (sameLink(cur, left)) links.push({ key: l.key, prev: cur, next: to })
       }
+      // (others may have put links in since: those taken off come back while the sheet has room, or no more than it had)
+      if (ch.entries !== undefined && full(now!, new Map(links.map((l) => [l.key, l.next])), Math.max(MAX_SPLIT, ch.entries))) links.splice(0, links.length, ...links.filter((l) => l.prev))
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
@@ -3903,7 +3945,7 @@ export class XlsxEditor {
     const dayFirst = ch.dayFirst === (which === 'next')
     if (ch.dayFirst !== undefined && dayFirst !== this.wb.dayFirst && !(await this.datesOpen(d, new Set(cells.map((c) => c.key))))) counter.dayFirst = dayFirst
     const res = this.step(counter, 'next')
-    await this.relink(ch.sheet, counter, links)
+    await this.relink(ch.sheet, counter, links, ch.entries !== undefined)
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
     // nothing of the names comes from the record.
     const parts = new Set(counter.parts?.map((p) => p.path))
@@ -3994,6 +4036,7 @@ export class XlsxEditor {
     const tails = [...(ch.ref?.kind === 'sections' ? ch.ref.edits : []), ...(ch.grown ? [] : (ch.sections?.edits ?? []))]
     if (tails.length) out.tails = tails
     if (ch.links) out.links = ch.links
+    if (ch.entries !== undefined) out.entries = ch.entries
     if (ch.renamed) out.renamed = ch.renamed
     if (ch.sort) out.sort = ch.sort
     if (ch.moved) out.moved = ch.moved
@@ -4164,6 +4207,7 @@ export class XlsxEditor {
     if (x.links) {
       if (!Array.isArray(x.links) || !x.links.every((l) => !!l && int(l.key, CELLS))) return undefined
       ch.links = x.links.map((l) => ({ key: l.key, prev: readLink(l.prev), next: readLink(l.next) }))
+      if (int(x.entries, CELLS)) ch.entries = x.entries
     }
     if (x.renamed) {
       const known = (e: HeaderRename) => !!e && [e.table, e.from, e.to, e.sheet].every((v) => typeof v === 'string') && !!e.area
@@ -4474,6 +4518,8 @@ export class XlsxEditor {
             const last = this.undoStack.pop()!
             const merged = this.undoStack[this.undoStack.length - 1]
             merged.cells = last.cells
+            // (and with the values the links of the cells, for Undo too)
+            Object.assign(merged, { links: last.links, relinked: last.relinked })
             if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
           }
         }
@@ -4598,10 +4644,93 @@ export class XlsxEditor {
         setValidations(d, next)
         return { sheet, range }
       }
+      case 'link':
+        return skipping(await this.link(sheet, d, op), op.skip)
       case 'filter':
       case 'filterBy':
         return this.filter(sheet, d, op)
     }
+  }
+
+  /** the `link` operation: the links of its cells, their look and the text of an empty first one, as one step */
+  private async link(sheet: number, d: SheetData, op: Extract<SheetOp, { op: 'link' }>): Promise<XlsxEditResult> {
+    const R: Range = { r0: Math.max(0, op.range.r0), c0: Math.max(0, op.range.c0), r1: Math.min(op.range.r1, MAX_ROWS - 1), c1: Math.min(op.range.c1, MAX_COL - 1) }
+    if (R.r1 < R.r0 || R.c1 < R.c0) throw new Error('No cells to link')
+    if ([op.link?.to, op.link?.at].some((s) => typeof s === 'string' && s.length > MAX_LINK)) throw new Error(LINK_LONG)
+    const next = readLink(op.link)
+    // (the file is read by other programs: a link that runs code is not written into it)
+    if (op.link && (!next || !(next.to || next.at) || (next.to && !safeHref(next.to)))) throw new Error(BAD_LINK)
+    const links = await this.sheetLinks(sheet, !!next)
+    const areas = rowsLeft(R, op.skip ?? [])
+    const linked = links?.within(areas, MAX_CELLS_AT_ONCE) ?? []
+    const first = areas.length ? areas[0].r0 * MAX_COL + R.c0 : -1
+    const keys = new Set<number>(linked)
+    if (next) {
+      if (areas.reduce((n, g) => n + g.r1 - g.r0 + 1, 0) * (R.c1 - R.c0 + 1) > MAX_LINKED) throw new Error(`Too many cells to link at once (over ${MAX_LINKED.toLocaleString()}): select fewer`)
+      for (const g of areas) for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) keys.add(r * MAX_COL + c)
+    }
+    if (!keys.size) return { sheet, range: R }
+    if (links) partsNone(links, keys)
+    // (merged cells show their first: the link is on that one)
+    const covered = new Set<number>()
+    for (const m of next ? d.merges : []) {
+      if (m.r1 < R.r0 || m.r0 > R.r1 || m.c1 < R.c0 || m.c0 > R.c1) continue
+      for (let r = Math.max(m.r0, R.r0); r <= Math.min(m.r1, R.r1); r++) for (let c = Math.max(m.c0, R.c0); c <= Math.min(m.c1, R.c1); c++) if (r !== m.r0 || c !== m.c0) covered.add(r * MAX_COL + c)
+    }
+    const read = await this.linkReader(sheet)
+    const changes = [...keys].flatMap((key): LinkChange[] => {
+      const prev = read(links?.at(key))
+      const own = covered.has(key) ? null : next
+      // (what the file says of a link that is edited, its tip and its `display`, stays)
+      const to = own && prev ? { ...own, ...(own.tip === undefined && prev.tip !== undefined ? { tip: prev.tip } : {}), ...(own.show === undefined && prev.show !== undefined ? { show: prev.show } : {}) } : own
+      return sameLink(prev, to) ? [] : [{ key, prev, next: to }]
+    })
+    // (in a room others may have filled the sheet meanwhile: then it does nothing, in every copy, see `conflictsX`)
+    if (links && full(links, new Map(changes.map((l) => [l.key, l.next])))) {
+      if (!this.unchecked) throw new Error(LINKS_FULL)
+      return { sheet, range: R }
+    }
+    const rows = [...new Set([...keys].map((key) => Math.floor(key / MAX_COL)))]
+    await this.hold([], d, rows.map((r): [number, number] => [r, r]))
+    const ed = await this.styles()
+    const xfs = this.wb.styles.xfs
+    const before = xfs.length
+    const said = text(op.text) ?? next?.to ?? next?.at ?? ''
+    const [r0, c0] = [Math.floor(first / MAX_COL), first % MAX_COL]
+    const had = first < 0 ? undefined : getEntry(d, r0, c0)
+    // (an empty header stays empty: the columns are named by what they hold)
+    const says = !!next && !!said && first >= 0 && (!had || had[0] === T_EMPTY) && !d.formulas.has(first) && !this.headerCells(sheet)(r0, c0)
+    if (says) this.denyCut(sheet, d, { kind: 'cells', cells: [{ r: r0, c: c0, input: said }] })
+    const cells: CellChange[] = []
+    const restyle: { key: number; before: number; after: number }[] = []
+    for (const key of keys) {
+      const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+      const prev = read(links?.at(key))
+      const to = covered.has(key) ? null : next
+      const e = getEntry(d, r, c)
+      const st = e?.[2] ?? this.lockStyleAt(d, r, c)
+      // (a link that has a look already keeps it: only its address is another one)
+      const look = to && !prev ? ed.derive(st, LINK_LOOK) : !to && prev && this.looksLinked(st) ? ed.derive(st, { color: null, u: false }) : st
+      if (to && says && key === first) cells.push({ key, prev: e, prevF: undefined, next: [T_STR, said, look], nextF: undefined })
+      else if (look !== st) restyle.push({ key, before: e ? st : -1, after: look })
+    }
+    if (!changes.length && !cells.length && !restyle.length) return { sheet, range: R }
+    const looks = restyle.length ? { keys: Float64Array.from(restyle, (x) => x.key), before: Int32Array.from(restyle, (x) => x.before), after: Int32Array.from(restyle, (x) => x.after) } : undefined
+    if (looks) this.restyle(d, looks, 'next')
+    if (cells.length) this.apply(d, cells, 'next')
+    else this.lastRecalc = []
+    const styles = this.restyled(ed, before)
+    const res = this.record(sheet, cells, this.spanOf([...keys]), undefined, looks)
+    res.styles = styles
+    await this.relink(sheet, this.undoStack[this.undoStack.length - 1], changes, true)
+    return res
+  }
+
+  /** whether format `st` looks as a link does: underlined, in the color `link` gives or the theme's color of links */
+  private looksLinked(st: number): boolean {
+    const xf = this.wb.styles.xfs[st]
+    const ink = xf?.ink?.toLowerCase()
+    return !!ink && /underline/.test(String(xf!.css.textDecoration ?? '')) && (ink === LINK_LOOK.color || ink === this.wb.theme.colors.hlink?.toLowerCase())
   }
 
   /** formulas that leave hidden rows out (SUBTOTAL, AGGREGATE) are computed again when rows are hidden or shown */
