@@ -95,7 +95,23 @@ interface Chunk {
   styles: Map<string, string>
   parts: Map<string, string>
   nums?: Map<string, string>
+  /** by the part of the document and the part of the file: the document's relationships for those of the file */
+  links: Map<string, Map<string, string | undefined>>
+  /** its styles, numbering and notes, each read once */
+  roots: Map<string, Promise<Root | undefined>>
 }
+
+/** A part of an embedded file whose elements are asked for by their ids. */
+interface Root {
+  path: string
+  root: RNode
+  scope: Scope
+  /** the first element `tag` with this id in its attribute `attr` */
+  find(tag: string, attr: string, id: string | undefined): RNode | undefined
+}
+
+/** what tracks a change, and has a number for it; the two ends of a range have the same */
+const CHANGES = /^(?:ins|del|moveFrom|moveTo|(?:rPr|pPr|tblPr|tblPrEx|tblGrid|trPr|tcPr|numbering)Change|cell(?:Ins|Del|Merge)|((?:move(?:From|To)|customXml(?:Ins|Del|MoveFrom|MoveTo))Range)(?:Start|End))$/
 
 const attrVal = (n: RNode | undefined) => (n ? getAttr(n, 'val', true) : undefined)
 const setVal = (n: RNode, name: string, value: string) => {
@@ -169,6 +185,8 @@ class Taker {
   private dests = new Map<string, Promise<Dest>>()
   private max = new Map<string, number>()
   private names?: Set<string>
+  /** the document's styles by type and name, and their ids */
+  private styles?: { named: Map<string, string>; ids: Set<string | undefined> }
   readonly notes = new Set<string>()
   /** the document has no text beside the embedded files */
   bare = false
@@ -254,22 +272,19 @@ class Taker {
     const pkg = new OpcPackage(zip)
     const main = await pkg.mainPart()
     if (main.kind !== 'docx') throw new NotShown('no text document')
-    return { pkg, path: main.path, rels: await pkg.rels(main.path), plain: !own && !isRtf(bytes), size: pkg.zip.get(main.path)?.size ?? 0, styles: new Map(), parts: new Map() }
+    return { pkg, path: main.path, rels: await pkg.rels(main.path), plain: !own && !isRtf(bytes), size: pkg.zip.get(main.path)?.size ?? 0, styles: new Map(), parts: new Map(), links: new Map(), roots: new Map() }
   }
 
   /** the content of the embedded file `rel` names, to stand in `dest` where `to` holds */
   async take(rel: Rel | undefined, dest: Dest, to: () => Scope, area: { w: number; h: number }): Promise<RChild[]> {
     const chunk = await this.chunk(rel, area)
     this.pay(chunk.size)
-    // (a file that is nothing but the embedded one, as report tools write them: it looks as that one says)
-    if (this.bare && !relOfType(await this.pkg.rels(this.mainPath), 'styles')) {
-      const its = relOfType(chunk.rels, 'styles')
-      if (its && chunk.pkg.has(its.target)) await this.own('styles', serialize(parseRaw(await chunk.pkg.text(its.target))))
-    }
     const root = rootEl(parseRaw(await chunk.pkg.text(chunk.path)))
     const body = root && kidOf(root, 'body')
     if (!root || !body) throw new NotShown('damaged')
     const nums = chunk.nums ? new Map<string, string>() : (chunk.nums = new Map<string, string>())
+    // (a file that is nothing but the embedded one, as report tools write them: it looks as that one says)
+    if (this.bare && !relOfType(await this.pkg.rels(this.mainPath), 'styles')) await this.wholeStyles(chunk)
     const from = inside(inside(new Map(), root.a), body.a)
     dest.declare(from, ignorableOf(root))
     const out = kidsOf(body).filter((n) => local(n.q) !== 'sectPr')
@@ -283,9 +298,54 @@ class Taker {
         p.self = false
       }
     }
-    await this.adopt(chunk, chunk.rels, out, from, dest, nums)
+    await this.adopt(chunk, await this.links(chunk, chunk.path, chunk.rels, out, from, dest), out, from, dest, nums)
     dest.changed = true
     return out.map((n) => moved(n, from, to()))
+  }
+
+  /** the styles of the embedded file as the document's, with the lists they are in and the theme their fonts are of */
+  private async wholeStyles(chunk: Chunk) {
+    const its = await this.root(chunk, 'styles')
+    if (!its) return
+    const dest = await this.own('styles', XML_HEAD + serialize([its.root]))
+    const all = kidsOf(dest.root, 'style')
+    for (const s of all) {
+      const id = getAttr(s, 'styleId', true)
+      if (id !== undefined) chunk.styles.set(id, id)
+    }
+    for (const s of all) await this.numbered(chunk, s)
+    const theme = relOfType(chunk.rels, 'theme')
+    if (theme && !theme.external && chunk.pkg.has(theme.target) && !relOfType(await this.pkg.rels(this.mainPath), 'theme')) await this.pkg.addRel(this.mainPath, theme.type, await this.part(chunk, theme.target))
+  }
+
+  /** the list a style of the embedded file is in is the document's for it */
+  private async numbered(chunk: Chunk, style: RNode) {
+    const ids: RNode[] = []
+    walk(style.c, (n) => void (local(n.q) === 'numId' && ids.push(n)))
+    for (const n of ids) setVal(n, 'val', await this.num(chunk, attrVal(n) ?? '0', (chunk.nums ??= new Map())))
+  }
+
+  /** the part of the embedded file of a type, if it has one */
+  private root(chunk: Chunk, type: string): Promise<Root | undefined> {
+    let r = chunk.roots.get(type)
+    if (!r) {
+      chunk.roots.set(type, (r = (async () => {
+        const rel = relOfType(chunk.rels, type)
+        const root = rel && chunk.pkg.has(rel.target) ? rootEl(parseRaw(await chunk.pkg.text(rel.target))) : undefined
+        if (!rel || !root) return undefined
+        const by = new Map<string, Map<string | undefined, RNode>>()
+        const find: Root['find'] = (tag, attr, id) => {
+          let m = by.get(tag)
+          if (!m) {
+            by.set(tag, (m = new Map()))
+            for (const n of kidsOf(root, tag)) if (!m.has(getAttr(n, attr, true))) m.set(getAttr(n, attr, true), n)
+          }
+          return m.get(id)
+        }
+        return { path: rel.target, root, scope: inside(new Map(), root.a), find }
+      })()))
+    }
+    return r
   }
 
   /** whether the document says there is room between its paragraphs */
@@ -300,10 +360,11 @@ class Taker {
     return this.apart
   }
 
-  /** makes elements of a part of the embedded document (`rels`: that part's) elements of `dest`: what they name is what it is called there */
-  private async adopt(chunk: Chunk, rels: Rels, list: RChild[], from: Scope, dest: Dest, nums: Map<string, string>) {
+  /** makes elements of a part of the embedded document elements of `dest`: what they name is what it is called there (`links`: its relationships) */
+  private async adopt(chunk: Chunk, links: Map<string, string | undefined>, list: RChild[], from: Scope, dest: Dest, nums: Map<string, string>) {
     const marks = new Map<string, string>()
     const goneMarks = new Set<string>()
+    const changes = new Map<string, string>()
     const main = dest.path === this.mainPath
     const rec = async (nodes: RChild[], scope: Scope) => {
       for (let i = nodes.length - 1; i >= 0; i--) {
@@ -351,7 +412,14 @@ class Taker {
           }
           setVal(n, 'id', id)
         } else if (l === 'sdtPr') removeKids(n, (k) => k === 'id' || k === 'dataBinding')
-        if (n.a) await this.relate(chunk, rels, n, here, dest)
+        const change = CHANGES.exec(l)
+        if (change && getAttr(n, 'id', true) !== undefined) {
+          const key = change[1] && `${change[1]} ${getAttr(n, 'id', true)}`
+          const id = (key && changes.get(key)) || String(this.next(`change ${dest.path}`, () => idsOf(dest.nodes, CHANGES)))
+          if (key) changes.set(key, id)
+          setVal(n, 'id', id)
+        }
+        if (n.a) relate(n, here, links)
         if (n.c.length) {
           await rec(n.c, here)
           if (!n.c.length) n.self = true
@@ -361,23 +429,38 @@ class Taker {
     await rec(list, from)
   }
 
-  /** the relationships an element names, and the ids that must be one of a kind */
-  private async relate(chunk: Chunk, rels: Rels, n: RNode, scope: Scope, dest: Dest) {
-    for (const [, name, a, b] of [...n.a.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)]) {
-      const at = name.indexOf(':')
-      if (at < 0 || name.startsWith('xmlns')) continue
-      if (/^(?:paraId|textId)$/.test(name.slice(at + 1))) setAttr(n, name, undefined)
-      if (!/\/relationships["']$/.test(scope.get(`xmlns:${name.slice(0, at)}`) ?? '')) continue
-      const rel = rels.get(a ?? b)
-      setAttr(n, name, rel && (await this.rel(chunk, rel, dest.path)))
+  /**
+   * The document's relationships for those that elements of a part of the embedded file name (a part comes with what it
+   * needs). All that are new are put in at once: each time, the document's relationships are read and written whole.
+   */
+  private async links(chunk: Chunk, part: string, rels: Rels, list: RChild[], from: Scope, dest: Dest): Promise<Map<string, string | undefined>> {
+    const key = `${dest.path}\n${part}`
+    let known = chunk.links.get(key)
+    if (!known) chunk.links.set(key, (known = new Map()))
+    const add = new Map<string, { type: string; external: boolean; ids: Map<string, string> }>()
+    const seen = new Set(known.keys())
+    const rec = async (nodes: RChild[], scope: Scope) => {
+      for (const n of nodes) {
+        if (!isNode(n) || LEFT_OUT.has(local(n.q))) continue
+        const here = inside(scope, n.a)
+        for (const [, id] of relNames(n, here)) {
+          if (seen.has(id)) continue
+          seen.add(id)
+          const rel = rels.get(id)
+          if (!rel || (!rel.external && !chunk.pkg.has(rel.target))) continue
+          const kind = `${rel.type} ${!!rel.external}`
+          if (!add.has(kind)) add.set(kind, { type: rel.type, external: !!rel.external, ids: new Map() })
+          add.get(kind)!.ids.set(id, rel.external ? rel.target : await this.part(chunk, rel.target))
+        }
+        if (n.c.length) await rec(n.c, here)
+      }
     }
-  }
-
-  /** the document's relationship to what `rel` of the embedded one leads to (a part comes with what it needs) */
-  private async rel(chunk: Chunk, rel: Rel, owner: string): Promise<string | undefined> {
-    if (rel.external) return this.pkg.addRel(owner, rel.type, rel.target, true)
-    if (!chunk.pkg.has(rel.target)) return undefined
-    return this.pkg.addRel(owner, rel.type, await this.part(chunk, rel.target))
+    await rec(list, from)
+    for (const { type, external, ids } of add.values()) {
+      const made = await this.pkg.addRels(dest.path, type, ids.values(), external)
+      for (const [id, target] of ids) known.set(id, made.get(target))
+    }
+    return known
   }
 
   private async part(chunk: Chunk, path: string): Promise<string> {
@@ -417,27 +500,34 @@ class Taker {
   private async style(chunk: Chunk, id: string): Promise<string | undefined> {
     const have = chunk.styles.get(id)
     if (have !== undefined) return have
-    const rel = relOfType(chunk.rels, 'styles')
-    const root = rel && chunk.pkg.has(rel.target) ? rootEl(parseRawOnce(chunk, await chunk.pkg.text(rel.target))) : undefined
-    const node = kidsOf(root, 'style').find((s) => getAttr(s, 'styleId', true) === id)
-    if (!node || !root) return undefined
+    const part = await this.root(chunk, 'styles')
+    const node = part?.find('style', 'styleId', id)
+    if (!node || !part) return undefined
+    const { root, scope: from } = part
     const dest = await this.own('styles', `${XML_HEAD}<w:styles ${WML_NS}></w:styles>`)
-    const all = kidsOf(dest.root, 'style')
     const nameOf = (s: RNode) => `${getAttr(s, 'type', true) ?? 'paragraph'} ${(attrVal(kidOf(s, 'name')) ?? '').toLowerCase()}`
-    const same = all.find((s) => nameOf(s) === nameOf(node))
-    if (same) {
-      const its = getAttr(same, 'styleId', true) ?? id
-      chunk.styles.set(id, its)
-      return its
+    if (!this.styles) {
+      this.styles = { named: new Map(), ids: new Set() }
+      for (const s of kidsOf(dest.root, 'style')) {
+        const its = getAttr(s, 'styleId', true)
+        this.styles.ids.add(its)
+        if (!this.styles.named.has(nameOf(s))) this.styles.named.set(nameOf(s), its ?? id)
+      }
     }
-    const taken = new Set(all.map((s) => getAttr(s, 'styleId', true)))
+    const { named, ids } = this.styles
+    const same = named.get(nameOf(node))
+    if (same !== undefined) {
+      chunk.styles.set(id, same)
+      return same
+    }
     let its = id
-    for (let k = 2; taken.has(its); k++) its = `${id}${k}`
+    for (let k = 2; ids.has(its); k++) its = `${id}${k}`
     chunk.styles.set(id, its)
+    named.set(nameOf(node), its)
+    ids.add(its)
     const copy = clone(node)
     setVal(copy, 'styleId', its)
     setVal(copy, 'default', '0')
-    const from = inside(new Map(), root.a)
     dest.declare(from, ignorableOf(root))
     // (placed before what it names is looked for: styles may name each other)
     dest.root.c.push(copy)
@@ -448,8 +538,7 @@ class Taker {
       if (other) setVal(ref!, 'val', other)
       else if (ref) removeKids(copy, l)
     }
-    const numId = kidOf(kidOf(kidOf(copy, 'pPr'), 'numPr'), 'numId')
-    if (numId) setVal(numId, 'val', await this.num(chunk, attrVal(numId) ?? '0', (chunk.nums ??= new Map())))
+    await this.numbered(chunk, copy)
     dest.root.c[dest.root.c.indexOf(copy)] = moved(copy, from, dest.scope)
     dest.changed = true
     return its
@@ -460,19 +549,16 @@ class Taker {
     if (id === '0') return id
     const have = nums.get(id)
     if (have !== undefined) return have
-    const rel = relOfType(chunk.rels, 'numbering')
-    const root = rel && chunk.pkg.has(rel.target) ? rootEl(parseRawOnce(chunk, await chunk.pkg.text(rel.target))) : undefined
-    const node = kidsOf(root, 'num').find((n) => getAttr(n, 'numId', true) === id)
-    const abstracts = kidsOf(root, 'abstractNum')
-    const byId = (a: string | undefined) => abstracts.find((n) => getAttr(n, 'abstractNumId', true) === a)
-    let abs = byId(attrVal(kidOf(node, 'abstractNumId')))
+    const part = await this.root(chunk, 'numbering')
+    const node = part?.find('num', 'numId', id)
+    let abs = part?.find('abstractNum', 'abstractNumId', attrVal(kidOf(node, 'abstractNumId')))
     // (a list that is of a list style: the definition is the style's)
     const styled = attrVal(kidOf(abs, 'numStyleLink'))
-    if (styled) abs = abstracts.find((n) => attrVal(kidOf(n, 'styleLink')) === styled) ?? abs
+    if (styled) abs = kidsOf(part?.root, 'abstractNum').find((n) => attrVal(kidOf(n, 'styleLink')) === styled) ?? abs
     // (no such list: the paragraph is in none)
-    if (!root || !node || !abs) return '0'
+    if (!part || !node || !abs) return '0'
+    const { root, scope: from } = part
     const dest = await this.own('numbering', `${XML_HEAD}<w:numbering ${WML_NS}></w:numbering>`)
-    const from = inside(new Map(), root.a)
     dest.declare(from, ignorableOf(root))
     const absId = this.next('abstractNum', () => kidsOf(dest.root, 'abstractNum').map((n) => getAttr(n, 'abstractNumId', true)))
     const numId = this.next('num', () => kidsOf(dest.root, 'num').map((n) => getAttr(n, 'numId', true)))
@@ -501,17 +587,18 @@ class Taker {
 
   /** a note of the embedded file, put with the document's; its id there */
   private async note(chunk: Chunk, kind: 'footnote' | 'endnote', id: string, nums: Map<string, string>): Promise<string | undefined> {
-    const rel = relOfType(chunk.rels, `${kind}s`)
-    const root = rel && chunk.pkg.has(rel.target) ? rootEl(parseRawOnce(chunk, await chunk.pkg.text(rel.target))) : undefined
-    const node = kidsOf(root, kind).find((n) => getAttr(n, 'id', true) === id)
-    if (!rel || !root || !node) return undefined
+    const part = await this.root(chunk, `${kind}s`)
+    const node = part?.find(kind, 'id', id)
+    if (!part || !node) return undefined
+    const { root, scope: from } = part
     const dest = await this.own(`${kind}s`, wmlNotesXml(kind, ''))
     const its = String(this.next(kind, () => kidsOf(dest.root, kind).map((n) => getAttr(n, 'id', true))))
-    const from = inside(new Map(), root.a)
     dest.declare(from, ignorableOf(root))
     const copy = clone(node)
     setVal(copy, 'id', its)
-    await this.adopt(chunk, await chunk.pkg.rels(rel.target), copy.c, inside(from, copy.a), dest, nums)
+    // (the links of all the notes together, with the first)
+    const links = chunk.links.get(`${dest.path}\n${part.path}`) ?? (await this.links(chunk, part.path, await chunk.pkg.rels(part.path), root.c, from, dest))
+    await this.adopt(chunk, links, copy.c, inside(from, copy.a), dest, nums)
     dest.root.c.push(moved(copy, from, dest.scope))
     dest.root.self = false
     dest.changed = true
@@ -523,9 +610,9 @@ class Taker {
   }
 }
 
-const idsOf = (nodes: RChild[], tag: string) => {
+const idsOf = (nodes: RChild[], tag: string | RegExp) => {
   const out: (string | undefined)[] = []
-  walk(nodes, (n) => void (local(n.q) === tag && out.push(getAttr(n, 'id', true))))
+  walk(nodes, (n) => void ((typeof tag === 'string' ? local(n.q) === tag : tag.test(local(n.q))) && out.push(getAttr(n, 'id', true))))
   return out
 }
 const namesOf = (nodes: RChild[]) => {
@@ -540,14 +627,20 @@ const hasRuns = (nodes: RChild[]) => {
 }
 const ignorableOf = (root: RNode) => (getAttr(root, 'Ignorable', true) ?? '').split(/\s+/).filter(Boolean)
 
-/** a part of an embedded file, parsed once however often it is asked for */
-const parsed = new WeakMap<Chunk, Map<string, RChild[]>>()
-function parseRawOnce(chunk: Chunk, xml: string): RChild[] {
-  let m = parsed.get(chunk)
-  if (!m) parsed.set(chunk, (m = new Map()))
-  let nodes = m.get(xml)
-  if (!nodes) m.set(xml, (nodes = parseRaw(xml)))
-  return nodes
+/** the attributes of an element that name a relationship, and which */
+function relNames(n: RNode, scope: Scope): [name: string, id: string][] {
+  const out: [string, string][] = []
+  for (const [, name, a, b] of n.a.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    const at = name.indexOf(':')
+    if (at > 0 && !name.startsWith('xmlns') && /\/relationships["']$/.test(scope.get(`xmlns:${name.slice(0, at)}`) ?? '')) out.push([name, a ?? b])
+  }
+  return out
+}
+
+/** the relationships an element names are the document's; ids that must be one of a kind are left out */
+function relate(n: RNode, scope: Scope, links: Map<string, string | undefined>) {
+  for (const [, name] of [...n.a.matchAll(/([^\s=]+:(?:paraId|textId))\s*=/g)]) setAttr(n, name, undefined)
+  for (const [name, id] of relNames(n, scope)) setAttr(n, name, links.get(id))
 }
 
 /** the text area of the section block `at` of the body stands in, px */

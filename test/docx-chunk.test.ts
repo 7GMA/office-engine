@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Paragraph, Table } from '../src/core/docx/types'
 import { CHUNK_LIMITS } from '../src/core/limits'
+import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { docxToText } from '../src/react/file/text'
@@ -135,6 +136,109 @@ describe('other files', () => {
     expect(zip.list().filter((e) => e.name.startsWith('word/media/')).length).toBe(1)
     const rels = await zip.text('word/_rels/document.xml.rels')
     for (const [, id] of xml.matchAll(/r:(?:id|embed)="([^"]+)"/g)) expect(rels).toContain(`Id="${id}"`)
+  })
+})
+
+describe('a Word document in one that says nothing of its looks', () => {
+  /** without the styles `bareDocx` writes */
+  const noStyles = async (blob: Blob) => {
+    const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+    const { path } = await pkg.mainPart()
+    const rel = [...(await pkg.rels(path)).values()].find((r) => r.type.endsWith('/styles'))
+    if (rel) await pkg.dropOrphaned(() => pkg.removeRels(path, [rel.id]))
+    expect(pkg.has('word/styles.xml')).toBe(false)
+    return pkg.save(DOCX)
+  }
+  const openIn = async (body: string, inner: Blob, more?: DocxParts) => {
+    const x = await openBlob(await noStyles(await bareDocx(body, embedded([['in.docx', await bytes(inner), DOCX]], more))))
+    return { ...x, lines: docxToText(x.st.blocks).replace(/\t/g, ' ').trimEnd().split('\n').filter(Boolean), zip: await ZipArchive.open(new BlobSource((await x.client.call('save')) as Blob)) }
+  }
+  const lists = listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>')
+  const STYLE = '<w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>'
+  const inList = (s: string) => para(s, '<w:pStyle w:val="ListNumber"/>')
+
+  test('the list its style is in comes with the style; what names that list itself goes on in it', async () => {
+    const inner = await bareDocx(inList('first') + inList('second') + item('third'), { ...lists, styles: STYLE })
+    const x = await openIn(chunk(), inner)
+    expect(x.lines).toEqual(['1. first', '2. second', '3. third'])
+    const id = /<w:numId w:val="(\d+)"/.exec(await x.zip.text('word/styles.xml'))![1]
+    expect(await x.zip.text('word/numbering.xml')).toContain(`<w:num w:numId="${id}"`)
+    // (a list of that number the document has is another one)
+    const y = await openIn(chunk(), inner, listParts('<w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1)"/>'))
+    expect(y.lines).toEqual(['1. first', '2. second', '3. third'])
+    // (text beside it: the style is put with the document's, as one of its own)
+    expect((await openIn(para('text') + chunk(), inner)).lines).toEqual(['text', '1. first', '2. second', '3. third'])
+  })
+
+  test('its fonts are those of its theme', async () => {
+    const theme = `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"><a:themeElements><a:clrScheme name="T">${['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink'].map((n) => `<a:${n}><a:srgbClr val="000000"/></a:${n}>`).join('')}</a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Georgia"/></a:majorFont><a:minorFont><a:latin typeface="Verdana"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`
+    const inner = await bareDocx(para('Text', '<w:pStyle w:val="Own"/>'), {
+      styles: '<w:style w:type="paragraph" w:styleId="Own"><w:name w:val="Own"/><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/></w:rPr></w:style>',
+      files: { 'word/theme/theme1.xml': theme },
+      rels: `<Relationship Id="rIdT" Type="${REL}/theme" Target="theme/theme1.xml"/>`,
+      types: '<Override PartName="/word/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>',
+    })
+    const run = ((await openIn(chunk(), inner)).st.blocks[0] as Paragraph).runs[0]
+    expect(run.t === 'text' && run.s.font).toContain('Verdana')
+  })
+})
+
+test('tracked changes get numbers of their own, the two ends of a move the same', async () => {
+  const ins = (s: string) => `<w:p><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>${s}</w:t></w:r></w:ins></w:p>`
+  const move = '<w:p><w:moveToRangeStart w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z" w:name="m"/><w:moveTo w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t>moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="2"/></w:p>'
+  const x = await openDoc(ins('own') + chunk() + chunk(), embedded([['in.docx', await bytes(await bareDocx(ins('in') + move)), DOCX]]))
+  const xml = await (await x.zip()).text('word/document.xml')
+  const ids = [...xml.matchAll(/<w:(ins|moveTo|moveToRangeStart) [^>]*?w:id="(\d+)"/g)].map((m) => m[2])
+  expect([ids.length, new Set(ids).size]).toEqual([7, 7])
+  expect([...xml.matchAll(/<w:moveToRangeEnd w:id="(\d+)"/g)].map((m) => m[1])).toEqual([...xml.matchAll(/<w:moveToRangeStart w:id="(\d+)"/g)].map((m) => m[1]))
+})
+
+describe('the work grows as the file does', () => {
+  /** how much text of the packages' parts is read and written when a document is opened */
+  const work = async (blob: Blob) => {
+    const { text, setPart } = OpcPackage.prototype
+    let n = 0
+    OpcPackage.prototype.text = async function (path) {
+      const s = await text.call(this, path)
+      n += s.length
+      return s
+    }
+    OpcPackage.prototype.setPart = function (path, data) {
+      n += typeof data === 'string' ? data.length : 0
+      setPart.call(this, path, data)
+    }
+    try {
+      const x = await openBlob(blob)
+      return { n, blocks: x.st.blocks }
+    } finally {
+      Object.assign(OpcPackage.prototype, { text, setPart })
+    }
+  }
+  const range = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
+
+  test('many links of a page', async () => {
+    const at = async (n: number) => work(await bareDocx(chunk(), html(page(range(n).map((i) => `<p><a href="https://a.example/${i}">link ${i}</a></p>`).join('')))))
+    const [few, many] = [await at(100), await at(800)]
+    const last = (many.blocks[799] as Paragraph).runs[0]
+    expect(last.t === 'text' && last.href).toBe('https://a.example/800')
+    expect(many.n / few.n).toBeLessThan(10)
+  })
+
+  test('many footnotes, each with a link', async () => {
+    const at = async (n: number) => {
+      const inner = await bareDocx(range(n).map((i) => `<w:p><w:r><w:t>t</w:t></w:r><w:r><w:footnoteReference w:id="${i}"/></w:r></w:p>`).join(''), {
+        files: {
+          'word/footnotes.xml': wordPart('footnotes', range(n).map((i) => `<w:footnote w:id="${i}"><w:p><w:hyperlink r:id="rL${i}"><w:r><w:t>note ${i}</w:t></w:r></w:hyperlink></w:p></w:footnote>`).join('')),
+          'word/_rels/footnotes.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${range(n).map((i) => `<Relationship Id="rL${i}" Type="${REL}/hyperlink" Target="https://a.example/${i}" TargetMode="External"/>`).join('')}</Relationships>`,
+        },
+        rels: `<Relationship Id="rIdF" Type="${REL}/footnotes" Target="footnotes.xml"/>`,
+        types: '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+      })
+      return work(await bareDocx(chunk(), embedded([['in.docx', await bytes(inner), DOCX]])))
+    }
+    const [few, many] = [await at(50), await at(400)]
+    expect(many.blocks.length).toBe(400)
+    expect(many.n / few.n).toBeLessThan(10)
   })
 })
 
