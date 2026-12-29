@@ -232,11 +232,27 @@ describe('the file', () => {
     }
     const all = { sheets: [{ name: 'S', rows: rows(DATA), tail: cf + list }, { name: 'T' }], styles, names }
     const month = await open(await source(all))
-    expect(await read(month)).toEqual([[0, 1, 2, 3], ['46037'], ['12', '4', '13', '26', '24', '31']])
+    expect(await read(month)).toEqual([[0, 1, 2, 3], ['46037'], ['12', '4', '13', '37', '24', '31']])
     expect(await customOf(month)).toBeUndefined()
     const day = await open(await withProps(PROPS.replace('</op:Properties>', `${OWN}</op:Properties>`), all))
     expect(await read(day)).toEqual([[1, 2], ['46361'], ['1', '2', '2', '26', '2', '31']])
     for (const c of [month, day]) c.destroy()
+    // what a text decides is read by it in either workbook, what none does by the workbook's order, and a text of a cell month first
+    const more = Object.entries({ US: 'DATEVALUE("12/25/2026")', UK: 'DATEVALUE("25/12/2026")', DUE: 'DATEVALUE(S!$H$1)', GIVES: 'IF(TRUE,"05/12/2026","")', AGAIN: 'GIVES', READS: 'LAMBDA(d,DATEVALUE(d))', PLUS: 'LAMBDA(x,DATEVALUE("05/12/2026")+x)', BACK: 'LAMBDA(x,DATEVALUE("12/25/2026")-x)', PART: '"10-11-12"' })
+    const spec = { sheets: [{ name: 'S', rows: rows([[46037, 100, null, null, null, null, null, '05/12/2026'], ...DATA.slice(1)]) }, { name: 'T' }], names: more.map(([n, f]) => `<definedName name="${n}">${f.replace(/"/g, '&quot;')}</definedName>`).join('') }
+    const wants = [
+      ['US', '46381', '46381'], ['UK', '46381', '46381'], ['US+0*DAY("25/12/2026")', '46381', '46381'], ['UK+0*DAY("12/25/2026")', '46381', '46381'], ['DAY("05/12/2026")+0*US', '12', '5'],
+      ['DAY(DUE)', '12', '12'], ['DAY(DUE)+DAY("05/12/2026")', '24', '17'], ['DAY(GIVES)', '12', '5'], ['DAY(AGAIN)', '12', '5'], ['DAY(GIVES)+DAY("25/12/2026")', '30', '30'],
+      ['DAY(READS("05/12/2026"))', '12', '5'], ['DAY(READS("25/12/2026"))', '25', '25'], ['DAY(READS(H1))', '12', '12'], ['SUM(MAP({"05/12/2026","06/12/2026"},READS))-2*DATE(2026,5,12)', '31', '415'],
+      ['DAY(PLUS(0))', '12', '5'], ['DAY(PLUS(0))+0*DAY("12/25/2026")', '12', '5'], ['DAY(BACK(0))+DAY("05/12/2026")', '37', '30'], ['IF(B1=PART,0,DAY(H1))', '12', '12'], ['IF(B1="10-11-12",0,DAY(H1))', '12', '12'],
+    ]
+    for (const [i, src] of [await source(spec), await withProps(PROPS.replace('</op:Properties>', `${OWN}</op:Properties>`), spec)].entries()) {
+      const c = await open(src)
+      await type(c, wants.map(([f]) => `=${f}`), i ? 'en-US' : 'en-GB')
+      const got = await values(c, wants.length)
+      expect(wants.map(([f], r) => [f, got[r]])).toEqual(wants.map((w) => [w[0], w[i + 1]]))
+      c.destroy()
+    }
     // each of them is computed already: the first formula typed does not turn it around
     for (const more of [{ sheets: [{ name: 'S', rows: rows(DATA), tail: cf }], styles }, { sheets: [{ name: 'S', rows: rows(DATA), tail: list }] }, { names }]) {
       const a = await open(await source(more))

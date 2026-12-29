@@ -138,6 +138,25 @@ export function writtenOrder(text: string): 'day' | 'month' | undefined {
   return day === (dateSerial(y, a, b) !== null) ? undefined : day ? 'day' : 'month'
 }
 
+/** the day a text written in a formula is read day first and month first (null: none so), when it is two numbers and a year */
+function inOrders(text: string): (number | null)[] | undefined {
+  const m = MD_RE.exec(dateIn(text))
+  if (!m || (m[4] !== undefined && parseTime(m[4]) === null)) return undefined
+  const [y, a, b] = [year2(m[3]), Number(m[1]), Number(m[2])]
+  return [dateSerial(y, b, a), dateSerial(y, a, b)]
+}
+
+/** whether a text written in a formula is a date of two numbers and a year, in one of the orders or both */
+export function hasOrder(text: string): boolean {
+  return !!inOrders(text)?.some((x) => x !== null)
+}
+
+/** whether it is another day, or none, in the other order: what `writtenOrder` cannot say of `05/12/2026` */
+export function eitherOrder(text: string): boolean {
+  const days = inOrders(text)
+  return !!days && days[0] !== days[1]
+}
+
 /** Parse date/time text: `yyyy-mm-dd [time]`, `m/d/yyyy [time]` (or `d/m/yyyy`, see `writtenOrder`), `15-Jan-2024`, `Jan 15, 2024`, `Jan 2024`, `hh:mm[:ss] [AM/PM]`. */
 export function parseDateText(s: string): number | null {
   let m = ISO_RE.exec(s)
@@ -168,16 +187,6 @@ export function parseDateText(s: string): number | null {
   if (rest === undefined) return day
   const t = parseTime(rest)
   return t === null ? null : day + t
-}
-
-/** whether a text written in a formula is another day, or none, in the other order: what `writtenOrder` cannot say of `05/12/2026` */
-export function eitherOrder(text: string): boolean {
-  const t = dateIn(text)
-  if (!MD_RE.test(t)) return false
-  const order = dayFirst
-  const [day, month] = [true, false].map((v) => ((dayFirst = v), parseDateText(t)))
-  dayFirst = order
-  return day !== month
 }
 
 /** Serial of an ISO date / date-time as a `t="d"` cell holds it (`2024-01-15`, `2024-01-15T06:00:00Z`, `12:30:00`); null when it is not one. */

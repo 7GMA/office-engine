@@ -148,6 +148,8 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 73: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
+ *   a LAMBDA written without any reads as the formula that calls it
  * - 75: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
  *   workbook: that of the locale it was typed in
  */
