@@ -42,6 +42,37 @@ describe('embedding without React', () => {
     await v.page.locator('#wc .de-grid').waitFor()
   })
 
+  test('<office-viewer>: file set before the element is defined (#427)', async () => {
+    // the property lands on the element as the parser makes it, before the module that defines it runs
+    const v = await viewer(
+      {},
+      {
+        page: 'embed.html',
+        setup: (v) =>
+          v.ctx.addInitScript(() => {
+            const seen = new MutationObserver(() => {
+              const el = document.getElementById('wc') as (HTMLElement & { file?: Blob }) | null
+              if (!el) return
+              seen.disconnect()
+              el.setAttribute('name', 'late.csv')
+              el.file = new Blob(['late,value'])
+            })
+            seen.observe(document, { childList: true, subtree: true })
+          }),
+      },
+    )
+    await v.page.locator('#wc .de-grid').waitFor()
+    expect(await v.page.evaluate(() => (window as any).__wcEvents)).toEqual([{ kind: 'xlsx', name: 'late.csv' }])
+    // and the accessor works from then on
+    await v.page.evaluate(async () => {
+      const el = document.getElementById('wc') as HTMLElement & { file?: Blob }
+      el.setAttribute('name', 'sample.docx')
+      el.file = await (await fetch('samples/sample.docx')).blob()
+    })
+    await v.page.locator('#wc .de-page-inner').first().waitFor()
+    expect(v.errors).toEqual([])
+  })
+
   test('<office-viewer>: fonts attribute (URLs), fonts property (bytes too)', async () => {
     const font = Buffer.from(testFont({ family: 'Wide Test' }))
     const docx = Buffer.from(await (await parasToDocx([{ runs: [{ text: 'Wide', set: { font: 'Wide Test' } }] }])).arrayBuffer())
