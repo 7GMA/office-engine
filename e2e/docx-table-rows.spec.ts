@@ -62,3 +62,20 @@ test('cells that stand apart have room between them, and the table its lines (#3
   expect(Math.abs(g.down - 10)).toBeLessThan(1)
   expect(g.line).toBe('rgb(255, 0, 0)')
 })
+
+test('in a right-to-left table too, its lines and columns the other way round (#325)', async () => {
+  const lines = `<w:tblBorders>${line('left')}<w:right w:val="single" w:sz="8" w:color="0000FF"/></w:tblBorders>`
+  const v = await viewer({ src: await src(tbl(row(cell('a', '<w:textDirection w:val="btLr"/>') + cell('b')) + row(cell('h') + cell('i'), '<w:hidden/>') + row(cell('c') + cell('d')), `<w:bidiVisual/><w:tblCellSpacing w:w="75" w:type="dxa"/>${lines}`) + para('after')), name: 'case.docx' })
+  await v.page.locator('.de-page .de-tbl').waitFor()
+  const g = await v.page.evaluate(() => {
+    const t = document.querySelector('.de-page .de-tbl') as HTMLElement
+    const box = t.getBoundingClientRect()
+    const zoom = box.width / 266.67
+    const [a, b, h] = [...t.querySelectorAll('td')].map((e) => e.getBoundingClientRect())
+    const s = getComputedStyle(t)
+    return { across: (a.left - b.right) / zoom, edge: (box.right - a.right) / zoom, hidden: h.height, right: s.borderRightColor, left: s.borderLeftColor }
+  })
+  expect(Math.abs(g.across - 10)).toBeLessThan(1)
+  expect(Math.abs(g.edge - 10)).toBeLessThan(3)
+  expect([g.hidden, g.right, g.left]).toEqual([0, 'rgb(255, 0, 0)', 'rgb(0, 0, 255)'])
+})

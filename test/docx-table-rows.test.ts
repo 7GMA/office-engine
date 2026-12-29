@@ -156,6 +156,20 @@ describe('in the PDF (#325)', () => {
     expect(has([10, 10], [95, 10])).toBe(true)
     expect(has([105, 36], [190, 36])).toBe(true)
   })
+
+  test('a right-to-left table has them the other way round: its first column with the room of the edge at the right', async () => {
+    const lines = `<w:tblBorders>${line('left', 16)}${line('right', 8)}</w:tblBorders>`
+    const body = tbl([row([cell('A'), cell('B')]), row([cell('H'), cell('I')], HIDDEN), row([cell('C', turn('btLr')), cell('D')])], `<w:bidiVisual/><w:tblCellSpacing w:w="75" w:type="dxa"/>${lines}`)
+    const t = await first(body)
+    expect(tableFrame(t)).toEqual({ t: undefined, r: '2pt solid #ff0000', b: undefined, l: '1pt solid #ff0000' })
+    expect(withoutHidden(t).bidi).toBe(true)
+    const [p] = await draw(body + para('Z'))
+    // (the table is at the right of the text)
+    const end = Math.max(...p.lines.flatMap((l) => [l.from[0], l.to[0]]))
+    expect([at(p, 'A')!.x - end, at(p, 'B')!.x - end]).toEqual([-95, -190])
+    expect(at(p, 'C')!.x).toBeGreaterThan(end - 95)
+    expect(p.texts.map((x) => x.s).sort()).toEqual(['A', 'B', 'C', 'D', 'Z'])
+  })
 })
 
 describe('in the editor and in what is saved (#325)', () => {

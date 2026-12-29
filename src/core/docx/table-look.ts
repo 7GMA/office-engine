@@ -91,12 +91,16 @@ interface Worked {
 /** `over` put on `under`: what it says (`null` too: none) wins */
 const put = <T extends object>(under: T, over: T | undefined): T => (over ? { ...under, ...over } : under)
 
-/** the lines around a table whose cells stand apart (they have lines of their own then); undefined: it has none of its own */
+/**
+ * The lines around a table whose cells stand apart (they have lines of their own then), by the sides of the page as
+ * `shownCell`; undefined: it has none of its own
+ */
 export function tableFrame(t: Table): CellBorders | undefined {
   const { look } = t
   if (!look?.gap) return undefined
   const of = { ...look.style.wholeTable?.borders, ...look.own.borders }
-  return { t: of.top ?? undefined, r: of.right ?? undefined, b: of.bottom ?? undefined, l: of.left ?? undefined }
+  const [r, l] = t.bidi ? [of.left, of.right] : [of.right, of.left]
+  return { t: of.top ?? undefined, r: r ?? undefined, b: of.bottom ?? undefined, l: l ?? undefined }
 }
 
 /** whether a row is left out. One in which a merged cell begins that goes on below stays: what the cell holds stands there */
@@ -227,3 +231,16 @@ function shareLines(all: Worked[], cols: number) {
     }
   }
 }
+
+/**
+ * The lines and margins of a cell by the sides of the page. A right-to-left table is said as if it were not one and shown
+ * mirrored: the left of a cell is on its right. Screen and PDF both take them from here.
+ */
+export function shownCell(t: Table, c: TableCell): Pick<TableCell, 'borders' | 'pad'> {
+  if (!t.bidi) return c
+  const [top, right, bottom, left] = c.pad
+  return { borders: { t: c.borders.t, r: c.borders.l, b: c.borders.b, l: c.borders.r }, pad: [top, left, bottom, right] }
+}
+
+/** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
+export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')
