@@ -191,6 +191,9 @@ const shiftPaBlock = (pa: string, n: number) => pa.replace(/^\d+/, (bi) => Strin
 const pidsIn = (b: Block | undefined): number[] =>
   b?.t !== 'tbl' ? [] : b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((x) => (x.t === 'p' && x.pid !== undefined ? [x.pid] : pidsIn(x)))))
 
+/** the paragraphs in the cells of `t`, not those of a table in one */
+const parasIn = (t: Table) => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.filter((x): x is Paragraph => x.t === 'p')))
+
 /** edits that are not the author's own typing: never turned into tracked changes */
 const UNTRACKED = new Set(['undo', 'redo', 'collab', 'accept', 'reject', 'restore', 'unlink', 'strike'])
 
@@ -2550,7 +2553,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     const now = from.map((b) => (b.t === 'tbl' && this.st.blocks.find(same(b))) || b)
     const put = list.map((b) => {
       const [was, cur] = [from.find(same(b)), now.find(same(b))]
-      return b.t === 'tbl' && was && cur ? keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), undefined, mergedInto(was, b)) : b
+      if (b.t !== 'tbl' || !was || !cur) return b
+      // (but those the step itself wrote, or took out of a cell, are as it had them, where nobody wrote in them since)
+      const [had, there] = [was, cur].map((t) => new Map(parasIn(t).map((p) => [p.pid!, p])))
+      const own = parasIn(b).filter((p) => {
+        const w = had.get(p.pid!)
+        const x = there.get(p.pid!)
+        return !w || (w.runs !== p.runs && !!x && this.sameNow(w, x))
+      })
+      return keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), new Set(own.map((p) => p.pid!)), mergedInto(was, b))
     })
     if (this.remoteLast > (e.made ?? 0)) {
       const [stays, had, last] = [new Set(put.flatMap(pidsIn)), heldIn(from), e.at ?? e.made ?? 0]

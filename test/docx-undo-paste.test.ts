@@ -213,6 +213,26 @@ test('the same steps give the same document whether the worker answered in betwe
   }
 }, 60000)
 
+for (const tracking of [false, true])
+  test(`cells pasted over a cell with two paragraphs, tracking ${tracking ? 'on' : 'off'}: Undo gives both back`, async () => {
+    const x = await load(await bareDocx(para('One') + table([['a', 'x']]).replace(para('a'), para('a') + para('b')) + para('End')))
+    x.ed.setTracking(tracking)
+    const html = '<table><tr><td>N1</td><td>N2</td></tr></table>'
+    x.ed.pasteRich(inCell(1), { files: [], getData: (k: string) => (k === 'text/html' ? html : '') } as unknown as DataTransfer)
+    await Bun.sleep(5)
+    await settle(x.ed)
+    const pasted = order(x)
+    expect(pasted[1]).toContain('N1')
+    for (let round = 0; round < 2; round++) {
+      x.ed.undo()
+      expect(await saved(x)).toEqual(['One', '[a/b|x]', 'End'])
+      expect(order(x)).toEqual(['One', '[a/b|x]', 'End'])
+      x.ed.redo()
+      expect(await saved(x)).toEqual(pasted)
+      expect(order(x)).toEqual(pasted)
+    }
+  })
+
 // ---------------------------------------------------------------- with a collaborator
 
 describe('with a collaborator', () => {
