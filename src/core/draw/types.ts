@@ -77,6 +77,10 @@ export type DrawItem =
       text: string
       clusters: number[]
       fill: Rgba
+      /** a gradient the glyphs are filled with, in place of `fill` (which a painter without gradients takes) */
+      paint?: Exclude<Paint, { t: 'color' }>
+      /** a line along the glyphs' outlines, over their fill */
+      outline?: { color: Rgba; width: number }
       /** a regular file stands in for bold or italic text: the backend thickens or slants it */
       synthetic?: { bold?: boolean; italic?: boolean }
     }

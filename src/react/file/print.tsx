@@ -64,17 +64,19 @@ async function settle(doc: Document, host: HTMLElement) {
   await sleep(0)
   await new Promise<void>((resolve) => {
     let quiet: ReturnType<typeof setTimeout>
-    const end = setTimeout(done, 8000)
-    const mo = new MutationObserver(() => {
-      clearTimeout(quiet)
-      quiet = setTimeout(done, 250)
-    })
-    function done() {
+    const over = () => {
       mo.disconnect()
       clearTimeout(quiet)
       clearTimeout(end)
       resolve()
     }
+    const end = setTimeout(over, 8000)
+    // (a picture still being painted says so: quiet is not yet done then)
+    const done = () => (host.querySelector('[data-de-painting]') ? (quiet = setTimeout(done, 250)) : over())
+    const mo = new MutationObserver(() => {
+      clearTimeout(quiet)
+      quiet = setTimeout(done, 250)
+    })
     mo.observe(host, { subtree: true, childList: true, attributes: true })
     quiet = setTimeout(done, 250)
   })

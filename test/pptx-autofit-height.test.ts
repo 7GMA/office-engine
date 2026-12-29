@@ -67,7 +67,8 @@ describe('the box of the text', () => {
       const was = boxOf(await read(e))
       const now = boxOf(await type(e, { h: 150 }))
       expect(now).toMatchObject({ rot: 45, flipV: true })
-      near([now.h, ...point(now, 0, fy), ...point(now, 1, fy)], [150, ...point(was, 0, fy), ...point(was, 1, fy)])
+      // (flipped vertically the text is upside down: it is anchored to the opposite side)
+      near([now.h, ...point(now, 0, 1 - fy), ...point(now, 1, 1 - fy)], [150, ...point(was, 0, 1 - fy), ...point(was, 1, 1 - fy)])
     }
   })
 
@@ -80,12 +81,12 @@ describe('the box of the text', () => {
     expect(round(boxOf(await type(wraps, { w: 300, h: 80 })))).toEqual([100, 100, 200, 80])
   })
 
-  test('of a shape Office keeps the text inside of: the height that gives the text its room, and never less than it had', async () => {
+  test('of a shape Office keeps the text inside of: the height that gives the text its room', async () => {
     // (the text of an ellipse has 1 / √2 of its sides, that of a diamond the half)
     for (const [geom, share] of [['ellipse', Math.SQRT1_2], ['diamond', 0.5]] as const) {
       const e = await open(box({ geom }))
       expect(Math.abs(boxOf(await type(e, { h: 100 })).h - 100 / share)).toBeLessThan(0.2)
-      expect(Math.abs(boxOf(await type(e, { h: 60 })).h - 100 / share)).toBeLessThan(0.2)
+      expect(Math.abs(boxOf(await type(e, { h: 60 })).h - 60 / share)).toBeLessThan(0.2)
     }
     // a letter typed in one PowerPoint has sized: the height is that of the same lines
     const e = await open(box({ geom: 'ellipse', xywh: [100, 100, 200, 60 * Math.SQRT2] }))
@@ -166,14 +167,17 @@ describe('in a group', () => {
   test('turned, flipped and in another group: nothing else moves, and each frame holds what is in it', async () => {
     for (const attrs of ['', ' rot="1800000"', ' flipV="1"', ' flipH="1" rot="5400000"', ' flipH="1" flipV="1" rot="4000000"']) {
       for (const [own, body, fy] of [['', '', 0], [' rot="16200000"', ' anchor="b"', 1], [' rot="900000"', ' anchor="ctr"', 0.5]] as const) {
-        const inner = group(951, [10, 10, 300, 90], [100, 100, 200, 60], box({ xfrm: own, body }) + other, attrs)
-        const e = await open(group(950, [200, 150, 300, 90], [10, 10, 300, 90], inner, ' rot="1200000"'))
+        // (frames that hold what is in them from the start, however it is turned: a square about the middle of each)
+        const inner = group(951, [10, 10, 315, 315], [95, 25, 210, 210], box({ xfrm: own, body }) + other, attrs)
+        const e = await open(group(950, [200, 150, 448, 448], [-56.5, -56.5, 448, 448], inner, ' rot="1200000"'))
         const was = await read(e)
         const now = await type(e, { h: 260 })
         const [a, b] = [boxOf(was), boxOf(now)]
-        near([b.h, b.w, ...point(b, 0, fy), ...point(b, 1, fy)], [260, a.w, ...point(a, 0, fy), ...point(a, 1, fy)], 0.02)
+        const side = a.flipV ? 1 - fy : fy
+        near([b.h, b.w, ...point(b, 0, side), ...point(b, 1, side)], [260, a.w, ...point(a, 0, side), ...point(a, 1, side)], 0.02)
         near(round(boxOf(now, 901)), round(boxOf(was, 901)), 0.02)
-        expect(over(now)).toBeLessThan(over(was) + 0.1)
+        expect(over(was)).toBeLessThan(0.1)
+        expect(over(now)).toBeLessThan(0.1)
       }
     }
   })

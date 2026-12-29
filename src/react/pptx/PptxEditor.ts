@@ -1,6 +1,7 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
+import { frameOfText, heightFor, type Framed } from '../../core/pptx/textframe'
 import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getSel, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -69,7 +70,7 @@ export interface PptxFormat {
   lnPct?: number
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: 'math' in r ? r.math : undefined, hl: r.hl })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
 
 /** what takes a format: text, and a field. An equation stays as it is */
 const formats = (r: RRun) => r.t === 'text' || (r.t === 'fld' && !(r.s as RunStyle | undefined)?.math)
@@ -300,6 +301,8 @@ export class PptxEditor implements RichHost<EPara> {
   onState?: (s: PptxFormat | null) => void
   /** Tab / Shift+Tab in a table cell: go to the next / previous cell */
   onCellMove?: (d: 1 | -1) => void
+  /** the shape of the text as its slide is read now: its size and outline say where the text stands */
+  shape?: (slide: number, sid: number) => Framed | undefined
   private stateSubs = new Set<(s: PptxFormat | null) => void>()
   /** hears the current formatting state, then every one `onState` does (the viewer's controller, beside the toolbar) */
   subscribeState(fn: (s: PptxFormat | null) => void): () => void {
@@ -329,7 +332,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.cell = cell
     this.body = body
     this.paras = (body.paras.length ? body.paras : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
-    this.first = { paras: this.paras, size: box && { w: box.w, h: box.h } }
+    this.first = { paras: this.paras, size: box && { w: box.w, h: box.h, box: true } }
     this.history = []
     this.future = []
     this.pend = null
@@ -591,7 +594,10 @@ export class PptxEditor implements RichHost<EPara> {
     return this.committing
   }
 
-  /** what the text takes as drawn, for a box that grows to it (measured in a copy, which no box holds in) */
+  /**
+   * What the text takes as drawn, for a box that grows to it (measured in a copy, which no box holds in). Where the
+   * shape keeps its text in a rectangle, that of the size it will get wraps the lines: measured again until the two agree.
+   */
   private textSize(): TextSize | undefined {
     const { body } = this
     if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
@@ -601,9 +607,33 @@ export class PptxEditor implements RichHost<EPara> {
     const copy = box.cloneNode(true) as HTMLElement
     Object.assign(copy.style, { visibility: 'hidden', boxSizing: 'border-box', inset: '0 auto auto 0', width: body.wrap ? '100%' : 'max-content', height: 'auto' })
     box.parentElement.appendChild(copy)
-    const { width, height } = getComputedStyle(copy)
+    const [l, t, r, b] = body.ins
+    const measure = (left: number, right: number) => {
+      Object.assign(copy.style, { padding: `${t}px ${r + right}px ${b}px ${l + left}px` })
+      const { width, height } = getComputedStyle(copy)
+      return { w: parseFloat(width), h: parseFloat(height) }
+    }
+    const shape = this.shape?.(this.slide, this.sid)
+    let size: TextSize
+    if (!body.wrap) size = measure(0, 0)
+    else {
+      let at = shape?.box.h ?? 0
+      let sides = (shape && frameOfText(shape, shape.box.w, at)) ?? [0, 0, 0, 0]
+      size = { h: measure(sides[0], sides[2]).h }
+      for (let i = 0; shape && i < 12; i++) {
+        const next = heightFor(shape, shape.box.w, size.h)
+        if (next === undefined) break
+        const then = frameOfText(shape, shape.box.w, next) ?? [0, 0, 0, 0]
+        if (Math.abs(then[0] - sides[0]) + Math.abs(then[2] - sides[2]) < 0.25) break
+        // (two heights whose lines ask for one another: the taller of them holds the text)
+        if (i > 6 && next < at) break
+        at = next
+        sides = then
+        size = { h: measure(sides[0], sides[2]).h }
+      }
+    }
     copy.remove()
-    return { ...(body.wrap ? {} : { w: parseFloat(width) }), h: parseFloat(height) }
+    return size
   }
 
   private async drainCommits() {
@@ -714,7 +744,8 @@ export class PptxEditor implements RichHost<EPara> {
     })
   }
   setColor(c: string | null) {
-    this.format({ color: c ?? undefined }, { color: c })
+    // (a color set takes the place of a gradient and of no fill)
+    this.format({ color: c ?? undefined, grad: undefined, hollow: undefined }, { color: c })
   }
   setFont(name: string) {
     this.format({ font: cssFont(name) }, { font: name })

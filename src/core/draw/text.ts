@@ -10,7 +10,7 @@ import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
 import { stdAdvance, stdCode, stdFont } from './stdfont'
 import { rectPath } from './path'
-import type { DrawItem, Rgba, Seg, StdFont } from './types'
+import type { DrawItem, Paint, Rgba, Seg, StdFont, ImageData } from './types'
 
 export interface RunStyle {
   /** a CSS font-family list (`cssFont()`) */
@@ -32,6 +32,13 @@ export interface RunStyle {
   /** raised (positive) or lowered, in percent of the size: drawn smaller, as superscript or subscript */
   baseline?: number
   highlight?: Rgba
+  /** an outline of the characters; with `hollow` it is all that is drawn of them */
+  outline?: { color: Rgba; width: number }
+  hollow?: boolean
+  /** a gradient over the characters, spanning the box it is given: that of the run's part of a line */
+  gradient?: (box: { x: number; y: number; w: number; h: number }) => Extract<Paint, { t: 'linear' | 'radial' }> | null
+  /** the underline's color (default: the text's) */
+  underlineColor?: Rgba
   caps?: boolean
   href?: string
   /** a link to a page of the same file (see the link item's `dest`); wins over `href` */
@@ -57,7 +64,8 @@ export interface ParaSpec {
   /** px above and below */
   before: number
   after: number
-  bullet?: { text: string; style: RunStyle }
+  /** `picture`: drawn in the text's place, 0.7 of its size high on the baseline, `ratio` its width to its height */
+  bullet?: { text: string; style: RunStyle; picture?: { image: ImageData; ratio: number } }
   /** the size of an empty paragraph's line (px) */
   emptySize: number
   /**
@@ -71,6 +79,11 @@ export interface ParaSpec {
 export interface LayoutOptions {
   /** break lines at the width (default true) */
   wrap?: boolean
+  /**
+   * a line longer than the width runs over on the sides its alignment gives: centred on both, right-aligned to the
+   * left (without it, every such line starts at the left)
+   */
+  spill?: boolean
   /** told of text no font file serves (set in Helvetica) */
   onMissing?: (font: string) => void
 }
@@ -270,7 +283,11 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const bullet = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRun(book, { text: p.bullet.text, style: p.bullet.style }, opts) : undefined
     // the bullet takes the hanging indent, or its own width and 0.4 em
     const hang = p.indent < 0 ? -p.indent : 0
-    const bulletW = bullet ? Math.max(hang, bullet.adv.reduce((a, b) => a + b, 0) + (hang ? 0 : 0.4 * bullet.size)) : 0
+    const picture = bullet ? p.bullet!.picture : undefined
+    // (a very wide picture is made to fit three times its height: the values come from the file)
+    const pictureH = picture ? 0.7 * bullet!.size : 0
+    const pictureW = picture ? pictureH * Math.min(3, picture.ratio) : 0
+    const bulletW = bullet ? Math.max(hang, (picture ? pictureW : bullet.adv.reduce((a, b) => a + b, 0)) + (hang ? 0 : 0.4 * bullet.size)) : 0
     const firstX = p.marL + p.indent + bulletW
     const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
     const lines = breakLines(runs, avail, opts.wrap !== false, p)
@@ -307,7 +324,8 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       const baseline = y + above
       const room = avail(li === 0)
       const extra = Math.max(0, room - line.width)
-      let x = x0 + (p.align === 'center' ? extra / 2 : p.align === 'right' ? extra : 0)
+      const free = opts.spill ? room - line.width : extra
+      let x = x0 + (p.align === 'center' ? free / 2 : p.align === 'right' ? free : 0)
       // justified: the room left goes to the spaces between words (not to those that end the line)
       const just = { stretch: 0, spaces: 0 }
       if (p.align === 'justify' && !line.last) {
@@ -320,7 +338,10 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         })
         just.stretch = just.spaces ? extra / just.spaces : 0
       }
-      if (li === 0 && bullet) emit(items, bullet, 0, bullet.text.length, p.marL + p.indent, baseline, { stretch: 0, spaces: 0 })
+      if (li === 0 && picture) {
+        const h = Math.min(pictureH, pictureW / picture.ratio)
+        items.push({ t: 'image', image: picture.image, x: p.marL + p.indent, y: baseline - (pictureH + h) / 2, w: pictureW, h })
+      } else if (li === 0 && bullet) emit(items, bullet, 0, bullet.text.length, p.marL + p.indent, baseline, { stretch: 0, spaces: 0 })
       forEach(runs, line, (r, a, b) => {
         x = emit(items, r, a, b, x, baseline, just)
       })
@@ -519,7 +540,7 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (!glyphs.length) continue
     const text = r.text.slice(from, to)
     // spaces draw nothing: a run of them is only a move
-    if (st.color.a > 0 && /\S/.test(text)) {
+    if (((st.color.a > 0 && !st.hollow) || st.outline) && /\S/.test(text)) {
       items.push({
         t: 'text',
         x: px,
@@ -531,7 +552,8 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
         ...(p.dx ? { dx, dy } : {}),
         text,
         clusters,
-        fill: st.color,
+        fill: st.hollow ? { ...st.color, a: 0 } : st.color,
+        ...(st.outline ? { outline: st.outline } : {}),
         ...(p.synthetic ? { synthetic: p.synthetic } : {}),
       })
     }
@@ -544,6 +566,8 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (st.highlight) items.splice(mark, 0, { t: 'path', d: rectPath(startX, top, w, h), fill: { t: 'color', color: st.highlight } })
     // the lines a browser draws: under the baseline by a tenth of the size, through it at a third
     const thick = Math.max(0.5, r.size / 15)
+    const paint = !st.hollow && st.gradient?.({ x: startX, y: top, w, h })
+    if (paint) for (let i = mark; i < items.length; i++) if (items[i].t === 'text') items[i] = { ...(items[i] as Extract<DrawItem, { t: 'text' }>), paint }
     if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
     if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
@@ -554,9 +578,10 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
 
 /** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */
 function underline(st: RunStyle, x: number, y: number, w: number, thick: number): DrawItem[] {
+  const color = st.underlineColor ?? st.color
   const t = st.underlineHeavy ? thick * 2 : thick
-  const solid = (top: number): DrawItem => ({ t: 'path', d: rectPath(x, top, w, t), fill: { t: 'color', color: st.color } })
-  const paint = { t: 'color' as const, color: st.color }
+  const solid = (top: number): DrawItem => ({ t: 'path', d: rectPath(x, top, w, t), fill: { t: 'color', color } })
+  const paint = { t: 'color' as const, color }
   switch (st.underlineStyle) {
     case undefined:
       return [solid(y)]

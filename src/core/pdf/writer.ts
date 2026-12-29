@@ -590,7 +590,7 @@ class PdfWriter {
 
   private text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
     const { texts, ...it } = seen(item)
-    if (!it.glyphs.length || it.fill.a <= 0) return
+    if (!it.glyphs.length || (it.fill.a <= 0 && !it.outline && !it.paint)) return
     if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it, texts), ctx)
     if (typeof it.font === 'string') return this.stdText(it as StdText, ctx)
     const use = this.fonts.get(it.font)!
@@ -617,11 +617,32 @@ class PdfWriter {
   /** the glyphs as one TJ, each moved from where the font's width puts it to where the layout did */
   private glyphText(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number) {
     const ops = ctx.ops
-    ops.push('q')
-    if (it.fill.a < 1) this.alpha(ctx, it.fill.a, it.fill.a)
-    ops.push(`${rgb(it.fill)} rg`)
     const syn = it.synthetic
-    if (syn?.bold) ops.push(`${rgb(it.fill)} RG`, `${n(it.size * 0.03)} w`, '2 Tr')
+    const line = it.outline
+    if (it.paint) {
+      // the gradient painted through the glyphs as a clip
+      ops.push('q')
+      this.glyphs(it, ctx, font, code, width, 7)
+      ops.push(`/${this.shading(ctx, it.paint)} sh`, 'Q')
+      if (!line) return
+    }
+    ops.push('q')
+    const filled = !it.paint && it.fill.a > 0
+    const alpha = filled ? it.fill.a : (line?.color.a ?? it.fill.a)
+    if (alpha < 1) this.alpha(ctx, alpha, alpha)
+    if (filled) ops.push(`${rgb(it.fill)} rg`)
+    // (an outline over the fill; else a bold the file has no font for is the fill's color drawn along the edges)
+    if (line) ops.push(`${rgb(line.color)} RG`, `${n(line.width)} w`, '1 j')
+    else if (syn?.bold) ops.push(`${rgb(it.fill)} RG`, `${n(it.size * 0.03)} w`)
+    this.glyphs(it, ctx, font, code, width, line ? (filled ? 2 : 1) : syn?.bold ? 2 : 0)
+    ops.push('Q')
+  }
+
+  /** the text object of `it`, in the rendering mode `mode` (0 filled, 1 stroked, 2 both, 7 a clip) */
+  private glyphs(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number, mode: number) {
+    const ops = ctx.ops
+    const syn = it.synthetic
+    if (mode) ops.push(`${mode} Tr`)
     const skew = syn?.italic ? 0.21 : 0
     ops.push('BT', `/${font} ${n(it.size)} Tf`)
     const placed = it.dx?.some((v) => v) || it.dy?.some((v) => v)
@@ -647,7 +668,7 @@ class PdfWriter {
       if (run) tj += `<${run}>`
       ops.push(`[${tj}] TJ`)
     }
-    ops.push('ET', 'Q')
+    ops.push('ET')
   }
 
   private async image(it: Extract<DrawItem, { t: 'image' }>, ctx: Ctx) {
