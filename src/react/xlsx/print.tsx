@@ -20,6 +20,8 @@ import { findLinks, openHref } from '../../core/url'
 import { type Strings } from '../strings/en'
 
 export interface SheetLayout {
+  /** the columns run from the right */
+  rtl?: boolean
   rows: number
   cols: number
   rowAxis: Axis
@@ -357,7 +359,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       <div
         key={'d' + i}
         className="de-print-drawing"
-        style={{ insetInlineStart: box.x - l.colAxis.pos(td % 16384), top: box.y - l.rowAxis.pos(Math.floor(td / 16384)), zIndex: i + 1, ...size }}
+        // (from the side column A is at; said outright, as the cell it hangs from reads left to right)
+        style={{ [l.rtl ? 'right' : 'insetInlineStart']: box.x - l.colAxis.pos(td % 16384), top: box.y - l.rowAxis.pos(Math.floor(td / 16384)), zIndex: i + 1, ...size }}
         {...(d.els && d.title ? { role: 'img', 'aria-label': d.title } : {})}
       >
         {/* (its insides read left to right, also in a sheet that is mirrored) */}
@@ -430,19 +433,21 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const rtl = readsRtl(own, kind, raw)
       const align = cellAlign(own, kind, raw)
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
-      const next = cols[k + 1]
       /** nothing is in the way of a text there */
       const free = (at: number) => !cells.get(at)?.[1] && !covered.has(key(r, at)) && !anchors.has(key(r, at))
-      let spill = !!text && !rot && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || free(next))
-      // (a right-to-left one at the right runs over an empty neighbour before it)
-      const prev = cols[k - 1]
-      if (rtl && align === 'right') spill = !!text && !rot && !m && !whiteSpace && prev !== undefined && free(prev)
+      // (the columns it runs towards as the sheet counts them: the other way about in a sheet from the right)
+      const step = (rtl ? -1 : 1) * (l.rtl ? -1 : 1)
+      const beside = cols[k + step]
+      // (a right-to-left one at the right runs to the left, but not past where the table begins)
+      const spills = !!text && !rot && !m && !whiteSpace && align === (rtl ? 'right' : 'left')
+      let spill = spills && (beside === undefined ? step > 0 : free(beside))
       // (as far as they are empty: what it is cut at, `fitText`, to the left under 0; past the first or last column it runs on)
       let past: number | undefined
       if (spill) {
-        let j = rtl ? k - 1 : k + 1
-        while (j >= 0 && j < cols.length && free(cols[j])) j += rtl ? -1 : 1
-        if (cols[j] !== undefined) past = rtl ? l.colAxis.pos(cols[j] + 1) - l.colAxis.pos(c) : l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
+        let j = k + step
+        while (j >= 0 && j < cols.length && free(cols[j])) j += step
+        // (under 0: to the left, as it is seen)
+        if (cols[j] !== undefined) past = (rtl ? -1 : 1) * (step > 0 ? l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1) : l.colAxis.pos(c) - l.colAxis.pos(cols[j] + 1))
       }
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !rot && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
@@ -457,6 +462,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         spill = end > c
         past = undefined
         if (times > 1) content = inRuns ? Array.from({ length: times }, (_, n) => <Fragment key={n}>{content}</Fragment>) : text.repeat(times)
+        // (from the right, the cells the copies run over are to the left: they start at the left of the last of them)
+        if (l.rtl && end > c) content = <span style={{ position: 'relative', left: w - (l.colAxis.pos(end + 1) - l.colAxis.pos(c)) }}>{content}</span>
       }
       const href = text ? hrefs.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
       if (href) content = <a href={href}>{content}</a>
@@ -507,6 +514,14 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         }
         const line = style.borderBottom !== undefined && style.borderBottom !== 'none'
         for (let i = c; i <= end; i++) under[i] = line
+        // (the side towards column A is at the right where the columns run from there)
+        if (l.rtl) {
+          const { borderLeft, borderRight } = style
+          delete style.borderLeft
+          delete style.borderRight
+          if (borderLeft !== undefined) style.borderRight = borderLeft
+          if (borderRight !== undefined) style.borderLeft = borderRight
+        }
       }
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
@@ -583,7 +598,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     </colgroup>
   )
   const node = (
-    <div className="de-print-sheet de-print-fit" style={{ '--de-fit': fit } as CSSProperties}>
+    // (`dir` puts column A of each table at the right of it, and the tables at the right of the page)
+    <div className="de-print-sheet de-print-fit" dir={l.rtl ? 'rtl' : undefined} style={{ '--de-fit': fit } as CSSProperties}>
       <div style={right || bottom ? { paddingInlineEnd: right || undefined, paddingBottom: bottom || undefined } : undefined}>
         {tables.map((rows, i) => (
           <table key={i} className={className} style={tableStyle}>
@@ -596,6 +612,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   )
   return {
     node,
+    ...(l.rtl ? { dir: 'rtl' as const } : {}),
     sharePictures: true,
     size: landscape ? 'landscape' : 'auto',
     margin: '12mm',

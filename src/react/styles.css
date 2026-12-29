@@ -679,6 +679,22 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: absolute;
   overflow: hidden;
 }
+/*
+ * A sheet whose columns run from the right. The scroll box alone turns round (it begins at the right, its bar at the
+ * left, a wheel moves it as it is seen); what is in it is laid out and read as ever, and placed from the right by the
+ * grid. Below: what has a side of its own in this file.
+ */
+.de-grid[data-rtl] { direction: rtl; }
+.de-grid[data-rtl] > * { direction: ltr; }
+.de-grid[data-rtl] .de-grid-view { margin-left: auto; right: 0; left: auto; }
+.de-grid[data-rtl] :is(.de-head-c, .de-head-r) { border-right: 0; border-left: 1px solid var(--de-head-border); }
+.de-grid[data-rtl] .de-corner { left: auto; right: 0; border-right: 0; border-left: 1px solid var(--de-corner-border); }
+.de-grid[data-rtl] .de-grip-r { left: auto; }
+.de-grid[data-rtl] .de-ol-margin:not(.de-ol-above) { border-right: 0; border-left: 1px solid var(--de-corner-border); }
+/* (drawn with their x as the grid counts it: the drawing is turned round) */
+.de-grid[data-rtl] .de-note-line { left: auto; right: 0; transform: scaleX(-1); }
+.de-grid[data-rtl] .de-cm-mark { transform: scaleX(-1); }
+.de-grid[data-rtl] .de-peer-tag { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
 /* XLSX: pictures and charts over the cells; clicks go through to the cell below */
 .de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
 .de-xl-spark ~ span { position: relative; }

@@ -147,6 +147,8 @@ export interface SheetProgress {
   /** the sheet's zoom (1: 100%) and whether its row and column headings show */
   zoom?: number
   headings?: boolean
+  /** the sheet's columns run from the right */
+  rtl?: boolean
   /** with `tabColorsLater`: the color of this sheet's tab, which was read with it */
   tabColor?: string | null
   /** only when done */
