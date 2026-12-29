@@ -19,7 +19,17 @@ async function open(rows: string | Blob) {
     height,
     /** the row's height once it is another than `was`: a row is fitted when its cells are read again */
     async changed(r: number, was: number) {
-      await v.page.waitForFunction(([i, h]) => document.querySelector(`.de-head-r[data-row="${i}"]`)!.getBoundingClientRect().height !== h, [r - 1, was])
+      const other = v.page.waitForFunction(([i, h]) => document.querySelector(`.de-head-r[data-row="${i}"]`)!.getBoundingClientRect().height !== h, [r - 1, was])
+      await other.catch(async () => {
+        // (which cell was meant, and what the rows are: a click beside its cell and a row that is not fitted look the same)
+        const at = await v.page.evaluate(() => ({
+          cell: document.querySelector('.de-fx-ref')?.textContent,
+          size: document.querySelector<HTMLInputElement>('.de-size-input')?.value,
+          rows: [...document.querySelectorAll('.de-head-r')].slice(0, 5).map((e) => e.getBoundingClientRect().height),
+          fonts: [...document.querySelectorAll('.de-cell')].slice(0, 6).map((e) => `${(e as HTMLElement).innerText}: ${getComputedStyle(e).fontSize}`),
+        }))
+        throw new Error(`row ${r} stayed at ${was}: ${JSON.stringify(at)}`)
+      })
       return height(r)
     },
     async size(ref: string, pt: string) {
@@ -78,8 +88,12 @@ describe('a row is as high as its largest font (#650)', () => {
 
   test('Wrap text, a text of two lines and a double click on its edge leave it high enough', async () => {
     const { v, height, changed, size, saved } = await open(row(2, 'Large') + row(3, 'Large too') + row(4, 'Large as well'))
-    for (const r of [2, 3, 4]) await size(`A${r}`, '36')
-    const large = await changed(4, 20)
+    // (each row has grown before the next is clicked: what is below it moves)
+    let large = 0
+    for (const r of [2, 3, 4]) {
+      await size(`A${r}`, '36')
+      large = await changed(r, 20)
+    }
     await v.typeCell('B2', 'two words')
     await v.clickCell('B2')
     await v.btn('Wrap text').click()
@@ -188,11 +202,13 @@ describe('a row is as high as its largest font (#650)', () => {
     const long = 'alpha beta gamma delta epsilon zeta eta theta iota kappa'
     // (the second row is as LibreOffice writes one: a height nobody set by hand)
     const { v, height, changed, saved } = await open(row(2, long) + row(3, long, ' ht="15" customHeight="false"') + row(4, 'x'))
-    for (const r of [2, 3]) {
+    // (each row has grown before the next is clicked, here too)
+    const wrap = async (r: number) => {
       await v.clickCell(`A${r}`)
       await v.btn('Wrap text').click()
+      return changed(r, 20)
     }
-    const [two, three] = [await changed(2, 20), await changed(3, 20)]
+    const [two, three] = [await wrap(2), await wrap(3)]
     expect(two).toBeGreaterThan(100)
     expect(three).toBe(two)
     expect((await saved()).xml).not.toContain(' ht=')
