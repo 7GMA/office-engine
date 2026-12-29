@@ -124,8 +124,10 @@ export interface RunSet {
 export const LINK_LOOK = { color: '#0563c1', u: 'single' } as const
 export const isLinkLook = (x: { color?: string | null; u?: string | null } | undefined): boolean => x?.color?.toLowerCase() === LINK_LOOK.color && x.u === LINK_LOOK.u
 
-/** where a page break of the file stands: the run it is in, and what that run is part of */
+/** where a page or column break of the file stands: the run it is in, and what that run is part of */
 export interface PageBreak {
+  /** a column break (w:br type=column): what follows starts the next text column, not a page */
+  col?: true
   src?: SrcRef
   tc?: TrackMark
   lk?: string
@@ -413,7 +415,7 @@ export interface Paragraph {
   markFont?: string
   /** explicit page break before this paragraph (from w:br type=page or pageBreakBefore) */
   pb?: boolean
-  /** a part after a w:br type=page of the file: the run that break is in, to be written back as it was */
+  /** a part after a w:br type=page (or column) of the file: the run that break is in, to be written back as it was */
   br?: PageBreak
   /**
    * nothing follows that break in its paragraph: only the paragraph mark, which Word leaves on the page of the break,
@@ -794,6 +796,10 @@ export interface PageSetup {
   /** text columns (absent: one) and the gap between them, in pt */
   cols?: number
   colGap?: number
+  /** columns that are not equal: the width of each and the gap after it, in pt (then `colGap` says nothing) */
+  colOwn?: [number, number][]
+  /** a line stands between the columns (w:sep) */
+  colSep?: true
 }
 
 /**

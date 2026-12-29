@@ -1743,7 +1743,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       piece(br ?? {}, () => {
         const rPr = br?.src ? baseRPr(br.src) : undefined
         ownFormatChange(rPr, br?.src)
-        body += runXml(rPr, `<${W}br ${W}type="page"/>`)
+        body += runXml(rPr, `<${W}br ${W}type="${br?.col ? 'column' : 'page'}"/>`)
         map.push(br?.src ? { src: br.src, cm: br.cm } : { cm: br?.cm })
       })
       if (br) ranges(br, pieces.length - 1)
@@ -3717,6 +3717,8 @@ export async function setPage(doc: DocxDocument, asked: PageSet): Promise<PageSe
   if (!page.cols || page.cols <= 1) delete page.cols
   if (page.cols && page.colGap === undefined) page.colGap = 36
   if (!page.cols) delete page.colGap
+  // (columns set here are equal: see `applyPageSet`)
+  if (!page.cols || doc.pageSet?.cols !== undefined || doc.pageSet?.colGap !== undefined) delete page.colOwn
   return { page, undo }
 }
 

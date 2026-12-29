@@ -286,7 +286,10 @@ export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): Pa
   let h = t(sz?.a.h, DEFAULT_PAGE.h)
   if (sz?.a.orient === 'landscape' && h > w) [w, h] = [h, w]
   const cols = kid(sectPr, 'cols')
-  const n = Number(cols?.a.num ?? 1)
+  // (columns with widths of their own are as many as have one; `num` counts equal ones. Damaged ones are equal)
+  const own = cols && ['0', 'false', 'off'].includes(cols.a.equalWidth ?? '') ? kids(cols, 'col').map((c): [number, number] => [t(c.a.w, 0), t(c.a.space, 0)]) : []
+  const uneven = own.length > 1 && own.length <= 12 && own.every(([cw, gap]) => cw >= 1 && cw < 1584 && gap < 1584)
+  const n = own.length > 1 ? own.length : Number(cols?.a.num ?? 1)
   const gutter = num(mar?.a.gutter, 0)! / 20
   // (facing pages have it between them, never at the top)
   const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
@@ -295,7 +298,8 @@ export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): Pa
     mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
     ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
-    ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
+    ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36), ...(uneven ? { colOwn: own } : {}) } : {}),
+    ...(['1', 'true', 'on'].includes(cols?.a.sep ?? '') ? { colSep: true } : {}),
   }
 }
 
@@ -594,6 +598,8 @@ function holdsMarks(el: XEl): boolean {
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
+  /** the text is that of the document's columns: a column break splits a paragraph, as a page break does */
+  columns = false
   /** how the margins of the sections are meant: of the body's converter (`DocxDocument.margins`) */
   margins: MarginSettings = {}
   private fields: FieldState[] = []
@@ -834,7 +840,10 @@ export class Converter {
       },
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
+        // (the paragraph goes on in the next column: no first line, and no space above it)
+        const { before: _before, indFirst: _indFirst, ...rest } = ps
+        const on = br.col ? rest : ps
+        cur = { t: 'p', ps: on, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -1071,9 +1080,11 @@ export class Converter {
       sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
-    // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
+    // a column break where text is in no column of the page (a table cell, a header), a break that clears a float, an
+    // absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
     // (not an absolute tab beside a field's mark, which has a piece of its own, below)
-    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' || c.a.clear !== undefined))
+    const inColumns = this.columns && !this.cur?.rec.layer && !this.tableDepth && !this.boxDepth
+    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
     if (src && !this.fields.length && (special || (!marks && r.c.some((c) => c.n === 'ptab')))) {
       const pt = r.c.find((c) => c.n === 'ptab')
       const ptab = pt && absTab(pt)
@@ -1190,7 +1201,7 @@ export class Converter {
           else text('\t')
           break
         case 'br':
-          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
+          if (c.a.type === 'page' || (c.a.type === 'column' && inColumns)) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
           else text('\n')
           break
         case 'cr':
@@ -2199,6 +2210,7 @@ export class DocxDocument {
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.columns = true
     conv.margins = this.margins
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
@@ -2327,6 +2339,7 @@ export class DocxDocument {
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.columns = true
     conv.margins = this.margins
     const out: Block[] = []
     conv.paragraph(root, out)

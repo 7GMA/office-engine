@@ -41,6 +41,18 @@ export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' |
   return out
 }
 
+/** the text columns of a page of this setup: where each starts (from the left margin) and how wide it is, pt */
+export function columnsIn(page: PageSetup): { x: number; w: number }[] {
+  if (page.colOwn) {
+    let x = 0
+    return page.colOwn.map(([w, gap]) => ({ x: (x += w + gap) - w - gap, w }))
+  }
+  const n = page.cols && page.cols > 1 ? page.cols : 1
+  const gap = n > 1 ? (page.colGap ?? 36) : 0
+  const w = (page.w - page.ml - page.mr - gap * (n - 1)) / n
+  return Array.from({ length: n }, (_, k) => ({ x: k * (w + gap), w }))
+}
+
 /** a continuous section goes on on the page only when its paper is the same */
 export const samePaper = (a: PageSetup, b: PageSetup) => a.w === b.w && a.h === b.h
 

@@ -152,9 +152,9 @@ export function paraLines(el: HTMLElement): Lines {
 /**
  * Where each line of a rendered paragraph starts (offsets in the paragraph; `ys` from `paraLines`): for each boundary,
  * the first character whose middle is below it (a binary search). Undefined when the characters cannot be told apart
- * that way.
+ * that way. `from`: the paragraph is rendered from that character on.
  */
-export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined {
+export function lineStarts(el: HTMLElement, ys: number[], from = 0): number[] | undefined {
   const top = el.getBoundingClientRect().top
   // the paragraph's runs, each one element: an object, a tab laid out to its stop, or a text node
   const runs: { o: number; n: number; el: HTMLElement; text?: Text }[] = []
@@ -205,7 +205,7 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
     }
     return (rect.top + rect.bottom) / 2 - top
   }
-  const at = [0]
+  const at = [from]
   for (let k = 1; k < ys.length - 1; k++) {
     let lo = at[k - 1] + 1
     let hi = len

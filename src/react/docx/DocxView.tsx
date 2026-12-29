@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
-import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { columnsIn, isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -35,7 +35,7 @@ import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
-import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
+import { columnAt, columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
@@ -243,11 +243,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const sectionCache = useRef<SectionCache>(undefined)
   const secs = secsFor(st.blocks, meta, version, sectionCache)
   const metaRef = useRef(meta)
+  const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[]; wants: { b: Block; i: number; o: number; w: number }[] } | null>(null)
   metaRef.current = meta
   useEffect(() => {
     editor.widthAt = (bi) => {
       const now = viewSections(st.blocks, metaRef.current)
-      return now[sectionOf(now, bi)].width
+      const { width, widths } = now[sectionOf(now, bi)]
+      return widths?.[columnAt(cut.current?.pages ?? [], bi)] ?? width
     }
   }, [editor, st])
 
@@ -255,33 +257,42 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [batch, setBatch] = useState(40)
   /** printing waits until the line starts of every paragraph a page cuts are read */
   const printWait = useRef<(() => void) | null>(null)
+  /** how often in a row such rests were measured */
+  const settling = useRef(0)
   /** the pages are laid out again before this render is painted: what depends on where things are waits for that */
   const relayout = useRef(false)
   const measureRef = useRef<HTMLDivElement>(null)
   const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}`
   const lastKey = useRef(fontKey)
+  // Columns that are not equal: each block is measured in every width they have, and a paragraph that goes on in a
+  // column of another width once more from where it does (which is known only once the pages are cut up to there)
+  const sized = useRef(new WeakMap<Block, Map<string, Sized>>())
   if (lastKey.current !== fontKey) {
     lastKey.current = fontKey
     st.heights = new WeakMap()
     st.lines = new WeakMap()
+    sized.current = new WeakMap()
     st.dirty.clear()
     st.frontier = 0
   }
   const total = st.blocks.length
   // measured first: edited blocks
-  const queue: { b: Block; i: number; at: ViewSection; starts?: boolean }[] = []
+  // (`w`: in this width, one of columns that are not equal; `from`: a paragraph from that character on)
+  const queue: { b: Block; i: number; at: ViewSection; starts?: boolean; w?: number; from?: number }[] = []
   const queued = new Set<Block>()
   const enqueue = (b: Block, i: number, starts?: boolean) => {
     if (queued.has(b)) return
     queued.add(b)
-    queue.push({ b, i, at: secs[sectionOf(secs, i)], starts })
+    const at = secs[sectionOf(secs, i)]
+    if (at.widths) for (const w of new Set(at.widths)) queue.push({ b, i, at, starts: true, w })
+    else queue.push({ b, i, at, starts })
   }
   // Blocks measured in another width than their section now has (its end has arrived, or the page setup changed) are
   // measured again, the pages keeping their old setup until then. A few are treated as edited ones, more in slices
   const stale = useRef<{ secs: ViewSection[] | null; from: number; left: boolean }>({ secs: null, from: 0, left: false })
   const isStale = (i: number) => {
     const was = st.measuredIn.get(st.blocks[i])
-    return !!was && !st.dirty.has(st.blocks[i]) && was.width !== secs[sectionOf(secs, i)].width
+    return !!was && !st.dirty.has(st.blocks[i]) && !sameWidths(was, secs[sectionOf(secs, i)])
   }
   if (stale.current.secs !== secs) {
     const found: number[] = []
@@ -315,15 +326,24 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     }
     if (!n) stale.current.left = false
   }
-  const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[] } | null>(null)
-  const cutKey = useMemo(() => `${meta?.final}|${secs.map((s) => `${s.avail},${s.cols},${+s.breaks}`).join(';')}`, [meta, secs])
+  const cutKey = useMemo(() => `${meta?.final}|${secs.map((s) => `${s.avail},${s.widths ?? s.cols},${+s.breaks}`).join(';')}`, [meta, secs])
   const c0 = cut.current
   let laid: PageSlice[]
   if (c0 && c0.key === cutKey && c0.total === total && (c0.version === version || soon)) laid = c0.pages
   else {
-    laid = paginate(st.blocks, st.heights, Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn)
-    cut.current = { version, key: cutKey, total, pages: laid }
+    const wants: { b: Block; i: number; o: number; w: number }[] = []
+    const uneven: Uneven | undefined = secs.some((s) => s.widths)
+      ? {
+          whole: (b, w) => sized.current.get(b)?.get(`${w}`),
+          rest: (b, o, w) => sized.current.get(b)?.get(`${w}:${o}`),
+          want: (b, i, o, w) => void wants.push({ b, i, o, w }),
+        }
+      : undefined
+    laid = paginate(st.blocks, st.heights, Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven)
+    cut.current = { version, key: cutKey, total, pages: laid, wants }
   }
+  const wants = cut.current!.wants.filter((x) => st.blocks[x.i] === x.b && !queued.has(x.b) && !sized.current.get(x.b)?.has(`${x.w}:${x.o}`))
+  for (const { b, i, o, w } of wants) queue.push({ b, i, at: secs[sectionOf(secs, i)], starts: true, w, from: o })
   // while an input method composes, the pages stay as they are: a paragraph cut elsewhere would be rebuilt under it
   const frozen = useRef<{ pages: PageSlice[]; total: number } | null>(null)
   const composing = isEditing && editor.input.isComposing
@@ -336,7 +356,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const sectionAt = (pi: number): ViewSection => {
     const now = secs[numbered[pi].sec]
     const was = pages[pi].setup
-    return !was || was.width === now.width ? now : { ...now, box: was.box, evenBox: was.evenBox, avail: was.avail, width: was.width, cols: was.cols }
+    return !was || sameWidths(was, now) ? now : { ...now, box: was.box, evenBox: was.evenBox, avail: was.avail, width: was.width, widths: was.widths, cols: was.cols }
   }
   const boxes = numbered.map((_, i) => sectionAt(i).box)
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
@@ -344,7 +364,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const pageH = boxes.reduce((a, b) => Math.max(a, b.h * PX), 0)
   const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / pageW)) : 1
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
-  const complete = !!done && st.frontier >= total && !stale.current.left
+  const complete = !!done && st.frontier >= total && !stale.current.left && !wants.length
   /** a page's height at zoom 1: its paper's, or what a row taller than it needs */
   const heightOf = (p: PageSlice, box: PageSetup) => Math.max(box.h * PX, (box.mt + box.mb) * PX + p.used)
   const pageHeights = pages.map((p, i) => heightOf(p, boxes[i]) * z)
@@ -642,8 +662,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const fontsReady = !queue.length || !meta || fonts.ready(docxFonts(queue.map((q) => q.b), docxPageFonts(meta)))
   // An edited table is measured in the rows the edit changed: it is one block, and a long one (a price list) cost a
   // whole measure for a letter typed in a cell, or for one typed beside it
-  const parts = queue.map(({ b, at }) => {
-    const l = b.t === 'tbl' && st.dirty.has(b) ? st.lines.get(b) : undefined
+  const parts = queue.map(({ b, at, w }) => {
+    const l = b.t === 'tbl' && w === undefined && st.dirty.has(b) ? st.lines.get(b) : undefined
     const was = l && tables.get(l)
     if (!was || was.width !== at.width || was.fonts !== fonts.gen) return undefined
     const rows = changedRows(was.table, b as Table)
@@ -676,8 +696,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b)
       else if (c && q.b.t === 'p') {
         l = paraLines(c)
-        if (q.starts && l.ys.length > 2) {
-          const at = lineStarts(c, l.ys)
+        // (one line starts where the paragraph does)
+        if (q.w !== undefined && l.ys.length === 2) l.at = [q.from ?? 0]
+        else if (q.starts && l.ys.length > 2) {
+          const at = lineStarts(c, l.ys, q.from)
           // lines that cannot be told apart: the paragraph is not cut
           l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
@@ -688,12 +710,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const save = () => {
       // (the pages are about to be cut again with other paper for some of them)
       if (stale.current.left) holdPlace()
+      const begun = new Set<Block>()
       queue.forEach((q, k) => {
+        if (q.w !== undefined) {
+          // (measured again: what is known of the rests was of the block as it was)
+          if (q.from === undefined && !begun.has(q.b)) sized.current.set(q.b, new Map())
+          sized.current.get(q.b)?.set(q.from === undefined ? `${q.w}` : `${q.w}:${q.from}`, res[k])
+          if (q.from !== undefined || begun.has(q.b)) return
+          begun.add(q.b)
+        }
         st.heights.set(q.b, res[k].h)
         st.measuredIn.set(q.b, q.at)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
-        if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
+        if (res[k].l && q.b.t === 'tbl' && q.w === undefined) tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
         st.dirty.delete(q.b)
       })
       if (tailEnd > st.frontier) st.frontier = tailEnd
@@ -703,7 +733,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     }
     // a page shown waits for these, and a few edited blocks (typing) are laid out again before anything is painted: no
     // page shows them where they were (the caret is put back once, after that)
-    if (shownUnread.size || soon) {
+    // (a paragraph cut between columns of different widths too, but not for as long as a document has many of them)
+    settling.current = wants.length ? settling.current + 1 : 0
+    if (shownUnread.size || soon || (wants.length && settling.current < 20)) {
       relayout.current = true
       return void save()
     }
@@ -711,7 +743,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     return () => clearTimeout(id)
   })
   useEffect(() => {
-    if (!printWait.current || allUnread.size) return
+    if (!printWait.current || allUnread.size || wants.length) return
     const done = printWait.current
     printWait.current = null
     done()
@@ -1660,17 +1692,17 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       >
         {meta && queue.length > 0 && fontsReady && (
           <div ref={measureRef} className="de-measure de-doc" style={docStyle}>
-            {queue.map(({ b, i, at }, k) => {
+            {queue.map(({ b, i, at, w, from }, k) => {
               const rows = parts[k]?.rows
               return (
                 // each in the width of its section (of a table, the rows to measure and one on each side of them)
-                <div key={i} style={{ width: `${at.width}pt` }}>
+                <div key={w === undefined ? i : `${i}:${w}:${from}`} style={{ width: `${w ?? at.width}pt` }}>
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
                       ctx={measureCtx}
                       sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
-                      from={rows && Math.max(0, rows[0] - 1)}
+                      from={from ?? (rows && Math.max(0, rows[0] - 1))}
                       to={rows && rows[1] + 1}
                     />
                   )}
@@ -1939,9 +1971,8 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
     }
     return items
   })
-  const nCols = page.cols && page.cols > 1 ? page.cols : 1
-  const gap = nCols > 1 ? (page.colGap ?? 36) : 0
-  const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
+  const cols = columnsIn(page)
+  const nCols = cols.length
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
@@ -1956,14 +1987,18 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         )}
         <div
           className={nCols > 1 ? 'de-page-body de-page-cols' : 'de-page-body'}
-          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
+          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex' } : {}) }}
         >
           {nCols > 1
-            ? columns.map((items, c) => (
-                <div key={c} className="de-page-col" style={{ width: `${colW}pt`, flex: 'none' }}>
-                  {items}
-                </div>
-              ))
+            ? columns.map((items, c) => {
+                const { x, w } = cols[Math.min(c, nCols - 1)]
+                const gap = c && c < nCols ? x - cols[c - 1].x - cols[c - 1].w : 0
+                return (
+                  <div key={c} className={page.colSep && c ? 'de-page-col de-col-sep' : 'de-page-col'} style={{ width: `${w}pt`, flex: 'none', ...(gap ? { marginLeft: `${gap}pt`, '--de-col-gap': `${gap / 2}pt` } : {}) } as CSSProperties}>
+                    {items}
+                  </div>
+                )
+              })
             : columns[0]}
         </div>
         {footer && (
