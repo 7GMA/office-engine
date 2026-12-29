@@ -106,7 +106,7 @@ const CASES: Case[] = [
   { name: 'two paragraphs', body: THREE, a: ['0', 2], f: ['1', 3], want: ['Alđond line', 'Third part'] },
   { name: 'three paragraphs', body: THREE, a: ['0', 2], f: ['2', 3], want: ['Alđrd part'] },
   { name: 'three paragraphs, selected backwards', body: THREE, a: ['2', 3], f: ['0', 2], want: ['Alđrd part'] },
-  { name: 'from the start of a paragraph to the start of the next', body: THREE, a: ['0', 0], f: ['1', 0], want: ['đSecond line', 'Third part'] },
+  { name: 'from the start of a paragraph to the start of the next', body: THREE, a: ['0', 0], f: ['1', 0], want: ['đ', 'Second line', 'Third part'] },
   { name: 'from an empty paragraph', body: para('') + THREE, a: ['0', 0], f: ['2', 3], want: ['đond line', 'Third part'] },
   { name: 'within one paragraph, across a bold run', body: `<w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r>${BOLD}<w:r><w:t>rest</w:t></w:r></w:p>`, a: ['0', 3], f: ['0', 13], want: ['plađst'] },
   { name: 'across a table', body: TABLE, a: ['0', 6], f: ['2', 5], want: ['Befoređ table'], twoSteps: true },

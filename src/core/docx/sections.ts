@@ -44,6 +44,22 @@ export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' |
 /** a continuous section goes on on the page only when its paper is the same */
 export const samePaper = (a: PageSetup, b: PageSetup) => a.w === b.w && a.h === b.h
 
+/**
+ * The setup of page `number` with the margins its text is set in: the gutter is part of the margin on its side, and on
+ * an even page of a document with facing pages left and right are exchanged. The text is as wide on every page.
+ */
+export function sidesOf(page: PageSetup, number = 1): PageSetup {
+  if (!page.gutter && !page.mirror) return page
+  const top = page.gutterAt === 'top'
+  // (a gutter that leaves no room for text counts as far as it does)
+  const room = top ? page.h - page.mt - page.mb : page.w - page.ml - page.mr
+  const g = Math.max(0, Math.min(page.gutter ?? 0, room - 72))
+  const inner = page.ml + (page.gutterAt ? 0 : g)
+  const outer = page.mr + (page.gutterAt === 'right' ? g : 0)
+  const turned = page.mirror && number % 2 === 0
+  return { ...page, gutter: undefined, mt: page.mt + (top ? g : 0), ml: turned ? outer : inner, mr: turned ? inner : outer }
+}
+
 /** the header and footer a page shows: its section's first, even or default ones */
 export type HFPageKind = 'first' | 'even' | 'default'
 

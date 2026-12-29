@@ -3,7 +3,7 @@ import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, doc
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
-import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
+import { BlobSource, BufferSource, HttpRangeSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, isZip, namedPdf } from '../filetype'
 import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
@@ -120,6 +120,7 @@ export class Engine {
     if (isPdf(first, namedPdf(name, source.type))) {
       this.kind = 'pdf'
       this.pdfFile = source
+      if (source instanceof HttpRangeSource) source.watch()
       return { kind: 'pdf', name, size }
     }
     // a .docx / .xlsx / .pptx with a password to open: what is encrypted in it is read from here on, as a file without one
@@ -187,12 +188,13 @@ export class Engine {
     // a source file: its language (the host's hint, else its name, else its type) and its bytes, saved as they are when not edited
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
+    let undrawn: string | undefined
     let zip = mail
       ? await ZipArchive.open(new BlobSource(mail.docx))
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type)))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why))))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -216,7 +218,7 @@ export class Engine {
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -317,6 +319,10 @@ export class Engine {
         this.notInOdt('Headers and footers')
         const doc = this.need(this.docx)
         return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
+      }
+      case 'docx.notes': {
+        const doc = this.need(this.docx)
+        return { foot: await doc.notes('foot', false), end: await doc.notes('end', false) }
       }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
