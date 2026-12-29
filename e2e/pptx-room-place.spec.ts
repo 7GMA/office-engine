@@ -1,6 +1,7 @@
 /** In a room, what others do to other shapes and slides leaves a person where they are, and shows where the others are (#433) */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { en } from '../src/react/strings/en'
 import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -81,6 +82,56 @@ test('another shape deleted: the text box being typed in keeps the keyboard', as
   }
 })
 
+/** `v` selects these shapes of slide 3 */
+async function select(v: Viewer, ...texts: string[]) {
+  for (let i = 0; i < 3; i++) await v.page.keyboard.press('Escape')
+  await shape(v, texts[0]).locator('.de-txt').click()
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.keyboard.press('Escape')
+  for (const t of texts.slice(1)) await shape(v, t).locator('.de-txt').click({ modifiers: ['Shift'] })
+}
+
+// (shapes are grouped since #1078)
+test.if('ungroup' in en.pptx)('the shape being typed in grouped, moved with its group, grouped again, ungrouped: the keyboard stays in it', async () => {
+  const [ann, bob] = await pair()
+  for (const v of [ann, bob]) await goTo(v, 3)
+  await shape(bob, 'Oval').locator('.de-txt').click()
+  await bob.page.locator('.de-txt-edit').waitFor()
+  await bob.page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End')
+  let text = 'Oval'
+  const top = () => shape(bob, 'Oval').getAttribute('data-top')
+  /** Bob types on after what Ann does, which gives his shape another place among the elements */
+  const after = async (act: () => Promise<unknown>, regroups = true) => {
+    const was = await top()
+    await act()
+    if (regroups) await until(async () => (await top()) !== was, true)
+    await bob.page.keyboard.type(String(text.length % 10))
+    text += String(text.length % 10)
+    for (const v of [ann, bob]) await shape(v, text).waitFor()
+    expect(await bob.page.evaluate(() => document.activeElement?.classList.contains('de-txt-edit'))).toBe(true)
+  }
+  const press = (key: string) => () => ann.page.keyboard.press(key)
+  await select(ann, 'Rounded', 'Oval')
+  await after(press('ControlOrMeta+g'))
+  await after(press('ArrowDown'), false)
+  // a group in a group, and out of it again
+  await shape(ann, 'Text box').locator('.de-txt').click({ modifiers: ['Shift'] })
+  await after(press('ControlOrMeta+g'))
+  await after(press('ControlOrMeta+Shift+g'))
+  await select(ann, 'Rounded')
+  await after(press('ControlOrMeta+Shift+g'))
+  // (taken back before Bob types again)
+  await select(ann, 'Rounded', 'Oval')
+  await after(async () => {
+    const was = await top()
+    await ann.page.keyboard.press('ControlOrMeta+g')
+    await until(async () => (await top()) !== was, true)
+    await ann.page.keyboard.press('ControlOrMeta+z')
+    await until(top, was)
+  }, false)
+  for (const v of [ann, bob]) expect(v.errors).toEqual([])
+}, 60_000)
+
 test('slides deleted, added and moved before the one looked at: it stays in view, at its place', async () => {
   const [ann, bob] = await pair()
   await goTo(bob, 3)
@@ -127,11 +178,38 @@ test('the slide, and the sheet, another is on has a mark in the list', async () 
   await until(() => marked(ann), [['2', 'Bob']])
   await until(() => marked(bob), [['1', 'Ann']])
 
+  // the slide he is on deleted: he sees the next one, and is shown there; the last one: the one before it
+  await goTo(bob, 3)
+  await until(() => marked(ann), [['3', 'Bob']])
+  const count = (v: Viewer) => v.page.locator('.de-thumb').count()
+  for (const now of ['3', '3', '2']) {
+    const n = await count(ann)
+    await command(ann, 3, 'Delete slide')
+    for (const v of [ann, bob]) await until(() => count(v), n - 1)
+    await until(async () => (await place(bob)).n, now)
+    await until(() => marked(ann), [[now, 'Bob']])
+  }
+  // and moved, with him or without
+  await goTo(bob, 1)
+  await until(() => marked(ann), [['1', 'Bob']])
+  await command(ann, 1, 'Move slide down')
+  await until(async () => (await marked(ann)).map(([n]) => n).join() === (await place(bob)).n, true)
+
   const [cat, dan] = await pair('sample.xlsx')
   const tabs = (v: Viewer) => v.page.evaluate(() => [...document.querySelectorAll('.de-tab')].flatMap((t, i) => (t.querySelector('.de-peers-at') ? [i] : [])))
   const at = await tabs(cat)
   await dan.page.getByRole('tab').nth(1).click()
   await until(async () => (await tabs(cat)).length, 1)
   expect(await tabs(cat)).not.toEqual(at)
+  // the sheet deleted, then the first one: he is on another, and shown there
+  const his = () => dan.page.evaluate(() => [...document.querySelectorAll('.de-tab')].findIndex((t) => t.matches('[aria-selected="true"]') || t.querySelector('[aria-selected="true"]')))
+  for (const n of [1, 0]) {
+    const sheets = await cat.page.getByRole('tab').count()
+    await cat.page.getByRole('tab').nth(n).click({ button: 'right' })
+    await cat.page.getByRole('menuitem', { name: 'Delete sheet' }).click()
+    await cat.page.getByRole('button', { name: 'Delete', exact: true }).click()
+    for (const v of [cat, dan]) await until(() => v.page.getByRole('tab').count(), sheets - 1)
+    await until(async () => JSON.stringify(await tabs(cat)) === JSON.stringify([await his()]), true)
+  }
   for (const v of [ann, bob, cat, dan]) expect(v.errors).toEqual([])
 })

@@ -875,15 +875,27 @@ export function DiagramView({ el, client, live, own }: { el: Extract<SlideEl, { 
   )
 }
 
+/**
+ * What names each element from one drawing of the slide to the next: the element, not its place, so that the text open
+ * in one stays open, and keeps the keyboard, when others are put in, taken out or grouped with it. That is the id of its
+ * own where it has one (`sid`); `top` is that of its group once it is in one. One that says none, or an id a second time,
+ * is told by how many of the same there were before it.
+ */
+export function elKeys(els: SlideEl[]): string[] {
+  const seen = new Map<string, number>()
+  return els.map((el) => {
+    const name = 'sid' in el && el.sid !== undefined ? `s${el.sid}` : `t${el.top}`
+    const n = seen.get(name) ?? 0
+    seen.set(name, n + 1)
+    return `${name}:${n}`
+  })
+}
+
 /** elements one over the other, each with what a click on it does in a slide show */
 function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
-  /** how many there were so far of each top-level element of the slide: a group is several */
-  const seen = new Map<number | undefined, number>()
+  const keys = elKeys(els)
   return els.map((el, i) => {
-    // (by the element, not by its place: the text open in one stays open, and keeps the keyboard, when one before it goes)
-    const n = seen.get(el.top) ?? 0
-    seen.set(el.top, n + 1)
-    const key = `${el.top}:${n}`
+    const key = keys[i]
     const view = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <ElView key={key} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)

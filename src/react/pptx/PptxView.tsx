@@ -492,7 +492,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       }),
     [client, syncHist],
   )
-  useEffect(() => publishLocal(client, { slide: selected?.slide ?? current, top: selected?.top }), [client, selected?.slide, selected?.top, current])
+  // (which slide it is, too: with one deleted, another is at the same number)
+  const onPath = meta.slides[selected?.slide ?? current]?.path
+  useEffect(() => publishLocal(client, { slide: selected?.slide ?? current, top: selected?.top }), [client, selected?.slide, selected?.top, current, onPath]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const editing: SlideEditing | undefined =
     editor.active && editor.text()
