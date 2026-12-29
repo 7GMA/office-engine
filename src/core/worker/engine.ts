@@ -236,7 +236,7 @@ export class Engine {
     else res.pptx = (this.pptx = await PptxPresentation.open(pkg, main.path)).meta
     if (await pkg.signed()) {
       res.signed = true
-      pkg.onUnsigned = () => this.warn('The digital signature is not in the saved file: it was for the file as it was before the changes')
+      pkg.onUnsigned = () => this.warn('The digital signature is not in the saved file: it was for the file as it was before the changes', { unsigned: true })
     }
     // comment changes (also those made by edits, like rows deleted) reach the views
     this.comments()
@@ -547,10 +547,10 @@ export class Engine {
   private fileName?: string
 
   /** a warning told once per document */
-  private warn(text: string) {
+  private warn(text: string, more: { unsigned?: true } = {}) {
     if (this.warned.has(text)) return
     this.warned.add(text)
-    this.emit('warning', { text })
+    this.emit('warning', { text, ...more })
   }
 
   /** how the pages of a sheet are drawn: in the font files of `fonts.set`, their pictures read from the package */

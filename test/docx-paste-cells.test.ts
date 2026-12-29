@@ -169,6 +169,25 @@ describe('a paste into a table of a document', () => {
       }
   })
 
+  test('where only tracked changes are taken: cells fill cells, and rows, columns or merged cells more are none (#296)', async () => {
+    const at = async (pa: string, html: string) => {
+      const d = await load(await bareDocx(docxPara('top') + table([['A', 'B'], ['C', 'D']]) + docxPara('end')))
+      d.ed.tracking = d.ed.tracksOnly = true
+      await paste(d, pa, `<table>${html}</table>`)
+      const now = said(await saved(d))
+      // (and all of it can be taken back)
+      d.ed.tracksOnly = false
+      d.ed.review(false, true)
+      await idle(d)
+      expect(said(await saved(d))).toBe('A|B;C|D')
+      d.client.destroy()
+      return now
+    }
+    expect(await at('1.0.0.0', '<tr><td>1</td><td>2</td></tr>')).toBe('A1|B2;C|D')
+    expect(await at('1.1.0.0', '<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr>')).toBe('A|B;1\t2/3\t4C|D')
+    expect(await at('1.0.0.0', '<tr><td colspan="2">1</td></tr><tr><td>3</td><td>4</td></tr>')).toBe('A1|B;C3|D4')
+  })
+
   /** what `copy` (or a cut) of the cells from `a` to `b` puts on the clipboard */
   function take(d: Doc, a: string, b: string, cut = false) {
     const got: Record<string, string> = {}

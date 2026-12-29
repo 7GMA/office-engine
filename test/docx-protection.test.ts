@@ -6,7 +6,11 @@ import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
 import type { OpenResult } from '../src/core/worker/protocol'
-import { bareDocx, para, wordPart } from './docx-builder'
+import type { Block, Inline } from '../src/core/docx/types'
+import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
+import type { RRun, Sel } from '../src/react/edit/rich'
+import { bareDocx, para, table, wordPart } from './docx-builder'
+import { field, p, run } from './docx-holds'
 import { caret, load } from './docx-table-harness'
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -99,4 +103,124 @@ describe('a digital signature (#296)', () => {
       c.destroy()
     }
   })
+})
+
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
+const pic = `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="914400" cy="914400"/><wp:docPr id="1" name="P"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="1" name="P"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdP" xmlns:r="${REL}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+const item = (t: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${run(t)}</w:p>`
+const note = '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="2"/></w:r>'
+/** pictures, notes, fields, a table, a list, an equation */
+const BODY = p(run('One two '), pic, run(' three')) + p(run('note'), note, run(' and '), field('PAGE', run('1')), run(' and '), field('REF x', run('here')), run(' end')) + table([['a', 'b'], ['c', 'd']]) + para('After') + item('first') + item('') + `<w:p>${run('x')}<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>a+b</m:t></m:r></m:oMath>${run('y')}</w:p>` + para('Last')
+const mixed = () => bareDocx(BODY, { files: { 'word/media/p.png': PNG as never,
+  'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="2">${p(run('n'))}</w:footnote>`),
+  'word/numbering.xml': wordPart('numbering', '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>') },
+  rels: `<Relationship Id="rIdP" Type="${REL}/image" Target="media/p.png"/><Relationship Id="rIdF" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rIdN" Type="${REL}/numbering" Target="numbering.xml"/>`,
+  types: '<Default Extension="png" ContentType="image/png"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>' })
+/** what a document says: its texts and objects, and how its paragraphs and cells look */
+const say = (b: Block): unknown =>
+  b.t === 'p'
+    ? [b.ps.align, b.lst, b.sid, b.pb, ...b.runs.map((r) => (r.t === 'text' ? [r.text, r.s.b] : [r.t, (r as { w?: number }).w]))]
+    : b.t === 'tbl'
+      ? b.rows.map((r) => r.cells.map((c) => [c.colSpan, c.rowSpan, c.shd, c.blocks.map(say)]))
+      : [b.t]
+type Doc = Awaited<ReturnType<typeof load>>
+const span = (a: string, o: number, f: string, e: number): Sel => ({ a: { pa: a, o }, f: { pa: f, o: e } })
+const only = async () => {
+  const d = await load(await mixed())
+  const said: string[] = []
+  d.ed.tracking = d.ed.tracksOnly = true
+  d.ed.onRefused = (why) => said.push(why)
+  return { ...d, said }
+}
+
+describe('a document that takes tracked changes only (#296)', () => {
+  const TAKEN: Record<string, (d: Doc) => unknown> = {
+    'text typed': (d) => opInsert(d.ed, caret('0', 3), 'X'),
+    'text typed over': (d) => opInsert(d.ed, span('0', 1, '0', 5), 'X'),
+    'a picture deleted': (d) => opDelete(d.ed, span('0', 8, '0', 9)),
+    'a picture deleted by Backspace': (d) => opBackspace(d.ed, caret('0', 9)),
+    'a picture typed over': (d) => opInsert(d.ed, span('0', 6, '0', 11), 'new'),
+    'a picture put in': async (d) => {
+      const { rid, path } = (await d.client.call('docx.image', PNG.buffer as ArrayBuffer, 'png')) as { rid: string; path: string }
+      opInsertRuns(d.ed, caret('0', 2), [[{ t: 'img', target: path, rid, w: 10, h: 10 } as Inline as RRun]], { label: 'image' })
+    },
+    'a note deleted': (d) => opDeleteForward(d.ed, caret('1', 4)),
+    'fields and a note deleted': (d) => opDelete(d.ed, span('1', 0, '1', 60)),
+    'an equation deleted': (d) => opDelete(d.ed, span('6', 0, '6', 3)),
+    'text of two paragraphs deleted': (d) => opDelete(d.ed, span('0', 2, '1', 3)),
+    'all deleted': (d) => opDelete(d.ed, span('0', 0, '7', 4)),
+    'Enter': (d) => opEnter(d.ed, caret('0', 4)),
+    'Enter in an empty item': (d) => opEnter(d.ed, caret('5', 0)),
+    'Backspace at the start of an item': (d) => opBackspace(d.ed, caret('4', 0)),
+    'a link put in': (d) => d.ed.setLink('https://example.com', caret('3', 2)),
+    'bold, then typed': (d) => {
+      d.ed.input.lastSel = caret('3', 2)
+      d.ed.toggle('b')
+      opInsert(d.ed, caret('3', 2), 'bold')
+    },
+  }
+  for (const [name, act] of Object.entries(TAKEN))
+    test(`takes, and gives back when all is rejected: ${name}`, async () => {
+      const d = await only()
+      const was = d.blocks.map(say)
+      const xml = await d.xml()
+      await act(d)
+      await d.settle()
+      expect(d.said).toEqual([])
+      expect(await d.xml()).not.toBe(xml)
+      // (as another program finds it: from the file)
+      const next = await d.reopen()
+      expect(next.ed.changeCount()).toBeGreaterThan(0)
+      next.ed.review(false, true)
+      const end = await next.reopen()
+      expect(end.blocks.map(say)).toEqual(was)
+      for (const x of [d, next, end]) x.close()
+    })
+
+  const cells = span('2.0.0.0', 0, '2.0.1.0', 1)
+  const NOT: Record<string, [Sel, (d: Doc) => unknown]> = {
+    ...Object.fromEntries((['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol', 'delTable'] as const).map((k) => [k, [caret('2.0.0.0'), (d: Doc) => d.ed.tableOp(k)]])),
+    'Tab in the last cell': [caret('2.1.1.0'), (d) => d.ed.tab(caret('2.1.1.0'), false)],
+    'cells merged': [cells, (d) => d.ed.mergeCells()],
+    'a cell filled': [cells, (d) => d.ed.setCellShade('#ff0000')],
+    'cell borders': [cells, (d) => d.ed.setCellBorders('all')],
+    'cell alignment': [cells, (d) => d.ed.setCellVAlign('bottom')],
+    'columns alike': [cells, (d) => d.ed.distributeColumns()],
+    'a column edge dragged': [caret('0'), (d) => d.ed.setColumnWidths(2, [100, 200])],
+    'a table put in': [caret('0', 3), (d) => d.ed.insertTable(2, 2)],
+    'a table deleted with the text around it': [span('1', 2, '3', 2), (d) => opDelete(d.ed, span('1', 2, '3', 2))],
+    'the same typed over': [span('1', 2, '3', 2), (d) => opInsert(d.ed, span('1', 2, '3', 2), 'x')],
+    'a page break': [caret('0', 3), (d) => d.ed.insertPageBreak()],
+    'bold': [span('0', 0, '0', 3), (d) => d.ed.toggle('b')],
+    'a size': [span('0', 0, '0', 3), (d) => d.ed.setSize(20)],
+    'the format cleared': [span('0', 0, '0', 3), (d) => d.ed.clearFormat()],
+    'alignment': [caret('0', 3), (d) => d.ed.setPara({ align: 'center' }, { align: 'center' })],
+    'a style': [caret('0', 3), (d) => d.ed.applyCanon('h1')],
+    'a style updated': [span('0', 0, '0', 3), (d) => d.ed.updateStyle('@h1')],
+    'a list': [caret('0', 3), (d) => d.ed.toggleList('bullet')],
+    'a list set by the host': [caret('4', 1), (d) => d.ed.setList(null)],
+    'an indent': [caret('0', 3), (d) => d.ed.indent(1)],
+    'a link on text': [span('0', 0, '0', 3), (d) => d.ed.setLink('https://example.com')],
+    'a picture resized': [span('0', 8, '0', 9), (d) => d.ed.resizeImage(0.5)],
+    'a picture dragged': [span('0', 8, '0', 9), (d) => d.ed.setImageSize(20, 20)],
+    'alternative text': [span('0', 8, '0', 9), (d) => d.ed.setAltText('a dot')],
+    'another picture': [span('0', 8, '0', 9), (d) => d.ed.replaceImage(new Blob([PNG], { type: 'image/png' }))],
+    'the page': [caret('0'), (d) => d.ed.setPage({ mt: 10 })],
+    'a header': [caret('0'), (d) => d.ed.setHeaderFooter({ titlePg: true })],
+    'tracking off': [caret('0'), (d) => d.ed.setTracking(false)],
+    'changes accepted': [caret('0'), (d) => d.ed.review(true, true)],
+  }
+  for (const [name, [at, act]] of Object.entries(NOT))
+    test(`does not take: ${name}`, async () => {
+      const d = await only()
+      const was = await d.save()
+      d.ed.input.lastSel = at
+      await act(d)
+      await d.settle()
+      expect([...new Set(d.said)]).toEqual(['untracked'])
+      expect(d.ed.canUndo).toBe(false)
+      expect(d.ed.tracking).toBe(true)
+      expect(Buffer.from(await (await d.save()).arrayBuffer()).equals(Buffer.from(await was.arrayBuffer()))).toBe(true)
+      d.close()
+    })
 })

@@ -347,7 +347,8 @@ export interface Events {
   /** collaboration: a slide (or the slide list) changed remotely */
   'collab:pptx': PptxCollabResult
   /** the document opened, but not whole: what is missing from it (more columns in a CSV than a sheet holds…) */
-  warning: { text: string }
+  /** `unsigned`: the file just saved has not the digital signature of the one opened */
+  warning: { text: string; unsigned?: true }
   /** a font file of `fonts.set` could not be fetched or read: text asking for it is measured in the next font of its list */
   'font:error': { family: string; message: string }
   /** a comment was set or deleted (by this client or a collaborator) */

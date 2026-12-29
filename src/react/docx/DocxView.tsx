@@ -151,6 +151,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     })
     // (a document that says so opens with its changes tracked)
     ed.tracking = tracksOnly || !!client.info?.trackRevisions
+    ed.tracksOnly = tracksOnly
     return ed
   }, [client, st, bump, tracksOnly])
   /**
@@ -203,7 +204,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const resizeRatio = useRef<number | null>(null)
 
   useEffect(() => {
-    editor.onRefused = (why) => setToast(strNow.current.docx.pictureHeld[why])
+    editor.onRefused = (why) => setToast(why === 'untracked' ? strNow.current.docx.notTracked : strNow.current.docx.pictureHeld[why])
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held ? p : x))
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
@@ -1336,10 +1337,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start(), disabled: !s })
     if (s?.img) {
       items.push(
-        { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', run: imageActions.original },
-        { label: str.docx.fitWidthMenu, icon: 'fit', run: () => editor.resizeImage('fit') },
-        { label: str.docx.replaceImageMenu, icon: 'imgReplace', run: imageActions.replace },
-        { label: str.edit.altTextMenu, icon: 'alt', run: askAlt },
+        { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', disabled: tracksOnly, run: imageActions.original },
+        { label: str.docx.fitWidthMenu, icon: 'fit', disabled: tracksOnly, run: () => editor.resizeImage('fit') },
+        { label: str.docx.replaceImageMenu, icon: 'imgReplace', disabled: tracksOnly, run: imageActions.replace },
+        { label: str.edit.altTextMenu, icon: 'alt', disabled: tracksOnly, run: askAlt },
         ...(imageActions.download ? [{ label: str.docx.downloadImage, icon: 'save', run: imageActions.download } as MenuItem] : []),
         { label: str.docx.deleteImage, icon: 'trash', run: () => editor.deleteSelection() },
       )
@@ -1361,29 +1362,29 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       items.push(
         { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href && !anchor, run: open },
-        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k'), run: askLink },
-        { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
+        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k'), disabled: tracksOnly, run: askLink },
+        { label: str.edit.removeLink, icon: 'unlink', disabled: tracksOnly, run: () => void editor.setLink(null) },
       )
-    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), sep: true, run: askLink, disabled: !s })
+    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), sep: true, run: askLink, disabled: !s || (tracksOnly && ranged) })
     if (s?.inTable) {
       const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
       items.push(
-        { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, run: op('rowAbove') },
-        { label: str.table.rowBelow, icon: 'rowBelow', run: op('rowBelow') },
-        { label: str.table.colLeft, icon: 'colLeft', run: op('colLeft') },
-        { label: str.table.colRight, icon: 'colRight', run: op('colRight') },
-        { label: str.table.delRow, icon: 'delRow', run: op('delRow') },
-        { label: str.table.delCol, icon: 'delCol', run: op('delCol') },
-        { label: str.table.delTable, icon: 'trash', run: op('delTable') },
-        ...(s.cells && s.cells.n > 1 ? [{ label: str.table.merge, icon: 'merge', run: () => editor.mergeCells() } as MenuItem] : []),
-        ...(s.cells?.merged && s.cells.n < 2 ? [{ label: str.table.unmerge, icon: 'merge', run: () => editor.unmergeCell() } as MenuItem] : []),
-        { label: str.table.distribute, icon: 'colAdd', run: () => editor.distributeColumns() },
+        { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, disabled: tracksOnly, run: op('rowAbove') },
+        { label: str.table.rowBelow, icon: 'rowBelow', disabled: tracksOnly, run: op('rowBelow') },
+        { label: str.table.colLeft, icon: 'colLeft', disabled: tracksOnly, run: op('colLeft') },
+        { label: str.table.colRight, icon: 'colRight', disabled: tracksOnly, run: op('colRight') },
+        { label: str.table.delRow, icon: 'delRow', disabled: tracksOnly, run: op('delRow') },
+        { label: str.table.delCol, icon: 'delCol', disabled: tracksOnly, run: op('delCol') },
+        { label: str.table.delTable, icon: 'trash', disabled: tracksOnly, run: op('delTable') },
+        ...(s.cells && s.cells.n > 1 ? [{ label: str.table.merge, icon: 'merge', disabled: tracksOnly, run: () => editor.mergeCells() } as MenuItem] : []),
+        ...(s.cells?.merged && s.cells.n < 2 ? [{ label: str.table.unmerge, icon: 'merge', disabled: tracksOnly, run: () => editor.unmergeCell() } as MenuItem] : []),
+        { label: str.table.distribute, icon: 'colAdd', disabled: tracksOnly, run: () => editor.distributeColumns() },
       )
     } else {
       items.push(
         { label: str.edit.imageMenu, icon: 'image', sep: true, run: pickImage, disabled: !s },
-        { label: str.table.insert, icon: 'table', run: () => editor.insertTable(3, 3), disabled: !s },
-        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵'), run: () => editor.insertPageBreak(), disabled: !s },
+        { label: str.table.insert, icon: 'table', run: () => editor.insertTable(3, 3), disabled: !s || tracksOnly },
+        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵'), run: () => editor.insertPageBreak(), disabled: !s || tracksOnly },
       )
     }
     // the style takes the look of the selection; every paragraph of that style follows
@@ -1397,10 +1398,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         label: str.docx.updateStyle,
         icon: 'styleMatch',
         sep: true,
-        disabled: !s || !!s.img,
+        disabled: !s || !!s.img || tracksOnly,
         items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
       },
-      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\'), run: () => editor.clearFormat(), disabled: !s },
+      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\'), run: () => editor.clearFormat(), disabled: !s || tracksOnly },
       { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a'), run: () => editor.selectAll() },
     )
     return items
@@ -1769,8 +1770,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 client={client}
                 docStyle={docStyle}
                 editing={isEditing}
-                colResize={colResize}
-                onHF={isEditing && done && !nativeOdt ? openHF : undefined}
+                colResize={tracksOnly ? undefined : colResize}
+                onHF={isEditing && done && !nativeOdt && !tracksOnly ? openHF : undefined}
                 lines={st.lines}
               />
             ),
@@ -1779,7 +1780,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         </div>
         {imgBox && (
           <div className="de-img-sel" style={{ left: imgBox.x, top: imgBox.y, width: imgBox.w, height: imgBox.h }}>
-            {HANDLES.map((d) => (
+            {(tracksOnly ? [] : HANDLES).map((d) => (
               <span key={d} className={`de-img-h de-img-${d}`} onMouseDown={(e) => startResize(d, e)} />
             ))}
             {resizeRatio.current && (
@@ -1851,8 +1852,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           painter={painter}
           onLink={askLink}
           image={imageActions}
-          onPageSetup={done && !nativeOdt ? () => setPageDlg(true) : undefined}
-          onHeaderFooter={done && !nativeOdt ? () => setHfDlg('header') : undefined}
+          onPageSetup={done && !nativeOdt && !tracksOnly ? () => setPageDlg(true) : undefined}
+          onHeaderFooter={done && !nativeOdt && !tracksOnly ? () => setHfDlg('header') : undefined}
           noTracking={nativeOdt}
           tracksOnly={tracksOnly}
           onNotice={setToast}

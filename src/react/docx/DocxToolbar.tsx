@@ -112,7 +112,7 @@ export function DocxToolbar(props: {
   onHeaderFooter?: () => void
   /** changes cannot be tracked (the file could not hold them) */
   noTracking?: boolean
-  /** the document takes tracked changes only: they are neither turned off nor accepted here */
+  /** the document takes tracked changes only: they are neither turned off nor accepted here, and what makes none is off */
   tracksOnly?: boolean
   /** a short message for the user (toast) */
   onNotice?: (text: string) => void
@@ -131,6 +131,7 @@ export function DocxToolbar(props: {
   }, [editor])
   const font = fontName(st?.font)
   const dis = !st
+  const off = dis || !!props.tracksOnly
   const sz = st?.sz ? Math.round(st.sz * 2) / 2 : undefined
   const line = st?.line ? Math.round(st.line * 100) / 100 : ''
 
@@ -146,7 +147,7 @@ export function DocxToolbar(props: {
       <Btn icon="undo" title={kb(t.edit.undo, shortcut('mod+z'))} disabled={!editor.canUndo} onClick={() => editor.undo()} />
       <Btn icon="redo" title={kb(t.edit.redo, shortcut('mod+y'))} disabled={!editor.canRedo} onClick={() => editor.redo()} />
       <Btn icon="paint" title={t.docx.paint} active={props.painter} disabled={dis} onClick={() => editor.copyFormat()} />
-      {st?.inTable && (
+      {st?.inTable && !props.tracksOnly && (
         <>
           <Sep />
           <Menu
@@ -204,15 +205,19 @@ export function DocxToolbar(props: {
       {st?.img && (
         <>
           <Sep />
-          <Btn icon="minus" title={t.docx.smaller} onClick={() => editor.resizeImage(0.8)} />
-          <span className="de-tb-hint" style={{ margin: 0 }}>
-            {Math.round(st.img.w)}×{Math.round(st.img.h)}pt
-          </span>
-          <Btn icon="plus" title={t.docx.larger} onClick={() => editor.resizeImage(1.25)} />
-          <Btn icon="fit" title={t.docx.fitWidth} onClick={() => editor.resizeImage('fit')} />
-          <Btn icon="imgOrig" title={t.docx.originalSize} onClick={image.original} />
-          <Btn icon="imgReplace" title={t.docx.replaceImage} onClick={image.replace} />
-          <Btn icon="alt" title={t.edit.altText} active={!!st.img.alt} onClick={image.alt} />
+          {!props.tracksOnly && (
+            <>
+              <Btn icon="minus" title={t.docx.smaller} onClick={() => editor.resizeImage(0.8)} />
+              <span className="de-tb-hint" style={{ margin: 0 }}>
+                {Math.round(st.img.w)}×{Math.round(st.img.h)}pt
+              </span>
+              <Btn icon="plus" title={t.docx.larger} onClick={() => editor.resizeImage(1.25)} />
+              <Btn icon="fit" title={t.docx.fitWidth} onClick={() => editor.resizeImage('fit')} />
+              <Btn icon="imgOrig" title={t.docx.originalSize} onClick={image.original} />
+              <Btn icon="imgReplace" title={t.docx.replaceImage} onClick={image.replace} />
+              <Btn icon="alt" title={t.edit.altText} active={!!st.img.alt} onClick={image.alt} />
+            </>
+          )}
           {image.download && <Btn icon="save" title={t.docx.downloadImage} onClick={image.download} />}
           <Btn icon="trash" title={t.docx.deleteImage} onClick={() => editor.deleteSelection()} />
         </>
@@ -222,7 +227,7 @@ export function DocxToolbar(props: {
         title={t.docx.style}
         width={118}
         menuWidth={250}
-        disabled={dis}
+        disabled={off}
         value={styleValue}
         placeholder={t.docx.stylePlaceholder}
         options={styleOpts}
@@ -242,7 +247,7 @@ export function DocxToolbar(props: {
       <Sep />
       <Btn icon="link" title={kb(t.edit.link, shortcut('mod+k'))} active={!!st?.link} disabled={dis} onClick={props.onLink} />
       <Btn icon="image" title={t.edit.image} disabled={dis} onClick={() => void pickFiles().then((f) => void (f.length && editor.insertImages(f)))} />
-      <Pop icon="table" title={t.table.insert} disabled={dis || st?.inTable}>
+      <Pop icon="table" title={t.table.insert} disabled={off || st?.inTable}>
         {(close) => <GridPicker onPick={(r, c) => (close(), editor.insertTable(r, c))} />}
       </Pop>
       <Btn icon="pageSetup" title={t.docx.pageSetup} disabled={!props.onPageSetup} onClick={() => props.onPageSetup?.()} />
@@ -281,30 +286,30 @@ export function DocxToolbar(props: {
         )}
       </Pop>
       <Sep />
-      <Btn icon="alignLeft" title={t.edit.alignLeft} active={st?.align === 'left'} disabled={dis} onClick={() => editor.setPara({ align: 'left' }, { align: 'left' })} />
-      <Btn icon="alignCenter" title={t.edit.center} active={st?.align === 'center'} disabled={dis} onClick={() => editor.setPara({ align: 'center' }, { align: 'center' })} />
-      <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={dis} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
-      <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={dis} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
-      <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={dis} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
+      <Btn icon="alignLeft" title={t.edit.alignLeft} active={st?.align === 'left'} disabled={off} onClick={() => editor.setPara({ align: 'left' }, { align: 'left' })} />
+      <Btn icon="alignCenter" title={t.edit.center} active={st?.align === 'center'} disabled={off} onClick={() => editor.setPara({ align: 'center' }, { align: 'center' })} />
+      <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={off} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
+      <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={off} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
+      <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={off} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
       <Dropdown
         title={t.docx.spacing}
         icon="lineSpacing"
         label={null}
         menuWidth={150}
-        disabled={dis}
+        disabled={off}
         value={line}
         options={LINE_SPACING.map((x) => ({ value: x.value, label: x.k ? t.format.spacings[x.k] : formatNumber(t, x.value) }))}
         onChange={(v) => editor.setPara({ line: v }, { line: v, lineRule: 'auto' })}
       />
       <Sep />
-      <Btn icon="bullets" title={t.edit.bullets} active={st?.lst === 'bullet'} disabled={dis} onClick={() => editor.toggleList('bullet')} />
-      <Btn icon="numbers" title={t.edit.numbers} active={st?.lst === 'number'} disabled={dis} onClick={() => editor.toggleList('number')} />
-      <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab'))} disabled={dis} onClick={() => editor.indent(-1)} />
-      <Btn icon="indent" title={kb(t.edit.indentMore, 'Tab')} disabled={dis} onClick={() => editor.indent(1)} />
+      <Btn icon="bullets" title={t.edit.bullets} active={st?.lst === 'bullet'} disabled={off} onClick={() => editor.toggleList('bullet')} />
+      <Btn icon="numbers" title={t.edit.numbers} active={st?.lst === 'number'} disabled={off} onClick={() => editor.toggleList('number')} />
+      <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab'))} disabled={off} onClick={() => editor.indent(-1)} />
+      <Btn icon="indent" title={kb(t.edit.indentMore, 'Tab')} disabled={off} onClick={() => editor.indent(1)} />
       <Sep />
       <Btn icon="sup" title={t.edit.sup} active={st?.va === 'sup'} disabled={dis} onClick={() => editor.toggleScript('sup')} />
       <Btn icon="sub" title={t.edit.sub} active={st?.va === 'sub'} disabled={dis} onClick={() => editor.toggleScript('sub')} />
-      <Btn icon="pagebreak" title={kb(t.docx.pageBreak, shortcut('mod+enter'))} disabled={dis || st?.inTable} onClick={() => editor.insertPageBreak()} />
+      <Btn icon="pagebreak" title={kb(t.docx.pageBreak, shortcut('mod+enter'))} disabled={off || st?.inTable} onClick={() => editor.insertPageBreak()} />
       <Btn icon="clear" title={kb(t.edit.clearFormat, shortcut('mod+\\'))} disabled={dis} onClick={() => editor.clearFormat()} />
       <Sep />
       {props.onOutline && <Btn icon="outline" title={t.docx.outline} active={props.outline} onClick={props.onOutline} />}

@@ -214,6 +214,7 @@ the target. For example, a host size input can use `disabled={!f}` and send a si
 Controller actions obey `allowSave`, `allowDownload` and `allowOpen` even when the File menu is hidden.
 `fileMenu={false}` hides the menu and disables its Open and Print shortcuts. Ctrl/⌘+S and host controller commands remain available, subject to their own permissions.
 `allowEdit` controls the Edit/View toggle and CSV import; `editable` and `setEditing()` control edit mode, including when the toggle is hidden.
+A Word document protected for comments only is never `editing` nor `canEdit`; `editable` and `setEditing(true)` then allow comments (as `comments.canComment` does).
 Prevent the default mouse-down action on host outline buttons (as above) to preserve the editor focus and an open XLSX formula while switching sheets.
 New/Open replace the document and remain available for a read-only file when `allowOpen` permits them.
 Import requires `allowEdit` and an editable workbook; it remains available with `allowOpen={false}`. Controllers are created with
@@ -638,7 +639,7 @@ doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'o
 // open(src, { password }): a .docx / .xlsx / .pptx / .doc / .xls / .ppt encrypted with one; without the right one the error has a `code` (see Password-protected files)
 doc.info.encrypted                         // true: it was opened with a password. What 'save' gives has none
 doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx); 'odt': an .odt that is saved as one
-doc.info.protection                        // a Word document that is protected: { edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms', password?: true }
+doc.info.protection                        // a Word document that is protected: { edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms', password?: true }. The views follow it; `doc.call('docx.edit', …)` and the other calls are not refused: an application that makes changes of its own looks here first
 doc.info.trackRevisions                    // true: a Word document whose changes are to be tracked
 doc.info.signed                            // true: the file has a digital signature (not checked). 'save' after a change leaves it out
 // open(src, { nativeOdf: true }): an .odt is saved as .odt, what was not edited kept as it is in the file (default: saved as .docx)
@@ -683,8 +684,9 @@ await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), 
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
 // byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
 // open(src, { language: 'python' }): a text file is source code in this language (as the `language` prop)
-// the worker also emits `warning` ({ text }) when a file opened but not whole (a CSV with more than 16,384 columns, or with a quote
+// the worker also emits `warning` ({ text, unsigned }) when a file opened but not whole (a CSV with more than 16,384 columns, or with a quote
 // that is never closed) and when formulas show #VALUE! for want of rows of a paged sheet (the viewer shows it as a message).
+// `unsigned: true`: the file just saved has no digital signature any more, the one opened had
 // `save` and `xlsx.text` reject while a sheet's load has failed: what they would write lacks the rows that did not arrive
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator

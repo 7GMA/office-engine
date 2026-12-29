@@ -371,8 +371,14 @@ function Viewer(props: DocViewerProps) {
   const [unlocked, setUnlocked] = useState<unknown>(null)
   const protection = unlocked === client ? undefined : client?.info?.protection?.edit
   const locked = !!protection && protection !== 'trackedChanges'
+  // (until a save took the signature out)
+  const [unsigned, setUnsigned] = useState<unknown>(null)
+  const signatureGone = useRef<unknown>(null)
+  const signed = !!client?.info?.signed && unsigned !== client
+  // (one that takes comments only: "editing" it is to write them, once the reader or the host asks for that)
+  const commentsOnly = protection === 'comments'
   // a mail message, view only as well: the document it is shown as is not shared live (a peer's edits would change it)
-  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit && !locked) || (protection === 'comments' && allowEdit ? 'comments' : false) || (!locked && props.comments && props.comments.canComment ? 'comments' : false))
+  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit && !locked) || (editing && commentsOnly && allowEdit ? 'comments' : false) || ((!locked || commentsOnly) && props.comments && props.comments.canComment ? 'comments' : false))
   const srcFormat = client?.info?.imported
   // an SVG file: the picture alone, read only (its text is edited in the source pane)
   const isPicture = srcFormat === 'svg'
@@ -383,7 +389,8 @@ function Viewer(props: DocViewerProps) {
   // converted from another format (Apple Pages, Keynote, Numbers, Microsoft Visio, a mail message): view only
   const readOnly = !!client?.info?.from || isPicture || isPdf || (isCode && !!props.collab)
   // with collaboration, editing waits for the shared history (offline edits sync on reconnect)
-  const canEdit = !readOnly && !locked && (!props.collab || collab.status === 'live' || collab.status === 'offline')
+  const joined = !props.collab || collab.status === 'live' || collab.status === 'offline'
+  const canEdit = !readOnly && !locked && joined
   const [statusEl, setStatusEl] = useState<HTMLSpanElement | null>(null)
 
   // ---- source (Markdown, HTML, SVG, diagrams): edited side by side with the document built from it ----
@@ -490,7 +497,7 @@ function Viewer(props: DocViewerProps) {
     cmCtl.opts = cmOpts
     cmCtl.t = t
     cmCtl.me = cmOpts.user ?? props.collab?.user ?? { name: 'Me' }
-    cmCtl.canComment = !readOnly && (!locked || protection === 'comments') && (cmOpts.canComment ?? (protection === 'comments' ? allowEdit && (!props.collab || collab.status === 'live' || collab.status === 'offline') : editing && canEdit))
+    cmCtl.canComment = !readOnly && (!locked || commentsOnly) && (cmOpts.canComment ?? (editing && (commentsOnly ? allowEdit && joined : canEdit)))
   }
   const cmState = useCommentsState(cmCtl)
   const cmOpenAtLoad = !!cmOpts.open
@@ -705,6 +712,7 @@ function Viewer(props: DocViewerProps) {
       else download(blob, original ? fileName : saveName)
       if (saveSession.live && (!original || !onSave)) {
         saveSession.stored = Math.max(saveSession.stored, revision)
+        setUnsigned(signatureGone.current)
         publish()
       }
       if (saveSession.live) said?.()
@@ -941,7 +949,14 @@ function Viewer(props: DocViewerProps) {
   const [toast, setToast] = useState<string | null>(null)
   const clearToast = useCallback(() => setToast(null), [])
   // the file opened but not whole (a CSV with more columns than a sheet holds): what is missing is said, not left to be found
-  useEffect(() => client?.on('warning', (w) => setToast(w.text)), [client])
+  useEffect(
+    () =>
+      client?.on('warning', (w) => {
+        if (w.unsigned) signatureGone.current = client
+        setToast(w.text)
+      }),
+    [client],
+  )
   // a protected file is saved without its password: said when it opens, before anything is saved from it
   const unprotects = !!client?.info?.encrypted && canSave
   useEffect(() => {
@@ -1180,12 +1195,12 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     ctl.update({ kind: client?.kind ?? null, loading: busy, editing: docEditable, canEdit: !!client && editAllowed && canEdit, dirty, saving })
   }, [ctl, client, busy, docEditable, editAllowed, canEdit, dirty, saving])
-  const commands = useRef({ editAllowed, save: saveFile, fileActions, cmCtl })
-  commands.current = { editAllowed, save: () => saveFile(), fileActions, cmCtl }
+  const commands = useRef({ editAllowed, commentsOnly, save: saveFile, fileActions, cmCtl })
+  commands.current = { editAllowed, commentsOnly, save: () => saveFile(), fileActions, cmCtl }
   useIsoLayoutEffect(() => {
     return ctl.attachViewer({
       setEditing: (on) => {
-        if (!on || commands.current.editAllowed) setEditing(on)
+        if (!on || commands.current.editAllowed || commands.current.commentsOnly) setEditing(on)
       },
       save: () => commands.current.save(),
       fileAction: (id) => commands.current.fileActions.run(id),
@@ -1294,10 +1309,10 @@ function Viewer(props: DocViewerProps) {
               {cmCount > 0 && <span className="de-cm-n">{cmCount}</span>}
             </button>
           )}
-          {client && allowEdit && !readOnly && !locked && !codeShown && (
-            <button type="button" className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
-              <Icon name={editing ? 'view' : 'edit'} size={16} />
-              {editing ? t.bar.view : t.bar.edit}
+          {client && allowEdit && !readOnly && (!locked || (commentsOnly && !!cmCtl && cmOpts.canComment === undefined)) && !codeShown && (
+            <button type="button" className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : commentsOnly ? t.bar.toComment : t.bar.toEdit}>
+              <Icon name={editing ? 'view' : commentsOnly ? 'commentAdd' : 'edit'} size={16} />
+              {editing ? t.bar.view : commentsOnly ? t.edit.comment : t.bar.edit}
             </button>
           )}
           {client && canSave && ((editing && !readOnly && !locked) || dirty) && (
@@ -1328,10 +1343,11 @@ function Viewer(props: DocViewerProps) {
         </div>
       )}
       {/* what the file says of its changes, where it is offered for editing */}
-      {client && allowEdit && !readOnly && !codeShown && (locked || editing) && (protection || client.info?.signed) && (
+      {client && allowEdit && !readOnly && !codeShown && (locked || editing) && (protection || signed) && (
         <div className="de-src-notice de-protected" role="status">
-          {[protection && t.bar.protectedBy[protection], client.info?.signed && !locked && t.bar.signed].filter(Boolean).join(' ')}
-          {locked && !client.info?.protection?.password && (
+          {[protection && t.bar.protectedBy[protection], signed && !locked && t.bar.signed].filter(Boolean).join(' ')}
+          {/* (where the button that edits would be: without the bar the host has taken editing out) */}
+          {locked && toolbar && !client.info?.protection?.password && (
             <button
               type="button"
               className="de-btn"
