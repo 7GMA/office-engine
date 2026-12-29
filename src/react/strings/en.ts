@@ -410,6 +410,7 @@ export const en = {
     /** an edit made a circular reference; `cells` as `B2, B3` */
     circular: (cells: string) => `Circular reference (${cells}): a formula reads its own result. The cells of the circle show 0 until it is broken.`,
     circularShared: (cells: string) => `Not computed in a shared workbook (${cells}): a circular reference that reads the time or a random number.`,
+    staleTables: (cells: string) => `Data table not computed here (${cells}): it shows the results from before the change. Excel computes it when it opens the file.`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `The selection has more than ${max.toLocaleString(locale)} cells: select fewer to fill them`,
     mergedPaste: 'Cannot paste here: the cells would fill merged cells. Unmerge them, or paste into one cell.',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
@@ -450,6 +451,9 @@ export const en = {
     sheetNameShortened: (name: string) => `Sheet names have at most 31 characters: shortened to “${name}”.`,
     sheetNameInvalidChars: 'Sheet names cannot contain \\ / ? * [ ] : — they were replaced by _.',
     duplicateSheet: 'Duplicate sheet',
+    notCopied: (what: string) => `The copy of the sheet has no ${what}.`,
+    lacked: { controls: 'form controls', objects: 'embedded objects', slicers: 'slicers', timelines: 'timelines', queries: 'data connections (its cells hold the values)' },
+    lackedSeparator: ', ',
     moveLeft: 'Move left',
     moveRight: 'Move right',
     deleteSheet: 'Delete sheet',

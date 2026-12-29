@@ -407,6 +407,8 @@ export function cutEdited(cut: PendingCut, res: XlsxEditResult, sheets: { path: 
   }
   const { at } = next
   const g = res.range
+  // (of a table's last rows the first one stays, emptied, before those that went: an edit of its cells)
+  if (at && res.keptRow && res.relocated?.kind === 'shift' && res.relocated.sheet === at.sheet && at.r0 < res.relocated.at && at.r0 + at.h >= res.relocated.at) return { ...next, at: null }
   // an edit of cells that meets the emptied ones. (`sheetwide`: its range stands for the sheet, a column's width say)
   const here = at && !res.relocated && !res.sheets && !res.sheetwide && sheets[res.sheet]?.path === at.sheet
   return here && g.r0 < at.r0 + at.h && g.r1 >= at.r0 && g.c0 < at.c0 + at.w && g.c1 >= at.c0 ? { ...next, at: null } : next

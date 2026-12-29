@@ -234,6 +234,7 @@ export class XlsxCollabWorker {
       // (where the sheet's rows end now, for what was recorded to follow them: not said of one that ends where Excel's do)
       const rows = found && op.t === 'sheet' ? this.wb.sheetsData.get(this.index(op.sheet))?.rowLimit : undefined
       if (rows === MAX_TEXT_ROWS) found!.rows = rows
+      if (found && res?.keptRow) found.kept = true
       if (found) carried = { ...carried, did: found }
       const change = changeOf({ ...op, did: found, renamed: ch?.renamed })
       if (change) this.changes.push(change)

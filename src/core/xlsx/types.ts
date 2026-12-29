@@ -419,6 +419,9 @@ export type Relocation =
 /** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
+/** what a copy of a sheet is made without */
+export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
+
 export interface XlsxEditResult {
   /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides) */
   replaced?: { cells: number; left: number }
@@ -426,6 +429,8 @@ export interface XlsxEditResult {
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */
   addedRow?: number
+  /** rows were deleted that took all the data rows of a table: the first of them stayed, empty, and one less went */
+  keptRow?: boolean
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
@@ -446,6 +451,8 @@ export interface XlsxEditResult {
   styles?: { index: number; css: CellCss; format: string }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
+  /** a sheet was duplicated (`bookOp`): what of the original the copy does not have */
+  notCopied?: NotCopied[]
   /** sheet list changed */
   sheets?: SheetInfo[]
   /** the path of the sheet added (`bookOp` add, `xlsx.import`) */
@@ -463,6 +470,8 @@ export interface XlsxEditResult {
    * which keep their values, as no two copies would compute it alike (8 at most)
    */
   uncomputed?: { sheet: number; r: number; c: number }[]
+  /** what-if data tables (by their first cell) that the action changed an input of: their results are not computed here */
+  staleTables?: { sheet: number; r: number; c: number }[]
   /** the sheet reaches further than before (a formula filled cells past its last row / column): its rows and columns now */
   grown?: { rows: number; cols: number }
   /**

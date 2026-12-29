@@ -530,7 +530,7 @@ class XlsxStore {
   applied(res: XlsxEditResult | null, meta: WorkbookMeta) {
     if (!res) return
     // (circular references: said to the one whose action it was, not for what others did or for an edit made again)
-    if ((res.circular || res.uncomputed) && !res.remote && !res.rebased) this.onCircles?.(res)
+    if ((res.circular || res.uncomputed || res.staleTables) && !res.remote && !res.rebased) this.onCircles?.(res)
     // cells copied or cut go through what someone else changed in a room, and what changed no cell (the list of sheets,
     // a width, rows put in, also by Undo); an edit of cells made here forgets them
     const from = this.clip?.from
@@ -849,7 +849,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     store.onCircles = (res) => {
       const sheets = res.sheets ?? meta.sheets
       const list = (cells: NonNullable<XlsxEditResult['circular']>) => cells.map((x) => `${x.sheet === res.sheet ? '' : `${sheets[x.sheet]?.name}!`}${colName(x.c)}${x.r + 1}`).join(', ')
-      setCircles([res.circular && str.xlsx.circular(list(res.circular)), res.uncomputed && str.xlsx.circularShared(list(res.uncomputed))].filter(Boolean).join(' '))
+      setCircles([res.circular && str.xlsx.circular(list(res.circular)), res.uncomputed && str.xlsx.circularShared(list(res.uncomputed)), res.staleTables && str.xlsx.staleTables(list(res.staleTables))].filter(Boolean).join(' '))
     }
     return () => void (store.onCircles = undefined)
   }, [store, meta, str])
@@ -867,6 +867,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       store.applied(res, meta)
       historyCleared()
       viewer.setDirty(true)
+      // (only to the one who duplicated: the others of a room did not ask for the copy)
+      if (res?.notCopied) setNote(str.xlsx.notCopied(res.notCopied.map((w) => str.xlsx.lacked[w]).join(str.xlsx.lackedSeparator)))
       if (goTo && res) setActive(goTo())
       bump()
     } catch (e) {

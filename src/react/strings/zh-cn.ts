@@ -405,6 +405,7 @@ export const zhCn: Strings = {
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `仅粘贴了前 ${max.toLocaleString(locale)} 个单元格，共 ${total.toLocaleString(locale)} 个`,
     circular: (cells: string) => `循环引用（${cells}）：公式引用了自身的结果。在解除循环之前，循环中的单元格显示 0。`,
     circularShared: (cells: string) => `在共享工作簿中不计算（${cells}）：读取时间或随机数的循环引用。`,
+    staleTables: (cells: string) => `模拟运算表未在此处重新计算（${cells}）：显示的是更改前的结果。Excel 打开文件时会重新计算。`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `所选区域超过 ${max.toLocaleString(locale)} 个单元格：请减少选择范围后再填充`,
     mergedPaste: '此处无法粘贴：粘贴内容会落入合并单元格。请先取消合并，或粘贴到单个单元格。',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
@@ -444,6 +445,9 @@ export const zhCn: Strings = {
     sheetNameShortened: (name: string) => `工作表名称最多 31 个字符：已缩短为“${name}”。`,
     sheetNameInvalidChars: '工作表名称不能包含 \\ / ? * [ ] : ——已替换为 _。',
     duplicateSheet: '复制工作表',
+    notCopied: (what: string) => `工作表副本不包含：${what}。`,
+    lacked: { controls: '表单控件', objects: '嵌入对象', slicers: '切片器', timelines: '日程表', queries: '数据连接（单元格中保留数值）' },
+    lackedSeparator: '、',
     moveLeft: '向左移动',
     moveRight: '向右移动',
     deleteSheet: '删除工作表',

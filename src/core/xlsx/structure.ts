@@ -6,7 +6,8 @@ import { shiftFormula, translateFormula, translator } from './formula'
 import type { ColInfo, FrozenPanes, Merge, Range, RowAttrs } from './types'
 import { shiftPanes } from './panes'
 import type { Shift } from './follow'
-import type { CellXtra } from './cellxtra'
+import type { Measure } from './anchors'
+import { type CellXtra, XtraMap } from './cellxtra'
 import { colAt, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
@@ -18,6 +19,7 @@ export interface Snapshot {
   dynamic: Set<number>
   uncomputed: Set<number>
   xtra: Map<number, CellXtra>
+  measure?: Measure
   shifts: Shift[]
   merges: Merge[]
   colInfo: ColInfo[]
@@ -46,7 +48,8 @@ export function snapshot(d: SheetData): Snapshot {
     arrays: new Map(d.arrays),
     dynamic: new Set(d.dynamic),
     // (an entry is never changed in place)
-    xtra: new Map(d.xtra),
+    xtra: new XtraMap(d.xtra),
+    measure: d.measure,
     shifts: d.shifts.slice(),
     merges: d.merges.map((m) => ({ ...m })),
     colInfo: d.colInfo.map((c) => ({ ...c })),
@@ -70,7 +73,8 @@ export function restore(d: SheetData, s: Snapshot) {
   d.uncomputed = new Set(s.uncomputed)
   d.arrays = new Map(s.arrays)
   d.dynamic = new Set(s.dynamic)
-  d.xtra = new Map(s.xtra)
+  d.xtra = new XtraMap(s.xtra)
+  d.measure = s.measure
   d.shifts = s.shifts.slice()
   d.merges = s.merges.map((m) => ({ ...m }))
   d.colInfo = joinCols(s.colInfo.map((c) => ({ ...c })))
@@ -306,7 +310,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.dynamic = dynamic
   // what the file holds of the cells besides their value (rich value metadata, runs, data tables) goes with them
   if (d.xtra.size) {
-    const xtra = new Map<number, CellXtra>()
+    const xtra = new XtraMap()
     for (const [key, x] of d.xtra) {
       let r = Math.floor(key / MAX_COL)
       let c = key % MAX_COL

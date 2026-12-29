@@ -129,8 +129,10 @@
  *   the rectangle's margins), and one flipped vertically keeps the side
  *   its text begins at, which is the other one
  * - 54: a picture inserted as SVG comes with its raster, and both are written (`svg` of an image operation)
+ * - 55: deleting all data rows of a table leaves the first of them, empty; a duplicated sheet has copies of its tables,
+ *   comments, drawings and pivot tables
  */
-export const OPS_REV = 54
+export const OPS_REV = 55
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
