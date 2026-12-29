@@ -360,6 +360,16 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout, { picture: rich?.picture })
 }
 
+/**
+ * Whether clipboard HTML holds text out of a paragraph, not the paragraph: our own says so (`data-oe-part`), and Word
+ * begins what was copied inside the element of the paragraph then, not before it.
+ */
+export function isPartOfPara(html: string): boolean {
+  if (/<[a-z][^<>]*\sdata-oe-part\b/i.test(html)) return true
+  const at = html.lastIndexOf('<!--StartFragment')
+  return at >= 0 && [...html.slice(0, at).matchAll(/<(\/?)(?:p|li|h[1-6])(?=[\s>])/gi)].at(-1)?.[1] === ''
+}
+
 /** the paragraphs of a file, from the tree of the light parser: the one reading of it, for the view and for the save */
 export function fileParas(root: LElement, read: Read): PastedPara[] {
   return convert(root, {}, true, true, false, read)

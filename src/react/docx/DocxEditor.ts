@@ -17,7 +17,7 @@ import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
-import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
+import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
@@ -2345,7 +2345,10 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...r, own, data: pictureAddress(shown.get(own), own, room) }
       }),
     }))
-    data.setData('text/html', docxBodyHtml(keyed, undefined, 'clipboard'))
+    const html = docxBodyHtml(keyed, undefined, 'clipboard')
+    // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
+    const part = pas.length === 1 && (s.o > 0 || e.o < plen(this.para(s.pa)!.runs as RRun[]))
+    data.setData('text/html', part ? html.replace(/<(h[1-6]|li)\b/, '<$1 data-oe-part') : html)
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true
@@ -3002,6 +3005,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // tables are made at top level only: in a cell a pasted table is lines of text
     const items = htmlToParas(html, true, { tables: !inCell, paste: true })
     if (!items.length) return false
+    // (a word out of a heading or an item is a word)
+    if (items.length === 1 && isPartOfPara(html)) items[0] = { runs: items[0].runs, table: items[0].table }
     void this.pasteItems(sel, items).catch(failed)
     return true
   }
@@ -3136,11 +3141,28 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
+  /**
+   * One paragraph pasted alone into the empty one at `sel`: whether that one becomes the list item or the heading it is.
+   * Not an item (it stays one of its own list), nor a heading made an item; not a part a page break cuts a paragraph
+   * into, as the rest of it would change along; nor where the text that was there stays, struck out.
+   */
+  private takesKind(sel: Sel, { list }: PastedPara): boolean {
+    const [{ pa }] = ordered(this, sel)
+    const p = this.para(pa)
+    const c = this.container(pa)
+    if (!p || !c || listOf(p) || (list && (p.ps.outline ?? 9) < 9) || (this.tracking && !collapsed(sel))) return false
+    // (a table cell of a Markdown file holds text only)
+    if (c.cell && this.client.info?.imported === 'markdown') return false
+    return !samePara(c.list[c.at - 1], p) && !samePara(c.list[c.at + 1], p)
+  }
+
   private pasteParas(sel: Sel, paras: PastedPara[]) {
     const lines = paras.map((p) => p.runs as RRun[])
     const headingOf = (p: PastedPara | undefined) => (p?.heading ? this.styles.find((s) => s.name.toLowerCase() === `heading ${p.heading}`)?.id : undefined)
     const into = this.para(ordered(this, sel)[0].pa)?.sid
+    const alone = paras.length === 1 && this.takesKind(sel, paras[0])
     const props = paras.map((p, i) => {
+      if (paras.length === 1 && !alone) return undefined
       // a paragraph after a list item is split from it and would stay an item
       const leaves = !p.list && i > 0 && !!paras[i - 1].list
       const h = headingOf(p)
