@@ -356,7 +356,7 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
 function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null {
   if (!collapsed(sel)) {
     const plan = planDelete(host, sel)
-    if (plan && !plan.applied) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
+    if (plan) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
     return plan
   }
   const p = host.para(sel.a.pa)

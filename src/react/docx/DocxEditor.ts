@@ -291,6 +291,8 @@ const heldIn = (blocks: Block[]): Map<number, { text: string; objects: string }>
 const samePara = (b: Block | undefined, p: Paragraph) => b?.t === 'p' && b.pid === p.pid
 /** whether text in `p` is seen: not where all of it is hidden (`w:vanish`, a run with no size here), nor where it is empty and its mark is hidden */
 const seen = (p: Paragraph): boolean => (p.runs.length ? p.runs.some((r) => !(r.t === 'shape' && !r.w && !r.h)) : !(p.caret as { s?: RunStyle } | undefined)?.s?.vanish)
+/** whether `r` can be marked as deleted, or is: text, and the reference of a note with a mark of its own (see track.ts) */
+const markable = (r: Inline): boolean => r.t === 'text' || (r.t === 'ref' && r.own !== undefined) || r.tc?.k === 'del'
 /** `p`, a new paragraph with nothing in it, without what hides the text of the one it was made like: the look of its mark, or its style */
 const unhidden = (p: Paragraph): Paragraph => ({ ...p, sid: undefined, pd: { style: '', list: 'none', pageBreak: false, mark: { bare: true } } })
 
@@ -568,8 +570,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (this.tracking) {
       const pas = this.parasIn(lo, hi)
       const at = { pa: pas[0], o: 0 }
-      // (a paragraph at a time: an edit of one, emptied, is a deletion of its text and nothing else)
-      this.together(() => pas.forEach((pa) => this.replace([pa], [this.withRuns(this.para(pa)!, [])], { a: { pa, o: 0 }, f: { pa, o: 0 } })))
+      // (a paragraph at a time: a deletion of its text and nothing else)
+      this.together(() => pas.forEach((pa) => this.strike([pa], { pa, o: 0 }, { pa, o: plen(this.para(pa)!.runs as RRun[]) })))
       this.shown({ a: at, f: at })
       return at
     }
@@ -669,23 +671,27 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * Suggesting, over tables or section breaks: the text of the paragraphs `pas` from `s` to `e` is struck out, those side
    * by side as in any deletion. What cannot be suggested stays: a table, a section break, the paragraphs around them apart,
-   * and a paragraph of hidden text.
+   * a paragraph of hidden text, a picture or another object, with the mark of its paragraph.
    */
   private strike(pas: string[], s: Pos, e: Pos): Pos {
-    const groups: string[][] = []
-    for (const pa of pas.filter((x) => seen(this.para(x)!))) {
-      const g = groups[groups.length - 1]
-      if (g && shiftPa(g[g.length - 1], 1) === pa) g.push(pa)
-      else groups.push([pa])
+    const parts: Sel[] = []
+    let last: Sel | undefined
+    for (const pa of pas) {
+      const p = this.para(pa)!
+      if (!seen(p)) continue
+      const runs = p.runs as RRun[]
+      const [from, to] = [pa === s.pa ? s.o : 0, pa === e.pa ? e.o : plen(runs)]
+      const cuts: number[] = []
+      runs.reduce((o, r) => (o >= from && o < to && !markable(r as Inline) && cuts.push(o), o + rlen(r)), 0)
+      if (!cuts.length && last && shiftPa(last.f.pa, 1) === pa) {
+        last.f = { pa, o: to }
+        continue
+      }
+      ;[-1, ...cuts].forEach((o, k) => parts.push((last = { a: { pa, o: Math.max(o + 1, from) }, f: { pa, o: cuts[k] ?? to } })))
+      if (cuts.length) last = undefined
     }
     // (the last first: text suggested before is taken out, a paragraph of it whole)
-    this.together(() => {
-      for (const g of groups.reverse()) {
-        const last = g[g.length - 1]
-        const [a, f] = [g[0] === s.pa ? s : { pa: g[0], o: 0 }, last === e.pa ? e : { pa: last, o: plen(this.para(last)!.runs as RRun[]) }]
-        if (a.pa !== f.pa || a.o !== f.o) opDelete(this, { a, f })
-      }
-    })
+    this.together(() => parts.reverse().forEach((x) => collapsed(x) || opDelete(this, x)))
     this.shown({ a: s, f: s })
     return s
   }
@@ -2308,7 +2314,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   tab(sel: Sel, shift: boolean): boolean {
-    if (sel.f.pa.includes('.')) {
+    // (a selection from a table to text outside it, or into another: an indent of all it takes, as the buttons give)
+    if (sel.f.pa.includes('.') && path(sel.a.pa)[0] === path(sel.f.pa)[0]) {
       // move between table cells (Tab on the last cell adds a row)
       const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
       const t = this.st.blocks[bi] as Table
