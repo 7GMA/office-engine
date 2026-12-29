@@ -872,6 +872,13 @@ describe('tab stops past the end of the line (#768)', () => {
     expect(await ends(tabbed(right(468) + indR(36), 'a', 'bb', 'c'))).toEqual([['abb', 468], ['c', 12]])
   })
 
+  test('a line full to its end, with a space before the tab: the tab on the next line goes to its stop, as without such text', async () => {
+    const full = 'b'.repeat(39) + ' '
+    expect(await ends(tabbed(right(468), full, '15'))).toEqual([[full, 474], ['15', 468]])
+    expect(await ends(tabbed(stops(['left', 72]), full, '15'))).toEqual([[full, 474], ['15', 96]])
+    expect(await ends(tabbed('', full, '15'))).toEqual([[full, 474], ['15', 60]])
+  })
+
   test('centre and decimal stops, and several stops after another', async () => {
     expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
     expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])

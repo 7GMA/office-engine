@@ -1155,6 +1155,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         ptabUsed = true
         const pen = left + x
         const stop = tabStop(m, pen, first, avail, left, ptab)
+        // (more than the spaces a full line ends with is past its end)
+        const past = end > avail && x > avail + 0.01
         let w = Math.max(0, stop.pos - pen)
         if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
           const seg = following(m, { s: k, i: i + 1 }, stop.a === 'decimal')
@@ -1163,7 +1165,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
           end = w > 0 && to > avail && to <= most + 0.01 ? to : avail
         } else end = avail
         // (after text at a stop past the line's end there is no room: the tab ends the line)
-        if (x > avail + 0.01 && end === avail) w = 0
+        if (past && end === avail) w = 0
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
           const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
@@ -1198,9 +1200,9 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       any = true
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
-      if (soft && x + soft.w <= avail + 0.01) {
-        const end = clusterEnd(s, i, t.length)
-        if (soft.at.has(end)) brk = { pos: { s: k, i: end }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
+      if (soft && x + soft.w <= end + 0.01) {
+        const to = clusterEnd(s, i, t.length)
+        if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
       }
       // after hyphens and dashes, and after ideographs, a line can end
       if ((c === '-' || c === '\u2010' || c === '\u2013' || c === '\u2014' || c === '/') && /\w/.test(prevChar(segs, k, i))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
