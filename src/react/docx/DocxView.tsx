@@ -1664,7 +1664,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               const rows = parts[k]?.rows
               return (
                 // each in the width of its section (of a table, the rows to measure and one on each side of them)
-                <div key={i} style={{ width: `${at.width}pt` }}>
+                <div key={i} style={{ width: `${at.width}pt`, ...pastCss(at) }}>
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
@@ -1877,6 +1877,9 @@ interface PageViewProps {
   lines: WeakMap<Block, Lines>
 }
 
+/** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
+const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
+
 function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
@@ -1944,7 +1947,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
-      <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
+      <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, '--docx-past': `${own.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
@@ -1956,7 +1959,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         )}
         <div
           className={nCols > 1 ? 'de-page-body de-page-cols' : 'de-page-body'}
-          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
+          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...pastCss(section, page), ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
         >
           {nCols > 1
             ? columns.map((items, c) => (

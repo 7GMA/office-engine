@@ -39,8 +39,9 @@ export interface PBox {
   joinBottom: boolean
   /** how far its box goes out past its indents (see `boxHang`) */
   hang: Hang
-  /** the column's width */
+  /** the column's width, and how far past it a tab stop may be (see `breakPara`) */
   width: number
+  past?: number
 }
 
 const bw = (b: Border | undefined) => (b ? b.w * PX : 0)
@@ -102,16 +103,16 @@ function spacing(p: Paragraph, prev: Block | undefined, next: Block | undefined)
   return { before, after }
 }
 
-/** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`. */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room): Promise<PBox> {
+/** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`; `past`: see `breakPara`. */
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
   const { before, after } = spacing(p, prev, next)
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
   const padT = p.ps.bTop && !joinTop ? bw(p.ps.bTop) + bs(p.ps.bTop) : 0
   const padB = p.ps.bBottom && !joinBottom ? bw(p.ps.bBottom) + bs(p.ps.bBottom) : 0
-  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)))
-  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width }
+  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)), undefined, past)
+  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
 }
 
 /** the height of lines [from, to) of a paragraph box with what goes above the first and below the last */
@@ -255,7 +256,7 @@ function linesFrom(pb: PBox, at: Pos | undefined): { pb: PBox; k: number } {
   if (l && !before(at, l.from)) return { pb, k }
   const above = pb.lines.slice(0, k)
   const top = above.length ? above[k - 1].top + above[k - 1].h : 0
-  return { pb: { ...pb, lines: [...above, ...breakPara(pb.m, pb.width, undefined, at).map((x) => ({ ...x, top: x.top + top }))] }, k }
+  return { pb: { ...pb, lines: [...above, ...breakPara(pb.m, pb.width, undefined, at, pb.past).map((x) => ({ ...x, top: x.top + top }))] }, k }
 }
 
 /** a paragraph box's lines from the place `at` in its text, as many as go into `room` px */
@@ -281,8 +282,8 @@ function takePara(box: PBox, at: Pos | undefined, room: number, how: Take): Part
   }
 }
 
-/** blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes */
-export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0): Promise<Stack> {
+/** blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes (`past`: see `breakPara`) */
+export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0, past = 0): Promise<Stack> {
   const parts: { y: number; draw: (x: number, y: number, sink: Sink) => void; take: (from: Cursor | undefined, room: number, how: Take) => Part }[] = []
   const notes: Note[] = []
   let y = 0
@@ -290,7 +291,7 @@ export async function stack(env: Env, blocks: Block[], width: number, f: FieldVa
   for (let i = 0; i < shown.length; i++) {
     const b = shown[i]
     if (b.t === 'p') {
-      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), shown[i - 1], shown[i + 1])
+      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), shown[i - 1], shown[i + 1], undefined, past)
       for (const l of pb.lines) for (const ref of l.notes) notes.push({ ref, y: y + pb.before + pb.padT + l.top })
       parts.push({
         y,

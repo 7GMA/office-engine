@@ -1,5 +1,5 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
@@ -403,6 +403,15 @@ function tabsLaidOut(p: Paragraph): boolean {
 }
 
 /**
+ * The text of a run as the elements it is drawn in: each tab one, and the text between them up to each line break, where
+ * text can stand at a stop past the edge of the paragraph (it is moved there, see tabs.ts); else one.
+ */
+function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
+  if (!tabs || text.length < 2 || !/[\t\n]/.test(text) || !(p.ps.tabs?.some((t) => t.a !== 'left' && t.a !== 'clear') || p.runs.some((x) => x.t === 'ref' && x.ptab))) return [text]
+  return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
+}
+
+/**
  * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
  * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
  */
@@ -464,7 +473,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
-          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
+          {tabs ? tabPieces(x.text, x.ptab, x.tabs, true) : x.text}
         </span>
       )
     case 'img': {
@@ -626,7 +635,21 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
+      const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      else {
+        // (one link around them, not one each)
+        const href = shown.t === 'text' ? shown.href : undefined
+        let at = a
+        const views = parts.map((text, k) => {
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs exact={exact} />
+          at += text.length
+          return view
+        })
+        if (href) runs.push(<Fragment key={i}>{linked(inner, href, views)}</Fragment>)
+        else runs.push(...views)
+      }
     }
     o += n
   })
