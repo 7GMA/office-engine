@@ -170,6 +170,7 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - the results of a what-if data table are computed with the sheet: an older client keeps those of the file
  */
 export const OPS_REV = 76
 
