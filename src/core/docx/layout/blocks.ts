@@ -105,7 +105,7 @@ function spacing(p: Paragraph, prev: Block | undefined, next: Block | undefined)
 
 /** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`. */
 export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room): Promise<PBox> {
-  const m = await measurePara(env, p, f)
+  const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
   const { before, after } = spacing(p, prev, next)
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)

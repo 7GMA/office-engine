@@ -7,7 +7,8 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { placeFloat } from './place'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
@@ -327,8 +328,8 @@ class Flow {
     // (the page left is done: what it holds is counted now, not when the pages are written)
     if (this.pages.length) this.holdPage(this.page)
     const section = this.sections[sec]
-    const setup = section.page
     const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
+    const setup = sidesOf(section.page, no.number)
     const page: PageState = {
       ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0, carried: false, full: false,
       body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
@@ -465,7 +466,7 @@ class Flow {
         await this.newPage(s)
         return
       }
-      page.setup = { ...sec.page, mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
+      page.setup = { ...sidesOf(sec.page, page.number), mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
       this.frames(page, top)
       this.sectionOf.set(page, s)
       return
@@ -532,31 +533,16 @@ class Flow {
   // ---- floats -------------------------------------------------------------------
 
   /** where a float stands on the page: the frames its position is from */
-  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup): Placed {
+  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
-    const W = s.w * PX
-    const H = s.h * PX
-    const ml = s.ml * PX
-    const mr = s.mr * PX
-    const mt = s.mt * PX
-    const mb = s.mb * PX
-    const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: [0, ml], outsideMargin: [W - mr, mr] } as Record<string, [number, number]>
-    const v = { page: [0, H], margin: [mt, H - mt - mb], paragraph: [paraTop, 0], line: [paraTop, 0], text: [paraTop, 0], topMargin: [0, mt], bottomMargin: [H - mb, mb], insideMargin: [0, mt], outsideMargin: [H - mb, mb] } as Record<string, [number, number]>
-    const [hx, hw] = h[fl.hRel] ?? h.column
-    const [vy, vh] = v[fl.vRel] ?? v.paragraph
-    const al = (a: string | undefined, start: number, size: number, w: number, off: number) =>
-      a === 'center' ? start + (size - w) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - w : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-    let x = al(fl.hAlign, hx, hw, fo.w, fl.x * PX)
-    let y = al(fl.vAlign, vy, vh, fo.h, fl.y * PX)
-    // (a float of a paragraph stays on its page)
-    if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + fo.h > H) y = Math.max(0, H - fo.h)
-    if (x + fo.w > W && fl.hRel !== 'page') x = Math.max(0, W - fo.w)
+    // (facing pages: the inside of an even one is on its right)
+    const { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
   private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true): Placed {
-    const box = this.floatBox(fo, colX, colW, paraTop, page.setup)
+    const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
@@ -667,7 +653,7 @@ class Flow {
       if (k > 0 && pb && hasFields(p) && this.spend(p.runs.length + pb.m.segs.length + (mixedDirections(p) ? textLength(p) : 0))) {
         // (the lines placed stay; the rest is drawn with the page's values: where they break as before, the lines are
         // kept, else broken again from where the page broke, while the work stays bounded)
-        const m = await measurePara(this.env, p, this.fields(page, this.curSec()))
+        const m = await measurePara(this.env, p, this.fields(page, this.curSec()), frame.w - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
         const was: PBox = pb
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {
@@ -1072,7 +1058,7 @@ class Flow {
       anchor: () => {},
       heading: () => {},
       float: (fo, x, y) => {
-        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s)
+        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
         const out: DrawItem[] = []
         fo.draw(box.x, box.y, out)
         for (const it of out) (box.fl.behind || box.fl.wrap === 'none' ? hfBack : hfItems).push(it)

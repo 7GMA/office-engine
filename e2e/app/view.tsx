@@ -7,7 +7,8 @@ window.__events = []
 const src = new URLSearchParams(location.search).get('file')!
 
 function App() {
-  const { client } = useDocument(src)
+  const { client, retry } = useDocument(src)
+  Object.assign(window, { __client: client, __retry: retry })
   const root = useThemeRoot()
   return client && <div className={root.className} style={{ ...root.style, height: 600 }}><DocxView client={client} /></div>
 }

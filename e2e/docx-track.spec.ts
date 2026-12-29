@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Paragraph } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
+import { wordDocx } from '../test/comments-builder'
 import { bareDocx, wordPart } from '../test/docx-builder'
 import { docxParas, useBrowser, viewer } from './harness'
 
@@ -19,6 +20,33 @@ const open = async (src = 'samples/tracked.docx') => {
 }
 
 describe('docx tracked changes', () => {
+  test("the times of Word's comments and changes are those its users saw, those made here are saved as such (#765)", async () => {
+    const own = 'xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du" w16du:dateUtc="2026-12-24T02:15:00Z"'
+    const ins = (id: number, text: string, more = '') => `<w:p><w:ins w:id="${id}" w:author="Alice" w:date="2026-12-24T09:15:00Z" ${more}><w:r><w:t>${text}</w:t></w:r></w:ins></w:p>`
+    const src = await wordDocx({ body: (ref) => ins(5, 'old') + ins(6, 'new', own) + `<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>noted</w:t></w:r><w:commentRangeEnd w:id="0"/>${ref(0)}</w:p>` })
+    const b64 = Buffer.from(await src.arrayBuffer()).toString('base64')
+    for (const [timezone, moment, offset] of [['Asia/Ho_Chi_Minh', '12/24/2026, 9:15:00 AM', 7], ['America/New_York', '12/23/2026, 9:15:00 PM', -5]] as const) {
+      const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`, editable: true, onSave: true }, { timezone, locale: 'en-US' })
+      await v.page.locator('.de-ebar').waitFor()
+      const title = async (text: string) => (await v.page.locator('.de-pages [data-tc="ins"]', { hasText: text }).first().getAttribute('title'))!.replace(/\s/g, ' ')
+      expect(await title('old')).toContain('12/24/2026, 9:15:00 AM')
+      expect(await title('new')).toContain(moment)
+      await v.page.locator('[data-testid="de-comments-toggle"]').click()
+      const time = v.page.locator('.de-cm-panel time').first()
+      expect((await time.getAttribute('title'))!.replace(/\s/g, ' ')).toBe('11/1/2026, 10:00:00 AM')
+
+      await v.btn('Track changes').click()
+      await v.selectText('noted', 'end')
+      await v.page.keyboard.type('!')
+      await v.page.waitForTimeout(250)
+      const made = (await docxParas((await v.save()).bytes)).flatMap((p) => p.runs.flatMap((r) => (r.t === 'text' && r.text === '!' ? [r.tc!] : [])))
+      expect(made).toHaveLength(1)
+      expect(Date.parse(made[0].date!) - Date.parse(made[0].utc!)).toBe(offset * 3_600_000)
+      expect(Math.abs(Date.now() - Date.parse(made[0].utc!))).toBeLessThan(120_000)
+      expect(v.errors).toEqual([])
+    }
+  })
+
   test('changes are shown, stepped through, accepted one by one and all at once', async () => {
     const v = await open()
     expect(await v.page.locator('.de-pages [data-tc="del"]').count()).toBeGreaterThanOrEqual(2)

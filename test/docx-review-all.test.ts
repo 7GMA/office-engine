@@ -97,6 +97,21 @@ describe('changes beside the body', () => {
   })
 })
 
+describe('the notes as the downloads and the list of comments read them', () => {
+  test('are what was decided, and what they were when it is undone', async () => {
+    const more = beside({ footnotes: ['footnotes', `<w:footnote w:id="1">${p(run('Note ') + ins('one'))}</w:footnote>`] })
+    const d = await load(await bareDocx(p(`${run('Text')}<w:r><w:footnoteReference w:id="1"/></w:r>`), more))
+    const note = async () => (await d.client.call('docx.notes')).foot.get('1')?.map(textOf)
+    expect(await note()).toEqual(['Note one'])
+    await d.ed.reviewAll(false)
+    expect(await note()).toEqual(['Note '])
+    d.ed.undo()
+    await d.settle()
+    expect(await note()).toEqual(['Note one'])
+    d.close()
+  })
+})
+
 describe('a table of contents', () => {
   const toc = () =>
     p(fld('begin') + '<w:r><w:instrText>TOC</w:instrText></w:r>' + fld('separate') + ins('One')) +

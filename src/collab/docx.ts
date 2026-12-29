@@ -16,7 +16,7 @@ import { cleanAddress, cleanAlt } from '../core/docx/away'
 import { isBlockId } from '../core/docx/spec'
 import type { Block, DocxSettled, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { CallsOf, Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
 import { blocksOverParas, blocksOverText, goesInto, movedIn, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
@@ -105,8 +105,28 @@ type Step =
 /** the steps of an op, undone in reverse order */
 type Undo = Step[] | null
 
-/** worker methods that only read */
-const READS = new Set<keyof Methods>(['open', 'part', 'docx.start', 'docx.convert', 'docx.changes', 'save', 'dirty'])
+/**
+ * What each call of a document is to a room. `read`: it changes nothing and is answered here. `mirrored`: its change to
+ * the model is what is sent (`DocxEditor.onCommit`), not the call. `resource`: it becomes an op of its own. `call`: the
+ * call itself is the op (see `SHARED_CALLS`). A method without an entry does not compile: a read taken for an edit is
+ * refused while the room connects, and then sent to everybody and written into its history.
+ */
+const DOCX_CALLS = {
+  'docx.start': 'read',
+  'docx.convert': 'read',
+  'docx.notes': 'read',
+  'docx.changes': 'read',
+  'docx.edit': 'mirrored',
+  'docx.table': 'mirrored',
+  'docx.image': 'resource',
+  'docx.link': 'resource',
+  'docx.style': 'call',
+  'docx.styleSet': 'call',
+  'docx.page': 'call',
+  'docx.hf': 'call',
+  'docx.settle': 'call',
+} as const satisfies Record<CallsOf<'docx'>, 'read' | 'mirrored' | 'resource' | 'call'>
+type SharedCall = { [K in keyof typeof DOCX_CALLS]: (typeof DOCX_CALLS)[K] extends 'call' ? K : never }[keyof typeof DOCX_CALLS]
 
 // ---------------------------------------------------------------- ops as received
 //
@@ -139,7 +159,7 @@ function hfSet(x: unknown): boolean {
 }
 
 /** the worker calls a `call` op may name, each with the check of its arguments (the worker checks their values) */
-const SHARED_CALLS: Record<string, (args: unknown[]) => boolean> = dict({
+const SHARED_CALLS: Record<string, (args: unknown[]) => boolean> = dict<Record<SharedCall, (args: unknown[]) => boolean>>({
   'docx.style': (a) => a.length === 1 && CANON_STYLES.includes(a[0]),
   'docx.styleSet': (a) => a.length === 2 && text(a[0], 255) && only(a[1], LOOK_KEYS) && Object.values(a[1]).every(scalar),
   'docx.page': (a) => a.length === 1 && only(a[0], PAGE_KEYS) && Object.values(a[0]).every((v) => typeof v === 'number' && Number.isFinite(v)),
@@ -581,7 +601,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   captures(method: keyof Methods): boolean {
     if (method === 'comments.set') return true
     // paragraph / table writes mirror model changes (captured by DocxEditor.onCommit)
-    return !this.suppress && !READS.has(method) && method !== 'docx.edit' && method !== 'docx.table' && method.startsWith('docx.')
+    const is = (DOCX_CALLS as Partial<Record<keyof Methods, string>>)[method]
+    return !this.suppress && (is === 'resource' || is === 'call')
   }
 
   /** client.call interceptor: package resources and document-level calls become ops */

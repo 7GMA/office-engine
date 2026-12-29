@@ -353,3 +353,18 @@ describe('a selection over a table', () => {
     d.close()
   })
 })
+
+test('a row that is a change has its moment in UTC beside the time of its author\'s clock, as text has', async () => {
+  const time = 'w:id="9" w:author="Ann" w:date="2024-01-01T09:00:00Z" w16du:dateUtc="2024-01-01T07:00:00Z" xmlns:w16du="http://schemas.microsoft.com/office/word/2023/wordml/word16du"'
+  const d = await open(para('a') + table(1, row(['one']), row(['two'], `<w:ins ${time}/>`)) + para('z'))
+  at(d, '1.1.0.0')
+  d.ed.tableOp('delRow')
+  await d.settle()
+  const { tc } = (d.blocks[1] as Table).rows[1]
+  expect(tc?.ins?.utc).toBe('2024-01-01T07:00:00Z')
+  expect(tc?.utc).toBeTruthy()
+  const back = await load(await d.save())
+  expect((back.blocks[1] as Table).rows[1].tc).toMatchObject({ k: 'del', date: tc!.date, utc: tc!.utc, ins: { date: '2024-01-01T09:00:00Z', utc: '2024-01-01T07:00:00Z' } })
+  back.close()
+  d.close()
+})
