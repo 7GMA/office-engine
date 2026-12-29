@@ -192,6 +192,18 @@ describe('tracked changes', () => {
     expect((await part(await d.save(), 'word/document.xml')).match(/<w:ins\b[^>]*>/g)).toEqual([expect.stringContaining('w16du:dateUtc="2026-12-24T02:15:00Z"')])
   })
 
+  test('so does one of a paragraph whose mark is a change, also where the paragraph was split', async () => {
+    const mark = (tag: string, h: string) => `<w:${tag} w:id="${h}" w:author="Alice" w:date="2026-12-24T${h}:15:00Z" xmlns:w16du="${W16DU}" w16du:dateUtc="2026-12-24T0${Number(h) - 7}:15:00Z"/>`
+    const d = await load(await bareDocx(para('Text', `<w:rPr>${mark('ins', '09')}${mark('del', '10')}</w:rPr>`) + para('End')))
+    const [p] = d.st.blocks as Paragraph[]
+    const old = ({ utc: _, ins, ...tc }: TrackMark): TrackMark => ({ ...tc, ...(ins ? { ins: old(ins) } : {}) })
+    const half = (pid: number, text: string, end?: TrackMark) => paraSpec([{ ...p, pid, from: p.pid, runs: [{ t: 'text', text, s: {} }], end, edited: true }])
+    for (const list of [[half(p.pid!, 'Text!', old(p.end!))], [half(p.pid!, 'Te'), half(1000, 'xt', old(p.end!))]]) {
+      await d.client.call('docx.edit', { anchor: p.pid!, list })
+      expect((await part(await d.save(), 'word/document.xml')).match(/w16du:dateUtc="[^"]*"/g)).toEqual(['w16du:dateUtc="2026-12-24T02:15:00Z"', 'w16du:dateUtc="2026-12-24T03:15:00Z"'])
+    }
+  })
+
   test('an old one gets no moment it does not have', async () => {
     const d = await load(await bareDocx(ins('2026-12-24T09:15:00Z')))
     opEnter(d.ed, at('0', 6))
@@ -249,6 +261,21 @@ describe('comments', () => {
     const dates = Object.fromEntries(xml.split('<w:comment ').filter((c) => /w:author="Vy"/.test(c)).map((c) => [/<w:t [^>]*>(\d+)</.exec(c)![1], / w:date="([^"]*)"/.exec(c)?.[1]]))
     expect(dates).toEqual({ '00000001': '2026-12-24T22:00:29Z', '00000002': '2026-12-24T15:00:29Z', '00000003': '2026-12-24T22:00:29Z', '00000004': undefined })
     expect((await part(out, 'word/commentsExtensible.xml')).match(/dateUtc="[^"]*"/g)).toEqual(['dateUtc="2026-12-24T15:00:29Z"', 'dateUtc="2026-12-24T15:00:29Z"'])
+  })
+
+  test("a time of Word's as an older version took it (a room's history, a host that kept it) is no moment; another one is", async () => {
+    const d = await load(await withUtc(await wordDocx(), { [A]: '2026-11-01T03:00:00Z' }))
+    const list = await d.client.call('comments.list')
+    const set = (id: string, time: string) => d.client.call('comments.set', id, { ...list.find((c) => c.id === id)!, time, text: 'Said' })
+    const times = async () => Object.fromEntries((await d.client.call('comments.list')).map((c) => [c.id, c.time]))
+    await set(B, '2026-11-01T10:01:00Z')
+    await set('1A2B3C03', '2026-11-01T10:02:01Z')
+    // (the file has the moment of this one: an older version took that)
+    await set(A, '2026-11-01T10:00:00Z')
+    expect(await times()).toMatchObject({ [A]: '2026-11-01T10:00:00Z', [B]: '2026-11-01T10:01:00', '1A2B3C03': '2026-11-01T10:02:01Z' })
+    const out = await d.save()
+    expect(await part(out, 'word/commentsExtensible.xml')).not.toContain(B)
+    expect(await part(out, 'word/comments.xml')).toMatch(/<w:comment w:id="1" [^>]*w:date="2026-11-01T10:01:00Z"/)
   })
 
   test('replies of both kinds: a view lists them by when they were made, a file those it had first', async () => {

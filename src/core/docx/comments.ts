@@ -57,7 +57,9 @@ export class DocxComments extends CommentStore<DocxCommentOrig> {
   paths: { comments?: string; ex?: string; ids?: string; ext?: string; people?: string } = {}
   /** the time in UTC where its zone is known, with that zone; as the file can say it */
   protected override canon(c: DocComment): DocComment {
-    const time = asDateTime(c.time)
+    // (the w:date of the file as an older version took it, `Z` and all, from a room's history or a host that kept it: no moment)
+    const o = this.orig.get(c.id)
+    const time = o && c.time === o.date && !hasZone(o.time) ? o.time : asDateTime(c.time)
     if (!hasZone(time) || time.endsWith('Z')) return time === c.time ? c : { ...c, time }
     const [, sign, h, m] = /([+-])(\d\d):(\d\d)$/.exec(time)!
     return { zone: (sign === '-' ? -1 : 1) * (Number(h) * 60 + Number(m)), ...c, time: momentOf(undefined, time) }

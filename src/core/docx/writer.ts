@@ -1375,7 +1375,13 @@ interface Written {
 /** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
 function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, W: string) {
   let rPr = kidOf(pPr, 'rPr')
-  const had = !!rPr && kidsOf(rPr).some((c) => CHANGES.has(local(c.q)))
+  const was = kidsOf(rPr).filter((c) => CHANGES.has(local(c.q)))
+  const had = was.length > 0
+  // (an edit made by an older version does not say the moment: that of the file's element for the change; its id may be a copy's by now)
+  const utcOf = (tc: TrackMark) => {
+    const n = was.find((c) => local(c.q) === changeTag(tc) && changeAttr(c, 'author') === tc.author && changeAttr(c, 'date') === tc.date)
+    return tc.utc ?? (n && changeAttr(n, 'dateUtc'))
+  }
   if (had) removeKids(rPr!, (l) => CHANGES.has(l))
   if (!end) {
     if (had && !rPr!.c.length) pPr.c.splice(pPr.c.indexOf(rPr!), 1)
@@ -1383,7 +1389,7 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   }
   if (!rPr) setOrdered(pPr, (rPr = el(W + 'rPr')), 'rPr', PPR_ORDER)
   // (first in it; a deletion of a mark someone inserted says both)
-  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: tc.utc }))
+  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: utcOf(tc) }))
   rPr.c.unshift(...marks)
   rPr.self = false
 }
