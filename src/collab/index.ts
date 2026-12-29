@@ -74,6 +74,8 @@ interface AnyAdapter extends Adapter<unknown> {
   onPresence?: (p: never) => void
   setSite?(site: number): void
   dispose?(): void
+  /** after `dispose`: calls `fn` when a view changes the document without a call `captures` tells of; returns how to stop that */
+  watch?(fn: () => void): () => void
 }
 
 /**
@@ -81,7 +83,29 @@ interface AnyAdapter extends Adapter<unknown> {
  * of the hub starts a new session on the same document: it goes on from where the last one was, instead of having
  * the room's history applied again over the changes the document already holds.
  */
-const handed = new WeakMap<DocumentClient, Promise<SessionState>>()
+const handed = new WeakMap<DocumentClient, () => Promise<SessionState>>()
+
+/** calls that put something in the file nothing refers to yet: the change is the edit that follows */
+const ALONE = new Set<keyof Methods>(['docx.image', 'docx.link'])
+
+/**
+ * What the session gave, for the next one; it says whether the document was changed after `close`: such a change is in
+ * no operation, and a session that goes on with it would have another document than the room.
+ */
+function leave(client: DocumentClient, adapter: AnyAdapter, state: Promise<SessionState>) {
+  let changed = false
+  const off = adapter.watch?.(() => (changed = true))
+  const watch: DocumentClient['interceptor'] = (method) => {
+    if (adapter.captures(method) && !ALONE.has(method)) changed = true
+    return undefined
+  }
+  client.interceptor = watch
+  handed.set(client, () => {
+    off?.()
+    if (client.interceptor === watch) client.interceptor = undefined
+    return state.then((st) => (changed ? { ...st, changed } : st))
+  })
+}
 
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
   // (what such a file is edited as is not the document the others of the room, or its server, have of it)
@@ -89,7 +113,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const transport = typeof opts.transport === 'string' ? new WebSocketTransport(opts.transport) : opts.transport
   const docx = client.kind === 'docx' ? new DocxCollab(client) : undefined
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
-  const resume = handed.get(client)
+  const resume = handed.get(client)?.()
   handed.delete(client)
   const keep = opts.keepUnsent ?? true
   const store = keep === true ? indexedUnsent() : keep || undefined
@@ -140,9 +164,8 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
     close() {
       offs.forEach((f) => f())
       session.close()
-      handed.set(client, session.idle().then(() => session.handoff()))
-      if (client.interceptor) client.interceptor = undefined
       adapter.dispose?.()
+      leave(client, adapter, session.idle().then(() => session.handoff()))
       setPeers(client, [])
     },
   }

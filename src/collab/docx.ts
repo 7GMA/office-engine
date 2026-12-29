@@ -595,6 +595,20 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (this.raf) cancelAnimationFrame(this.raf)
   }
 
+  /** see `AnyAdapter.watch` (not what the session still applies itself: see `suppress`) */
+  watch(fn: () => void): () => void {
+    let host: DocxHost | undefined
+    const told = () => void (this.suppress || fn())
+    const off = watchHost<DocxHost>(this.client, 'docx', (h) => {
+      host = h
+      h.editor.onCommit = told
+    })
+    return () => {
+      off()
+      if (host?.editor.onCommit === told) host.editor.onCommit = undefined
+    }
+  }
+
   captures(method: keyof Methods): boolean {
     if (method === 'comments.set') return true
     // paragraph / table writes mirror model changes (captured by DocxEditor.onCommit)

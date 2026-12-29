@@ -202,6 +202,8 @@ export interface SessionState<Op = unknown> {
   buffer: Item<Op>[]
   /** the session had stopped: the document is no longer the room's */
   error?: string
+  /** the document was changed since, with no session to send it */
+  changed?: boolean
   /** the record of its pending changes, and what goes with it */
   kept?: Kept
 }
@@ -331,7 +333,7 @@ export class CollabSession<Op = unknown> {
   private writable: boolean | 'comments' = true
   /** the records of this user are to be looked for again at the next welcome: the session before was not looking */
   private relook = false
-  /** what another person's session handed over with changes not sent: passed on as it is */
+  /** what the session before handed over and this one did not go on from (it holds changes of another person, or this one was closed at once): passed on as it is */
   private held?: SessionState<Op>
   /** the `link` the batch in flight was last sent by */
   private sentBy = 0
@@ -387,15 +389,24 @@ export class CollabSession<Op = unknown> {
 
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */
   private async adopt(st: SessionState<Op>): Promise<boolean> {
-    if (this.closed || this.status === 'error') return false
+    if (this.closed) {
+      // (closed before it began: the next one goes on from where this one was to. What was typed here is not in that)
+      this.held = this.buffer.length ? { ...st, changed: true } : st
+      return false
+    }
+    if (this.status === 'error') return false
     const pending = !!st.inflight || st.buffer.length > 0
-    if (!st.joined && !pending && !st.error) return true
+    if (!st.joined && !pending && !st.error && !st.changed) return true
     if (st.error) {
       this.fail(st.error)
       return false
     }
     if (st.room !== this.opts.room || st.base !== (this.opts.base ?? 0)) {
       this.fail('The document holds the changes of another shared document: reopen it to join this one')
+      return false
+    }
+    if (st.changed) {
+      this.fail('The document was changed while it was not connected to the shared copy: save this copy first to keep that, and reopen the document to join')
       return false
     }
     // (what one person typed is not sent, nor stored, as another's: it stays theirs, in their record)
@@ -420,7 +431,8 @@ export class CollabSession<Op = unknown> {
     this.counter = st.counter
     this.log = st.log
     this.inflight = st.inflight
-    this.buffer = st.buffer
+    // (what was typed since this session began comes after it)
+    this.buffer = [...st.buffer, ...this.buffer]
     if (st.kept && !this.keeping) await st.kept.keeper.drop()
     // (another person's: nothing of what was found, or is to be taken up, for them)
     else if (st.kept && other) this.keeping!.file = st.kept.file
