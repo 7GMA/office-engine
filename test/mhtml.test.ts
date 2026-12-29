@@ -190,7 +190,7 @@ describe('the pictures of an MHTML page', () => {
     expect(of('<img src="gone.png" srcset="gone.png, b.gif 2x">')).toBe(`<img src="${DATA_GIF}" srcset="${DATA_GIF} 2x">`)
     expect(of(`<img src="${DATA}" srcset='gone.png 2x, ${DATA_GIF} 3x'>`)).toBe(`<img src="${DATA}" srcset="${DATA_GIF} 3x">`)
     expect(of('<picture><source srcset="a.webp" type="image/webp"><img src="a.png"></picture>')).toBe(`<picture><source  type="image/webp"><img src="${DATA}"></picture>`)
-    expect(of('<picture><source srcset="a.png"><img src="gone.png"></picture>')).toBe(`<picture><source ><img src="${DATA}"></picture>`)
+    expect(of('<picture><source srcset="a.png"><img src="gone.png"></picture>')).toBe(`<picture><source srcset="${DATA}"><img src="${DATA}"></picture>`)
     // none of them is here: as it was
     expect(of('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')).toBe('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')
   })
@@ -200,7 +200,7 @@ describe('the pictures of an MHTML page', () => {
 
   test('a <picture> with only what a <source> names in the file', () => {
     // no address that is not in the file is left, which a browser would take before the one that is
-    expect(of(both, 'x.webp')).toBe(`<picture><source ><img src="${DATA}" ></picture>`)
+    expect(of(both, 'x.webp')).toBe(`<picture><source srcset="${DATA} 1x"><img src="${DATA}" ></picture>`)
     expect(of(both, 'x2.webp')).toBe(`<picture><source srcset="${DATA} 2x"><img src="${DATA}" ></picture>`)
   })
 
@@ -212,7 +212,8 @@ describe('the pictures of an MHTML page', () => {
 
   test('a <picture> of several <source>, for some screens or with no src, and what is none', () => {
     const more = '<picture><source media="(min-width:9000px)" srcset="a.png"><source type="image/webp" srcset="b.png"><img src="c.png" srcset="d.png 2x"></picture>'
-    for (const at of ['a.png', 'b.png', 'c.png']) expect([at, of(more, at)]).toEqual([at, `<picture><source media="(min-width:9000px)" ><source type="image/webp" ><img src="${DATA}" ></picture>`])
+    const [a, b] = ['a.png', 'b.png'].map((at) => (name: string) => (at === name ? `srcset="${DATA}"` : ''))
+    for (const at of ['a.png', 'b.png', 'c.png']) expect([at, of(more, at)]).toEqual([at, `<picture><source media="(min-width:9000px)" ${a(at)}><source type="image/webp" ${b(at)}><img src="${DATA}" ></picture>`])
     // an <img> without a src
     const none = '<picture><source media="(min-width:9000px)" srcset="a.png"><img srcset="d.png 2x"></picture>'
     expect(of(none, 'a.png')).toBe(`<picture><source media="(min-width:9000px)" srcset="${DATA}"><img srcset="${DATA}"></picture>`)
@@ -222,6 +223,57 @@ describe('the pictures of an MHTML page', () => {
     // one <img> has nothing of another
     expect(of('<picture><img src="gone.png"><img src="gone2.png" srcset="i.png"></picture>', 'i.png')).toBe(`<picture><img src="gone.png"><img src="${DATA}" ></picture>`)
     expect(of(`<img src="${'long/'.repeat(1000)}a.gif" srcset="i.png 2x">`, 'i.png')).toBe(`<img src="${DATA}" srcset="${DATA} 2x">`)
+  })
+
+  test('a browser shows the picture it would show with all the files, or one that is in the file', () => {
+    let seed = 683
+    const upTo = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    const pick = <T>(all: T[]) => all[upTo(all.length)]
+    const names = [...'abcde']
+    const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1]
+    /** what a browser takes: the first <source> that fits, then the srcset of the <img> with its src; how large, as a share of the file's size */
+    const shown = (html: string, width: number, scale: number): [url: string, dense: number] | undefined => {
+      for (const tag of html.match(/<(?:source|img)\b[^>]*>/g)!) {
+        const [, side, px] = /\((min|max)-width:(\d+)px\)/.exec(attr(tag, 'media') ?? '') ?? []
+        if (side && (side === 'min' ? width < +px : width > +px)) continue
+        if (attr(tag, 'type') === 'image/none') continue
+        const share = /(\d+)vw/.exec(attr(tag, 'sizes') ?? '100vw')![1]
+        const all = (attr(tag, 'srcset') ?? '').split(/,\s+/).filter(Boolean).map((c): [string, number] => {
+          const [url, when = '1x'] = c.trim().split(/\s+/)
+          return [url, when.endsWith('w') ? parseInt(when) / ((width * +share) / 100) : parseFloat(when)]
+        })
+        const src = tag.startsWith('<img') && attr(tag, 'src')
+        if (src && !/\d+w/.test(attr(tag, 'srcset')?.replace(/data:\S+/g, '') ?? '') && !all.some(([, dense]) => dense === 1)) all.push([src, 1])
+        all.sort((x, y) => x[1] - y[1])
+        if (all.length) return all.find(([, dense]) => dense >= scale) ?? all.at(-1)
+      }
+    }
+    const nameIn = (url: string) => (url.startsWith('data:') ? atob(url.split(',')[1]).at(-1)! : '')
+    let same = 0
+    for (let n = 0; n < 600; n++) {
+      const set = () => {
+        const wide = upTo(3) === 0
+        return `srcset="${[...new Set(wide ? [' 300w', ' 700w', ' 1500w'] : ['', ' 2x', ' 3x'])].filter(() => upTo(3)).map((when) => `${pick(names)}.png${when}`).join(', ') || 'a.png'}"${wide ? pick([' sizes="50vw"', '']) : ''}`
+      }
+      const some = Array.from({ length: upTo(4) }, () => `<source${pick(['', ' media="(min-width:700px)"', ' media="(min-width:400px)"', ' media="(max-width:500px)"', ' type="image/none"', ' type="image/webp"'])} ${set()}>`)
+      const src = upTo(6) > 0
+      const tag = `<picture>${some.join('')}<img${src ? ` src="${pick(names)}.png"` : ''}${!src || upTo(2) ? ` ${set()}` : ''}></picture>`
+      const here = upTo(3) ? names.filter(() => upTo(2)) : names
+      const { text } = html(mht([page(tag), ...here.map((name) => png(`file:///C:/${name}.png`, { body: btoa(atob(PNG) + name) }))]))
+      const any = here.some((name) => tag.includes(`${name}.png`))
+      for (const width of [300, 450, 800])
+        for (const scale of [1, 2, 3]) {
+          const [url, dense] = shown(tag, width, scale)!
+          const now = shown(text, width, scale)!
+          const at = [tag, here.join(), width, scale]
+          if (here.includes(url[0])) {
+            expect([...at, nameIn(now[0]), now[1]]).toEqual([...at, url[0], dense])
+            same++
+          } else if (any) expect([...at, here.includes(nameIn(now[0]))]).toEqual([...at, true])
+          else expect(text).toContain(tag)
+        }
+    }
+    expect(same).toBeGreaterThan(2000)
   })
 
   test('one that only a srcset has is on the page, or named where it cannot be', async () => {
@@ -361,6 +413,13 @@ describe('how large the page gets', () => {
     // (another picture is not in the way of it)
     expect(text).toEndWith(`<img src="${DATA}"></body></html>`)
     expect(said).toEqual(['Pictures of this web page that are used too often to be shown everywhere, or to be saved everywhere: i.png'])
+  })
+
+  test('where there is no room for a picture twice, the <img> of the document has it, not a srcset', () => {
+    PAGE_LIMITS.again = 0
+    const { text, said } = html(mht([page('<picture><source srcset="i.png"><img src="i.png"></picture>'), png('file:///C:/i.png')]))
+    expect(text).toContain(`<picture><source ><img src="${DATA}"></picture>`)
+    expect(said).toHaveLength(1)
   })
 
   test('pictures that would make the text longer than a string gets stay out, and are named', () => {

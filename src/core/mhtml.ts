@@ -462,11 +462,12 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
   const around = (img: LElement) => (img.parent?.tagName === 'PICTURE' ? img.parent : undefined)
   /** the picture of each `<img>`: its `src`, or where that is not in the file one of its `srcset`, or of its `<picture>`, which a browser shows and the document reads no address of */
   const main = new Map<LElement, Part>()
-  /** the `<picture>`s with an `<img>` that has a `src`, by it (null: more than one) */
-  const inside = new Map<LElement, LElement | null>()
+  /** the `<img>`s with a `src`, and the `<picture>`s they are in */
+  const placed = new Set<LElement>()
   for (const [img, src] of sources) {
     const outer = around(img)
-    if (outer && src) inside.set(outer, inside.has(outer) ? null : img)
+    if (src) placed.add(img)
+    if (outer && src) placed.add(outer)
     const own = src ? pictureAt(src) : undefined
     const others = [first.get(img), outer && first.get(outer)].filter((p) => p !== undefined)
     const p = own ?? (isData(src) ? undefined : (others.find((o) => isDrawn(o.data!)) ?? others[0]))
@@ -476,42 +477,46 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
     if (p || isData(src)) alive.add(img)
   }
   /**
-   * A browser takes one of the `srcset` before the `src`, and one of a `<source>` before those of the `<img>`: when any
-   * picture of them is in the file, only those that are stay in it, or the page would show a broken one where it has
-   * one. Null: it stays as it is.
+   * The one rule: at any width and scale a browser shows the picture, as large, that it would show with all the files
+   * at hand; where that one is not in this file, one that is. So each `srcset` keeps all it has that is in the file,
+   * with its words, also where that is the `src` again: a browser takes the first `<source>` that fits, then the
+   * `srcset` of the `<img>`, then its `src`, and which `<source>` fits (`media`, `type`) is not known here. Only what is
+   * not in the file goes, and only where the `<picture>` or the `<img>` has something that is. Null: it stays as it is.
+   * (Two things are not in our hands: past what pictures may take that are used again some go too, and a message says
+   * so; and of one `srcset` Chromium takes a denser picture than it needs when that is a data: URL.)
    */
   const setOf = ({ of, here }: (typeof kept)[number]): string | null => {
     if (!alive.has(of)) return null
-    const img = of.tagName === 'IMG' ? (sources.get(of) ? of : undefined) : inside.get(of)
-    const shown = img && main.get(img)
-    // (nothing but the `src` again: not written twice, but where it is one for a denser screen, so shown smaller)
-    if (shown && here.every((c) => c.part === shown && !/^(?!1x$)[\d.]+x$/i.test(c.when))) return ''
+    const img = of.tagName === 'IMG'
+    // (an `<img>` whose `srcset` says no more than its `src`, for any screen: the one is the other)
+    if (img && placed.has(of) && here.every((c) => c.part && c.part === main.get(of) && /^(?:1x)?$/i.test(c.when))) return ''
     // (an `<img>` with a `srcset` alone, that has none of it: the one of its `<picture>`, whose `<source>` may be for other screens)
-    const spare = !here.length && of.tagName === 'IMG' && !img ? main.get(of) : undefined
+    const spare = img && !here.length ? main.get(of) : undefined
     const list = (spare ? [{ url: '', when: '', part: spare }] : here).flatMap((c) => {
       const data = c.part ? put(c.part) : c.url
       // (with no `src` there is no place for the document's picture)
-      if (c.part && data && img === undefined) notDrawn.add(c.part)
+      if (c.part && data && !placed.has(of)) notDrawn.add(c.part)
       return data ? `${data} ${c.when}`.trim() : []
     })
     return list.length ? `srcset="${list.join(', ').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : ''
   }
+  const refOf = (r: Ref): string | null => {
+    const p = r.img ? main.get(r.img) : pictureAt(r.url)
+    const text = p ? put(p) : null
+    if (p && text && r.img && !isDrawn(text)) notDrawn.add(p)
+    return text && r.bare ? `"${text}"` : text
+  }
+  const byPlace = <T extends { from: number }>(all: T[]) => all.sort((a, b) => a.from - b.from)
+  // (each `srcset` last: where there is no room for all, the document has its pictures from the others)
+  const texts = [...byPlace(refs).map((r) => ({ ...r, text: refOf(r) })), ...byPlace(kept).map((s) => ({ ...s, text: setOf(s) }))]
   const out: string[] = []
   const written: number[] = []
   let at = 0
-  for (const r of [...refs, ...kept].sort((a, b) => a.from - b.from)) {
-    let text: string | null
-    if ('set' in r) text = setOf(r)
-    else {
-      const p = r.img ? main.get(r.img) : pictureAt(r.url)
-      text = p ? put(p) : null
-      if (p && text && r.img && !isDrawn(text)) notDrawn.add(p)
-      if (text && r.bare) text = `"${text}"`
-    }
+  for (const { from, to, text } of byPlace(texts)) {
     if (text === null) continue
-    written.push(r.from)
-    out.push(html.slice(at, r.from), text)
-    at = r.to
+    written.push(from)
+    out.push(html.slice(at, from), text)
+    at = to
   }
   out.push(html.slice(at))
 
