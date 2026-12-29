@@ -1734,6 +1734,14 @@ export class XlsxEditor {
           )
         }
         const before = snapshot(d)
+        // a dynamic array formula whose own row / column is deleted goes with what it filled: those cells are emptied
+        // (taken after `before`, so undo brings them back with the formula)
+        if (op.op.startsWith('delete')) {
+          for (const key of [...d.dynamic]) {
+            const pos = axis === 'row' ? Math.floor(key / MAX_COL) : key % MAX_COL
+            if (pos >= op.at && pos < op.at + op.n) this.wb.calc.release(sheet, key)
+          }
+        }
         const delta = op.op.startsWith('insert') ? op.n : -op.n
         const edits = shiftSheet(d, name, axis, op.at, delta, others)
         // what else points at the cells follows them: names, tables, pictures, charts (the sheet's own filters, links… when it is written)

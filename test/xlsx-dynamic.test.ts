@@ -55,6 +55,27 @@ describe('dynamic array formulas', () => {
     expect(await shown(o, ['B1', 'B2', 'B3'])).toEqual(['1', '2', '3'])
   })
 
+  test('deleting the row or column of a spilling formula empties what it filled', async () => {
+    const op = (o: Opened, x: unknown) => o.engine.call('xlsx.sheetOp', [0, x]) as Promise<any>
+    const grid = ['C2', 'D2', 'C3', 'D3', 'C4', 'D4', 'C5', 'D5']
+    // the row of the formula
+    const a = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[]]) }] }))
+    await a.set(0, 'C2', '=SEQUENCE(4,2)')
+    expect(await shown(a, grid)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+    await op(a, { op: 'deleteRows', at: 1, n: 1 })
+    expect(await shown(a, grid)).toEqual(['', '', '', '', '', '', '', ''])
+    await a.engine.call('xlsx.undo', [])
+    expect(await shown(a, grid)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+    expect(await a.formula(0, 1, 2)).toBe('=SEQUENCE(4,2)')
+    // the column of the formula
+    const b = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[]]) }] }))
+    await b.set(0, 'C2', '=SEQUENCE(4,2)')
+    await op(b, { op: 'deleteCols', at: 2, n: 1 })
+    expect(await shown(b, ['C2', 'C3', 'C4', 'C5'])).toEqual(['', '', '', ''])
+    await b.engine.call('xlsx.undo', [])
+    expect(await shown(b, grid)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8'])
+  })
+
   test('the values follow the cells the formula reads', async () => {
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[5], [1], [7], [2]]) }] }))
     await o.set(0, 'C1', '=FILTER(A1:A4,A1:A4>4)')
