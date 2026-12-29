@@ -111,13 +111,17 @@ for (const [name, sel, from, to, expected] of CASES) {
   })
 }
 
-test('a drag of text that begins in a paragraph and ends in a cell copies it, as the browser would add it: the source stays', async () => {
+test('a drag of text that begins in a paragraph and ends in a cell moves it, the cell whole: nothing is lost, and Undo puts it back', async () => {
   const v = await open()
   await select(v, 'Before', 0, 'cellone', 7)
   await drag(v, await point(v, 'Before', 2), await point(v, 'After table', 6))
   const got = await texts(v)
-  expect(got.slice(0, 5)).toEqual(FIRST.slice(0, 5))
-  expect(got.join('|').match(/Before this/g)!.length).toBe(2)
+  // (its paragraph and its cell stay, empty)
+  expect(got.slice(0, 5)).toEqual(['', '', ...FIRST.slice(2, 5)])
+  expect(got.slice(5)).toContain('cellone words')
+  expect(letters(got)).toBe(letters(FIRST))
+  await undo(v)
+  expect(await texts(v)).toEqual(FIRST)
   expect(v.errors).toEqual([])
 })
 

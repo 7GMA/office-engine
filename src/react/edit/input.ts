@@ -95,6 +95,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   within?(sel: Sel, pa: string): boolean | undefined
   /** whether what `sel` selects can be taken out: what cannot is copied by a drag */
   removable?(sel: Sel): boolean
+  /** where what stands behind `sel` in its last paragraph is once it is taken out, when that is not where `sel` begins (it begins in a cell) */
+  joined?(sel: Sel): Pos
   /** where the paragraph `p` stands now, after an edit elsewhere */
   find?(p: P): string | undefined
   /** takes what was moved away out, as a cut does; without it, as a deletion does */
@@ -121,6 +123,10 @@ export interface RichHost<P extends RichPara = RichPara> {
   onSelection?(sel: Sel | null): void
   /** the whole document (select all); null when there is nothing to select */
   all?(): Sel | null
+  /** the paragraph that takes text before (-1) or after (1) this one in the whole document, in a table or not */
+  beyond?(pa: string, dir: 1 | -1): string | undefined
+  /** moves the caret (or the selection) there and shows it; with it the caret is kept in the text (see `RichInput.keepIn`) */
+  goTo?(sel: Sel): void
   /** all of the text is selected (see `RichInput.selectingAll`) */
   allSelected?(): boolean
   /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported */
@@ -286,7 +292,7 @@ const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (
  * The range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen).
  * What is left of a mark is what is not marked as deleted already.
  */
-function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
+export function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
   if (from === to) return [from, to]
   let [a, b] = [from, to]
   for (const m of host.noteMarks?.(p) ?? []) {
@@ -519,7 +525,7 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
 export function planAt(host: RichHost, sel: Sel, split = false, exact = false): Plan<RichPara> | null {
   if (!collapsed(sel)) {
     const plan = planDelete(host, sel)
-    if (plan && !plan.applied) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
+    if (plan) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
     return plan
   }
   const p = host.para(sel.a.pa)
@@ -681,8 +687,9 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, t ? undefined : (held ?? null), gone)
     return
   }
-  const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
-  opInsertRuns(host, chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
+  const base = (style || (plan.applied && kept) ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (what a selection over a table held is out already: asked for again, it would be other text)
+  opInsertRuns(host, plan.applied ? caret(plan.at) : chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
@@ -703,7 +710,8 @@ export function opEnter(host: RichHost, sel: Sel) {
     if (collapsed(sel) && o === text.length && text.endsWith('\n') && host.leaveLines?.(sel.a.pa, p)) return
     const start = text.lastIndexOf('\n', o - 1) + 1
     const indent = collapsed(sel) ? /^[ \t]*/.exec(text.slice(start, o))![0] : ''
-    opInsert(host, sel, '\n' + indent, { label: 'linebreak' })
+    // (what a selection over a table held is out already, as in `opInsert`)
+    opInsert(host, plan.applied ? caret(plan.at) : sel, '\n' + indent, { label: 'linebreak' })
     return
   }
   if (boxed) {
@@ -868,15 +876,9 @@ export function rangesIn(els: Iterable<HTMLElement>, a: number, b: number): Rang
 
 /** The text position at a point of the window, else the end of the paragraph nearest in height: where something dropped there goes. */
 export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null {
-  const scope = root.getRootNode()
-  const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
-  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
-  const range = at ? null : doc.caretRangeFromPoint?.(x, y)
-  const node = at?.offsetNode ?? range?.startContainer
-  if (node && root.contains(node)) {
-    const pos = posFromDom(root, node, at?.offset ?? range?.startOffset ?? 0)
-    if (pos) return pos
-  }
+  const at = pointIn(root, x, y)
+  const pos = at && root.contains(at[0]) ? posFromDom(root, ...at) : null
+  if (pos) return pos
   // no text there (between pages, beside them, on a header): the end of the paragraph nearest in height
   let best: HTMLElement | null = null
   let least = Infinity
@@ -888,6 +890,133 @@ export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null 
     if (d < least) [best, least] = [p, d]
   }
   return best && posFromDom(root, best, best.childNodes.length)
+}
+
+/** a stretch of a paragraph on one line: the offsets [o, end) of it, or text whose offsets start at `o` */
+interface Piece {
+  box: DOMRect
+  o: number
+  end: number
+  text?: Text
+}
+
+/** what a paragraph element shows, line by line in the order of its text; a floating picture is on no line */
+function piecesOf(el: HTMLElement): Piece[] {
+  const out: Piece[] = []
+  for (const s of ownSpans(el)) {
+    const o = Number(s.dataset.o)
+    if (s.hasAttribute('data-obj') || s.hasAttribute('data-empty')) {
+      const css = getComputedStyle(s)
+      const box = s.getBoundingClientRect()
+      if (css.float === 'none' && css.position !== 'absolute' && box.height) out.push({ box, o, end: spanEnd(s) })
+      continue
+    }
+    let at = o
+    const walker = document.createTreeWalker(s, NodeFilter.SHOW_TEXT)
+    for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+      const r = document.createRange()
+      r.selectNodeContents(t)
+      for (const box of r.getClientRects()) if (box.height) out.push({ box, o: at, end: at + t.length, text: t })
+      at += t.length
+    }
+  }
+  return out
+}
+
+/** a place in the text found from a point; `wrapped`: the end of a line that goes on in the next one, which starts at the same offset */
+interface Place {
+  pos: Pos
+  wrapped?: boolean
+}
+
+/** The place in paragraph element `el` on the line nearest to the height `y`: at `x`, else the end of the line `x` is beside. */
+function placeOnLine(root: HTMLElement, el: HTMLElement, x: number, y: number): Place {
+  const pa = el.dataset.pa!
+  const [from, to] = partOf(el)
+  const pieces = piecesOf(el)
+  const off = (b: DOMRect) => (y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0)
+  let near: Piece | undefined
+  for (const p of pieces) if (!near || off(p.box) < off(near.box)) near = p
+  if (!near) return { pos: { pa, o: from } }
+  const mid = (near.box.top + near.box.bottom) / 2
+  const line = pieces.filter((p) => p.box.top <= mid && p.box.bottom >= mid)
+  const left = Math.min(...line.map((p) => p.box.left))
+  const right = Math.max(...line.map((p) => p.box.right))
+  if (x > left && x < right) {
+    const at = pointIn(root, x, mid)
+    const pos = at && el.contains(at[0]) ? posFromDom(root, ...at) : null
+    if (pos) return { pos }
+  }
+  const rtl = getComputedStyle(el).direction === 'rtl'
+  /** the first character of a text on this line (`past`: on a later one); its length when there is none */
+  const first = ({ text, o }: Piece, past: boolean) => {
+    const r = document.createRange()
+    let a = 0
+    let b = text!.length
+    while (a < b) {
+      const m = (a + b) >> 1
+      r.setStart(text!, m)
+      r.setEnd(text!, m + 1)
+      const box = r.getClientRects()[0]
+      // (a character that is not drawn, a space the line break took, belongs to the line before)
+      if (box && box.height && (past ? box.top > mid : box.bottom >= mid)) b = m
+      else a = m + 1
+    }
+    return o + a
+  }
+  if (x > (left + right) / 2 === rtl) {
+    const p = line[0]
+    return { pos: { pa, o: p.text ? first(p, false) : p.o } }
+  }
+  const p = line[line.length - 1]
+  let o = p.text ? first(p, true) : p.end
+  // (before the line break that ends the line, not after it)
+  if (p.text && p.text.data[o - p.o - 1] === '\n') return { pos: { pa, o: o - 1 } }
+  if (p.text && /[\ud800-\udbff]/.test(p.text.data[o - p.o - 1] ?? '')) o++
+  const last = pieces[pieces.length - 1]
+  return { pos: { pa, o }, wrapped: o === to || last.box.top > mid }
+}
+
+const elementAt = (root: HTMLElement, x: number, y: number) => (root.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y)
+
+/** what the browser has at a point of the window */
+function pointIn(root: HTMLElement, x: number, y: number): [Node, number] | null {
+  const scope = root.getRootNode()
+  const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
+  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
+  if (at) return [at.offsetNode, at.offset]
+  const range = doc.caretRangeFromPoint?.(x, y)
+  return range ? [range.startContainer, range.startOffset] : null
+}
+
+/**
+ * The place in the text for a point beside it (a page margin, a header, between two pages): on the nearest line of the
+ * page and the column there, at the end the point is beside; in the empty part of a cell, of that cell. `takes`: which
+ * paragraph elements take text.
+ */
+export function placeBeside(root: HTMLElement, x: number, y: number, takes: (el: HTMLElement) => boolean): Place | null {
+  const cell = elementAt(root, x, y)?.closest<HTMLElement>('td')
+  const inCell = cell && root.contains(cell) ? Array.from(cell.querySelectorAll<HTMLElement>('[data-pa]')).filter(takes) : []
+  const all = inCell.length ? inCell : Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter(takes)
+  const nearest = (els: HTMLElement[], across: boolean) => {
+    let best: HTMLElement | undefined
+    let least = [Infinity, Infinity]
+    for (const el of els) {
+      const r = el.getBoundingClientRect()
+      const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+      const d = across ? [dx, dy] : [dy, dx]
+      if (d[0] < least[0] || (d[0] === least[0] && d[1] < least[1])) [best, least] = [el, d]
+    }
+    return best
+  }
+  const within = (name: string, els: HTMLElement[], across: boolean) => {
+    const boxes = new Set(els.flatMap((el) => el.closest<HTMLElement>(name) ?? []))
+    const box = boxes.size > 1 ? nearest([...boxes], across) : undefined
+    return box ? els.filter((el) => box.contains(el)) : els
+  }
+  const el = nearest(within('.de-page-col', within('.de-page', all, false), true), false)
+  return el ? placeOnLine(root, el, x, y) : null
 }
 
 /**
@@ -1066,6 +1195,14 @@ export function focusWithSelection(element: HTMLElement) {
   if (selection) input?.restore(selection)
 }
 
+/** both ends of the selection are in paragraphs */
+function inParas(root: HTMLElement): boolean {
+  const s = selPoints(root)
+  return !!s && !!paraOf(s.anchorNode) && !!paraOf(s.focusNode)
+}
+
+const sameLine = (a: DOMRect | null, b: DOMRect | null) => !!a && !!b && a.top < b.bottom && b.top < a.bottom
+
 export class RichInput {
   root: HTMLElement | null = null
   private out = new WayOut()
@@ -1107,6 +1244,10 @@ export class RichInput {
   }
   /** the pointer is down in the text */
   private held = false
+  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages */
+  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean } | null = null
+  /** the key that is about to move the caret, and from where */
+  private step: { by: 'char' | 'line' | 'page'; dir: 1 | -1; extend: boolean; from: Sel } | null = null
   private onAct = () => {
     this.acts++
     // (no pointer is pressed during a drag: one that is says that one is over)
@@ -1115,6 +1256,9 @@ export class RichInput {
   }
   private onRelease = () => {
     this.held = false
+    // (what is selected later, by the browser's menu or a program, is not of that press; what the browser made of it is told a moment after)
+    const { press } = this
+    if (press?.off) setTimeout(() => (press.off = false), 100)
   }
   /**
    * The caret an edit asked for, until the DOM shows it: the next key press can come before the view is rebuilt, and
@@ -1157,6 +1301,8 @@ export class RichInput {
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
     document.addEventListener('pointercancel', this.onRelease, true)
+    document.addEventListener('mousedown', this.onPressAnywhere, true)
+    document.addEventListener('mousemove', this.onMouseMove)
     // a selection change whose frame a detach cancelled (a re-render re-attaching in between) is followed now
     if (this.missedSel) {
       this.missedSel = false
@@ -1184,6 +1330,8 @@ export class RichInput {
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
     document.removeEventListener('pointercancel', this.onRelease, true)
+    document.removeEventListener('mousedown', this.onPressAnywhere, true)
+    document.removeEventListener('mousemove', this.onMouseMove)
     this.held = false
     if (this.raf) this.missedSel = true
     cancelAnimationFrame(this.raf)
@@ -1191,6 +1339,13 @@ export class RichInput {
     this.root = null
     this.expected = null
     this.seen = null
+    this.press = null
+    this.step = null
+  }
+
+  /** the look of what was deleted at the caret is not that of the text any more (see `goingOn`) */
+  forgetLook() {
+    goingOn.delete(this.host)
   }
 
   clearSelection() {
@@ -1249,6 +1404,154 @@ export class RichInput {
       this.upstream = atPartEnd(root, s.focusNode, f)
     }
     return a && f ? { a, f } : null
+  }
+
+  /** a paragraph element that takes text (not a copy of a table's header row, nor text that is only shown) */
+  private takes = (el: HTMLElement): boolean => {
+    const shut = el.closest('[contenteditable="false"]')
+    return !(shut && this.root?.contains(shut)) && !!this.host.para(el.dataset.pa!)
+  }
+
+  /**
+   * The caret and both ends of a selection are places in the text. The pages are one editing area with their margins,
+   * headers and the gaps between them, and the browser goes there with the pointer and with the keys: what it then
+   * shows is not the selection an edit goes by. An end put beside the text by the pointer goes to the line it is beside
+   * (`placeBeside`); one moved out by a key, to the next text that way, else to the start or the end of the document.
+   */
+  private keepIn() {
+    const root = this.root
+    if (!root || !this.host.goTo || this.composing || this.override) return
+    // (the view was built anew under the caret: `repair` puts it back)
+    if (this.seen && !this.seen.isConnected) return
+    const s = selPoints(root)
+    const step = this.step
+    this.step = null
+    const inText = (n: Node | null) => {
+      const el = paraOf(n)
+      return !!el && root.contains(el)
+    }
+    if (step) {
+      const now = this.readSel()
+      // (Ctrl+← at the start of the document is the end of it for Chromium)
+      const back = !!now && this.host.cmp(now.f.pa, step.from.f.pa) * step.dir < 0
+      if (now && !back && (!collapsed(now) || (inText(s!.anchorNode) && inText(s!.focusNode)))) return
+      // (the focus went to another field meanwhile: the caret is not taken from there)
+      if (this.activeHost()) return
+      const f = this.beyond(step, s?.focusNode ?? null)
+      if (f) this.host.goTo(step.extend ? { a: step.from.a, f } : caret(f))
+      return
+    }
+    const press = this.press
+    // (a dialog the press opened has the focus: it is not taken from there)
+    if (!press || !s?.anchorNode || !s.focusNode || this.activeHost()) return
+    // text that is only shown can be selected to be copied
+    const shut = (s.anchorNode.nodeType === 1 ? (s.anchorNode as Element) : s.anchorNode.parentElement)?.closest('[contenteditable="false"]')
+    if (shut && root.contains(shut) && !shut.matches('.de-hf-zone')) return
+    const [a, f] = [inText(s.anchorNode), inText(s.focusNode)]
+    // (beside the text, but the browser found a place in it: in the empty part of a cell, below the last line. That one
+    // counts, as for a press that is let go at once)
+    if (press.fresh && a) press.base = undefined
+    press.fresh = false
+    if (a && f && !press.off && (!this.held || !press.base)) return
+    // (three clicks end the selection before the next block, which is read as it is)
+    if (press.clicks > 1 && this.readSel()) return
+    const base = press.base ?? (a ? posFromDom(root, s.anchorNode, s.anchorOffset) : null)
+    const end = f ? { pos: posFromDom(root, s.focusNode, s.focusOffset)! } : placeBeside(root, ...press.to, this.takes)
+    if (!end) return
+    this.put(press.off ? end.pos : (base ?? end.pos), end)
+  }
+
+  /** selects from `a` to a place found from a point; a caret at the end of a wrapped line is shown there, not on the next line */
+  private put(a: Pos, { pos, wrapped }: Place) {
+    const root = this.root!
+    const sel = { a, f: pos }
+    const now = this.readSel()
+    if (now && sameSel(now, sel) && inParas(root)) return
+    this.upstream = !!wrapped
+    this.restore(sel)
+    if (!wrapped || !collapsed(sel) || !pos.o) return
+    const s = getSel(root)
+    const at = domFromPos(root, { pa: pos.pa, o: pos.o - 1 })
+    if (!s || !at) return
+    s.collapse(at[0], at[1])
+    s.modify('move', 'forward', 'lineboundary')
+    const got = this.readSel()
+    if (!got || !sameSel(got, sel)) this.restore(sel)
+  }
+
+  /** the place a key that left the text goes to; `node`: where the browser put the caret */
+  private beyond({ by, dir, from }: NonNullable<RichInput['step']>, node: Node | null): Pos | null {
+    const root = this.root!
+    const { host } = this
+    const all = host.all?.()
+    if (!all) return null
+    const edge = dir < 0 ? all.a : all.f
+    const start = (pa: string, d: 1 | -1): Pos => ({ pa, o: d > 0 ? 0 : plen(host.para(pa)!.runs) })
+    if (by === 'page') {
+      const els = Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter(this.takes)
+      if (dir > 0) els.reverse()
+      const past = dir < 0 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING
+      const el = node && root.contains(node) ? els.find((p) => node.compareDocumentPosition(p) & past) : els[0]
+      return el ? { pa: el.dataset.pa!, o: dir < 0 ? partOf(el)[0] : Math.min(partOf(el)[1], plen(host.para(el.dataset.pa!)!.runs)) } : edge
+    }
+    const pa = host.beyond?.(from.f.pa, dir)
+    if (pa === undefined) return edge
+    const o = start(pa, dir)
+    const el = by === 'line' && paraEl(root, pa, o.o)
+    const x = this.caretBox(from.f)
+    if (!el || !x) return o
+    const box = el.getBoundingClientRect()
+    return placeOnLine(root, el, x.left, dir > 0 ? box.top : box.bottom).pos
+  }
+
+  /** where a place in the text is on screen; null when it is not drawn */
+  caretBox(pos: Pos): DOMRect | null {
+    const at = domFromPos(this.root!, pos, this.upstream)
+    if (!at) return null
+    const r = document.createRange()
+    r.setStart(at[0], at[1])
+    const box = r.getClientRects()[0] ?? r.getBoundingClientRect()
+    return box.height ? box : (at[0].nodeType === 1 ? (at[0] as Element) : at[0].parentElement!).getBoundingClientRect()
+  }
+
+  /**
+   * A key that moves the caret: the start and the end of the document are gone to here (the browser has only the pages
+   * drawn), as is the text of a page not drawn yet; else it is noted, for `keepIn`. True: the caret was moved.
+   */
+  private stepKey(e: KeyboardEvent, from: Sel | null): boolean {
+    this.step = null
+    const { host } = this
+    if (!host.goTo || !from || e.altKey && !e.key.startsWith('Arrow')) return false
+    const all = host.all?.()
+    const extend = e.shiftKey
+    const apple = isApple()
+    const mod = e.ctrlKey || e.metaKey
+    const up = e.key === 'Home' || e.key === 'ArrowUp'
+    if (all && !e.altKey && mod && (e.key === 'Home' || e.key === 'End' || (apple && e.metaKey && !e.ctrlKey && (up || e.key === 'ArrowDown')))) {
+      const f = up ? all.a : all.f
+      host.goTo(extend ? { a: from.a, f } : caret(f))
+      return true
+    }
+    // (Apple's text keys are the arrows by other names)
+    const name = apple && e.ctrlKey && !e.metaKey ? { p: 'ArrowUp', n: 'ArrowDown', b: 'ArrowLeft', f: 'ArrowRight' }[keyOf(e)] ?? e.key : e.key
+    const by = /^Arrow(Up|Down)$/.test(name) ? 'line' : /^Arrow(Left|Right)$/.test(name) ? 'char' : /^Page/.test(name) ? 'page' : null
+    if (!by) return false
+    let dir: 1 | -1 = /Down$|Right$/.test(name) ? 1 : -1
+    const el = this.root && paraEl(this.root, from.f.pa, from.f.o)
+    if (by === 'char' && el && name === e.key && getComputedStyle(el).direction === 'rtl') dir = dir > 0 ? -1 : 1
+    this.step = { by, dir, extend, from }
+    if (this.seen && !this.seen.isConnected) this.seen = null
+    if (!extend && !collapsed(from)) return false
+    // the text that follows is on a page not drawn: the browser would stay where it is
+    const next = host.beyond?.(from.f.pa, dir)
+    if (!el || next === undefined || paraEl(this.root!, next, dir > 0 ? 0 : plen(host.para(next)!.runs))) return false
+    const end = { pa: from.f.pa, o: dir > 0 ? plen(host.para(from.f.pa)!.runs) : 0 }
+    if (by !== 'line' ? from.f.o !== end.o : !sameLine(this.caretBox(from.f), this.caretBox(end))) return false
+    const f = this.beyond({ ...this.step, by: by === 'page' ? 'char' : by }, null)
+    this.step = null
+    if (!f) return false
+    host.goTo(extend ? { a: from.a, f } : caret(f))
+    return true
   }
 
   /** the caret an edit asked for, which key presses go by until the view shows it (see `expected`) */
@@ -1391,6 +1694,25 @@ export class RichInput {
     return this.restore(want, false)
   }
 
+  /**
+   * Makes `sel` the selection while a field of the host keeps the keyboard (the Find bar): commands go by it and the
+   * host is told, but it is not selected in the page, which would take the focus there. A held select-all ends.
+   */
+  target(sel: Sel) {
+    if (!this.activeHost()) {
+      this.restore(sel, false)
+      return
+    }
+    // (Firefox keeps the caret of the text while a field has the keyboard: it would be the selection still)
+    const dom = getSel(this.root!)
+    if (dom?.anchorNode && this.root!.contains(dom.anchorNode)) dom.removeAllRanges()
+    this.override = null
+    this.back = null
+    this.lastSel = sel
+    this.formatTarget = sel
+    this.host.onSelection?.(sel)
+  }
+
   /** Applies a model selection to the DOM; false when its paragraph isn't rendered. */
   restore(sel: Sel | null, focus: boolean | 'preserve' = this.formatting ? 'preserve' : true): boolean {
     const root = this.root
@@ -1449,6 +1771,8 @@ export class RichInput {
 
   private onBeforeInput = (e: InputEvent) => {
     const t = e.inputType
+    // (the browser tells of a selection a moment after it made it)
+    this.keepIn()
     if (this.composing || t === 'insertCompositionText') {
       // (Ctrl+B while composing: for the text composed. Left to the browser it would be written into the page alone)
       const key = FORMAT_INPUT[t]
@@ -1533,6 +1857,7 @@ export class RichInput {
   }
 
   private onCompStart = () => {
+    this.keepIn()
     const sel = this.live()
     this.composing = sel
     const was = this.last
@@ -1617,6 +1942,8 @@ export class RichInput {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
+    this.keepIn()
+    if (!MODIFIER_KEYS.has(e.key)) this.press = null
     this.keyDown(e)
     // a key left to the browser may move the caret by itself (an arrow, a key the IME takes, Ctrl+E on a Mac): that is
     // the reader's doing. Not one that only holds a modifier, nor a command handled here (Ctrl+B leaves the selection
@@ -1659,13 +1986,15 @@ export class RichInput {
     }
     // Apple's text keys (Ctrl+A, E: the start and end of the line; F, B, N, P: as the arrows) are left to the browser,
     // which moves the caret: what is typed next goes where it shows it, not where an edit not drawn yet left it
-    if (isApple() && e.ctrlKey && !e.metaKey && !e.altKey && 'aefbnp'.includes(k)) this.expected = null
+    const text = isApple() && e.ctrlKey && !e.metaKey && !e.altKey && 'aefbnp'.includes(k)
+    if (text) this.expected = null
     // a modified arrow or Tab is not the plain key
     const mod = e.metaKey || e.ctrlKey
     // (where the caret is going to be, not where the view still shows it: the letter typed before may not be drawn yet)
     const due = this.expected
-    const at = NAV.has(e.key) ? this.live() : null
+    const at = NAV.has(e.key) || text ? this.live() : null
     if (NAV.has(e.key)) this.expected = null
+    if (this.stepKey(e, at)) return e.preventDefault()
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey) this.pastEmpty(e.key === 'ArrowRight', e.shiftKey)
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey, due)) {
       e.preventDefault()
@@ -1893,6 +2222,37 @@ export class RichInput {
     this.out.arm(false)
     this.expected = null
     this.pressed = performance.now()
+    if (!e || !this.host.goTo) return
+    const t = e.target as Element
+    const area = !!t.closest('.de-hf-zone')
+    const at: [number, number] = [e.clientX, e.clientY]
+    // (Shift: the selection grows from where it began)
+    const base = !e.button && !e.shiftKey && (area || !paraOf(t)) ? placeBeside(this.root!, ...at, this.takes)?.pos : undefined
+    // (beside the page itself, or between two: a drag from there selects nothing that a letter would replace, as before)
+    const off = !e.button && !e.shiftKey && !t.closest('.de-page')
+    // (in a header or footer the browser leaves the selection where it was: that says nothing of the press)
+    const press = { to: at, base, clicks: e.detail, fresh: !area, off }
+    this.press = press
+    if (this.seen && !this.seen.isConnected) this.seen = null
+    if (!area || e.button) return
+    const from = e.shiftKey ? this.live()?.a : base
+    // the browser leaves the selection as it is on a press in the header or the footer
+    setTimeout(() => {
+      const end = this.press === press && !e.defaultPrevented && this.root && !this.activeHost() && placeBeside(this.root, ...press.to, this.takes)
+      if (end) this.put(from ?? end.pos, end)
+    })
+  }
+
+  private onPressAnywhere = () => {
+    this.step = null
+    this.press = null
+  }
+
+  /** the selection is dragged on: an end that is beside the text is put in it before the browser draws that */
+  private onMouseMove = (e: MouseEvent) => {
+    if (!this.press || !this.held) return
+    this.press.to = [e.clientX, e.clientY]
+    requestAnimationFrame(() => this.held && this.keepIn())
   }
 
   /**
@@ -1966,6 +2326,7 @@ export class RichInput {
       if (p && h.keepsLines?.(p)) opInsert(h, caret(at), data.getData('text/plain'))
       else if (!(carried && h.pasteRich?.(caret(at), data)) && lines.length) opInsertRuns(h, caret(at), lines)
     }
+    const rest = h.joined?.(src) ?? s
     const take = () => (h.remove ? h.remove(src) : opDelete(h, src))
     let lost = false
     const step = () => {
@@ -1977,7 +2338,7 @@ export class RichInput {
       take()
       if (!after) return put(to)
       // what stood after the source moved up
-      if (to.pa === e.pa) return put({ pa: s.pa, o: s.o + to.o - e.o })
+      if (to.pa === e.pa) return put({ pa: rest.pa, o: rest.o + to.o - e.o })
       const pa = h.find?.(target)
       if (pa !== undefined) return put({ pa, o: to.o })
       // (nowhere to put it: it is not taken out either)
@@ -1996,6 +2357,7 @@ export class RichInput {
   }
 
   private onSelChange = () => {
+    this.keepIn()
     // (at once, not in the frame: moved away and back to the same ends, a select-all is not one again)
     const at = this.whole && this.readSel()
     if (at && !sameSel(at, this.whole!)) this.whole = null

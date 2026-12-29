@@ -749,7 +749,7 @@ describe('rows and columns deleted through the first cell of a rule', () => {
   const expr = (sqref: string, formula: string) => cf(sqref, rule('expression', 'dxfId="0"', f(formula)))
   const sheetXml = async (o: Opened) => (await o.save()).text('xl/worksheets/sheet1.xml')
   /** the rules as saved: [sqref, formula] */
-  const saved = async (o: Opened) => [...(await sheetXml(o)).matchAll(/<conditionalFormatting sqref="([^"]+)">.*?<formula>([^<]+)<\/formula>/g)].map((m) => [m[1], m[2].replace(/&gt;/g, '>')])
+  const saved = async (o: Opened) => [...(await sheetXml(o)).matchAll(/<conditionalFormatting sqref="([^"]+)">.*?<formula>([^<]+)<\/formula>/g)].map((m) => [m[1], m[2].replace(/&lt;/g, '<').replace(/&gt;/g, '>')])
   const shift = (o: Opened, op: string, at: number, n = 1) => o.engine.call('xlsx.sheetOp', [0, { op, at, n }])
   /** 6 rows of 6 numbers: the value of a cell is its row */
   const grid = Array.from({ length: 12 }, (_, r) => Array.from({ length: 6 }, () => r + 1))
@@ -766,6 +766,13 @@ describe('rows and columns deleted through the first cell of a rule', () => {
     expect(filled(await looks(o, 0, 8, 1))).toEqual(['A4', 'A5'])
     expect(await after(expr('A2:B6', '$A2>4'), 'deleteRows', 0, 3)).toEqual([['A1:B3', '$A1>4']])
     expect(await after(expr('B2:D6', 'B$1=1'), 'deleteCols', 1)).toEqual([['B2:C6', 'B$1=1']])
+  })
+
+  test('a rule that compares a cell with the one above keeps comparing after rows at its start are deleted', async () => {
+    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1)).toEqual([['A2:A5', 'A2<>A1']])
+    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1, 2)).toEqual([['A2:A4', 'A2<>A1']])
+    // (in row 1 there is no cell above: the reference stays #REF!)
+    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 0)).toEqual([['A1:A5', 'A1<>#REF!']])
   })
 
   test('the first cell may move to another range, with another column', async () => {

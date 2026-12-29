@@ -76,10 +76,10 @@ export function gapsOf(t: Table): Gap[][] {
 export type NewPara = (template: TableCell) => Paragraph
 
 function blankCell(tpl: TableCell, mk: NewPara, colSpan = 1): TableCell {
-  return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true }
+  return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true, tc: undefined }
 }
 
-function scaleCols(cols: number[], total: number): number[] {
+export function scaleCols(cols: number[], total: number): number[] {
   const sum = cols.reduce((a, b) => a + b, 0) || 1
   return cols.map((w) => +((w * total) / sum).toFixed(2))
 }
@@ -88,7 +88,7 @@ function scaleCols(cols: number[], total: number): number[] {
  * A row that was shown stays so: one the file hides is, for a merged cell that begins in it (see `isHidden`), and it is no
  * longer hidden once that cell is split, or taken out, with text still in it. `rows`: those of `t`, changed.
  */
-function keepShown(t: Table, rows: TableRow[]) {
+export function keepShown(t: Table, rows: TableRow[]) {
   rows.forEach((r, i) => {
     if (isHidden(r) && !isHidden(t.rows[i])) r.hidden = false
   })
@@ -133,14 +133,16 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
     } else {
       if (newCells.length) for (const [, n] of holes) newCells.push(blankCell(above.cell, mk, n))
       holes = []
-      newCells.push(blankCell(above.cell, mk, above.cell.colSpan))
+      // (a column put in, or deleted, as a tracked change is so in the new row too)
+      const { tc } = above.cell
+      const all = tc && cells.every((c) => c.g + c.cell.colSpan <= g || c.g >= g + above.cell.colSpan || c.cell.tc?.k === tc.k)
+      newCells.push({ ...blankCell(above.cell, mk, above.cell.colSpan), ...(all ? { tc } : {}) })
     }
     g += above.cell.colSpan
   }
-  void cells
   const tplRow = t.rows[ri]
   // (a new row is not the deleted one it stands beside)
-  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, del: undefined, made: true }
+  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, tc: undefined, made: true }
   // (nor a hidden one: one that is shown for its merged cell, see `isHidden`)
   if (row.hidden) row.hidden = false
   rows.splice(target, 0, row)
@@ -553,7 +555,7 @@ export function unmergeCell(t: Table, ri: number, ci: number, mk: NewPara): Tabl
   const { colSpan, rowSpan } = gc.cell
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   // the new cells look like the merged one (its properties as template, its changes marked to be written)
-  const blank = (): TableCell => ({ ...gc.cell, blocks: [mk(gc.cell)], colSpan: 1, rowSpan: 1, made: true })
+  const blank = (): TableCell => ({ ...gc.cell, blocks: [mk(gc.cell)], colSpan: 1, rowSpan: 1, made: true, tc: undefined })
   rows[ri].cells.splice(ci, 1, { ...gc.cell, colSpan: 1, rowSpan: 1 }, ...Array.from({ length: colSpan - 1 }, blank))
   for (let r = ri + 1; r < ri + rowSpan && r < rows.length; r++) {
     const at = cells.filter((c) => c.ri === r && c.g < gc.g).length

@@ -229,6 +229,16 @@ export function takenBranch(alt: RNode, understood: ReadonlySet<string>): RNode 
   return branch('Choice', (x) => choiceUnderstood(getAttr(x, 'Requires'), understood)) ?? branch('Fallback', () => true)
 }
 
+/** the children of `n` as TreeBuilder has them: in place of an `mc:AlternateContent` what its branch holds */
+export function kidsRead(n: RNode, understood: ReadonlySet<string>): readonly RChild[] {
+  if (!n.c.some((c) => isNode(c) && local(c.q) === 'AlternateContent')) return n.c
+  return n.c.flatMap((c) => {
+    if (!isNode(c) || local(c.q) !== 'AlternateContent') return [c]
+    const branch = takenBranch(c, understood)
+    return branch ? kidsRead(branch, understood) : []
+  })
+}
+
 /**
  * Preorder walk mirroring TreeBuilder semantics: mc:Fallback skipped, only the first
  * mc:Choice of an mc:AlternateContent is visited. `visit` returns true to stop descending.

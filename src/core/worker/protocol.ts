@@ -1,5 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
-import type { CoreProps } from '../coreprops'
+import type { CoreProps, SaveMark } from '../coreprops'
 import type { SheetOutline } from '../xlsx/outline'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
@@ -8,12 +8,13 @@ import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
 import type { XOp } from '../../collab/xlsx-ops'
+import type { XRec } from '../xlsx/editor'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
@@ -153,6 +154,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
+  readAnew?: true
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
@@ -209,17 +212,30 @@ export interface Methods {
   'docx.page'(set: PageSet): PageSetResult
   /** changes the headers / footers (text, page numbers, different first page) */
   'docx.hf'(set: HFSet): HFSetResult
+  /**
+   * accepts / rejects the tracked changes the editor's model does not have (headers, notes, tables of contents, changes
+   * of format), under a name; null takes that back
+   */
+  'docx.settle'(key: string, accept: boolean | null, same?: boolean): DocxSettled | null
+  /** how many tracked changes a save would write, and whether there are some for `docx.settle` to accept / reject */
+  'docx.changes'(accept: boolean): ChangesLeft
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
-  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
-  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
+  /** the footnotes and endnotes by their w:id, in the order of their references; `marks`: each starts with its own mark */
+  'docx.notes'(marks?: boolean): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
-  /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
-  'comments.set'(id: string, c: DocComment | null): DocComment | null
-  /** builds the edited file */
-  /** the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document it is edited as */
-  save(as?: 'docx'): Blob
+  /**
+   * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
+   * `kept`: the text and mentions of the comment stay as they are (`keptText`)
+   */
+  'comments.set'(id: string, c: DocComment | null, kept?: boolean): DocComment | null
+  /**
+   * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
+   * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by
+   * whom (see `markSaved`); without it the save writes no date and no name
+   */
+  save(as?: 'docx', mark?: SaveMark): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
@@ -229,12 +245,16 @@ export interface Methods {
   'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
   /** the addresses the cells of rows [r0, r1) link to, as [row, column, address] (see `hrefsIn`) */
   'xlsx.hrefs'(sheet: number, r0: number, r1: number): [number, number, string][]
-  /** count and sum of the cells in a range, for the sheet's status bar */
-  'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
+  /** count and sum of the cells in a range, or in several (a cell in two of them once), for the sheet's status bar */
+  'xlsx.stats'(sheet: number, range: Range | Range[], at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
   /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
   'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
+  /** the name of exactly these cells: a defined name, or the table whose data they are */
+  'xlsx.nameOf'(sheet: number, range: Range): string | undefined
+  /** the cells a text names, read at `at`: an address (`B7`, `'Sheet 2'!A1:C9`, `A:A`), a defined name, a table; `more`: the further areas of a list of addresses or of a name of several */
+  'xlsx.placeOf'(sheet: number, text: string, at: { r: number; c: number }): (Range & { sheet: number; more?: Range[] }) | undefined
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
   /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
@@ -261,7 +281,8 @@ export interface Methods {
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
    * what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point
-   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input (what a person types)
+   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input or a
+   * formula is over one of Excel's limits (what a person types)
    */
   'xlsx.set'(sheet: number, cells: CellInput[], opts?: SetOptions): XlsxEditResult
   /**
@@ -270,8 +291,9 @@ export interface Methods {
    */
   'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
-   * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
-   * not a value of its cell's list, where the list stops the others; null when none is refused
+   * what is refused of what would be typed (`xlsx.set` with `validate` asks by itself): the first formula over one of
+   * Excel's limits, else the first input that is not a value of its cell's list, where the list stops the others; null
+   * when none is refused
    */
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
@@ -289,16 +311,19 @@ export interface Methods {
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
   /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them) */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
-  'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
+  /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
+  'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * operations made one after the other as one step of undo, 100 at most (`earlier` of the result: what those before the
    * last did); one that is refused refuses them all. In a room each is an operation of its own, checked against the
-   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made
+   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made.
+   * `joined`: operations on cells (none that moves rows or columns) that a room takes all or none, in one batch and as
+   * one step of undo: one command on several ranges
    */
-  'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
+  'xlsx.sheetOps'(sheet: number, ops: SheetOp[], joined?: boolean): XlsxEditResult | null
   /** the operations `xlsx.pasteTable` makes, without making them (a shared session sends them) */
   'xlsx.tableOps'(sheet: number, at: { r: number; c: number }, table: (PastedSheetCell | null)[][], opts?: SetOptions): SheetOp[]
   /** a table of another program pasted with its values, formats, merged cells and links, as one step of Undo (`rows`: the row each of its rows goes to) */
@@ -388,6 +413,8 @@ export interface Methods {
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
+  /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
+  'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void

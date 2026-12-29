@@ -159,6 +159,9 @@ export class CommentsCtl {
     const client = this.client
     this.offs.push(
       client.on('comment', ({ id, c }) => {
+        // (an open box nothing was typed in has the text as it is now: saved, it must not write the old one back)
+        const box = this.unsent.get(`edit:${id}`)
+        if (box && c && box.text === this.list.get(id)?.text && c.text !== box.text) this.unsent.set(`edit:${id}`, { ...box, text: c.text })
         if (c) this.list.set(id, c)
         else this.list.delete(id)
         if (!c && this.state.active === id) this.set({ active: null })

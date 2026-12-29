@@ -249,6 +249,42 @@ describe('a CSV that was opened, downloaded as CSV', () => {
   }, 60_000)
 })
 
+describe('a CSV with a `sep=` line', () => {
+  test('is downloaded with it, first, whatever was changed and read again', async () => {
+    for (const file of ['sep=;\r\nname;price\r\nAlpha;12,5\r\n', '\uFEFFsep=|\nname|price\nAlpha|12.5\n', 'sep=\t\nname\tprice\nAlpha\t2\n', 'sep=,\r\na,b']) {
+      expect([file, await (await open(file)).text()]).toEqual([file, file])
+    }
+    const o = await open('sep=|\nname|note\nAlpha|x\n')
+    await o.set(0, 0, 'sep=;')
+    await o.set(1, 1, 'a|b')
+    const saved = await o.text()
+    expect(saved).toBe('sep=|\nsep=;|note\nAlpha|"a|b"\n')
+    expect(await (await open(saved)).text()).toBe(saved)
+  })
+
+  test('also from a sheet read by pages', async () => {
+    const file = 'sep=;\r\n' + Array.from({ length: 30_000 }, (_, i) => `${i};x${i}`).join('\r\n') + '\r\n'
+    const o = await open(file, 'a.csv', { residentCells: 100, pageRows: 1000 })
+    expect((o.engine as any).xlsx.sheetsData.get(0).pages).toBeDefined()
+    expect(await o.text()).toBe(file)
+  })
+
+  test('in UTF-16, and as a tab file', async () => {
+    const file = encoderOf('utf-16le')!('\uFEFFsep=;\r\na;b\r\n1,5;2\r\n') as Uint8Array
+    expect(await (await open(file)).bytes()).toEqual(new Uint8Array(file))
+    const tsv = 'sep=\t\nname\tprice\n'
+    expect(await (await open(tsv, 'a.tsv')).text('tsv')).toBe(tsv)
+  })
+
+  test('a cell that reads as one, first in a file without it, is written in quotes', async () => {
+    const o = await open('a\nb\n')
+    await o.set(0, 0, 'sep=;')
+    const saved = await o.text()
+    expect(saved).toBe('"sep=;"\nb\n')
+    expect(await (await open(saved)).text()).toBe(saved)
+  })
+})
+
 describe('a workbook that was no text file', () => {
   const make = () => book({ sheets: [{ name: 'S', rows: rows([['name', 'price'], ['a;b', 12.5]]) }] })
 
@@ -272,10 +308,10 @@ test('the converter: csv to csv', async () => {
   expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(out.data)).toBe(file)
 })
 
-test('in a room every copy that opened the file writes it so', async () => {
+test.each(['', 'sep=;\n'])('in a room every copy that opened the file writes it so (%j)', async (line) => {
   const hub = new CollabHub()
   const join = async (name: string) => {
-    const client = await DocumentClient.open(new File(['a;b\n1,5;2.5\n3,5;4.5\n5,5;6,5\n'], 'a.csv'), { worker: false } as never)
+    const client = await DocumentClient.open(new File([line + 'a;b\n1,5;2.5\n3,5;4.5\n5,5;6,5\n'], 'a.csv'), { worker: false } as never)
     await client.call('xlsx.load', 0)
     return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 0), room: 'r', user: { name } }) }
   }
@@ -289,7 +325,7 @@ test('in a room every copy that opened the file writes it so', async () => {
   await settled()
   const both = async (want: string) => {
     await settled()
-    for (const x of [a, b]) expect(await ((await x.client.call('xlsx.text', 0, 'csv')) as Blob).text()).toBe(want)
+    for (const x of [a, b]) expect(await ((await x.client.call('xlsx.text', 0, 'csv')) as Blob).text()).toBe(line + want)
   }
   await a.client.call('xlsx.set', 0, [{ r: 4, c: 0, input: '7.25' }])
   await both('a;b\n1,5;2.5\n3,5;4.5\n5,5;6,5\n7,25;\n')

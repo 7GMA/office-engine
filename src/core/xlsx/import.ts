@@ -8,7 +8,7 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { FIELD_FORMATS, SIGNS_SAMPLE, detectSeparator, fieldForm, fieldSigns, type FieldSigns } from '../convert'
+import { FIELD_FORMATS, SIGNS_SAMPLE, detectSeparator, fieldForm, fieldSigns, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import { fileBase } from '../names'
 import type { ByteSource } from '../source'
@@ -28,7 +28,7 @@ export interface DelimitedImport {
   formats?: Set<number>
   /** the text's bytes (a File, a buffer, a URL) */
   source: ByteSource
-  /** field separator: a tab, a semicolon or a comma; detected from the first line when missing */
+  /** field separator; told from the start of the file when missing (`detectSeparator`) */
   sep?: string
   /** cells kept in memory at a time (RESIDENT_CELLS); past it the rows are read from the file as they are needed */
   budget?: number
@@ -123,6 +123,34 @@ export interface RowSink {
   maxCol: number
   /** how the fields are read; `styles`: the workbook's style of each of `FIELD_FORMATS` (left out: its place + 1); `used`: told which of them cells take */
   read?: FieldSigns & { styles?: number[]; styleOf?: (format: number) => number; used?: Set<number> }
+}
+
+/** the separator of a file whose start reads `sample`, and the characters of its `sep=` line that are no row */
+function separatorOf(imp: DelimitedImport, sample: string, cut: boolean): { sep: string; skipped: number; eol?: string } {
+  const directive = sepDirective(sample)
+  const sep = imp.sep ?? directive?.sep ?? detectSeparator(sample, cut)
+  return directive && sep === directive.sep ? { sep, skipped: directive.next, eol: directive.eol } : { sep, skipped: 0 }
+}
+
+/**
+ * Whether the file opens as another table than before revision 107: with another separator, or without its `sep=` line.
+ * The history of a room made on the table of before does not fit it (see `CSV_REV`). From the start of the file alone,
+ * before its rows are read.
+ */
+export async function readAnew(imp: DelimitedImport): Promise<boolean> {
+  const src = imp.source
+  const enc = encodingOf(src.size ? await src.read(0, Math.min(src.size, 3)) : new Uint8Array(0), src.type, imp.encoding)
+  const total = await textEnd(src, enc)
+  const bytes = await src.read(enc.skip, Math.min(total - enc.skip, SIGNS_SAMPLE))
+  let sample: string
+  try {
+    // (`stream`: the sample may end in the middle of a letter)
+    sample = new TextDecoder(enc.label, { fatal: enc.strict }).decode(bytes, { stream: true })
+  } catch {
+    sample = new TextDecoder('windows-1252').decode(bytes)
+  }
+  const { sep, skipped } = separatorOf(imp, sample, total - enc.skip > SIGNS_SAMPLE)
+  return skipped > 0 || sep !== (imp.sep ?? separatorBefore107(sample))
 }
 
 /** Streams a delimited text file into `d`; the rows are reported as they come. */
@@ -245,22 +273,21 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     try {
       const t = decoder.decode(b)
       // (in UTF-8 any other letter takes more bytes than it has characters)
-      if (t.length !== b.length) form!.ascii = false
+      if (t.length !== b.length) form.ascii = false
       return enc.compose ? t.normalize('NFC') : t
     } catch {
       throw new BadEncoding(offset)
     }
   }
-  const reader = src.stream(enc.skip, total - enc.skip).getReader()
   /** a guessed encoding is checked against every byte, also those of the rows that stay in the file */
   const check = (b: Uint8Array, offset: number, more = true): void => {
     // (whether it holds more than ASCII is not looked for in the rows that stay in the file)
     if (!enc.strict) {
-      form!.ascii = false
+      form.ascii = false
       return
     }
     try {
-      if (decoder.decode(b, { stream: more }).length !== b.length) form!.ascii = false
+      if (decoder.decode(b, { stream: more }).length !== b.length) form.ascii = false
     } catch {
       throw new BadEncoding(offset)
     }
@@ -276,60 +303,43 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   }
   /** everything said of the file so far, in one message: a view shows the last one it was given */
   const tell = () => imp.onWarning?.(notes.join(' '))
-  let form: FormReader | undefined
+  const { sep, skipped, eol } = separatorOf(imp, sample, total - enc.skip > SIGNS_SAMPLE)
+  const start = enc.skip + skipped * enc.unit
+  d.read = { ...fieldSigns(sep, sample, total - enc.skip > SIGNS_SAMPLE), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
+  const form = (d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra, d.read.pointGroups ? ',' : '.', !!skipped))
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
-  const queue = new ByteQueue(enc.skip)
-  let scanner: RowScanner | null = null
-  let parser: Parser | null = null
-  let sep = ','
-  let loaded = enc.skip
+  const queue = new ByteQueue(start)
+  const scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, start)
+  const parser = new Parser(d, sep, pool, true, form)
+  const reader = src.stream(start, total - start).getReader()
+  let loaded = start
   let header = false
   /** the first page whose rows stay in the file (-1: every row so far is in memory) */
   let stop = -1
   /** rows of pages from `stop` on, read from the file when needed */
   const readPage = async (p: number): Promise<PageRows> => {
-    const a = scanner!.starts[p]
-    const b = scanner!.starts[p + 1]
+    const a = scanner.starts[p]
+    const b = scanner.starts[p + 1]
     const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1, read: d.read }
     const xtra = new Map<number, CellXtra>()
-    const ps = new Parser(sink, sep, pool, false, form!.again(xtra))
+    const ps = new Parser(sink, sep, pool, false, form.again(xtra))
     const t = new TextDecoder(enc.label).decode(await src.read(a, b - a))
     ps.push(enc.compose ? t.normalize('NFC') : t)
     ps.end()
     if (noteCut(ps.cut, p * page)) tell()
     return { rows: sink.rows, xtra }
   }
-  let head: Uint8Array[] = []
-  let headLen = 0
   for (;;) {
     const { done, value } = await reader.read()
     if (value) {
       loaded += value.length
-      if (!scanner) {
-        // the separator comes from the first line
-        head.push(value)
-        headLen += value.length
-        if (!done && value.indexOf(10) < 0 && value.indexOf(13) < 0 && headLen < 1 << 16) continue
-      }
-    }
-    if (!scanner) {
-      const bytes = concat(head)
-      head = []
-      sep = imp.sep ?? detectSeparator(new TextDecoder(enc.label).decode(bytes))
-      d.read = { ...fieldSigns(sep, sample, total - enc.skip > SIGNS_SAMPLE), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
-      scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, enc.skip)
-      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra, d.read.pointGroups ? ',' : '.')
-      parser = new Parser(d, sep, pool, true, form)
-      scanner.scan(bytes, enc.skip)
-      queue.push(bytes)
-    } else if (value) {
       scanner.scan(value, loaded - value.length)
       if (!d.pages) queue.push(value)
       else check(value, loaded - value.length)
     }
     if (done) {
       scanner.end(total)
-      form!.open = scanner.open
+      form.open = scanner.open
     }
     if (!d.pages) {
       // the complete rows so far, up to the page that stays in the file (its start, once the scan reached it)
@@ -337,9 +347,9 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       const to = Math.min(scanner.cut, limit)
       if (to > queue.start) {
         const at = queue.start
-        parser!.push(decode(queue.take(to), at))
+        parser.push(decode(queue.take(to), at))
       }
-      if (stop < 0 && parser!.cells > budget) stop = Math.ceil(parser!.r / page)
+      if (stop < 0 && parser.cells > budget) stop = Math.ceil(parser.r / page)
       if (stop >= 0 && queue.start >= limit && !(done && scanner.starts.length <= stop + 1)) {
         // from here on the rows stay in the file: the pages read so far are the first ones in memory
         const at = queue.start
@@ -356,9 +366,9 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     if (imp.formats) d.rows = []
     if (done) break
     report.bytes?.(loaded, total)
-    if (header || parser!.r >= HEADER_ROWS) {
+    if (header || parser.r >= HEADER_ROWS) {
       if (!header) {
-        d.colInfo = joinCols(parser!.header())
+        d.colInfo = joinCols(parser.header())
         header = true
       }
       await report.chunk()
@@ -366,14 +376,16 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   }
   // (a character the file ends in the middle of)
   if (d.pages) check(new Uint8Array(0), total, false)
-  parser!.end()
+  parser.end()
+  // (of a file with no line break but that of its `sep=` line)
+  if (eol) form.eol ??= eol
   const before = notes.length
-  if (scanner!.unclosed) notes.push(quoteWarning(scanner!.unclosed))
-  if (parser!.widest) notes.push(columnsWarning(parser!.widest))
-  else if (d.pages && scanner!.maxFields > MAX_COL) notes.push(columnsWarning(scanner!.maxFields))
-  noteCut(parser!.cut)
+  if (scanner.unclosed) notes.push(quoteWarning(scanner.unclosed + (skipped ? 1 : 0)))
+  if (parser.widest) notes.push(columnsWarning(parser.widest))
+  else if (d.pages && scanner.maxFields > MAX_COL) notes.push(columnsWarning(scanner.maxFields))
+  noteCut(parser.cut)
   if (notes.length > before) tell()
-  if (!header) d.colInfo = joinCols(parser!.header())
+  if (!header) d.colInfo = joinCols(parser.header())
   d.pages?.finish()
   // no XML to patch: saving writes every row (and the column widths) from the model
   d.structural = true
@@ -392,18 +404,6 @@ const cutWarning = (cell: string, length: number) =>
 const columnsWarning = (n: number) =>
   `The file has ${n.toLocaleString('en-US')} columns: a sheet holds at most ${MAX_COL.toLocaleString('en-US')} (up to column XFD), so the columns after it were not loaded.`
 
-function concat(parts: Uint8Array[]): Uint8Array {
-  if (parts.length === 1) return parts[0]
-  let n = 0
-  for (const p of parts) n += p.length
-  const out = new Uint8Array(n)
-  let o = 0
-  for (const p of parts) {
-    out.set(p, o)
-    o += p.length
-  }
-  return out
-}
 
 /** bytes held from offset `start` on, handed out up to an offset */
 class ByteQueue {

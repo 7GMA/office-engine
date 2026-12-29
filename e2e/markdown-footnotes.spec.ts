@@ -1,4 +1,4 @@
-/** Footnotes of a Markdown file (#841) in the view: the list below the pages, the ways between a mark and its note, editing and downloads. */
+/** Footnotes of a Markdown file (#841) in the view: on the pages (#158), the ways between a mark and its note, editing, print and downloads. */
 import { readFile } from 'node:fs/promises'
 import { expect, test } from 'bun:test'
 import { useBrowser, viewer, type Viewer } from './harness'
@@ -18,7 +18,10 @@ const open = (md: string, params: Record<string, string | boolean> = {}) =>
     },
   })
 const EDIT = { editable: true, onSave: true }
-const listed = async (v: Viewer) => (await v.page.locator('.de-footnote').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+/** the notes on the pages drawn, a note that goes on on the next page once for each */
+const listed = async (v: Viewer) => (await v.page.locator('.de-page [data-footnote]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+const notesShown = (v: Viewer) => v.page.locator('.de-page [data-footnote]').first().waitFor({ state: 'attached' })
+const body = async (v: Viewer) => (await v.page.locator('.de-page-body').allInnerTexts()).join('\n')
 /** the notes listed are `want` (their numbers follow an edit a moment later) */
 const lists = async (v: Viewer, want: string[]) => {
   for (let k = 0; k < 40 && JSON.stringify(await listed(v)) !== JSON.stringify(want); k++) await v.page.waitForTimeout(50)
@@ -36,22 +39,44 @@ const seen = (v: Viewer, css: string) =>
     return !!r && r.top >= box.top && r.bottom <= box.bottom
   }, css)
 
-test('the marks are numbers, and the notes stand below the last page', async () => {
+/** to the last page, whose note is `css` (more pages come while the document is laid out) */
+const toEnd = async (v: Viewer, css: string) => {
+  await v.page.waitForFunction((css) => {
+    document.querySelector('.de-scroll')!.scrollTop = 1e6
+    return !!document.querySelector(css)
+  }, css, { polling: 100 })
+  await seen(v, css)
+}
+
+test('the marks are numbers, and each note stands at the foot of the page of its mark', async () => {
   const v = await open(MD)
   await lists(v, ['1 On the heading.', '2 The note with a link. A second paragraph.', '3 The zebra.'])
-  expect(await v.pagesText()).toContain('One sentence.2 And bold3, again2.')
-  expect(await v.pagesText()).toContain('End[^none]')
-  expect(await v.pagesText()).not.toContain('zebra')
+  expect(await body(v)).toContain('One sentence.2 And bold3, again2.')
+  expect(await body(v)).toContain('End[^none]')
+  expect(await body(v)).not.toContain('zebra')
   for (const zoom of [0.5, 1.5]) {
     await v.page.evaluate((z) => window.__ctl.setZoom(z), zoom)
-    await v.page.waitForFunction((w) => Math.abs(document.querySelector('.de-footnotes')!.getBoundingClientRect().width - w) < 1, 816 * zoom)
-    const [page, notes] = await v.page.evaluate(() => ['.de-page', '.de-footnotes'].map((s) => document.querySelector(s)!.getBoundingClientRect().toJSON()))
-    expect(Math.abs(notes.left - page.left)).toBeLessThan(1)
-    expect(notes.top).toBeGreaterThan(page.bottom)
-    // (the view scrolls to its end)
-    await v.page.evaluate(() => { document.querySelector('.de-scroll')!.scrollTop = 1e6 })
-    await seen(v, '.de-footnote:last-child')
+    await v.page.waitForFunction((w) => Math.abs(document.querySelector('.de-page')!.getBoundingClientRect().width - w) < 1, 816 * zoom)
+    const [page, text, notes] = await v.page.evaluate(() => ['.de-page', '.de-page-body', '.de-page-notes'].map((s) => document.querySelector(s)!.getBoundingClientRect().toJSON()))
+    expect(notes.left).toBeGreaterThan(page.left)
+    expect(notes.top).toBeGreaterThan(text.top)
+    // (above the bottom margin, an inch)
+    expect(Math.abs(page.bottom - notes.bottom - 96 * zoom)).toBeLessThan(3)
   }
+  expect(v.errors).toEqual([])
+})
+
+test('a note called several times, on later pages and in a table too, is there once, on the page of its first mark', async () => {
+  const v = await open(`First.[^x] Again.[^x]\n\n| a |\n| - |\n| b[^x] |\n\n${filler}\nLast.[^x] And[^y]\n\n[^x]: note of the first.\n[^y]: note of the last.\n`)
+  await lists(v, ['1 note of the first.'])
+  expect(await v.page.locator('.de-page[data-page="1"] a[data-note-to="1"]').count()).toBe(3)
+  await toEnd(v, '[data-footnote="2"]')
+  const last = v.page.locator('.de-page:has([data-footnote="2"])')
+  expect(await last.locator('.de-page-body').innerText()).toMatch(/Last\.1 And2/)
+  expect(await last.locator('[data-footnote="1"]').count()).toBe(0)
+  // (its mark there leads to the page of the first)
+  await last.locator('a[data-note-to="1"]').click()
+  await seen(v, '[data-footnote="1"]')
   expect(v.errors).toEqual([])
 })
 
@@ -59,14 +84,18 @@ test('a mark leads to its note and the number of a note back to its mark, by cli
   const v = await open(LONG)
   await v.page.locator('a[data-note-to="1"]').click()
   await seen(v, '[data-footnote="1"]')
-  // (the keyboard goes along: Enter again and again goes there and back)
-  await v.page.waitForFunction(() => document.activeElement?.matches('[data-footnote="1"] button'))
+  // (the keyboard goes along: Tab comes to the note's own number, Enter goes back)
+  await v.page.waitForFunction(() => document.activeElement?.matches('[data-footnote="1"]'))
+  await v.page.keyboard.press('Tab')
+  await v.page.waitForFunction(() => document.activeElement?.matches('[data-footnote="1"] .de-note-back'))
   await v.page.keyboard.press('Enter')
   await seen(v, 'a[data-note-to="1"]')
   await v.page.waitForFunction(() => document.activeElement?.matches('a[data-note-to="1"]'))
   await v.page.keyboard.press('Enter')
   await seen(v, '[data-footnote="1"]')
-  await v.page.locator('[data-footnote="2"] button').click()
+  await toEnd(v, '[data-footnote="2"]')
+  await v.page.locator('[data-footnote="2"] .de-note-back').click()
+  await v.page.waitForFunction(() => document.activeElement?.matches('a[data-note-to="2"]'))
   await seen(v, 'a[data-note-to="2"]')
   expect(v.errors).toEqual([])
 })
@@ -75,9 +104,8 @@ test('a link to a heading in the text of a note goes there, by click and by key'
   for (const params of [{}, EDIT]) {
     const v = await open(`# Top part\n\n${filler}\n## The *end* part\n\nLast.[^y]\n\n[^y]: See [the top](#top-part).\n`, params)
     for (const key of [false, true]) {
-      await v.page.evaluate(() => { document.querySelector('.de-scroll')!.scrollTop = 1e6 })
-      await seen(v, '.de-footnote')
-      const link = v.page.locator('.de-footnote a[data-anchor]')
+      await toEnd(v, '[data-footnote]')
+      const link = v.page.locator('[data-footnote] a[data-anchor]')
       if (key) await link.press('Enter')
       else await link.click()
       await seen(v, '.de-page [data-pa="0"]')
@@ -87,46 +115,58 @@ test('a link to a heading in the text of a note goes there, by click and by key'
   }
 })
 
-test('back from a note while editing: the caret is behind the mark, and text goes in there', async () => {
-  const v = await open(MD, EDIT)
-  await v.page.locator('[data-footnote="1"] button').click()
-  await v.page.waitForFunction(() => document.activeElement?.closest('.de-pages'))
+test('back from a note while editing: the mark comes into view, and text typed at it stays with it', async () => {
+  const v = await open(LONG, EDIT)
+  await v.page.evaluate(() => { document.querySelector('.de-scroll')!.scrollTop = 0 })
+  await notesShown(v)
+  await v.page.locator('[data-footnote="1"] .de-note-back').scrollIntoViewIfNeeded()
+  await v.page.locator('[data-footnote="1"] .de-note-back').click()
+  await seen(v, '.de-page [data-note="foot-1"]')
+  await v.selectText('First.', 'end')
+  await v.page.keyboard.press('ArrowRight')
   await v.page.keyboard.type('Z')
-  await v.page.waitForFunction(() => /^Report1Z/.test(document.querySelector('.de-pages')!.textContent!))
-  expect(await download(v, 'text:md')).toBe(MD.replace('# Report[^h]', '# Report[^h]Z'))
+  await v.page.waitForFunction(() => /^First\.1Z/.test(document.querySelector('.de-page-body')!.textContent!))
+  expect(await download(v, 'text:md')).toBe(LONG.replace('First.[^x]', 'First.[^x]Z'))
   expect(v.errors).toEqual([])
 })
 
-test('Find comes to the text of a note', async () => {
+test('Find stays with the text, as in a Word file: a word of a note is not found', async () => {
   const v = await open(LONG)
-  await v.page.locator('.de-footnotes').waitFor({ state: 'attached' })
+  await notesShown(v)
   await v.page.evaluate(() => document.querySelector<HTMLElement>('.de-scroll')!.focus())
   await v.page.keyboard.press('ControlOrMeta+f')
-  await v.page.locator('.de-find input').first().fill('of the last')
-  await v.page.locator('.de-find input').first().press('Enter')
-  await seen(v, '[data-footnote="2"]')
-  expect(await v.page.locator('.de-find').innerText()).toMatch(/1\s*\/\s*1/)
+  const field = v.page.locator('.de-find input').first()
+  await field.fill('Last.')
+  await v.page.waitForFunction(() => /1\s*\/\s*1/.test((document.querySelector('.de-find') as HTMLElement).innerText))
+  await field.fill('of the last')
+  await v.page.waitForFunction(() => !/1\s*\/\s*1/.test((document.querySelector('.de-find') as HTMLElement).innerText))
   expect(v.errors).toEqual([])
 })
 
-test('everything selected while reading has the notes', async () => {
+test('everything selected while reading is the text with its marks, as in a Word file; the words of a note are copied from the note', async () => {
   const v = await open(MD)
-  await v.page.locator('.de-footnotes').waitFor({ state: 'attached' })
+  await notesShown(v)
+  const copied = async () => {
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await v.page.waitForTimeout(200)
+    return v.page.evaluate(() => navigator.clipboard.readText())
+  }
   await v.page.locator('.de-page .de-p').first().click()
   await v.page.keyboard.press('ControlOrMeta+a')
-  await v.page.keyboard.press('ControlOrMeta+c')
-  await v.page.waitForTimeout(200)
-  expect(await v.page.evaluate(() => navigator.clipboard.readText())).toMatch(/One sentence\.2[^]*End\[\^none\][^]*On the heading\.[^]*The zebra\./)
+  const all = await copied()
+  expect(all).toMatch(/One sentence\.2[^]*End\[\^none\]/)
+  expect(all).not.toContain('zebra')
+  await v.page.locator('[data-footnote="3"]').getByText('zebra').dblclick()
+  expect((await copied()).trim()).toBe('zebra')
 })
 
-test('a mark deleted takes its note along, and undo brings both back; the list stays while text is typed', async () => {
+test('a mark deleted takes its note along, and undo brings both back; text typed meanwhile leaves the notes', async () => {
   const v = await open(MD, EDIT)
-  await v.page.locator('.de-footnotes').waitFor({ state: 'attached' })
-  await v.page.evaluate(() => void ((window as unknown as { __n: Element | null }).__n = document.querySelector('.de-footnotes')))
+  await notesShown(v)
   await v.selectText('item', 'end')
   await v.page.keyboard.type(' more')
   await v.page.waitForFunction(() => /item more/.test(document.querySelector('.de-pages')!.textContent!))
-  expect(await v.page.evaluate(() => (window as unknown as { __n: Element | null }).__n === document.querySelector('.de-footnotes'))).toBe(true)
+  expect(await listed(v)).toHaveLength(3)
   await v.selectText('Report', 'end')
   await v.page.keyboard.press('Delete')
   await lists(v, ['1 The note with a link. A second paragraph.', '2 The zebra.'])
@@ -153,13 +193,13 @@ test('a sentence cut and pasted elsewhere, or copied, keeps its footnote', async
   await v.page.keyboard.press('ControlOrMeta+v')
   await v.page.waitForFunction(() => /EndOne sentence\.\d/.test(document.querySelector('.de-pages')!.textContent!))
   expect(await download(v, 'text:md')).toContain('EndOne sentence.[^a][^none]')
-  expect(await v.page.locator('.de-footnote').count()).toBe(3)
+  expect(await v.page.locator('[data-footnote]').count()).toBe(3)
   expect(v.errors).toEqual([])
 })
 
 test('downloads have each note once', async () => {
   const v = await open(MD)
-  await v.page.locator('.de-footnotes').waitFor({ state: 'attached' })
+  await notesShown(v)
   for (const action of ['text:txt', 'html']) {
     const text = await download(v, action)
     expect(text.match(/On the heading\./g)).toHaveLength(1)
@@ -168,8 +208,33 @@ test('downloads have each note once', async () => {
   expect(v.errors).toEqual([])
 })
 
-test('a file without footnotes has no list', async () => {
+test('a file without footnotes has none on its page', async () => {
   const v = await open('Text[^1] here.\n\n[^2]: Nobody marks this.\n')
   expect(await v.pagesText()).toMatch(/Text\[\^1\] here\.[^]*\[\^2\]: Nobody marks this\./)
-  expect(await v.page.locator('.de-footnotes').count()).toBe(0)
+  expect(await v.page.locator('.de-page-notes').count()).toBe(0)
+})
+
+test('printed, each note is once at the foot of its page', async () => {
+  const v = await open(LONG.replace('Last.', 'Last.[^x]'))
+  await notesShown(v)
+  await v.page.evaluate(() => {
+    new MutationObserver((list) => {
+      for (const m of list)
+        for (const n of m.addedNodes)
+          if (n instanceof HTMLIFrameElement) {
+            const w = n.contentWindow as Window & typeof globalThis
+            w.print = () => {
+              const pages = [...w.document.querySelectorAll('.de-print-page')].map((x) => x.textContent!)
+              const on = (t: string) => pages.flatMap((x, i) => (x.includes(t) ? [i === pages.length - 1 ? 'last' : i] : []))
+              ;(window as unknown as { __printed: unknown }).__printed = [on('note of the first.'), on('note of the last.'), w.document.body.textContent!.split('note of the first.').length - 1]
+              w.dispatchEvent(new w.Event('afterprint'))
+            }
+            w.document.execCommand = () => false
+          }
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  await v.menu('Print')
+  await v.page.waitForFunction(() => (window as unknown as { __printed?: unknown }).__printed, null, { timeout: 30_000 })
+  expect(await v.page.evaluate(() => (window as unknown as { __printed: unknown }).__printed)).toEqual([[0], ['last'], 1])
+  expect(v.errors).toEqual([])
 })

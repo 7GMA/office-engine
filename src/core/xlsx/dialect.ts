@@ -2,7 +2,7 @@
  * The form a delimited text file (CSV, TSV) is written in: its separator, decimal mark, quotes, line breaks and
  * encoding. `FormReader` notes it while a file is read; a download of that sheet is written in it again.
  */
-import { inQuotes, needsQuotes } from '../convert'
+import { inQuotes, needsQuotes, sepDirective } from '../convert'
 import type { CellXtra } from './cellxtra'
 import type { ShownSigns } from './numfmt'
 import { T_NUM } from './workbook'
@@ -18,6 +18,8 @@ export interface TextDialect {
   eol: string
   /** the last line ends with no line break */
   open?: boolean
+  /** the file says its separator in a first line of its own, Excel's `sep=;` */
+  directive?: boolean
   /** as `TextDecoder` names it */
   encoding: string
   bom: boolean
@@ -57,6 +59,7 @@ export class FormReader {
     private readonly xtra: Map<number, CellXtra>,
     /** the decimal mark of the file, as its numbers are read (`fieldSigns`) */
     private readonly decimal: '.' | ',' = '.',
+    private readonly directive = false,
   ) {}
 
   /** for rows that are read from the file again: they say nothing new of its form, only of their own numbers (put in `xtra`) */
@@ -92,6 +95,7 @@ export class FormReader {
       ...(blanks.quoted && !blanks.bare ? { quotedBlanks: true } : {}),
       eol: this.eol ?? PLAIN.eol,
       ...(this.open ? { open: true } : {}),
+      ...(this.directive ? { directive: true } : {}),
       encoding: this.encoding,
       // (UTF-16 is not told from other text without it)
       bom: this.bom || this.encoding.startsWith('utf-16'),
@@ -114,6 +118,15 @@ export function everyDigit(v: number, format: string): string | undefined {
   const need = Math.min(30, decimals.length - Number(exponent))
   if (need <= (/\.(0+)/.exec(format)?.[1].length ?? 0)) return undefined
   return format.replace(/(#,##0|0)(\.0+)?/g, `$1.${'0'.repeat(need)}`)
+}
+
+/**
+ * The first lines of a file as it is written: its `sep=` line, where it had one. Else a first line that reads as one (a
+ * cell that says `sep=;`) is put in quotes: opened again, it would be taken for it.
+ */
+export function topLines(lines: string[], form: TextDialect): void {
+  if (form.directive) lines.unshift(`sep=${form.sep}`)
+  else if (sepDirective(lines[0] ?? '')) lines[0] = inQuotes(lines[0])
 }
 
 /** a field as it is written; `text`: it is no number and no boolean */

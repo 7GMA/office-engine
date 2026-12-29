@@ -6,7 +6,7 @@
  * Used by the engine (a source that is not an Office package) and by File → Open.
  */
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
-import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sepDirective, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
@@ -212,15 +212,18 @@ function sniff(text: string, whole: boolean, other = false): PlainFormat {
   ) {
     return 'html'
   }
+  const directive = sepDirective(t)
+  if (directive) return directive.sep === '\t' ? 'tsv' : 'csv'
   const lines = t.split(/\r\n|\r|\n/)
   // the head ends mid-line
   if (!whole) lines.pop()
   const rows = lines.filter((l) => l.trim()).slice(0, 20)
   if (rows.length >= 2) {
-    const sep = detectSeparator(rows[0])
+    const sep = detectSeparator(rows.join('\n'))
     const cols = (l: string) => parseCsv(l, sep)[0]?.length ?? 0
     const n = cols(rows[0])
-    if (n >= 2 && rows.every((l) => cols(l) === n)) return sep === '\t' ? 'tsv' : 'csv'
+    // (`--|--` under the first line is a table of Markdown)
+    if (n >= 2 && rows.every((l) => cols(l) === n) && !(sep === '|' && /^[\s:|-]+$/.test(rows[1]))) return sep === '\t' ? 'tsv' : 'csv'
   }
   return 'text'
 }

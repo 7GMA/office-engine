@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
-import { DEFAULT_PAGE } from '../../core/docx/types'
+import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
 import { borderCss } from '../../core/docx/styles'
@@ -36,7 +36,8 @@ import { findLive } from './track'
 import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type Spot, type Story } from './walk'
-import { footnotesCited, notesList, NotesBelow } from './NotesList'
+import { notesList } from './NotesList'
+import { domKey, MeasureNotes, PageFoot, setEndSizes, useNoteIds, usePageNotes, type PageNotesView } from './page-notes'
 import { numbered as numberedBlocks, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
 import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } from '../../core/docx/page-values'
 import { cellPage, notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
@@ -51,8 +52,9 @@ import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type Render
 import { anchorBlock, shownText } from './anchors'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas } from './paginate'
-import { changedRows, joinRows, lineStarts, paraLines, PROBE_CSS, scaleIn, tableLines, unscaled, type MeasuredTable } from './measure'
+import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
+import { live } from './rows'
 import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
@@ -75,7 +77,7 @@ const started = new WeakSet<DocumentClient>()
  * A match of Find. `out`: it is not in text the editor changes (`pa` is then ""): a text box, a table in a table, a
  * field over paragraphs, or (`part`) a header or footer
  */
-type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[]; /** in the footnotes below the pages */ below?: boolean } }
+type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[] } }
 
 /** the elements drawn for the paragraphs that have no address, by `drawnKey` (header rows shown again left out) */
 function drawnUnaddressed(root: Element): Map<string, HTMLElement[]> {
@@ -168,6 +170,9 @@ function onlyPicture(p: PageSlice, blocks: Block[], lines: WeakMap<Block, Lines>
 }
 const editable = (b: Block | undefined): b is Paragraph => !!b && b.t === 'p' && b.pid !== undefined && !b.ro
 
+/** what a block waiting to be measured is drawn and found by (`w`: in that width; `from`: from that character on) */
+const measureKey = (i: number, w: number | undefined, from: number | undefined) => (w === undefined ? `${i}` : `${i}:${w}:${from ?? ''}`)
+
 /** the document's properties with a change of its headers / footers */
 const withHF = (m: DocxMeta, r: Omit<HFSetResult, 'undo'>): DocxMeta => ({
   ...m, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, parts: undefined, refs: undefined, ...r.headers, titlePg: r.titlePg, sects: r.sects,
@@ -188,6 +193,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
+  /** how often the text of footnotes or endnotes has changed in the file: what was read of them before is old */
+  const [noteText, setNoteText] = useState(0)
   const [pageDlg, setPageDlg] = useState(false)
   /** the paragraphs the Paragraph dialog is open for */
   const [paraDlg, setParaDlg] = useState<ReturnType<DocxEditor['paraShape']>>(null)
@@ -272,6 +279,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       setMeta((m) => (m ? { ...m, page: pg, sects } : m))
     }
     editor.onHF = (r) => setMeta((m) => (m ? withHF(m, r) : m))
+    editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {
       editor.onRefused = editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
@@ -468,20 +476,34 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secs, meta, hfVersion, hfRead])
   areasRef.current = areas
-  const cutKey = useMemo(() => `${meta?.final}|${hfVersion}|${secs.map((s) => `${s.avail},${s.widths ?? s.cols},${+s.breaks}`).join(';')}`, [meta, secs, hfVersion])
+  // ---- footnotes and endnotes: read and measured where the text calls some (`page-notes.tsx`) ----
+  const noteNumsRef = useRef<NoteNumbers>(undefined)
+  const pageNotes = usePageNotes({ client, blocks: st.blocks, version, meta, secs, done: !!done, laidOut: !!done && st.frontier >= total, fonts, fontKey, numbers: noteNumsRef, textAt: noteText })
+  setEndSizes(pageNotes, st.heights, st.lines, noteNumsRef.current)
+  /** what the pages show: the body, then the blocks of the endnotes */
+  const allBlocks = pageNotes.ends.length ? [...st.blocks, ...pageNotes.ends] : st.blocks
+  const noteIds = useNoteIds()
+  const cutKey = useMemo(() => `${meta?.final}|${hfVersion}|${secs.map((s) => `${s.avail},${s.widths ?? s.cols},${+s.breaks}`).join(';')}`, [meta, secs, hfVersion]) + `|${pageNotes.version}|${pageNotes.ends.length}|${pageNotes.footnotes ? 1 : 0}`
   const c0 = cut.current
   let laid: PageSlice[]
   if (c0 && c0.key === cutKey && c0.total === total && (c0.version === version || soon)) laid = c0.pages
   else {
     const wants: { b: Block; i: number; o: number; w: number }[] = []
+    // (a page is cut more than once over: a rest is asked for once)
+    const asked = new Set<string>()
     const uneven: Uneven | undefined = secs.some((s) => s.widths)
       ? {
           whole: (b, w) => sized.current.get(b)?.get(`${w}`),
           rest: (b, o, w) => sized.current.get(b)?.get(`${w}:${o}`),
-          want: (b, i, o, w) => void wants.push({ b, i, o, w }),
+          want: (b, i, o, w) => {
+            const key = measureKey(i, w, o)
+            if (asked.has(key)) return
+            asked.add(key)
+            wants.push({ b, i, o, w })
+          },
         }
       : undefined
-    laid = paginate(st.blocks, st.heights, Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas)
+    laid = paginate(allBlocks, st.heights, pageNotes.ends.length ? allBlocks.length : Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas, pageNotes.footnotes)
     cut.current = { version, key: cutKey, total, pages: laid, wants }
   }
   const wants = cut.current!.wants.filter((x) => st.blocks[x.i] === x.b && !queued.has(x.b) && !sized.current.get(x.b)?.has(`${x.w}:${x.o}`))
@@ -505,8 +527,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const boxes = numbered.map((_, i) => sectionAt(i).box)
   // the paragraphs the headers and footers show by their style (STYLEREF), by the page each begins on
   const shownStyles = useMemo(() => stylesShown(meta?.parts?.values() ?? []), [meta])
+  // (a note asked for in a width that is not measured: measured, and the pages cut again)
+  useEffect(() => pageNotes.unmeasured())
   // the numbers of footnotes and endnotes where sections or pages set them
   const noteNums = useMemo(() => notesOnPages(st.blocks, secs, meta?.notePr, pages, st.lines), [st.blocks, st.lines, secs, meta, pages, version])
+  noteNumsRef.current = noteNums
+  /** what the pages draw their notes from */
+  const notesView: PageNotesView | undefined = pageNotes.footnotes && { state: pageNotes, numbers: noteNums, ids: noteIds }
   // (`pages` is another list when the document was laid out again; an edit that moves nothing changes `version`)
   const styled = useMemo(() => styledOnPages(st.blocks, shownStyles, pages, st.lines), [st.blocks, shownStyles, st.lines, pages, version])
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
@@ -519,7 +546,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
   const complete = !!done && st.frontier >= total && !stale.current.left && !wants.length
   /** a page's height at zoom 1: its paper's, or what a row taller than it needs */
-  const heightOf = (p: PageSlice, box: PageSetup) => Math.max(box.h * PX, ((p.area?.mt ?? box.mt) + (p.area?.mb ?? box.mb)) * PX + p.used)
+  const heightOf = (p: PageSlice, box: PageSetup) => Math.max(box.h * PX, ((p.area?.mt ?? box.mt) + (p.area?.mb ?? box.mb)) * PX + p.used + (p.notesH ?? 0))
   const pageHeights = pages.map((p, i) => heightOf(p, boxes[i]) * z)
   const tops: number[] = []
   let acc = PAD
@@ -529,31 +556,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   const skeleton = complete ? 0 : 1
   const lastBox = boxes[boxes.length - 1]
-  // the footnotes of a Markdown document stand below its last page, as other viewers of such a file have them
-  const [read, setRead] = useState<{ client: DocumentClient; notes: Notes } | null>(null)
-  const cited = useMemo(() => (client.info?.imported === 'markdown' ? footnotesCited(st.blocks) : ''), [client, st.blocks, version])
-  useEffect(() => {
-    if (!cited || !complete || read?.client === client) return
-    let off = false
-    void client.call('docx.notes').then(
-      (notes) => void (off || setRead({ client, notes: notes as Notes })),
-      (e: Error) => console.warn('[office-engine] notes not read:', e.message),
-    )
-    return () => void (off = true)
-  }, [client, cited, complete, read])
-  const belowNotes = cited && complete && read?.client === client ? read.notes : undefined
-  const belowRef = useRef<HTMLDivElement>(null)
-  const [belowH, setBelowH] = useState(0)
-  useIsoLayoutEffect(() => {
-    const el = belowRef.current
-    if (!el) return void setBelowH(0)
-    const read = () => setBelowH(el.offsetHeight)
-    read()
-    const seen = new ResizeObserver(read)
-    seen.observe(el)
-    return () => seen.disconnect()
-  }, [!!belowNotes])
-  const totalH = acc + skeleton * (lastBox.h * PX * z + GAP) + (belowNotes ? belowH + GAP : 0) + PAD - GAP
+  const totalH = acc + skeleton * (lastBox.h * PX * z + GAP) + PAD - GAP
   const spacerH = Math.min(totalH, MAX_SCROLL_PX)
   const maxLogicalY = Math.max(0, totalH - size.h)
   // Past the cap the box scrolls over less than the document is long. `scroll.map` says which place of the document
@@ -604,11 +607,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // offsets depend on (`stamp`).
   const focused = () => (pagesRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null
   const jumpFrom = (stamp: string) => ({ active: focused(), stamp })
-  const jumpEnds = (from: ReturnType<typeof jumpFrom>, stamp: string) => {
+  const jumpLands = (from: ReturnType<typeof jumpFrom>, stamp: string) => {
     const now = focused()
-    return stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === document.body)))
+    return isEditing && stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === document.body)))
   }
-  const jumpLands = (from: ReturnType<typeof jumpFrom>, stamp: string) => isEditing && jumpEnds(from, stamp)
   const stampOf = (b: Block | undefined, text = true) => (!b ? '' : b.t === 'p' ? `${b.pid}` + (text ? `\n${runsText(b.runs as RRun[])}` : '') : b.t === 'tbl' ? `t${b.tid}` : b.t)
   const totalW = Math.max(size.w, pageW * z + PAD * 2)
   const leftOf = (box: PageSetup) => Math.max(PAD, (totalW - box.w * PX * z) / 2)
@@ -902,6 +904,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const renderStart = performance.now()
   const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace }), [client, meta?.addSpace])
 
+  const noteMeasureCtx = useMemo<RenderCtx>(() => ({ ...measureCtx, edge: true, noteBack: '' }), [measureCtx])
   const hfRef = useRef<HTMLDivElement>(null)
   const hfReady = hfWanted.length > 0 && !!meta && fonts.ready(docxPageFonts(meta))
   useIsoLayoutEffect(() => {
@@ -956,15 +959,17 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     // (tab stops change where the lines break: laid out before the lines are read)
     layoutTabs(el)
     const spaces = queue.map((q) => spaceIn(q.i))
+    // (each block's by its key, never by its place: one read for another would be a wrong height)
+    const drawn = new Map(([...el.children] as HTMLElement[]).map((c) => [c.dataset.measure, c]))
     const res = queue.map((q, n) => {
-      const c = el.children[n]?.firstElementChild as HTMLElement | undefined
+      const c = drawn.get(measureKey(q.i, q.w, q.from))?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
       const part = parts[n]
       if (part) {
         const [a, b] = part.rows
         if (a === b) return { h: part.height, l: part.lines }
         const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1), k, cutRows.get(q.i))
-        if (rows) return joinRows(part.lines, part.height, { lines: rows, height: unscaled(c!.getBoundingClientRect().height, k) }, a, b)
+        if (rows) return joinRows(part.lines, part.height, { lines: { ...rows, notes: tableNotes(c!, rows, k) }, height: unscaled(c!.getBoundingClientRect().height, k) }, a, b)
       }
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b, 0, q.b.rows.length, k, cutRows.get(q.i))
       else if (c && q.b.t === 'p' && !c.classList.contains('de-gone')) {
@@ -977,6 +982,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
       }
+      // (where the marks of footnotes are, for the notes to go with their lines)
+      if (l && c && q.b.t === 'tbl') l = { ...l, notes: tableNotes(c, l, k) }
+      else if (l && c) l = { ...l, notes: paraNotes(c, l.ys, k) }
       return { h: c ? unscaled(c.getBoundingClientRect().height, k) : 0, l }
     })
     const dt = performance.now() - renderStart
@@ -1153,9 +1161,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   useSelectAll(() => {
     if (isEditing) editor.selectAll()
     else if (pagesRef.current) {
-      // (with the footnotes below the pages)
-      const end = belowRef.current ?? pagesRef.current
-      getSel(pagesRef.current)?.setBaseAndExtent(pagesRef.current, 0, end, end.childNodes.length)
+      for (const x of pagesRef.current.querySelectorAll('[data-pick]')) x.removeAttribute('data-pick')
+      getSel(pagesRef.current)?.selectAllChildren(pagesRef.current)
     }
   })
 
@@ -1300,8 +1307,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const range = ds?.rangeCount ? ds.getRangeAt(0) : null
     const sc = scrollRef.current
     if (range && sc) {
-      const r = range.getBoundingClientRect()
+      let r = range.getBoundingClientRect()
       const box = sc.getBoundingClientRect()
+      // (of a selection higher than the view, or an empty line: where the caret is)
+      if (!r.height || r.height > box.height) r = editor.input.caretBox(sel.f) ?? r
       if (r.height && r.bottom > box.bottom - 24) scrollByY(r.bottom - box.bottom + 48)
       else if (r.height && r.top < box.top + 8) scrollByY(-(box.top - r.top + 48))
     }
@@ -1359,23 +1368,18 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           for (const [a, b] of scan(pageObjects(p, () => undefined))) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
         }, skip)
       }
-    if (belowNotes)
-      for (const [id] of JSON.parse(cited) as [string, string][])
-        eachParagraph(belowNotes.foot.get(id) ?? [], (p) => {
-          for (const [a, b] of scan(p)) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, below: true } })
-        }, skip)
     return out
   }
   // the matches shown: one more than the limit tells that the list is cut
   const found = useMemo<DocMatch[]>(
     () => (find.open && find.q ? collectMatches(find.q, MAX_SHOWN_MATCHES + 1) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [find.q, find.open, version, isEditing, hfKey, meta, belowNotes, cited],
+    [find.q, find.open, version, isEditing, hfKey, meta],
   )
   const moreMatches = found.length > MAX_SHOWN_MATCHES
   const matches = useMemo(() => (moreMatches ? found.slice(0, MAX_SHOWN_MATCHES) : found), [found, moreMatches])
 
-  /** `keys`: the keyboard stays where it is, on the Replace button: selecting in the text would take it, and the next Enter with it */
+  /** `keys`: the keyboard goes back to where it is, on the Replace button: selecting in the text takes it, and the next Enter with it */
   const gotoMatch = (idx: number, keys = false) => {
     const m = matches[idx]
     const sc = scrollRef.current
@@ -1383,15 +1387,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const out = m.out
     const on = out?.part && hfShown.get(out.part)
     const pi = on ? inView(on) : out ? pageOfPos(out.at, out.o) : pageOfPos(m.pa, m.a)
-    if (out?.below) scrollToY(acc)
-    else if (pi >= 0) scrollToY(tops[pi] - 16)
+    if (pi >= 0) scrollToY(tops[pi] - 16)
     setFind((f) => ({ ...f, idx, page: on ? pi : undefined }))
     // a match that is only shown: the match selected before it does not stay selected, out of view, to be typed over
     const was = out && isEditing ? editor.input.lastSel : null
     if (was && !collapsed(was)) editor.input.restore({ a: was.a, f: was.a }, false)
     if (out)
       return afterScroll(() => {
-        const scope = out.below ? belowRef.current : on ? pagesRef.current?.querySelector(`.de-page[data-page="${pi + 1}"]`) : pagesRef.current
+        const scope = on ? pagesRef.current?.querySelector(`.de-page[data-page="${pi + 1}"]`) : pagesRef.current
         const r = scope && rangesIn(drawnUnaddressed(scope).get(out.key) ?? [], m.a, m.b)[0]
         if (r) scrollByY(r.getBoundingClientRect().top - sc.getBoundingClientRect().top - sc.getBoundingClientRect().height / 3)
       })
@@ -1404,7 +1407,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const box = sc.getBoundingClientRect()
       scrollByY(rect.top - box.top - box.height / 3)
       if (!jumpLands(from, stampOf(editor.para(m.pa)))) return
-      editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, false)
+      const sel = { a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }
+      // while editing, the Find bar keeps the keyboard: in the text, the next Enter would replace the match
+      if (isEditing && !keys) return editor.input.target(sel)
+      editor.input.restore(sel, false)
       if (keys) (from.active as HTMLElement | null)?.focus({ preventScroll: true })
     })
   }
@@ -1427,12 +1433,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     let curR: Range[] = []
     let unaddressed: Map<string, HTMLElement[]> | undefined
     if (root) matches.forEach((m, i) => {
-      if (m.out?.below) {
-        const rs = belowRef.current ? rangesIn(drawnUnaddressed(belowRef.current).get(m.out.key) ?? [], m.a, m.b) : []
-        if (i === find.idx) curR = rs
-        else all.push(...rs)
-        return
-      }
       if (!m.out?.part && (m.bi < (pages[first]?.start ?? 0) || m.bi >= (pages[last]?.end ?? 0))) return
       let els = m.out && (unaddressed ??= drawnUnaddressed(root)).get(m.out.key)
       if (m.out && !els) return
@@ -1497,8 +1497,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   // ---- File → Download as / Print: the pages as laid out on screen ----
   useFileOps({
-    printable: async () => {
-      if (!complete) throw new Error(str.common.stillLoading)
+    printable: async (web) => {
+      if (!complete || pageNotes.pending) throw new Error(str.common.stillLoading)
       await new Promise<void>((resolve) => {
         printWait.current = resolve
         bump()
@@ -1509,13 +1509,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const notes = (await client.call('docx.notes')) as Notes
       const props = await client.call('props')
       return {
-        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, web: true, t: str }, docStyle, meta?.back),
+        // (on paper each note is at its page; the web page, which has no pages to read them by, lists them at its end)
+        after: web ? notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, web: true, t: str }, docStyle, meta?.back) : undefined,
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
         lang: lang ?? props.lang,
         title: props.title,
         node: pages.flatMap((p, i) => {
+          // (the web page has no page that holds only notes: they are all in its list)
+          if (web && i && p.start >= total) return []
           const box = boxes[i]
           const paper = names.size > 1 ? names.get(sizes[i]) : undefined
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
@@ -1529,7 +1532,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             // (the sheet left empty for a section to begin on an odd or even page)
             numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
-              <PageView index={i} count={pages.length} places={places} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} />
+              <PageView index={i} count={pages.length} places={places} slice={web ? p : (p.all ?? p)} blocks={web ? st.blocks : allBlocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={web || !notesView ? undefined : { ...notesView, ids: '' }} />
             </div>,
           ]
         }),
@@ -1538,10 +1541,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     text: async (format, base) => {
       if (!done) throw new Error(str.common.stillLoading)
       // (the document as it is at the call: the pictures are read before the text is made, typing goes on)
-      let blocks = st.blocks.slice()
+      // (a Markdown or HTML file has no tracked changes: what is deleted in a table is not saved, as deleted text is not)
+      let blocks = base === undefined ? st.blocks.slice() : live(st.blocks)
       // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
       // (but for the footnotes of a Markdown file)
-      const around = (base === undefined && !client.info?.imported) || cited ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
+      const whole = !client.info?.imported || (client.info.imported === 'markdown' && !!pageNotes.footnotes)
+      const around = base === undefined && whole ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
       // (with the numbers of notes the pages show)
       if (around && noteNums) {
         blocks = numberedBlocks(blocks, noteNums)
@@ -1822,7 +1827,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
     items.push({ label: str.docx.paragraphMenu, icon: 'lineSpacing', run: () => setParaDlg(editor.paraShape()), disabled: !s })
     if (s?.inTable) {
-      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
+      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => void (editor.tableOp(k) || setToast(str.docx.columnNotTracked))
       items.push(
         { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, run: op('rowAbove') },
         { label: str.table.rowBelow, icon: 'rowBelow', run: op('rowBelow') },
@@ -1842,6 +1847,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
       )
     }
+    if (editor.restartable()) items.push({ label: str.docx.restartList, icon: 'numbers', sep: true, run: () => editor.restartList() })
     // the style takes the look of the selection; every paragraph of that style follows
     const match = (label: string, value: string) => () =>
       void editor
@@ -1879,6 +1885,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   /** reads the notes (once; `again`: anew); what it gives back is done when they are there, or cannot be read */
   const askNotes = useRef((_again?: boolean): Promise<void> | undefined => undefined)
+  // (changes decided in the file: the list of comments and the word count have the text that was)
+  useEffect(() => {
+    if (noteText && notesRef.current) void askNotes.current(true)?.then(() => setNotesRead((n) => n + 1))
+  }, [noteText])
   askNotes.current = (again) => {
     if (!done || done.error) return undefined
     const had = notesRef.current?.client === client ? notesRef.current : null
@@ -1896,48 +1906,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       },
     ))
   }
-  /** the first reference to a note: the paragraph it is in, and where */
-  const noteRefAt = (kind: 'foot' | 'end', id: string) => {
-    let ref: { p: Paragraph; s: Spot; o: number } | undefined
-    eachParagraph(st.blocks, (p, s) => {
-      let o = 0
-      for (const r of p.runs) {
-        if (!ref && r.t === 'ref' && r.note?.[0] === kind && r.note[1] === id) ref = { p, s, o }
-        o += r.t === 'text' ? r.text.length : 1
-      }
-    })
-    if (!ref) return undefined
-    const { p, s, o } = ref
-    const pa = s.box === undefined && editable(p) ? s.pa : undefined
-    return {
-      page: pageOfPos(s.at, s.box ?? o),
-      after: pa === undefined ? undefined : { pa, o: o + 1 },
-      stamp: stampOf(p),
-      shown: (root: HTMLElement): Range | undefined => (pa !== undefined ? paraRanges(root, pa, o, o + 1) : rangesIn(drawnUnaddressed(root).get(drawnKey(p)) ?? [], o, o + 1))[0],
-    }
-  }
-  /**
-   * The text of a footnote below the pages at the top of the view, or its mark in the text a third down the view. The
-   * keyboard goes along: from the mark to the number of the note, and back to the mark (the caret behind it when editing)
-   */
-  const gotoFootnote = (id: string, back = false) => {
-    const ref = back ? noteRefAt('foot', id) : undefined
-    if (back && (!ref || ref.page < 0)) return
-    const from = jumpFrom(ref?.stamp ?? '')
-    scrollToY(ref ? tops[ref.page] - 16 : acc)
-    afterScroll(() => {
-      const sc = scrollRef.current
-      const el = ref ? pagesRef.current && ref.shown(pagesRef.current) : belowRef.current?.querySelector(`[data-footnote="${CSS.escape(id)}"]`)
-      if (sc && el) scrollByY(el.getBoundingClientRect().top - sc.getBoundingClientRect().top - (ref ? sc.clientHeight / 3 : 24))
-      if (!jumpEnds(from, back ? (noteRefAt('foot', id)?.stamp ?? '') : '')) return
-      if (ref?.after && isEditing) return void editor.input.restore({ a: ref.after, f: ref.after })
-      const to = ref ? pagesRef.current?.querySelector<HTMLElement>(`a[data-note-to="${CSS.escape(id)}"]`) : (el as Element | null | undefined)?.querySelector('button')
-      to?.focus({ preventScroll: true })
-    })
-  }
-  const backRef = useRef(gotoFootnote)
-  backRef.current = gotoFootnote
-  const belowCtx = useMemo<RenderCtx>(() => ({ client, page: 0, pages: 1, measuring: false, editable: false, addSpace: meta?.addSpace, t: str }), [client, meta?.addSpace, str])
   const revealRef = useRef<(id: string) => void>(() => {})
   revealRef.current = (id: string) => {
     const place = editor.commentPlaces(storiesRef.current()).get(id)
@@ -1948,10 +1916,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     let shown: (root: HTMLElement) => Element | Range | null | undefined = (root) => root.querySelector(`[data-cm~="${CSS.escape(id)}"]`)
     if (story?.id !== undefined) {
       // the view shows no note text: to the reference of the note
-      const ref = noteRefAt(story.kind === 'footnote' ? 'foot' : 'end', story.id)
+      const kind = story.kind === 'footnote' ? 'foot' : 'end'
+      let ref: { p: Paragraph; s: Spot; o: number } | undefined
+      eachParagraph(st.blocks, (p, s) => {
+        let o = 0
+        for (const r of p.runs) {
+          if (!ref && r.t === 'ref' && r.note?.[0] === kind && r.note[1] === story.id) ref = { p, s, o }
+          o += r.t === 'text' ? r.text.length : 1
+        }
+      })
       if (!ref) return
-      pi = ref.page
-      shown = ref.shown
+      const { p, s, o } = ref
+      const pa = s.box === undefined && editable(p) ? s.pa : undefined
+      pi = pageOfPos(s.at, s.box ?? o)
+      shown = (root) => (pa !== undefined ? paraRanges(root, pa, o, o + 1) : rangesIn(drawnUnaddressed(root).get(drawnKey(p)) ?? [], o, o + 1))[0]
     } else if (story) {
       const on = pagesShowing().get(story.blocks)
       if (!on) return
@@ -2084,23 +2062,60 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }, [pages])
 
   /** a link to a place in the document: the view goes there (the address of the host page is left as it is) */
+  /** puts `find`'s element in view, on page `pi` when it is not drawn yet; read only, the keyboard goes with it */
+  const gotoDrawn = (pi: number, find: (root: HTMLElement) => HTMLElement | null) => {
+    const sc = scrollRef.current
+    if (!sc || pi < 0) return
+    dropJump()
+    const show = () => {
+      const el = pagesRef.current && find(pagesRef.current)
+      if (!el) return false
+      const r = el.getBoundingClientRect()
+      const box = sc.getBoundingClientRect()
+      if (r.top < box.top + 24 || r.bottom > box.bottom - 24) scrollByY(r.top - box.top - box.height / 3)
+      if (!isEditing) el.focus({ preventScroll: true })
+      return true
+    }
+    if (show()) return
+    scrollToY(tops[pi] - 16)
+    afterScroll(() => void show())
+  }
+  /** a click or Enter on the mark of a note goes to the note, one on the note's number back; false: it was neither */
+  const followNote = (target: Element): boolean => {
+    // (the key of the note whose element or mark this is)
+    const back = target.closest('.de-note-back')?.closest<HTMLElement>('[data-footnote], [data-endnote]')
+    if (back) {
+      const { footnote, endnote } = back.dataset
+      const key = footnote !== undefined ? `foot:${footnote}` : `end:${endnote}`
+      let pi = -1
+      eachParagraph(st.blocks, (p, s) => {
+        let o = 0
+        for (const r of p.runs) {
+          if (pi < 0 && r.t === 'ref' && r.note && noteKey(r.note) === key) pi = pageOfPos(s.at, s.box ?? o)
+          o += r.t === 'text' ? r.text.length : 1
+        }
+      })
+      gotoDrawn(pi, (root) => root.querySelector<HTMLElement>(`.de-page a[data-note-to]:has([data-note="${CSS.escape(domKey(key))}"]), .de-page [data-note="${CSS.escape(domKey(key))}"]`))
+      return true
+    }
+    // (editing, a mark is no link: a click on it puts the caret there, as on any text)
+    const dom = target.closest('a[data-note-to]')?.querySelector<HTMLElement>('[data-note]')?.dataset.note
+    if (!dom) return false
+    const key = dom.replace('-', ':')
+    const [kind, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)]
+    const pi = pages.findIndex((p) => {
+      if (p.notes?.some((n) => n.key === key && !n.from)) return true
+      const all = p.all
+      return !!all && allBlocks.slice(Math.max(all.start, total), all.end).some((b) => pageNotes.endOf.get(b) === key)
+    })
+    gotoDrawn(pi, (root) => root.querySelector<HTMLElement>(`[data-${kind}note="${CSS.escape(id)}"]`))
+    return true
+  }
   const gotoAnchor = (name: string) => {
     const bi = anchorBlock(st.blocks, name)
     if (bi >= 0) gotoBlock(bi)
   }
-  const noteOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-note-to]')?.dataset.noteTo
   const anchorOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-anchor]')?.dataset.anchor
-  /** a click or Enter on a link to a place in the document */
-  const followAnchor = (e: ReactMouseEvent | ReactKeyboardEvent) => {
-    const name = 'key' in e && e.key !== 'Enter' ? undefined : anchorOf(e.target)
-    if (name === undefined) return
-    if ('key' in e) e.preventDefault()
-    // (a press that selected text in the link is no click on it)
-    else if (!(getSel(e.currentTarget as HTMLElement)?.isCollapsed ?? true)) return
-    gotoAnchor(name)
-  }
-  const anchorRef = useRef(followAnchor)
-  anchorRef.current = followAnchor
 
   // ---- controller: zoom, page, headings, undo ----
   const { ctl, headless } = viewer
@@ -2233,7 +2248,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               const rows = parts[k]?.rows
               return (
                 // each in the width of its section (of a table, the rows to measure and one on each side of them)
-                <div key={w === undefined ? i : `${i}:${w}:${from}`} style={{ width: `${w ?? at.width}pt`, ...pastCss(at) }}>
+                <div key={measureKey(i, w, from)} data-measure={measureKey(i, w, from)} style={{ width: `${w ?? at.width}pt`, ...pastCss(at) }}>
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
@@ -2250,6 +2265,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             })}
             <div style={PROBE_CSS} />
           </div>
+        )}
+        {meta && notesView && (
+          <MeasureNotes state={pageNotes} ctx={noteMeasureCtx} docStyle={docStyle} lang={lang} scroller={scrollRef} cssZoom={() => (scrollRef.current as { currentCSSZoom?: number } | null)?.currentCSSZoom ?? 1} beforeMove={holdPlace} />
         )}
         {hfReady && (
           <div ref={hfRef} className="de-measure de-doc" style={docStyle}>
@@ -2275,8 +2293,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           suppressContentEditableWarning
           spellCheck={false}
           onMouseDown={(e) => {
-            if (!isEditing) return
             const t = e.target as HTMLElement
+            // the text of a note is selected from inside it only: Select all and a drag over the pages leave it out
+            for (const x of pagesRef.current?.querySelectorAll('[data-pick]') ?? []) x.removeAttribute('data-pick')
+            if (!isEditing) t.closest('.de-page-notes, .de-endnote')?.setAttribute('data-pick', '')
+            if (!isEditing) return
             // a copy of a table's header rows on a following page shows them, the rows themselves are edited on the first
             if (t.closest('.de-head-copy')) return void e.preventDefault()
             // clicking a picture selects it (resize handles, image tools)
@@ -2291,14 +2312,18 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             if (editor.painter) setTimeout(() => editor.applyPainter(), 0)
           }}
           onKeyDown={(e) => {
-            const note = e.key === 'Enter' ? noteOf(e.target) : undefined
-            if (note !== undefined) return void (e.preventDefault(), gotoFootnote(note))
-            followAnchor(e)
+            // (the number of a note is a button: Enter on it is a click)
+            if (e.key === 'Enter' && !(e.target as Element).closest('.de-note-back') && followNote(e.target as Element)) return void e.preventDefault()
+            const name = e.key === 'Enter' ? anchorOf(e.target) : undefined
+            if (name === undefined) return
+            e.preventDefault()
+            gotoAnchor(name)
           }}
           onClick={(e) => {
-            const note = noteOf(e.target)
-            if (note !== undefined && (getSel(e.currentTarget)?.isCollapsed ?? true)) gotoFootnote(note)
-            followAnchor(e)
+            const name = anchorOf(e.target)
+            // (a press that selected text in the link is no click on it)
+            if (name !== undefined && (getSel(e.currentTarget)?.isCollapsed ?? true)) gotoAnchor(name)
+            if (getSel(e.currentTarget)?.isCollapsed ?? true) followNote(e.target as Element)
             if (!cm) return
             // a click on commented text shows its thread
             const ids = (e.target as HTMLElement).closest?.<HTMLElement>('[data-cm]')?.dataset.cm?.split(' ') ?? []
@@ -2320,8 +2345,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 names={names}
                 index={i}
                 count={pageCount}
-                slice={p}
-                blocks={st.blocks}
+                slice={p.all ?? p}
+                blocks={allBlocks}
+                notes={notesView}
                 meta={meta}
                 at={numbered[i]}
                 styled={styled}
@@ -2334,7 +2360,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 client={client}
                 docStyle={docStyle}
                 editing={isEditing}
-                notes={!!belowNotes}
                 colResize={colResize}
                 onHF={isEditing && done && !nativeOdt ? openHF : undefined}
                 lines={st.lines}
@@ -2344,22 +2369,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           )}
           {skeleton > 0 && <div className="de-page-skeleton" contentEditable={false} style={{ top: acc - scrollOffset, left: leftOf(lastBox), width: lastBox.w * PX * z, height: lastBox.h * PX * z }} />}
         </div>
-        {belowNotes && (
-          <NotesBelow
-            root={belowRef}
-            cited={cited}
-            notes={belowNotes}
-            ctx={belowCtx}
-            top={acc - scrollOffset}
-            left={leftOf(lastBox)}
-            width={lastBox.w * PX * z}
-            sides={[lastBox.ml, lastBox.mr]}
-            zoom={z}
-            docStyle={docStyle}
-            onBack={(id) => backRef.current(id, true)}
-            onLink={(e) => anchorRef.current(e)}
-          />
-        )}
         {imgBox && (
           <div className="de-img-sel" style={selStyle(imgBox, img)}>
             {HANDLES.map((d) => (
@@ -2500,8 +2509,6 @@ interface PageViewProps {
   /** for paper and the web page (see RenderCtx.web) */
   web?: boolean
   colResize?: RenderCtx['colResize']
-  /** the footnotes stand below the pages */
-  notes?: boolean
   /** editing: a double click on the header / footer area edits it */
   onHF?: (k: HFKind) => void
   /** where the blocks' lines / rows are */
@@ -2510,6 +2517,8 @@ interface PageViewProps {
   places?: Map<ListMarker, ListPlace>
   /** the numbers of its lines, where its section numbers them */
   lineNos?: LineNo[]
+  /** what its footnotes and endnotes are drawn from */
+  notes?: PageNotesView
 }
 
 /** the blocks of a header or footer: measured and drawn by this alone, so that both are of one height */
@@ -2526,7 +2535,7 @@ const unfloated = (blocks: Block[]): Block[] =>
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, notes, colResize, onHF, lines, lineNos, places, names }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos, places, names, notes }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const avail = slice.area?.avail ?? section.avail
@@ -2537,12 +2546,14 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   // (a tall header or footer moves the text)
   const { mt, mb } = slice.area ?? page
   const fmt = section.sx?.pgFmt
+  const noteIds = notes?.ids
   const ctx = useMemo<RenderCtx>(() => {
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, web, notes, colResize: editing ? colResize : undefined, t: str }
-  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, web, notes, colResize, str])
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, web, colResize, str, noteIds, !!notes])
+  const noteCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, edge: true, colResize: undefined, noteId: undefined, notes: false }), [ctx])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
@@ -2554,8 +2565,23 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   const onHeader = onHF && editHeader ? () => onHF(hk) : undefined
   const onFooter = onHF && editFooter ? () => onHF(fk) : undefined
   // each column's blocks; a block split across pages (or columns) shows the lines / rows it has here
+  const endsAt = notes?.state.footnotes?.ends
   const columns = columnsOf(slice).map((c) => {
-    const items = []
+    const items: ReactNode[] = []
+    /** the blocks of the endnote being gathered */
+    let endnote: { key: string; first: boolean; items: ReactNode[] } | undefined
+    const closeEndnote = () => {
+      if (!endnote) return
+      const { key, first, items: of } = endnote
+      const dom = domKey(key)
+      const label = notes!.state.view(key, notes!.numbers)?.label ?? ''
+      items.push(
+        <div key={`end:${key}`} className="de-endnote" contentEditable={false} role="doc-endnote" aria-label={str.docx.endnote(label)} id={first ? `${notes!.ids}note-${dom}` : undefined} data-endnote={key.slice(key.indexOf(':') + 1)} tabIndex={-1}>
+          {of}
+        </div>,
+      )
+      endnote = undefined
+    }
     for (let i = c.start; i < c.end; i++) {
       const b = blocks[i]
       const piece = pieceOf(c, i)
@@ -2579,13 +2605,20 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         from = a
         to = z
       } else from = to = undefined
-      items.push(
+      // (an endnote's block: after the body, below a separator of their own)
+      const note = endsAt !== undefined && i >= endsAt ? notes!.state.endOf.get(b) : undefined
+      if (note !== endnote?.key) closeEndnote()
+      if (note !== undefined) {
+        if (i === endsAt && !from) items.push(<div key="endsep" className="de-note-sep" contentEditable={false} aria-hidden style={{ height: notes!.state.footnotes!.sep }} />)
+        endnote ??= { key: note, first: !from && notes!.state.endOf.get(blocks[i - 1]) !== note, items: [] }
+      }
+      ;(endnote?.items ?? items).push(
         <BlockView
           // a part that starts or ends elsewhere is a new element (the caret is put back in it)
           key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}${cutAt}`}
-          block={noteNums ? numberedBlock(b, noteNums) : b}
-          ctx={ctx}
-          pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
+          block={noteNums && note === undefined ? numberedBlock(b, noteNums) : b}
+          ctx={note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note) }}
+          pa={note === undefined && (editable(b) || b.t === 'tbl') ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
           gone={gone(blocks, i)}
           frame={frameOf(blocks, i)}
@@ -2600,12 +2633,13 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         />,
       )
     }
+    closeEndnote()
     return items
   })
   const cols = columnsIn(page)
   const nCols = cols.length
   // (the text of a section that has it in the middle or at the bottom of the page)
-  const drop = dropOf(section.sx, height / zoom - (mt + mb) * PX - slice.used)
+  const drop = dropOf(section.sx, height / zoom - (mt + mb) * PX - slice.used - (slice.notesH ?? 0))
   const bodyTop = drop > 0 ? `calc(${mt}pt + ${drop}px)` : `${mt}pt`
   const box = borderBox(section.sx, at, page)
   const pb = section.sx?.borders
@@ -2655,6 +2689,12 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
               })
             : columns[0]}
         </div>
+        {notes &&
+          // (each column's under it)
+          cols.map((c, k) => {
+            const own = slice.notes?.filter((n) => (n.col ?? 0) === k)
+            return !!own?.length && <PageFoot key={k} notes={own} view={notes} ctx={noteCtx} style={{ bottom: `${mb}pt`, left: `${page.ml + c.x}pt`, width: `${c.w}pt`, ...pastCss(section, page) }} />
+          })}
         {footer && (
           <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}f` })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             <HFBlocks blocks={footer} ctx={hfCtx} />

@@ -1,3 +1,4 @@
+import type { DocComment } from '../comments'
 import type { ChartModel } from '../xlsx/chart'
 import type { Box, SlideEl } from '../pptx/types'
 /** All lengths in points unless stated otherwise. */
@@ -27,6 +28,18 @@ export interface RunStyle extends RunLangs {
   smallCaps?: boolean
   vanish?: boolean
   spacing?: number
+  /** the color of the underline (w:u w:color), where it is not that of the text */
+  uc?: string
+  /** a box around the text (w:bdr): one around neighbours that have the same */
+  bdr?: Border
+  /** pt the text stands above its line, below it when under 0 (w:position) */
+  pos?: number
+  /** marks over each letter, or dots under it (w:em) */
+  em?: 'dot' | 'comma' | 'circle' | 'underDot'
+  outline?: boolean
+  shadow?: boolean
+  emboss?: boolean
+  imprint?: boolean
   /** the font of East Asian text, and of complex scripts (see scripts.ts) */
   fontEa?: string
   fontCs?: string
@@ -121,6 +134,17 @@ export type SrcRef = [pid: number, run: number, obj?: number]
 export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference', 'sym', 'ptab', 'fldChar', 'instrText', 'delInstrText'])
 /** run children that become text in the model (local names) */
 export const RUN_TEXT: ReadonlySet<string> = new Set(['t', 'delText', 'tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen'])
+const RUN_CHARS: Readonly<Record<string, string>> = { tab: '\t', ptab: '\t', br: '\n', cr: '\n', noBreakHyphen: '\u2011', softHyphen: '\u00AD' }
+/**
+ * The text a run's child is (`text`: what stands in it; `type`: a break's), undefined for one that is none. All that
+ * reads the text of a run asks here: the pages and the dialog of a header show the same of it
+ */
+export const runText = (name: string, text: () => string, type?: string): string | undefined =>
+  name === 't' || name === 'delText' ? text() : name === 'br' && type === 'page' ? undefined : Object.hasOwn(RUN_CHARS, name) ? RUN_CHARS[name] : undefined
+/** what holds paragraphs (or tables) as one of them would stand there itself */
+export const BLOCK_WRAPS: ReadonlySet<string> = new Set(['sdt', 'sdtContent', 'customXml', 'ins', 'smartTag'])
+/** what holds runs of a paragraph */
+export const RUN_WRAPS: ReadonlySet<string> = new Set(['hyperlink', 'ins', 'moveTo', 'del', 'moveFrom', 'smartTag', 'customXml', 'bdo', 'dir', 'sdt', 'sdtContent', 'fldSimple'])
 
 /**
  * Direct formatting changed by the user (written back as explicit run properties).
@@ -145,6 +169,12 @@ export interface RunSet {
    * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
    */
   link?: null
+  /**
+   * What is set on the text itself goes, all of it (a character style, capitals and spacing too), before the rest of
+   * this is set. 'link': of text in a link its look stays, the color and the underline. 'note': the mark of a note stays
+   * raised, by its style or its own. 'math': an equation keeps its font. (The prompt of a content control keeps all)
+   */
+  clear?: true | 'link' | 'note' | 'math'
 }
 
 /** the direct formatting "Insert link" (and a Markdown file's import) gives a link: both together are the link's look */
@@ -302,9 +332,10 @@ type InlineRun =
   /**
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation.
+   * `ruby`: the guide text over it (furigana, pinyin).
    * `form`: a check box or a drop-down list of a form, standing for all of its field
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; form?: boolean; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; ruby?: { text: string; s: RunStyle }; form?: boolean; lk?: string; cm?: string[] }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -500,6 +531,8 @@ export interface Paragraph {
   bmAt?: number[]
   /** it carries what has no run of its own: a bookmark, an end of a comment range, a section break. Not empty without text. */
   holds?: boolean
+  /** of a header or footer: its text as the dialog shows it (see `partLines`) */
+  line?: string
   /** read-only (inside fields spanning paragraphs, text boxes, nested tables…) */
   ro?: boolean
   /** paragraph style id */
@@ -533,6 +566,11 @@ export interface ParaDirty {
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
+  /**
+   * It is an item of the list that starts at 1 again, not of the one it was in: `id` names that new list (one for each
+   * "Restart at 1"; all items moved there have the same), `lvl` is the level that starts at 1
+   */
+  restart?: { id: number; lvl: number }
   indL?: number
   /** the indent at the end of the lines, in pt */
   indR?: number
@@ -608,6 +646,8 @@ export interface CellSpec {
   vAlign?: 'top' | 'middle' | 'bottom'
   /** a new cell, like the one `src` is: noted on the mark a converter left on that (see `legacy/odf/odt-record.ts`) */
   made?: boolean
+  /** as `TableCell`; absent: as the file has it */
+  tc?: TrackMark | null
 }
 
 export interface TableSpec {
@@ -615,10 +655,10 @@ export interface TableSpec {
   item?: number
   cols: number[]
   /**
-   * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`: as `TableRow`;
-   * `hidden`: false where the row `src` is hidden and this one is not
+   * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`, `tc`: as `TableRow`
+   * (no `tc`: as the file has it); `hidden`: false where the row `src` is hidden and this one is not
    */
-  rows: { src?: number; made?: boolean; before?: number; hidden?: false; cells: CellSpec[] }[]
+  rows: { src?: number; made?: boolean; before?: number; hidden?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
 }
 
 /**
@@ -661,6 +701,31 @@ export interface EditResult {
   markers: Record<number, (ListMarker & { lst?: 'bullet' | 'number' }) | null>
   /** what the references to footnotes and endnotes show now, by `noteKey`: those the edit changed anywhere, and those in what it wrote */
   notes?: Record<string, string>
+}
+
+/** the tracked changes a document has left */
+export interface ChangesLeft {
+  /** all of them, as a save would write them, in the body and beside it */
+  all: number
+  /** there are some that the editor's model does not have: in headers, notes, tables of contents, changes of format… */
+  rest: boolean
+}
+
+/** what accepting or rejecting the changes that the editor's model does not have did (see `settleChanges`), or taking that back */
+export interface DocxSettled extends Pick<EditResult, 'markers' | 'notes'> {
+  count: number
+  /** the paragraphs to be converted again */
+  pids: number[]
+  /** those that go: nothing is left of them */
+  drop: number[]
+  /** the tables it touched, as they are now */
+  tables: Table[]
+  hf?: Pick<HFSetResult, 'headers' | 'titlePg' | 'sects'>
+  page?: Pick<PageSetResult, 'page' | 'sects'>
+  /** the text of footnotes or endnotes changed: what was read of them (`docx.notes`) is to be read again */
+  noteText?: true
+  /** the comments of the file whose text changed, as they are now */
+  comments?: DocComment[]
 }
 
 /** built-in paragraph styles the picker always offers (created on first use when missing) */
@@ -706,12 +771,16 @@ export type HeaderFooters = Pick<DocxMeta, 'header' | 'footer' | 'firstHeader' |
 
 export type HFKind = 'header' | 'footer' | 'firstHeader' | 'firstFooter'
 
-/** one paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count) */
+/**
+ * One paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count). In a part the
+ * document has, the lines are compared with those it has: what is the same is left as it is, and what is not said here
+ * (`align`, `b`, `sz`) too.
+ */
 export interface HFLine {
   text: string
   align?: 'left' | 'center' | 'right'
   b?: boolean
-  /** font size, pt */
+  /** font size, pt; 0: none of its own, that of the style */
   sz?: number
 }
 
@@ -812,6 +881,8 @@ export interface TableCell {
   set?: { shd?: boolean; borders?: boolean; vAlign?: boolean }
   /** made in the editor, like the cell `src` */
   made?: boolean
+  /** the cell was put in or deleted as a tracked change (w:cellIns, w:cellDel); null: it was, and that is decided */
+  tc?: TrackMark | null
 }
 
 export interface TableRow {
@@ -825,8 +896,8 @@ export interface TableRow {
   h?: number
   exact?: boolean
   header?: boolean
-  /** the row is deleted as a tracked change (w:trPr/w:del) */
-  del?: boolean
+  /** the row was put in or deleted as a tracked change (w:trPr/w:ins, w:del); null: it was, and that is decided */
+  tc?: TrackMark | null
   /** the row is not shown (w:trPr/w:hidden); false: the file says so, and it no longer is (see `keepShown` of react/docx/tables) */
   hidden?: boolean
   /** the row is not split across pages (w:cantSplit) */

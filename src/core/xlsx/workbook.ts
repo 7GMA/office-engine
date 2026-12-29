@@ -1,4 +1,5 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
+import { bandsOf, type Band } from './areas'
 import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import { readDateOrder } from './date-order'
@@ -8,7 +9,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
-import { everyDigit, plainDialect, separated, writeField, type FormReader, type TextDialect } from './dialect'
+import { everyDigit, plainDialect, separated, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
@@ -437,6 +438,8 @@ export class SheetData implements MarkHolder {
   summaryRight = true
   zeros = true
   headings = true
+  /** the columns run from the right: column A is at the right (`rightToLeft`) */
+  rtl = false
   /** the file's sheet says its tab is selected (taken from it when the sheet is hidden) */
   tabSelected?: boolean
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
@@ -757,6 +760,7 @@ class SheetHandler implements SaxHandler {
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
         if (a.showZeros === '0' || a.showZeros === 'false') this.d.zeros = false
         if (a.showRowColHeaders === '0' || a.showRowColHeaders === 'false') this.d.headings = false
+        if (a.rightToLeft === '1' || a.rightToLeft === 'true') this.d.rtl = true
         // (Excel's zooms are 10% to 400%)
         this.d.zoom = (ooxmlInt(a.zoomScale, 10, 400) ?? 100) / 100
         this.topLeft = a.topLeftCell
@@ -1240,6 +1244,18 @@ async function tabColorOf(pkg: OpcPackage, path: string, theme: Theme | undefine
   return tabColorIn(head, theme, indexed)
 }
 
+/** whether column `c` is in one of the runs, which are in order */
+function inColumns(runs: [number, number][], c: number): boolean {
+  let [lo, hi] = [0, runs.length - 1]
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (c < runs[mid][0]) hi = mid - 1
+    else if (c > runs[mid][1]) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1398,14 +1414,14 @@ export class XlsxWorkbook {
   /** the chart sheet the file was saved on */
   activeChart?: string
 
-  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables */
-  bookNames(sheet: number): BookName[] {
+  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables (`tables`) */
+  bookNames(sheet: number, tables = true): BookName[] {
     const out: BookName[] = []
     for (const list of this.names.values()) {
       const n = list.find((x) => x.local === sheet) ?? list.find((x) => x.local === undefined)
       if (n && !n.hidden) out.push({ name: n.name, of: n.text })
     }
-    for (const t of this.tables) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
+    for (const t of tables ? this.tables : []) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
     return out.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
   }
 
@@ -1852,6 +1868,7 @@ export class XlsxWorkbook {
       p.gridLines = d.gridLines
       p.zoom = d.zoom
       p.headings = d.headings
+      p.rtl = d.rtl
       // (a sheet that is read says its tab's color itself)
       const tab = d.tabColor && sheetColor({ a: d.tabColor } as unknown as XEl, this.theme, this.indexedColors)
       if (tab && this.sheets[sheet]) this.sheets[sheet].tabColor = tab
@@ -2030,21 +2047,28 @@ export class XlsxWorkbook {
    * the sheet's filter hides are left out, as Excel's status bar does (rows hidden by hand still count). A sheet read
    * by pages is read up to `pagedLimit` rows from the first of the range: past that the figures say `partial`.
    */
-  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
+  async stats(sheet: number, range: Range | Range[], pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
     const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
     const d = this.sheetsData.get(sheet)
     if (!d) return out
     await this.settled()
-    const r0 = Math.max(0, range.r0)
-    // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
-    let r1 = Math.min(lastRowOf(range), Math.max(d.maxRow, d.rows.length - 1))
-    const c0 = Math.max(0, range.c0)
-    const c1 = Math.min(MAX_COL - 1, range.c1)
-    if (r1 < r0 || c1 < c0) return out
-    if (d.pages && r1 - r0 + 1 > pagedLimit) {
-      r1 = r0 + pagedLimit - 1
-      out.partial = true
+    // (several ranges: their cells, each once, as bands of rows; a paged sheet is read for so many rows of them)
+    let left = pagedLimit
+    const bands: Band[] = []
+    for (const g of bandsOf(Array.isArray(range) ? range : [range])) {
+      const r0 = Math.max(0, g.r0)
+      // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
+      let r1 = Math.min(lastRowOf(g), Math.max(d.maxRow, d.rows.length - 1))
+      const cols = g.cols.map(([a, b]): [number, number] => [Math.max(0, a), Math.min(MAX_COL - 1, b)]).filter(([a, b]) => b >= a)
+      if (r1 < r0 || !cols.length) continue
+      if (d.pages && r1 - r0 + 1 > left) {
+        r1 = r0 + left - 1
+        out.partial = true
+      }
+      if (r1 >= r0) bands.push({ r0, r1, cols })
+      left -= r1 - r0 + 1
     }
+    if (!bands.length) return out
     const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
@@ -2053,11 +2077,11 @@ export class XlsxWorkbook {
     let active: number | undefined
     // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
     let lost = 0
-    const scan = (r: number, row: unknown[]) => {
+    const scan = (cols: [number, number][], r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
-        if (c < c0 || c > c1) continue
+        if (!inColumns(cols, c)) continue
         const t = row[k + 1] as number
         const v = row[k + 2]
         const formula = d.formulas.has(r * MAX_COL + c)
@@ -2082,21 +2106,23 @@ export class XlsxWorkbook {
         }
       }
     }
-    if (!d.pages) {
-      const last = Math.min(r1, d.rows.length - 1)
-      for (let r = r0; r <= last; r++) {
-        const row = d.rows[r]
-        if (row) scan(r, row)
-      }
-    } else {
-      // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
-      const size = d.pages.size
-      for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
-        const rows = await d.pages.peek(p)
-        const base = p * size
-        for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
-          const row = rows[i]
-          if (row) scan(base + i, row)
+    for (const { r0, r1, cols } of bands) {
+      if (!d.pages) {
+        const last = Math.min(r1, d.rows.length - 1)
+        for (let r = r0; r <= last; r++) {
+          const row = d.rows[r]
+          if (row) scan(cols, r, row)
+        }
+      } else {
+        // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
+        const size = d.pages.size
+        for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
+          const rows = await d.pages.peek(p)
+          const base = p * size
+          for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
+            const row = rows[i]
+            if (row) scan(cols, base + i, row)
+          }
         }
       }
     }
@@ -2241,7 +2267,7 @@ export class XlsxWorkbook {
     const tooLarge = () => new RangeError(`The text of the sheet is larger than ${Math.round(limit / (1024 * 1024))} MB`)
     if ((lastR + 1) * (lastC + 2) > limit) throw tooLarge()
     const kind = as === 'csv' || as === 'tsv' ? as : undefined
-    const own = kind && [d.form ?? this.form].find((f) => f && (f.sep === '\t') === (kind === 'tsv'))
+    const own = kind && [d.form ?? this.form].find((f) => f && ((f.sep === '\t') === (kind === 'tsv') || (kind === 'csv' && f.dialect().directive)))
     const form = own?.dialect() ?? (kind ? plainDialect(kind, signs) : separated(as))
     /** the signs of the numbers that have a format */
     // (in a file, and where the reader has no signs for it, thousands are grouped with a point: what is read back so)
@@ -2294,6 +2320,7 @@ export class XlsxWorkbook {
         next++
       }
       for (; next < r1; next++) lines.push(blanks)
+      if (!r0) topLines(lines, form)
       const piece = lines.join(form.eol) + (form.open && r1 > lastR ? '' : form.eol)
       total += piece.length
       if (total > limit) throw tooLarge()
@@ -2518,9 +2545,23 @@ export class XlsxWorkbook {
     const rule = d.validations.length ? validationAt(d.validations, r, c) : undefined
     if (rule) out = { ...(out ?? { value: '', type: 'empty' }), validation: cellValidation(rule, r, c) }
     if (!withLinks) return out
+    const filled = this.filledCell(d, r, c)
+    if (filled) out = { ...(out ?? { value: '', type: 'empty' }), filled }
     const links = await linksAt(this, sheet, d, r, c, formula || undefined, t === T_SST || t === T_STR ? out?.value : undefined)
     if (!links.length) return out
     return { ...(out ?? { value: '', type: 'empty' }), links }
+  }
+
+  /** the formula that fills cell (r, c) with others: an array formula, or a dynamic one that spills */
+  private filledCell(d: SheetData, r: number, c: number): CellDetail['filled'] {
+    for (const [key, g] of d.arrays) {
+      if (r < g.r0 || r > g.r1 || c < g.c0 || c > g.c1 || (g.r0 === g.r1 && g.c0 === g.c1)) continue
+      // (a formula that is not shown in its own cell, or a cell that shows nothing: neither says it here)
+      const text = this.hides(d, key) || this.hides(d, r * MAX_COL + c) ? undefined : formulaAt(d, key)
+      if (!text) return undefined
+      return { formula: '=' + stripFunctionPrefixes(text), r: Math.floor(key / MAX_COL), c: key % MAX_COL, range: { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }, ...(d.dynamic.has(key) ? { spills: true } : {}) }
+    }
+    return undefined
   }
 
   /** the addresses the cells of rows [r0, r1) link to (see `hrefsIn`) */

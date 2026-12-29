@@ -4,16 +4,17 @@
  * cells, borders, shading). The page flow (`flow.ts`) places them and cuts them between lines and rows.
  */
 import { rectPath } from '../../draw/path'
-import type { DrawItem, Rgba, Seg, TagNode } from '../../draw/types'
+import type { DrawItem, Rgba, TagNode } from '../../draw/types'
 import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
+import { CHANGED_FILL, shownIn } from '../spec'
 import { columnWidths } from '../table-fit'
 import { shownCell, tableFrame, tableSide, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell } from './env'
-import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
+import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -161,23 +162,6 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
   line(ps.bLeft, boxL, boxT, boxL, boxB)
   line(ps.bRight, boxR, boxT, boxR, boxB)
   return h + (last ? pb.after : 0)
-}
-
-/** a border's line from (x1, y1) to (x2, y2): solid, double, dotted, dashed */
-export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: number): DrawItem[] {
-  const c = color(b.color) ?? { r: 0, g: 0, b: 0, a: 1 }
-  const w = b.w * PX
-  const paint = { t: 'color' as const, color: c }
-  const d: Seg[] = [{ k: 'M', x: x1, y: y1 }, { k: 'L', x: x2, y: y2 }]
-  if (b.style === 'double') {
-    const t = Math.max(w / 3, 0.5)
-    const vertical = x1 === x2
-    const off = (w - t) / 2
-    const at = (o: number): Seg[] => (vertical ? [{ k: 'M', x: x1 + o, y: y1 }, { k: 'L', x: x2 + o, y: y2 }] : [{ k: 'M', x: x1, y: y1 + o }, { k: 'L', x: x2, y: y2 + o }])
-    return [{ t: 'path', d: at(-off), stroke: { paint, width: t } }, { t: 'path', d: at(off), stroke: { paint, width: t } }]
-  }
-  const dash = b.style === 'dotted' ? [w, w * 1.5] : b.style === 'dashed' ? [w * 4, w * 2] : undefined
-  return [{ t: 'path', d, stroke: { paint, width: w, ...(dash ? { dash } : {}) } }]
 }
 
 // ---- blocks stacked in a box ------------------------------------------------
@@ -370,6 +354,8 @@ export interface CellBox {
   /** cells that stand apart: from the grid's lines to the cell's own, as `pad` */
   out?: [number, number, number, number]
   shd?: Rgba
+  /** over that: the cell, or its row, was put in or deleted (a tracked change) */
+  tint?: Rgba
 }
 
 export interface RowBox {
@@ -427,8 +413,8 @@ export const TURNED = 450 * PX
  * The content of a cell whose text is turned: laid out in lines `room` px long, or as long as its longest paragraph
  * takes where `grow` (no longer than `TURNED`), then turned to stand in `width` px. It is not cut between pages.
  */
-async function turned(env: Env, cell: TableCell, width: number, room: number, grow: boolean, f: FieldValues, depth: number): Promise<Stack> {
-  const at = (l: number) => stack(over(inCell(env, l), cell.shd), cell.blocks, l, f, depth)
+async function turned(env: Env, cell: TableCell, blocks: Block[], width: number, room: number, grow: boolean, f: FieldValues, depth: number): Promise<Stack> {
+  const at = (l: number) => stack(over(inCell(env, l), cell.shd), blocks, l, f, depth)
   let len = Math.max(1, room)
   let s = await at(len)
   if (grow && len < TURNED) {
@@ -509,11 +495,13 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       if (out && t.bidi) [out[1], out[3]] = [out[3], out[1]]
       out?.forEach((v, i) => (pad[i] += v))
       const inner = Math.max(1, cw - pad[1] - pad[3])
+      const shown = shownIn(t.rows, ri, cell)
       const said = (row.h ?? 0) * PX - (out ? pad[0] - out[0] + pad[2] - out[2] : pad[0] + pad[2])
       const content = cell.turn
-        ? await turned(env, cell, inner, rspan > 1 ? 0 : said, !(row.exact && rspan === 1 && said > 0), f, depth)
-        : await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
-      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
+        ? await turned(env, cell, shown, inner, rspan > 1 ? 0 : said, !(row.exact && rspan === 1 && said > 0), f, depth)
+        : await stack(over(inCell(env, inner), cell.shd), shown, inner, f, depth)
+      const tc = cell.tc ?? row.tc
+      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
       g += span
     }
     let h = 0
@@ -540,7 +528,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     for (const c of r.cells) {
       if (!c.cell.turn) continue
       const high = rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
-      if (high > c.content.h + 0.01) c.content = await turned(env, c.cell, Math.max(1, c.w - c.pad[1] - c.pad[3]), high, false, f, depth)
+      if (high > c.content.h + 0.01) c.content = await turned(env, c.cell, shownIn(t.rows, c.ri, c.cell), Math.max(1, c.w - c.pad[1] - c.pad[3]), high, false, f, depth)
     }
   let head = headerRows(rows)
   // (a table of header rows only has none to repeat: it is split like any other, as in the view)
@@ -570,7 +558,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     const [oT, oR, oB, oL] = c.out ?? [0, 0, 0, 0]
     /** the cell's own box */
     const [x1, y1, x2, y2] = [cx + oL, top + oT, Math.max(cx + oL, cx + c.w - oR), Math.max(top + oT, top + h - oB)]
-    if (c.shd) sink.items.push({ t: 'path', d: rectPath(x1, y1, x2 - x1, y2 - y1), fill: { t: 'color', color: c.shd } })
+    for (const fill of [c.shd, c.tint]) if (fill) sink.items.push({ t: 'path', d: rectPath(x1, y1, x2 - x1, y2 - y1), fill: { t: 'color', color: fill } })
     for (const [line, a, b] of [[cssBorder(cell.cross?.down), y1, y2], [cssBorder(cell.cross?.up), y2, y1]] as const) if (line) sink.items.push(...borderLine(line, x1, a, x2, b))
     if (shown) {
       const { part, fresh } = shown
