@@ -675,24 +675,47 @@ export class DocxEditor implements RichHost<Paragraph> {
     const first = this.para(s.pa)
     const last = this.para(e.pa)
     if (!first || !last) return null
-    // parts of a paragraph split around a page break share its pid: the worker regenerates whole paragraphs only
-    const part = (i: number, p: Paragraph) => this.st.blocks[i]?.t === 'p' && (this.st.blocks[i] as Paragraph).pid === p.pid
-    if (part(a[0] - 1, first) || part(b[0] + 1, last)) return null
+    // the other parts of the two, where a page break cuts them: the file has a paragraph whole, so they are in the change
+    const firsts = this.partsOf(this.st.blocks, first.pid!, a[0])
+    const lasts = this.partsOf(this.st.blocks, last.pid!, b[0])
+    const head = firsts.slice(0, firsts.indexOf(first))
+    const tail = lasts.slice(lasts.indexOf(last) + 1)
+    const [lo, hi] = [a[0] - head.length, b[0] + tail.length]
     const between = this.st.blocks.slice(a[0] + 1, b[0]).filter((x): x is Paragraph => x.t === 'p' && x.pid !== undefined)
-    this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
     // (the marks of a field the range holds only a part of stay, as in any deletion: see `staying`)
     const all = [first, ...between, last].flatMap((p) => p.runs as RRun[])
     const stays = staying(all, s.o, plen(all) - plen(last.runs as RRun[]) + e.o)
     const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...stays, ...splitRuns(last.runs as RRun[], e.o)[1]])
-    const next: Block[] = [this.join(first, last, runs)]
-    for (let i = a[0] + 1; i <= b[0] + 1; i++) {
+    const joined = this.join(first, last, runs)
+    // the section breaks that stay, each after the paragraph that has it
+    const after: Block[] = []
+    let sects = 0
+    for (let i = a[0] + 1; i <= hi + 1; i++) {
       const x = this.st.blocks[i]
       if (x?.t !== 'sect') continue
       // (`last` is the joined paragraph's, its bookmarks too)
-      if (next.length > 1) next.push(i > b[0] ? { ...this.emptied(i - 1, first), orig: [] } : this.emptied(i - 1, first))
-      if (i < b[0]) next.push(x)
+      if (sects++) after.push(i > hi ? { ...this.emptied(i - 1, first), orig: [] } : this.emptied(i - 1, first))
+      if (i <= hi) after.push(x)
     }
-    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s })
+    if (head.length || tail.length) {
+      const whole: Paragraph[] = [
+        // (what a paragraph is made of is said by its first part)
+        ...head.map((p, i) => (i ? p : { ...p, orig: joined.orig, edited: true })),
+        joined,
+        ...tail.map((p) => ({ ...p, pid: joined.pid, from: joined.from ?? joined.pid, edited: true })),
+      ]
+      // what is between them goes, and then the text, as in any deletion over paragraphs: in a room that one finds its
+      // place beside what someone writes meanwhile in the parts that stay, a change of blocks does not
+      this.together(() => {
+        let end = hi
+        if (after.length) this.replaceBlocks(a[0] + 1, hi - a[0], [last, ...tail, ...after], { a: s, f: s }), (end = a[0] + 1 + tail.length)
+        else for (let i = b[0] - 1; i > a[0]; i--) if (this.st.blocks[i].t !== 'p') this.replaceBlocks(i, 1, [], { a: s, f: s }), end--
+        this.replace(Array.from({ length: end - lo + 1 }, (_, i) => String(lo + i)), whole, { a: s, f: s })
+      })
+      return s
+    }
+    this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
+    this.replaceBlocks(a[0], b[0] - a[0] + 1, [joined, ...after], { a: s, f: s })
     return s
   }
 
@@ -1915,6 +1938,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = this.placeOf(e.blocks.after, e.blocks.bi)
       // the blocks were removed by a collaborator: nothing left to undo
       if (!at) return
+      // (what comes back never comes between the parts of a paragraph a page break cuts, as when its text was left out)
+      if (!at.n) while (this.st.blocks[at.bi]?.t === 'p' && samePara(this.st.blocks[at.bi - 1], this.st.blocks[at.bi] as Paragraph)) at.bi++
       this.future.push(this.bringBlocks(e, 'before', at.bi, at.n))
       return
     }
