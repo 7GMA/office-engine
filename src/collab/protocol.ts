@@ -134,8 +134,9 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
+ * - 62: a number entered with a format of its own (`fmt` with `value`: today's date by a key) gives its cell that format
  */
-export const OPS_REV = 56
+export const OPS_REV = 62
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

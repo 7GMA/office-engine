@@ -231,6 +231,11 @@ export interface Methods {
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
+   * operations made one after the other as one step of undo, 100 at most (`earlier` of the result: what those before the
+   * last did); one that is refused refuses them all. In a room each is an operation of its own
+   */
+  'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
+  /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
    * `capped` past it) in the rows the other columns let through, and those whose rows are shown
    */

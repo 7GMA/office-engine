@@ -6,7 +6,7 @@
  */
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
-import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
+import { INSERT_KEPT, MAX_JOINED, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
 import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
@@ -14,7 +14,7 @@ import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
-const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
+const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
 
 /**
  * An undo step of rows / columns inserted: deleting them (`undo`), inserting them again (`redo`). It names rows by
@@ -211,6 +211,8 @@ export class XlsxCollab implements Adapter<XOp> {
         if (op.op === 'paste' && op.clears) return this.move(this.path(a[0]), op, name)
         return this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op, ...(name !== undefined ? { name } : {}) })
       }
+      case 'xlsx.sheetOps':
+        return this.several(a[0], a[1])
       case 'xlsx.replace':
         return this.local({ t: 'replace', id: this.id(), sheet: this.path(a[0]), query: a[1], by: a[2], opts: a[3], at: a[4] })
       case 'xlsx.bookOp':
@@ -221,6 +223,26 @@ export class XlsxCollab implements Adapter<XOp> {
         return this.history(this.redoStack, this.undoStack, 'next')
     }
     return undefined
+  }
+
+  /**
+   * Operations asked for as one: each is one of the room, and a step of its own to undo where it is one. They are sent
+   * together, not each after the answer to the one before: rows others put in or take out meanwhile move them all.
+   */
+  private async several(sheet: number, ops: SheetOp[]): Promise<XlsxEditResult | null> {
+    if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
+    // (one that is refused refuses them all, before any is sent)
+    await this.client.direct('xlsx.vet', sheet, ops)
+    const all = await Promise.allSettled(
+      ops.map(async (op, i) => {
+        const res = (await this.intercept('xlsx.sheetOp', [sheet, op])) as XlsxEditResult | null
+        // (shown as it is made, in its order with what comes from the others; the last is the answer)
+        if (res && i < ops.length - 1) this.client.notify('collab:xlsx', res)
+        return res
+      }),
+    )
+    for (const x of all) if (x.status === 'rejected') throw x.reason
+    return (all.at(-1) as PromiseFulfilledResult<XlsxEditResult | null> | undefined)?.value ?? null
   }
 
   /** whether the session is live (set by it) */
