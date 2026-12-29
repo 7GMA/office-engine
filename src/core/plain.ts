@@ -7,7 +7,7 @@
  */
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
-import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
+import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
@@ -311,7 +311,7 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
 /** a diagram's pictures, or (when it cannot be drawn) why, and its source; `undrawn` is told why */
 function diagramParas(lang: DiagramLang, src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
-    return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: `${DIAGRAM_NAME[lang]} diagram` } }))
+    return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: diagramAlt(lang, img) } }))
   } catch (e) {
     const why = `${DIAGRAM_NAME[lang]} diagram not drawn: ${(e as Error).message || 'unknown error'}`
     undrawn?.(why)
