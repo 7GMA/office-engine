@@ -110,9 +110,9 @@ const CASES: Case[] = [
   { name: 'from an empty paragraph', body: para('') + THREE, a: ['0', 0], f: ['2', 3], want: ['đond line', 'Third part'] },
   { name: 'within one paragraph, across a bold run', body: `<w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r>${BOLD}<w:r><w:t>rest</w:t></w:r></w:p>`, a: ['0', 3], f: ['0', 13], want: ['plađst'] },
   { name: 'across a table', body: TABLE, a: ['0', 6], f: ['2', 5], want: ['Befoređ table'], twoSteps: true },
-  { name: 'from a paragraph into a table cell', body: TABLE, a: ['0', 6], f: ['1.0.0.0', 4] },
-  { name: 'from a table cell to the next one', body: TABLE, a: ['1.0.0.0', 2], f: ['1.0.1.0', 4] },
-  { name: 'from a table cell to the paragraph after', body: TABLE, a: ['1.1.1.0', 2], f: ['2', 5] },
+  { name: 'from a paragraph into a table cell', body: TABLE, a: ['0', 6], f: ['1.0.0.0', 4], want: ['Befoređ', '', 'cell two'], twoSteps: true },
+  { name: 'from a table cell to the next one', body: TABLE, a: ['1.0.0.0', 2], f: ['1.0.1.0', 4], want: ['Before table', 'đ', '', 'cell three'], twoSteps: true },
+  { name: 'from a table cell to the paragraph after', body: TABLE, a: ['1.1.1.0', 2], f: ['2', 5], want: ['Before table', 'cell one', 'cell two', 'cell three', 'đ', ' table'], twoSteps: true },
   { name: 'across list items', body: LIST, a: ['1', 5], f: ['2', 6], want: ['Intro line', 'Firstđ item', 'Outro line'] },
   { name: 'over read-only paragraphs', body: FIELD, a: ['0', 5], f: ['4', 5], twoSteps: true },
 ]
@@ -135,8 +135,8 @@ describe('composing over a selection (#446)', () => {
         expect(await shown(v)).toEqual(byKey.shown)
         expect(await saved(v)).toEqual(byKey.saved)
         if (c.want) expect((await saved(v)).slice(0, c.want.length)).toEqual(c.want)
-        // one undo does what it does after a typed character: the old text back (where the edit also took out a table or
-        // read-only paragraphs, a typed character takes two steps to undo, and so does a composed one)
+        // one undo does what it does after a typed character: the old text back (where the edit also took out a table,
+        // the text of cells or read-only paragraphs, a typed character takes two steps to undo, and so does a composed one)
         if (JSON.stringify(byKey.saved) === JSON.stringify(before.saved)) return
         for (const w of [t, v]) {
           await select(w, ['0', 0], ['0', 0])

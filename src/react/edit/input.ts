@@ -95,6 +95,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   within?(sel: Sel, pa: string): boolean | undefined
   /** whether what `sel` selects can be taken out: what cannot is copied by a drag */
   removable?(sel: Sel): boolean
+  /** where what stands behind `sel` in its last paragraph is once it is taken out, when that is not where `sel` begins (it begins in a cell) */
+  joined?(sel: Sel): Pos
   /** where the paragraph `p` stands now, after an edit elsewhere */
   find?(p: P): string | undefined
   /** takes what was moved away out, as a cut does; without it, as a deletion does */
@@ -523,7 +525,7 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
 export function planAt(host: RichHost, sel: Sel, split = false, exact = false): Plan<RichPara> | null {
   if (!collapsed(sel)) {
     const plan = planDelete(host, sel)
-    if (plan && !plan.applied) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
+    if (plan) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
     return plan
   }
   const p = host.para(sel.a.pa)
@@ -2298,6 +2300,7 @@ export class RichInput {
       if (p && h.keepsLines?.(p)) opInsert(h, caret(at), data.getData('text/plain'))
       else if (!(carried && h.pasteRich?.(caret(at), data)) && lines.length) opInsertRuns(h, caret(at), lines)
     }
+    const rest = h.joined?.(src) ?? s
     const take = () => (h.remove ? h.remove(src) : opDelete(h, src))
     let lost = false
     const step = () => {
@@ -2309,7 +2312,7 @@ export class RichInput {
       take()
       if (!after) return put(to)
       // what stood after the source moved up
-      if (to.pa === e.pa) return put({ pa: s.pa, o: s.o + to.o - e.o })
+      if (to.pa === e.pa) return put({ pa: rest.pa, o: rest.o + to.o - e.o })
       const pa = h.find?.(target)
       if (pa !== undefined) return put({ pa, o: to.o })
       // (nowhere to put it: it is not taken out either)

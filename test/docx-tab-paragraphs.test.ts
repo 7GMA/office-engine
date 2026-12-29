@@ -83,14 +83,39 @@ describe('Tab with paragraphs selected', () => {
   test('over a table: what is in it too, nothing goes; in a table Tab still goes to the next cell', async () => {
     const d = await docx(para('Above') + table([['a', 'b']]) + para('Below'))
     const before = shown(d)
-    // (from inside a cell to below the table: not a place the indent buttons work on either)
-    for (const s of [sel('1.0.0.0', 0, '2', 5), sel('1.0.0.0', 0, '1.0.0.0', 1)]) expect(await tab(d, s)).toBe(true)
+    // (several cells selected too: to the one after, or before, the cell the selection ends in)
+    for (const s of [sel('1.0.0.0', 0, '1.0.0.0', 1), sel('1.0.1.0', 1, '1.0.0.0', 0)]) for (const shift of [false, true]) expect(await tab(d, s, shift)).toBe(true)
+    expect(await tab(d, sel('1.0.0.0', 0, '1.0.1.0', 1), true)).toBe(true)
     expect([shown(d), d.ed.canUndo]).toEqual([before, false])
     expect(await tab(d, sel('0', 0, '2', 5))).toBe(true)
     expect(shown(d)).toEqual(['Above 36', 'a 36', 'b 36', 'Below 36'])
     d.ed.undo()
     await d.settle()
     expect([shown(d), d.ed.canUndo]).toEqual([before, false])
+  })
+  test('from a cell to text outside its table, or into another table: what the indent buttons indent, whichever way it was selected (#215)', async () => {
+    const body = para('Above') + table([['a', 'b'], ['c', 'd']]) + para('Below') + table([['e', 'f']]) + para('End')
+    for (const [a, ao, f, fo, want] of [
+      ['1.0.1.0', 0, '2', 5, ['Above 0', 'a 0', 'b 36', 'c 36', 'd 36', 'Below 36', 'e 0', 'f 0', 'End 0']],
+      ['0', 0, '1.0.1.0', 1, ['Above 36', 'a 36', 'b 36', 'c 0', 'd 0', 'Below 0', 'e 0', 'f 0', 'End 0']],
+      ['1.1.1.0', 0, '3.0.0.0', 1, ['Above 0', 'a 0', 'b 0', 'c 0', 'd 36', 'Below 36', 'e 36', 'f 0', 'End 0']],
+    ] as const)
+      for (const s of [sel(a, ao, f, fo), sel(f, fo, a, ao)]) {
+        const [d, by] = [await docx(body), await docx(body)]
+        const before = shown(d)
+        by.ed.input.lastSel = s
+        by.ed.indent(1)
+        await by.settle()
+        expect(await tab(d, s)).toBe(true)
+        expect(shown(d)).toEqual([...want])
+        expect(shown(d)).toEqual(shown(by))
+        expect(await saved(d)).toEqual([...want])
+        await tab(d, s, true)
+        expect(shown(d)).toEqual(before)
+        d.ed.undo(), d.ed.undo()
+        await d.settle()
+        expect([shown(d), d.ed.canUndo]).toEqual([before, false])
+      }
   })
   test('tracked changes: no text is struck out', async () => {
     const d = await docx(FIVE)
