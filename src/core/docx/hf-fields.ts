@@ -28,8 +28,83 @@ const RUNS: ReadonlySet<string> = new Set(['r', 'oMath', 'oMathPara', 'fldSimple
 /** what has no paragraph or run the dialog shows */
 const APART: ReadonlySet<string> = new Set(['pPr', 'rPr', 'tbl', 'Fallback'])
 
-/** the fields that begin and end in one paragraph of `root`'s own (not of a table or a text box), outer ones only */
+/** a field that ends in another paragraph than it begins in */
+export interface FarField<N> {
+  /** the lines of the dialog it begins and ends in; a half: behind that line, in a table */
+  from: number
+  to: number
+  /** its marks and all that stands in its instruction: none of it is shown, on the page or in the dialog */
+  own: N[]
+}
+
+/**
+ * The fields over several paragraphs of `root`, but for those in the instruction of another; and `near`, the marks of
+ * all others. (A mark with no other to it is of no field.)
+ */
+export function farFields<N>(root: readonly N[], tree: FieldTree<N>): { far: FarField<N>[]; near: Set<N> } {
+  const all: { n: N; type: string | undefined; line: number; p: number }[] = []
+  let line = -0.5
+  let lines = 0
+  let paras = 0
+  const walk = (list: readonly N[], table: boolean) => {
+    for (const n of list) {
+      const name = tree.name(n)
+      if (!name || (APART.has(name) && name !== 'tbl')) continue
+      if (name === 'p') paras++, (line = table ? Math.floor(line) + 0.5 : lines++)
+      if (name === 'fldSimple') all.push({ n, type: undefined, line, p: paras })
+      if (name !== 'r') walk(tree.kids(n), table || name === 'tbl')
+      else for (const c of tree.kids(n)) if (!['', 'rPr'].includes(tree.name(c))) all.push({ n: c, type: tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined, line, p: paras })
+    }
+  }
+  walk(root, false)
+  const near = new Set<N>()
+  /** those over several paragraphs, by both their marks */
+  const ends = new Set<N>()
+  const begun: { n: N; p: number }[] = []
+  for (const { n, type, p } of all) {
+    if (type === 'begin') begun.push({ n, p })
+    else if (type === 'end' && begun.length) {
+      const b = begun.pop()!
+      for (const m of [b.n, n]) (b.p === p ? near : ends).add(m)
+    }
+  }
+  const far: FarField<N>[] = []
+  /** the fields open: one over several paragraphs, or undefined; `asking`: the one whose instruction is read, and how many are open in it */
+  const open: (FarField<N> | undefined)[] = []
+  let asking: FarField<N> | undefined
+  let within = 0
+  for (const { n, type, line } of all) {
+    const begins = type === 'begin' && (near.has(n) || ends.has(n))
+    const closes = type === 'end' && (near.has(n) || ends.has(n))
+    if (asking) {
+      asking.own.push(n)
+      if (begins) within++
+      else if (within) within -= closes ? 1 : 0
+      else if (type === 'separate') asking = undefined
+      else if (closes) (asking.to = line), (asking = undefined), open.pop()
+    } else if (begins) {
+      const f = ends.has(n) ? { from: line, to: line, own: [n] } : undefined
+      if (f) far.push((asking = f))
+      open.push(f)
+    } else if (open.length && (closes || type === 'separate')) {
+      const f = open[open.length - 1]
+      f?.own.push(n)
+      if (closes) {
+        if (f) f.to = line
+        open.pop()
+      }
+    }
+  }
+  return { far, near }
+}
+
+/**
+ * The fields that begin and end in one paragraph of `root`'s own (not of a table or a text box), outer ones only, also
+ * those in the result of one over several paragraphs. (What is in the instruction of such a one is part of that.)
+ */
 export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartField<N>[] {
+  const { far, near } = farFields(root, tree)
+  const unseen = new Set(far.flatMap((f) => f.own))
   const found: { label: string; gone: boolean; at: N; pieces: PartField<N>['pieces'] }[] = []
   const paragraph = (p: N) => {
     let depth = 0
@@ -39,7 +114,7 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
     const one = (run: N, gone: boolean) => {
       if (tree.name(run) !== 'r') {
         if (depth) open!.pieces.push({ run, from: 0, to: tree.kids(run).length - 1 })
-        else if (tree.name(run) === 'fldSimple') {
+        else if (tree.name(run) === 'fldSimple' && !unseen.has(run)) {
           found.push({ label: fieldLabel(tree.attr(run, 'instr') ?? ''), gone, at: run, pieces: [{ run, from: 0, to: tree.kids(run).length - 1 }] })
         }
         return
@@ -53,7 +128,7 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
         if (depth === 1 && !result && (tag === 'instrText' || tag === 'delInstrText')) instr += tree.text(c)
         if (depth && (tag === 'delInstrText' || tag === 'delText')) open!.gone = true
         if (tag !== 'fldChar') return
-        const type = tree.attr(c, 'fldCharType')
+        const type = near.has(c) && !unseen.has(c) ? tree.attr(c, 'fldCharType') : tree.attr(c, 'fldCharType') === 'separate' ? 'separate' : undefined
         if (type === 'begin' && !depth++) {
           from = i
           to = kids.length - 1
@@ -143,22 +218,8 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
       else eachRun(c, fn, gone || name === 'del' || name === 'moveFrom')
     }
   }
-  // the marks of the fields that are not in the list (a link, one over several paragraphs): one never ended hides nothing
-  const ended = new Set<N>()
-  const begun: N[] = []
-  const mark = (c: N) => (tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined)
-  for (const p of paras)
-    eachRun(p, (run) => {
-      for (const c of tree.kids(run)) {
-        const type = mark(c)
-        if (type === 'begin') begun.push(c)
-        else if (type === 'end' && begun.length) ended.add(begun.pop()!).add(c)
-      }
-    })
+  const unseen = new Set(farFields(root, tree).far.flatMap((f) => f.own))
   const objects = (n: N): boolean => tree.kids(n).some((c) => OBJECTS.has(tree.name(c)) || objects(c))
-  /** the open fields, each whether it is in its result, and how many are not */
-  const open: boolean[] = []
-  let asking = 0
   return paras.map((p) => {
     const spots: LineSpot<N>[] = []
     let text = ''
@@ -188,14 +249,7 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
       const none = gone || hidden(run)
       for (const c of tree.kids(run)) {
         putField(fields.get(c))
-        const type = mark(c)
-        if (covered.has(c)) continue
-        if (type === 'begin' && ended.has(c)) open.push(false), asking++
-        else if (type === 'separate' && open.length) {
-          if (!open[open.length - 1]) asking--
-          open[open.length - 1] = true
-        } else if (type === 'end' && ended.has(c) && !open.pop()) asking--
-        if (none || asking) continue
+        if (none || covered.has(c) || unseen.has(c)) continue
         switch (tree.name(c)) {
           case 't': put(tree.text(c).replace(/\r\n|[\t\r\n]/g, ' '), [{ run, node: c }]); break
           case 'tab': put('\t', [{ run, node: c }]); break

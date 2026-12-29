@@ -129,36 +129,60 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     for (const id of [1, 2]) for (const tag of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) expect(xml.split(`<w:${tag} w:id="${id}"/>`)).toHaveLength(2)
   })
 
-  test('a field over several paragraphs stays as it is until a line of it is another: then it is text, all of what it showed', async () => {
-    const inner = fld('begin') + instr('PAGE') + fld('separate') + run('7') + fld('end')
-    const simple = `<w:fldSimple w:instr=" PAGE ">${run('7')}</w:fldSimple>`
+  test('a field over several paragraphs stays as it is until a line of it is another: then its result is text, with the fields in it', async () => {
+    const inner = field('DATE', run('May'))
+    const simple = `<w:fldSimple w:instr=" DATE ">${run('May')}</w:fldSimple>`
     const link = instr('HYPERLINK "https://a.example"')
-    const plain = (...lines: string[][]) => lines.map((l) => p(...l.map((t) => run(t)))).join('')
-    for (const code of [instr('IF 1=1'), instr('IF ') + inner + instr(' = 7'), link, instr('IF 1=1') + fld('separate')])
+    for (const code of [instr('IF 1=1'), instr('IF ') + inner + instr(' = 7'), instr('IF ') + simple, link, instr('IF 1=1') + fld('separate')])
       for (const has of ['', inner, simple]) {
-        const field = p(run('at '), fld('begin'), code, fld('separate'), run('yes'), has) + p() + p(run('and'), fld('end'), run(' end'))
-        const [one, two] = [`at yes${has && '7'}`, 'and end']
-        const asText = plain(['at ', 'yes', ...(has ? ['7'] : [])], [], ['and', ' end'], ['x'])
-        const now = async (...lines: string[]) => (await (await header(field + p(run('x')))).apply(lines)).xml
+        const far = p(run('at '), fld('begin'), code, fld('separate'), run('yes'), has) + p() + p(run('and'), has, fld('end'), run(' end'))
+        // (a field of one line has its token there too, one in an instruction is not shown)
+        const [one, two] = has ? ['at yes{DATE}', 'and{DATE #2} end'] : ['at yes', 'and end']
+        expect(await (await header(far)).shown()).toMatchObject({ text: `${one}\n\n${two}`, tokens: has ? ['{DATE}', '{DATE #2}'] : [] })
+        // (its runs say so)
+        const dates = ((await (await header(far)).d.client.call('docx.hf', {})) as HFSetResult).headers.header!.flatMap((b) => (b.t === 'p' ? b.runs : [])).filter((r) => 'text' in r && r.text === 'May')
+        expect(dates.flatMap((r) => (r.fi ? [r.fi[1]] : []))).toEqual(has ? ['{DATE}', '{DATE #2}'] : [])
+        const asText = p(run('at '), run('yes'), has) + p() + p(run('and'), has, run(' end')) + p(run('x'))
+        const now = async (...lines: string[]) => (await (await header(far + p(run('x')))).apply(lines)).xml
         // the lines beside it changed, moved, new or taken out
-        expect(await now(one, '', two, 'xy')).toBe(field + p(run('xy')))
-        expect(await now('x', one, '', two)).toBe(p(run('x')) + field)
-        expect(await now('new', one, '', two, 'x')).toEndWith(field + p(run('x')))
-        expect(await now(one, '', two)).toBe(field)
+        expect(await now(one, '', two, 'xy')).toBe(far + p(run('xy')))
+        expect(await now('x', one, '', two)).toBe(p(run('x')) + far)
+        expect(await now('new', one, '', two, 'x')).toEndWith(far + p(run('x')))
+        expect(await now(one, '', two)).toBe(far)
+        expect(await now(one, '', two, 'new', 'x')).toBe(far + p(run('new')) + p(run('x')))
         // (made from a line of it, a new one has text only)
-        const beside = (await now('new 7', one, '', two, 'x')).replace(field, '')
-        expect([text(beside), /fld/.test(beside)]).toEqual(['new 7x', false])
+        const beside = (await now('new yes', one, '', two, 'x')).replace(far, '')
+        expect([text(beside), /fld/.test(beside)]).toEqual(['new yesx', false])
         // a line of it typed over, joined, split, moved or taken out, one put in it
-        expect(await now(one, '', 'or end', 'x')).toBe(asText.replace('>and<', '>or<'))
+        expect(await now(one, '', two.replace('and', 'or'), 'x')).toBe(asText.replace('>and<', '>or<'))
         expect(await now(`in${one.slice(2)}`, '', two, 'x')).toBe(asText.replace('>at <', '>in <'))
         expect(await now(one, 'typed', two, 'x')).toBe(asText.replace('<w:p></w:p>', p(run('typed'))))
-        expect(await now(one, '', 'x')).toBe(asText.replace(plain(['and', ' end']), ''))
-        for (const lines of [[`${one} ${two}`, 'x'], [one, two, '', 'x'], [two, '', one, 'x'], [one, '', 'and', 'end', 'x'], [one, 'new', '', two, 'x'], [one.replace('yes', 'no'), '', two, 'x']]) {
-          const xml = await now(...lines)
-          expect(xml).not.toMatch(/fldChar|instrText|fldSimple/)
-          expect(xml.split('</w:p>').map(text).slice(0, -1)).toEqual(lines)
+        expect(await now(one, '', 'x')).toBe(asText.replace(p(run('and'), has, run(' end')), ''))
+        for (const lines of [[`${one} ${two}`, 'x'], [one, two, '', 'x'], [two, '', one, 'x'], [one, '', 'and', two.slice(3).trim(), 'x'], [one, 'new', '', two, 'x'], [one.replace('yes', 'no'), '', two, 'x']]) {
+          const got = await (await header(far + p(run('x')))).apply(lines)
+          expect(got.xml).not.toMatch(/IF|HYPERLINK/)
+          expect(got.xml.split(/<w:fldSimple |"begin"/)).toHaveLength(has ? 3 : 1)
+          const plain = (t: string) => t.replaceAll('{DATE #2}', '{DATE}')
+          expect(plain(got.shown.text)).toBe(plain(lines.join('\n')))
         }
       }
+  })
+
+  test('what a field in the result of another shows is of the outer one', async () => {
+    const h = await header(p(field('IF 1=1', run('in ') + field('DATE', run('May')) + run(' x'))))
+    const blocks = ((await h.d.client.call('docx.hf', {})) as HFSetResult).headers.header!
+    expect(blocks.flatMap((b) => (b.t === 'p' ? b.runs : [])).map((r) => r.fi?.[1])).toEqual(Array(blocks[0].t === 'p' ? blocks[0].runs.length : 0).fill('{IF 1=1}'))
+  })
+
+  test('what stands in an instruction over several lines is not shown, and does not come out', async () => {
+    for (const has of [field('PAGE', run('2')), `<w:fldSimple w:instr=" PAGE ">${run('2')}</w:fldSimple>`, '<w:fldSimple w:instr=" PAGE "/>', run('hid')]) {
+      const body = p(fld('begin'), instr('IF')) + p(has) + p(instr('= 1 "x"'), fld('separate'), run('res'), fld('end'), field('PAGE', run('2')))
+      const h = await header(body)
+      expect((await h.shown()).text).toBe('\n\nres{PAGE}')
+      const got = await h.apply(['', '', 'res{PAGE}!'])
+      expect(got.shown.text).toBe('\n\nres{PAGE}!')
+      expect(got.xml).toBe(p() + p() + p(run('res'), field('PAGE', run('2')), run('!')))
+    }
   })
 
   test('what is typed or moved into a line of an instruction is seen, and an end of a field alone holds no line', async () => {
@@ -173,9 +197,30 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     const into = p(fld('begin'), instr('QUOTE'), fld('separate'), run('a')) + tbl + p(run('b'))
     expect((await (await header(into)).apply(['a', 'c'])).xml).toBe(into.replace('>b<', '>c<'))
     expect((await (await header(into)).apply(['a', 'new', 'b'])).xml).not.toMatch(/fldChar|instrText/)
-    // a simple field behind a mark of none has no token either
+    // one that begins in a table at the top goes when a line is put on top, which comes behind the table
+    const out = tbl.replace(p(run('cell'), fld('end')), p(fld('begin'), instr('QUOTE'), fld('separate'), run('cell'))) + p(run('b'), fld('end')) + p(run('c'))
+    expect((await (await header(out)).apply(['b', 'd'])).xml).toBe(out.replace('>c<', '>d<'))
+    expect((await (await header(out)).apply(['new', 'b', 'c'])).xml).not.toMatch(/fldChar|instrText/)
+    expect((await (await header(p(run('T')) + out)).apply(['T', 'new', 'b', 'c'])).xml).toBe(p(run('T')) + p(run('new')) + out)
+    // a field behind a mark of none has its token
     const simple = `<w:fldSimple w:instr=" PAGE ">${run('8')}</w:fldSimple>`
-    expect((await (await header(p(fld('begin'), run('a '), simple))).apply(['a 99'])).xml).toBe(p(fld('begin'), run('a '), run('99')))
+    for (const has of [simple, field('PAGE', run('8'))]) expect((await (await header(p(fld('begin'), run('a '), has))).apply(['a {PAGE}!'])).xml).toBe(p(fld('begin'), run('a '), has, run('!')))
+    // one all in a table is not of the lines
+    const inside = p(run('T')) + tbl.replace(p(run('cell'), fld('end')), p(fld('begin'), instr('QUOTE'), fld('separate'), run('cell')) + p(fld('end'))) + p(run('b'))
+    expect((await (await header(inside)).apply(['T', 'new', 'b!'])).xml).toBe(inside.replace('>b<', '>b!<').replace(p(run('T')), p(run('T')) + p(run('new'))))
+    expect((await (await header(inside)).apply(['T'])).xml).toBe(inside.replace(p(run('b')), ''))
+    // one with no result ends in the line of its end; one that ends in the empty lines at the end stays if none is put after it
+    const none = p(run('T')) + p(fld('begin'), instr('SET a'), run('hid')) + p(run('hid'), fld('end'), run('after'))
+    expect((await (await header(none)).apply(['T!', '', 'after'])).xml).toBe(none.replace('>T<', '>T!<'))
+    expect((await (await header(none)).apply(['T', '', 'after!'])).xml).toBe(p(run('T')) + p() + p(run('after!')))
+    const tail = p(run('T')) + p(fld('begin'), instr('QUOTE'), fld('separate'), run('a')) + p(fld('end')) + p()
+    expect((await (await header(tail)).apply(['T!', 'a'])).xml).toBe(tail.replace('>T<', '>T!<'))
+    expect((await (await header(tail)).apply(['T', 'a', 'new'])).xml).not.toContain('fldChar')
+    // one moved, all its lines together, is text too; a comment in an instruction stays
+    const moved = p(fld('begin'), instr('QUOTE'), rangeStart(1), instr('x'), rangeEnd(1), fld('separate'), run('a')) + p(run('b'), fld('end')) + ['c', 'd', 'e'].map((t) => p(run(t))).join('')
+    const got = (await (await header(moved, 1)).apply(['c', 'd', 'e', 'a', 'b'])).xml
+    expect(got).not.toContain('fldChar')
+    expect(got).toContain('<w:commentReference w:id="1"/>')
     // a mark with no other to it is of no field, and goes with its line
     for (const lone of [fld('begin'), fld('end')]) expect((await (await header(p(run('a'), lone) + p(run('b')))).apply(['b'])).xml).toBe(p(run('b')))
   })
@@ -459,7 +504,7 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       const halves = got.xml.includes('QUOTE') !== (far && got.xml.includes(lines.slice(a, b + 1).join(''))) || got.xml.split('"begin"').length !== got.xml.split('"end"').length
       const wrong = problems(part(got.xml)).filter((x) => !(got.xml.includes('QUOTE') && /not ended in its paragraph|end without begin/.test(x)))
       // (no formula without its token)
-      const formulas = far ? [] : [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
+      const formulas = [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
       if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || halves || wrong.length) failed.push(`${wrong.join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
       for (const c of clients.splice(0)) c.destroy()
     }

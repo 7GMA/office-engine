@@ -70,6 +70,8 @@ interface FieldState {
   whole?: boolean
   /** of a header or footer: what its runs say they are of (see `Stands.fi`), and whether one was made that does */
   fi?: [n: number, token: string]
+  /** the one of the fields it is in, or itself, that has a `fi` */
+  told?: FieldState
   named?: boolean
   /** of a page number field: the text of its result, each piece with the tracked change it is in */
   shown?: [string, TrackMark | undefined][]
@@ -917,8 +919,8 @@ export class Converter {
 
   /** the field the runs read now are of, where the part's fields are named (see `Stands.fi`) */
   private inPartField(): Stands['fi'] {
-    const f = this.fields[0]
-    if (f?.fi) f.named = true
+    const f = this.fields[this.fields.length - 1]?.told
+    if (f) f.named = true
     return f?.fi
   }
 
@@ -1126,6 +1128,7 @@ export class Converter {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
             const g: FieldState = { fi: this.hooks.partFields?.get(c), instr: '', whole: this.fieldMarks.closed.has(c), phase: 'instr', n: ++this.fieldSeq, closed: !cut || this.fieldMarks.closed.has(c), paged: !cut || this.fieldMarks.paged.has(c) }
+            g.told = f?.told ?? (g.fi ? g : undefined)
             settle(g, f)
             inChange(g, tc)
             this.fields.push(g)
