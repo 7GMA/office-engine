@@ -8,11 +8,14 @@
  */
 import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { changeCase, child, children, isEl, type OdfPackage, type ONode, textContent, toHex, toPt } from './common'
+import { changeCase, child, children, descendants, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
+import { isoDate } from '../props'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
-import { casePieces, markRPr, mark, OEO_NS, type OdtRecord, SYNTH, SYNTH_PPR } from './odt-record'
-import { coreXml, docxFiles, endWithParagraph, isoDate, notesXml, NS, type PackPart, prependRuns, Runs, settingsXml, WML } from './odt-package'
+import { casePieces, markRPr, mark, OEO_NS, type OdtRecord, SYNTH, SYNTH_PPR, TARGET_BOOKMARK } from './odt-record'
+import { formulaXml, readFormula } from './odt-math'
+import { internalLinks, linkTargets, namesPlace } from './odt-targets'
+import { docxFiles, endWithParagraph, notesXml, NS, type PackPart, prependRuns, Runs, settingsXml, WML } from './odt-package'
 import { pPrXml, rPrXml, type RP, tw } from './odt-props'
 import { OdtStyles, type RunCtx } from './odt-styles'
 import { tableXml, type TableHost } from './odt-table'
@@ -139,6 +142,11 @@ export class OdtConverter implements DrawHost, TableHost {
   part = this.docPart
   readonly media = new OdtMedia()
   private images = new Map<ONode, Uint8Array | undefined>()
+  /** the MathML of the objects that are formulas (by their draw:object) */
+  private formulas = new Map<ONode, ONode>()
+  /** the frame being drawn that a mark can name, and the frame that is all its paragraph holds */
+  private markedFrame?: ONode
+  private loneFrame?: ONode
   private draw = new OdtDraw(this)
   readonly num: OdtNumbering
   columnWidth = 451
@@ -150,6 +158,12 @@ export class OdtConverter implements DrawHost, TableHost {
   readonly bmNames = new Map<string, string>()
   private bmTaken = new Set<string>()
   private bmNext = 1
+  /** what links to places name (`#Heading|outline`): target → element, and the bookmark each element gets */
+  private targets = new Map<string, ONode>()
+  private targetNames = new Map<ONode, string>()
+  private targetMarked = new Set<ONode>()
+  /** bookmarks of a table or section, which the next paragraph takes */
+  private pendingMarks = ''
 
   // notes
   private footnotes: string[] = []
@@ -275,8 +289,12 @@ export class OdtConverter implements DrawHost, TableHost {
 
   /** the runs of a drawing object, all marked as it (`draw.mark`) */
   private drawn(n: ONode, rPr: string): string {
-    const x = this.draw.object(n, rPr)
+    let x = this.draw.object(n, rPr)
     if (this.marks && !this.draw.inBox && this.draw.leaves.length > 1) this.marks.parts.set(this.marks.id(n), this.draw.leaves)
+    const mark = this.targetMark(n)
+    // (a frame that shows nothing: its bookmark stands in the paragraph that follows)
+    if (x) x = mark + x
+    else this.pendingMarks += mark
     return x
   }
 
@@ -314,9 +332,11 @@ export class OdtConverter implements DrawHost, TableHost {
             break
           }
           case 'table:table':
+            this.pendingMarks += this.targetMark(n)
             this.table(n, out, ctx)
             break
           case 'text:section':
+            this.pendingMarks += this.targetMark(n)
             this.section(n, out, ctx)
             break
           default:
@@ -424,13 +444,19 @@ export class OdtConverter implements DrawHost, TableHost {
 
     const runs = new Runs()
     if (prefix) runs.raw(prefix)
+    const marks = this.pendingMarks + this.targetMark(p)
+    if (marks) runs.raw(marks)
+    this.pendingMarks = ''
     // a paragraph a condition hides (as last evaluated)
     const hidden = p.kids.some((k) => isEl(k) && k.name === 'text:hidden-paragraph' && k.attrs['text:is-hidden'] === 'true')
     const rc = hidden ? { ...info.rc, rp: { ...info.rc.rp, vanish: true }, x: undefined } : info.rc
     const { around, whole } = this
     this.around = 0
     this.whole = false
+    const held = p.kids.filter((k) => typeof k !== 'string' || k.trim())
+    this.loneFrame = held.length === 1 && isEl(held[0]) && held[0].name === 'draw:frame' ? held[0] : undefined
     this.inline(p.kids, rc, runs, 0)
+    this.loneFrame = undefined
     this.around = around
     this.whole = whole
     let outline: number | undefined
@@ -684,7 +710,9 @@ export class OdtConverter implements DrawHost, TableHost {
         default:
           if (DRAW.has(n.name)) {
             this.draw.mark = this.attr(n)
+            this.markedFrame = n.name === 'draw:frame' ? n : undefined
             const x = this.drawn(n, this.sty.rPr(rc))
+            this.markedFrame = undefined
             runs.raw(x)
             if (!x) this.point(n, runs)
             runs.space = false
@@ -713,8 +741,27 @@ export class OdtConverter implements DrawHost, TableHost {
     runs.raw('</w:hyperlink>')
   }
 
+  formula(frame: ONode, rPr: string): string | undefined {
+    const object = child(frame, 'draw:object')
+    const math = object && this.formulas.get(object)
+    // (in a document that is written back, an equation stands for its frame only where a point between runs can)
+    if (!math || (this.marks && this.markedFrame !== frame)) return undefined
+    const made = formulaXml(math, this.loneFrame === frame)
+    if ('omml' in made) return this.marks ? made.omml.replace(/^<m:\w+/, (tag) => tag + this.draw.mark) : made.omml
+    // (written back, the frame stays as it is, shown as it was)
+    return this.marks || !made.text ? undefined : `<w:r>${rPr}<w:t xml:space="preserve">${escText(made.text)}</w:t></w:r>`
+  }
+
   link(href: string): { rid?: string; anchor?: string } {
-    if (href.startsWith('#')) return { anchor: this.bmName(decodeURIComponentSafe(href.slice(1))) }
+    if (href.startsWith('#')) {
+      const name = decodeURIComponentSafe(href.slice(1))
+      const word = this.targetNames.get(this.targets.get(href.slice(1))!)
+      // (noted under the file's name for it, which the .odt that is written back links to)
+      if (word) this.bmNames.set(name, word)
+      const anchor = word ?? this.bmName(name)
+      if (!word && namesPlace(name)) this.rec?.dead.add(anchor)
+      return { anchor }
+    }
     // (a relative address counts from inside the package: `../plan.odt` is a file next to the document)
     return { rid: this.part.rel('hyperlink', safeUri(this.pkg.flat ? href : href.replace(/^\.\.\//, '')), true) }
   }
@@ -726,6 +773,31 @@ export class OdtConverter implements DrawHost, TableHost {
       this.bmNames.set(name, n)
     }
     return n
+  }
+
+  /** resolves the links to places of the document: each element named gets a bookmark of its own */
+  private findTargets(body: ONode) {
+    const targets = internalLinks(this.pkg.content, this.pkg.stylesRoot)
+    // (a bookmark of just that name is what the link means)
+    const marked = new Set<string>()
+    for (const n of descendants(body, 'text:bookmark').concat(descendants(body, 'text:bookmark-start'))) marked.add(n.attrs['text:name'] ?? '')
+    for (const t of targets) if (marked.has(decodeURIComponentSafe(t))) targets.delete(t)
+    const decoded = new Map([...targets].map((t) => [decodeURIComponentSafe(t), t]))
+    for (const [target, node] of linkTargets(body, new Set(decoded.keys()), this.sty.outlineStyle)) {
+      this.targets.set(decoded.get(target)!, node)
+      if (!this.targetNames.has(node)) this.targetNames.set(node, `${TARGET_BOOKMARK}${this.targetNames.size + 1}`)
+    }
+  }
+
+  /** the bookmark of an element a link names ('' for another; once) */
+  private targetMark(n: ONode): string {
+    const name = this.targetNames.get(n)
+    if (name === undefined) return ''
+    if (this.targetMarked.has(n)) return ''
+    this.targetMarked.add(n)
+    this.bmTaken.add(name)
+    const id = this.bmNext++
+    return `<w:bookmarkStart w:id="${id}" w:name="${name}"/><w:bookmarkEnd w:id="${id}"/>`
   }
 
   private bookmark(b: ONode, runs: Runs) {
@@ -1016,8 +1088,9 @@ export class OdtConverter implements DrawHost, TableHost {
     // pictures, read up front: the conversion itself is synchronous
     const byHref = new Map<string, Uint8Array | undefined>()
     const found: ONode[] = []
+    const objects: ONode[] = []
     const walk = (n: ONode) => {
-      for (const k of n.kids) if (typeof k !== 'string') k.name === 'draw:image' ? found.push(k) : k.kids.length && walk(k)
+      for (const k of n.kids) if (typeof k !== 'string') k.name === 'draw:image' ? found.push(k) : k.name === 'draw:object' ? objects.push(k) : k.kids.length && walk(k)
     }
     for (const root of new Set([this.pkg.content, this.pkg.stylesRoot])) if (root) walk(root)
     {
@@ -1031,11 +1104,16 @@ export class OdtConverter implements DrawHost, TableHost {
         }
       }
     }
+    for (const object of objects) {
+      const math = await readFormula(this.pkg, object)
+      if (math) this.formulas.set(object, math)
+    }
     for (const m of this.st.masterPages.values()) {
       for (const k of ['header', 'footer', 'header-left', 'footer-left', 'header-first', 'footer-first']) if (this.hfEl(m, k)) this.anyHeaders = true
       if (this.hfEl(m, 'header-left') || this.hfEl(m, 'footer-left')) this.evenOdd = true
     }
     this.applyColumnWidth()
+    this.findTargets(text)
 
     this.blocks(text.kids, this.body, { top: true })
     if (this.pendingRuns) this.body.push(`<w:p>${this.synth}${this.pendingRuns}</w:p>`)
@@ -1087,7 +1165,7 @@ export class OdtConverter implements DrawHost, TableHost {
         rel: 'http://schemas.microsoft.com/office/2011/relationships/commentsExtended',
       })
     for (const { path, part, xml } of this.hf) parts.push({ path: 'word/' + path, xml, type: `${WML}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part })
-    return docxFiles(documentXml, this.docPart, parts, this.media, coreXml(this.pkg.meta))
+    return docxFiles(documentXml, this.docPart, parts, this.media, odfProps(this.pkg.meta))
   }
 }
 

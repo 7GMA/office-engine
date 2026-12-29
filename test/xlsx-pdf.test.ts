@@ -420,8 +420,8 @@ describe('cells drawn as the grid draws them', () => {
     expect(box('merged').h).toBe(20)
   })
 
-  test('a row is as high as its largest font, one set since the file was read too; a height the file says stays (#650)', async () => {
-    const { engine, wb } = await open([{ name: 'W', rows: row(1, ['one']) + row(2, ['two', 'x']) + row(3, ['three'], ' ht="15"') + row(4, ['four']) + row(5, ['end']) }])
+  test('a row is as high as its largest font, one set since the file was read too; a height set by hand stays (#650)', async () => {
+    const { engine, wb } = await open([{ name: 'W', rows: row(1, ['one']) + row(2, ['two', 'x']) + row(3, ['three'], ' ht="15" customHeight="1"') + row(4, ['four']) + row(5, ['end']) }])
     const heights = async () => {
       const { pages } = await workbookPages(wb, [0], opts())
       const at = ['one', 'two', 'four', 'end'].map((t) => texts(pages[0]).find((x) => x.text === t)!.y)

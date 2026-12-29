@@ -1,8 +1,8 @@
-/** WordprocessingML pieces of the OpenDocument text converter: runs, notes, settings, core properties and the package. */
+/** WordprocessingML pieces of the OpenDocument text converter: runs, notes, settings, document properties and the package. */
 import { OoxmlPack, Part, WML_CT as WML, WML_NS as NS, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import { escText } from '../../raw'
+import { addDocProps, type DocProps } from '../props'
 import type { PartData } from '../../zipwrite'
-import { child, children, type ONode, textContent } from './common'
 import type { OdtMedia } from './odt-draw'
 import { tw } from './odt-props'
 
@@ -86,12 +86,6 @@ export function prependRuns(xml: string, runs: string): string {
 /** a cell, text box or note ends with a paragraph */
 export const endWithParagraph = (xml: string, last = '<w:p/>') => (/(<\/w:p>|<w:p\/>)$/.test(xml) ? xml : xml + last)
 
-/** an ODF date (time) → W3C date time in UTC, seconds precision ('' when not one) */
-export function isoDate(v: string): string {
-  const m = /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2})?/.exec(v)
-  return m ? `${m[1]}${m[2] ?? 'T00:00:00'}Z` : ''
-}
-
 /** footnotes.xml / endnotes.xml: Word's separators, then the notes */
 export function notesXml(cls: 'footnote' | 'endnote', notes: string[]): string {
   return wmlNotesXml(cls, notes.join(''))
@@ -125,33 +119,6 @@ export function settingsXml(o: SettingsOpts): string {
   )
 }
 
-/** docProps/core.xml from the document's office:meta (undefined when it says nothing) */
-export function coreXml(metaRoot: ONode | undefined): string | undefined {
-  const meta = child(metaRoot, 'office:meta')
-  if (!meta) return undefined
-  const get = (n: string) => {
-    const el = child(meta, n)
-    return el ? textContent(el).trim() : ''
-  }
-  let x = ''
-  const add = (tag: string, v: string, attrs = '') => {
-    if (v) x += `<${tag}${attrs}>${escText(v)}</${tag}>`
-  }
-  add('dc:title', get('dc:title'))
-  add('dc:subject', get('dc:subject'))
-  add('dc:creator', get('meta:initial-creator') || get('dc:creator'))
-  add('cp:keywords', children(meta, 'meta:keyword').map((k) => textContent(k).trim()).join(', '))
-  add('dc:description', get('dc:description'))
-  add('cp:lastModifiedBy', get('dc:creator'))
-  add('dcterms:created', isoDate(get('meta:creation-date')), ' xsi:type="dcterms:W3CDTF"')
-  add('dcterms:modified', isoDate(get('dc:date')), ' xsi:type="dcterms:W3CDTF"')
-  if (!x) return undefined
-  return (
-    `${XML_HEAD}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" ` +
-    `xmlns:dcterms="http://purl.org/dc/terms/" xmlns:dcmitype="http://purl.org/dc/dcmitype/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${x}</cp:coreProperties>`
-  )
-}
-
 /** a part of the package (besides document.xml) and how word/document.xml relates to it */
 export interface PackPart {
   path: string
@@ -164,7 +131,7 @@ export interface PackPart {
 }
 
 /** The files of the DOCX package. */
-export function docxFiles(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Map<string, PartData> {
+export function docxFiles(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, props: DocProps | undefined): Map<string, PartData> {
   const pack = new OoxmlPack('word/document.xml', `${WML}.document`)
   for (const p of parts) {
     pack.add(p.path, p.xml, p.type, p.part)
@@ -172,10 +139,6 @@ export function docxFiles(documentXml: string, doc: Part, parts: PackPart[], med
   }
   pack.addMain(doc, documentXml)
   for (const [name, bytes] of media.files) pack.addMedia(name, bytes)
-  let extraRel = ''
-  if (core) {
-    pack.add('docProps/core.xml', core, 'application/vnd.openxmlformats-package.core-properties+xml')
-    extraRel = '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
-  }
-  return pack.parts(extraRel)
+  addDocProps(pack, props)
+  return pack.parts()
 }

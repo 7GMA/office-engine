@@ -1004,6 +1004,7 @@ function Viewer(props: DocViewerProps) {
     attachments: client?.info?.mail?.attachments.map((a, i) => ({
       name: a.name,
       size: fmtBytes(a.size),
+      in: a.in,
       download: async () => download((await client.call('mail.attachment', i)) as Blob, a.name),
     })),
     rename: () => setRenaming(true),

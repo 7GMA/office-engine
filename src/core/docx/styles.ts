@@ -3,7 +3,7 @@ import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import { AUTO_SPACE } from './spacing'
-import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TabLeader, TabStop } from './types'
+import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict } from '../dict'
 
 export const HIGHLIGHT: Record<string, string> = dict({
@@ -235,19 +235,75 @@ export interface ResolvedParaStyle {
   numPr?: NumPr
 }
 
+/** what a table style says of one part of a table (w:tblStylePr): of its text and its cells */
 export interface CondFormat {
+  ps: ParaStyle
   rs: RunStyle
-  /** there and undefined: no fill, over the table's or an earlier condition's */
-  shd?: string
+  region: TableRegion
 }
 
 export interface ResolvedTableStyle {
   ps: ParaStyle
   rs: RunStyle
-  borders: Record<string, Border | null | undefined>
-  cellMar: Partial<Record<'top' | 'left' | 'bottom' | 'right', number>>
-  shd?: string
+  /** of all of the table: its w:tblPr and w:tcPr, and what a `wholeTable` condition adds */
+  whole: TableRegion
+  /** rows and columns in a band */
+  band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
+}
+
+/** what of a table the editor's look needs: see `TableLook` */
+const LINE_SIDES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'] as const
+
+/** the lines of a w:tblBorders or w:tcBorders as CSS */
+function lines(el: XEl | undefined): TableRegion['borders'] | undefined {
+  const read = readTableBorders(el)
+  const out: NonNullable<TableRegion['borders']> = {}
+  for (const k of LINE_SIDES) if (read[k] !== undefined) out[k] = borderCss(read[k])
+  return Object.keys(out).length ? out : undefined
+}
+
+/** what a w:tcPr of a style says of a part's cells */
+function cellRegion(tcPr: XEl | undefined): TableRegion {
+  const out: TableRegion = {}
+  const shd = kid(tcPr, 'shd')
+  if (shd) out.shd = shading(shd) ?? null
+  const borders = lines(kid(tcPr, 'tcBorders'))
+  if (borders) out.borders = borders
+  const va = kid(tcPr, 'vAlign')?.a.val
+  if (va) out.vAlign = va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : 'top'
+  const mar = kid(tcPr, 'tcMar')
+  if (mar) out.mar = readMargins(mar)
+  return out
+}
+
+/** `over` on `under`: the lines and margins side by side */
+function regions(under: TableRegion, over: TableRegion): TableRegion {
+  const out = { ...under, ...over }
+  if (under.borders && over.borders) out.borders = { ...under.borders, ...over.borders }
+  if (under.mar && over.mar) out.mar = { ...under.mar, ...over.mar }
+  return out
+}
+
+const tableParts = new Set(['wholeTable', 'band1Vert', 'band2Vert', 'band1Horz', 'band2Horz', 'firstCol', 'lastCol', 'firstRow', 'lastRow', 'nwCell', 'neCell', 'swCell', 'seCell'])
+
+/** w:tblLook: its attributes, or the bit mask of older files */
+function readLook(el: XEl | undefined): TableLook['on'] {
+  const look = { firstRow: true, lastRow: false, firstCol: true, lastCol: false, hBand: true, vBand: false }
+  if (!el) return look
+  const hex = el.a.val
+  if (hex && /^[0-9a-fA-F]+$/.test(hex) && el.a.firstRow === undefined) {
+    const v = parseInt(hex, 16)
+    return {
+      firstRow: !!(v & 0x20), lastRow: !!(v & 0x40), firstCol: !!(v & 0x80), lastCol: !!(v & 0x100),
+      hBand: !(v & 0x200), vBand: !(v & 0x400),
+    }
+  }
+  const b = (k: string, d: boolean) => (el.a[k] === undefined ? d : el.a[k] === '1' || el.a[k] === 'true')
+  return {
+    firstRow: b('firstRow', true), lastRow: b('lastRow', false), firstCol: b('firstColumn', true),
+    lastCol: b('lastColumn', false), hBand: !b('noHBand', false), vBand: !b('noVBand', true),
+  }
 }
 
 const CANON_BY_NAME: Record<string, CanonStyle> = dict({
@@ -301,6 +357,7 @@ export class StyleSheet {
   private paraCache = new Map<string, ResolvedParaStyle>()
   private charCache = new Map<string, RunStyle>()
   private tblCache = new Map<string, ResolvedTableStyle>()
+  private layerCache = new Map<string, { ps: ParaStyle; rs: RunStyle }>()
   private codeCache = new Map<string, string | null>()
   defaultPara?: string
   defaultTable?: string
@@ -453,24 +510,60 @@ export class StyleSheet {
     let r = this.tblCache.get(key)
     if (r) return r
     // `cond` is keyed by a type the file names
-    r = { ps: {}, rs: {}, borders: {}, cellMar: {}, cond: dict({}) }
+    r = { ps: {}, rs: {}, whole: {}, band: [undefined, undefined], cond: dict({}) }
     for (const d of this.chain(key)) {
-      r.ps = merge(r.ps, readPPr(kid(d.el, 'pPr')).ps)
+      r.ps = mergePs(r.ps, readPPr(kid(d.el, 'pPr')).ps)
       r.rs = merge(r.rs, readRPr(kid(d.el, 'rPr'), this.theme))
       const tblPr = kid(d.el, 'tblPr')
-      Object.assign(r.borders, readTableBorders(kid(tblPr, 'tblBorders')))
-      Object.assign(r.cellMar, readMargins(kid(tblPr, 'tblCellMar')))
-      const shd = path(d.el, 'tcPr', 'shd')
-      if (shd) r.shd = shading(shd)
+      r.band = [num(kid(tblPr, 'tblStyleRowBandSize')?.a.val) ?? r.band[0], num(kid(tblPr, 'tblStyleColBandSize')?.a.val) ?? r.band[1]]
+      const borders = lines(kid(tblPr, 'tblBorders'))
+      const mar = kid(tblPr, 'tblCellMar')
+      r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
+      r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
         const type = c.a.type
-        if (!type) continue
-        const prev = r.cond[type] ?? { rs: {} }
-        const fill = path(c, 'tcPr', 'shd')
-        r.cond[type] = { ...prev, rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)), ...(fill ? { shd: shading(fill) } : {}) }
+        if (!type || !tableParts.has(type)) continue
+        const prev = r.cond[type] ?? { ps: {}, rs: {}, region: {} }
+        let region = cellRegion(kid(c, 'tcPr'))
+        const t = kid(c, 'tblPr')
+        const edges = lines(kid(t, 'tblBorders'))
+        const margins = kid(t, 'tblCellMar')
+        region = regions({ ...(edges ? { borders: edges } : {}), ...(margins ? { mar: readMargins(margins) } : {}) }, region)
+        r.cond[type] = { ps: mergePs(prev.ps, readPPr(kid(c, 'pPr')).ps), rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)), region: regions(prev.region, region) }
       }
     }
     this.tblCache.set(key, r)
+    return r
+  }
+
+  /** the look of a table with the properties `tblPr` (see `dressTable`) */
+  tableLook(tblPr: XEl | undefined): TableLook {
+    const ts = this.table(kid(tblPr, 'tblStyle')?.a.val)
+    const style: TableLook['style'] = {}
+    const whole = regions(ts.whole, ts.cond.wholeTable?.region ?? {})
+    if (Object.keys(whole).length) style.wholeTable = whole
+    for (const [type, c] of Object.entries(ts.cond)) if (type !== 'wholeTable' && Object.keys(c.region).length) style[type] = c.region
+    const size = (name: string, n: number | undefined) => Math.max(1, Math.trunc(num(kid(tblPr, name)?.a.val) ?? n ?? 1) || 1)
+    const borders = lines(kid(tblPr, 'tblBorders'))
+    const mar = kid(tblPr, 'tblCellMar')
+    return {
+      style,
+      band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
+      on: readLook(kid(tblPr, 'tblLook')),
+      own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
+    }
+  }
+
+  /**
+   * What table style `id` gives the text of a cell that is in `parts` of the table (each over those before): under the
+   * paragraph's own style. The same object for the same look, so that who keeps it can tell a change by it.
+   */
+  tableLayer(id: string | undefined, parts: readonly string[]): { ps: ParaStyle; rs: RunStyle } {
+    const ts = this.table(id)
+    const said = ['wholeTable', ...parts].filter((p) => ts.cond[p] && (Object.keys(ts.cond[p].ps).length || Object.keys(ts.cond[p].rs).length))
+    const key = `${id ?? ''}\n${said.join()}`
+    let r = this.layerCache.get(key)
+    if (!r) this.layerCache.set(key, (r = { ps: mergePs(ts.ps, ...said.map((p) => ts.cond[p].ps)), rs: merge(ts.rs, ...said.map((p) => ts.cond[p].rs)) }))
     return r
   }
 }

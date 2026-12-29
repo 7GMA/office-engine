@@ -12,6 +12,7 @@ import { docToDocx } from './doc'
 import { decryptDoc } from './doc/decrypt'
 import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
 import { pptToPptx } from './ppt'
+import { type DocProps, oleProps } from './props'
 import { decryptPpt } from './ppt/decrypt'
 import { rtfToDocx } from './rtf'
 import { biffToXlsx, xlsStream } from './xls'
@@ -113,7 +114,7 @@ export async function convertCfb(bytes: Uint8Array, password?: string): Promise<
     const encrypted = decryptDoc(cfb, password)
     return { file: await docToDocx(cfb), format: 'doc', ...(encrypted ? { encrypted } : {}) }
   }
-  if (cfb.has('Workbook') || cfb.has('Book')) return convertBiff(xlsStream(cfb), password)
+  if (cfb.has('Workbook') || cfb.has('Book')) return convertBiff(xlsStream(cfb), password, oleProps(cfb))
   if (cfb.has('PowerPoint Document')) {
     const encrypted = decryptPpt(cfb, password)
     return { file: await pptToPptx(cfb), format: 'ppt', ...(encrypted ? { encrypted } : {}) }
@@ -124,9 +125,9 @@ export async function convertCfb(bytes: Uint8Array, password?: string): Promise<
 }
 
 /** Converts an Excel workbook stream (one not inside a compound file, as some programs write it). */
-export async function convertBiff(bytes: Uint8Array, password?: string): Promise<Converted> {
+export async function convertBiff(bytes: Uint8Array, password?: string, props?: DocProps): Promise<Converted> {
   const { stream, encrypted } = decryptXls(bytes, password)
-  return { file: await biffToXlsx(stream), format: 'xls', ...(encrypted ? { encrypted } : {}) }
+  return { file: await biffToXlsx(stream, props), format: 'xls', ...(encrypted ? { encrypted } : {}) }
 }
 
 /** Converts an RTF file. */
