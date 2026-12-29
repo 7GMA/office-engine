@@ -73,6 +73,63 @@ describe('embedding without React', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('<office-viewer>: moving the element keeps the document, its edits and the scroll position (#427)', async () => {
+    const paras = Array.from({ length: 300 }, (_, i) => ({ runs: [{ text: `Paragraph ${i + 1}` }] }))
+    const docx = Buffer.from(await (await parasToDocx(paras)).arrayBuffer())
+    const v = await viewer({}, { page: 'embed.html', setup: (v) => v.ctx.route('**/gen/long.docx', (r) => r.fulfill({ body: docx })) })
+    const wc = v.page.locator('#wc')
+    await wc.locator('.de-page-inner').first().waitFor()
+    await v.page.evaluate(() => document.getElementById('wc')!.setAttribute('src', 'gen/long.docx'))
+    await wc.getByText('Paragraph 1', { exact: true }).waitFor()
+    await wc.locator('.de-bar button.de-mode', { hasText: 'Edit' }).click()
+    await wc.getByText('Paragraph 2', { exact: true }).click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type(' typed')
+    await wc.getByText('Paragraph 2 typed', { exact: true }).waitFor()
+    const scroller = wc.locator('.de-scroll')
+    const top = () => scroller.evaluate((el) => el.scrollTop)
+    await scroller.evaluate((el) => (el.scrollTop = 4000))
+    await v.page.waitForTimeout(300)
+    expect(await top()).toBe(4000)
+    const loads = () => v.page.evaluate(() => (window as any).__wcEvents.length)
+    const before = await loads()
+
+    await v.page.evaluate(() => {
+      const box = document.createElement('div')
+      document.body.prepend(box)
+      box.append(document.getElementById('wc')!)
+    })
+    await v.page.waitForTimeout(300)
+    expect(await top()).toBe(4000)
+    expect(await loads()).toBe(before)
+    await scroller.evaluate((el) => (el.scrollTop = 0))
+    await wc.getByText('Paragraph 2 typed', { exact: true }).waitFor()
+
+    // an element taken out for good is torn down
+    const left = await v.page.evaluate(async () => {
+      const el = document.getElementById('wc')!
+      el.remove()
+      await new Promise((r) => setTimeout(r))
+      return el.shadowRoot!.childNodes.length
+    })
+    expect(left).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('<office-viewer>: moved into another document, the viewer is mounted again there (#427)', async () => {
+    const v = await viewer({}, { page: 'embed.html' })
+    await v.page.locator('#wc .de-page-inner').first().waitFor()
+    await v.page.evaluate(() => {
+      const frame = document.createElement('iframe')
+      frame.style.cssText = 'width:100%;height:500px'
+      document.body.prepend(frame)
+      frame.contentDocument!.body.append(document.getElementById('wc')!)
+    })
+    await v.page.frameLocator('iframe').locator('#wc .de-page-inner').first().waitFor()
+    await v.page.waitForFunction(() => (window as any).__wcEvents.length === 2)
+    expect(v.errors).toEqual([])
+  })
+
   test('<office-viewer>: fonts attribute (URLs), fonts property (bytes too)', async () => {
     const font = Buffer.from(testFont({ family: 'Wide Test' }))
     const docx = Buffer.from(await (await parasToDocx([{ runs: [{ text: 'Wide', set: { font: 'Wide Test' } }] }])).arrayBuffer())

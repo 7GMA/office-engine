@@ -64,6 +64,13 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
 export class OfficeViewerElement extends ElementBase {
   static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
   private viewer?: MountedViewer
+  private mountedIn?: Document
+  // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
+  private readonly scrolled = new WeakMap<Element, [number, number]>()
+  private readonly onScroll = (e: Event) => {
+    const el = e.target as Element
+    this.scrolled.set(el, [el.scrollTop, el.scrollLeft])
+  }
   private _file?: Blob | ArrayBuffer
   private _icons?: Icons
   private _strings?: StringsOverride
@@ -117,16 +124,36 @@ export class OfficeViewerElement extends ElementBase {
 
   connectedCallback() {
     this.upgradeProperties()
-    if (this.viewer) return
+    if (this.viewer) {
+      if (this.mountedIn === this.ownerDocument) return this.restoreScroll()
+      // another document: the viewer's listeners and selection belong to the old one
+      this.unmount()
+    }
+    this.mountedIn = this.ownerDocument
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
     const host = document.createElement('div')
     host.style.cssText = 'width:100%;height:100%'
     shadow.innerHTML = '<style>:host{display:block;height:480px;position:relative}</style>'
     shadow.appendChild(host)
     this.viewer = mount(host, this.props())
+    shadow.addEventListener('scroll', this.onScroll, true) // added once: the same function again is ignored
   }
 
   disconnectedCallback() {
+    // a move disconnects and connects again at once: tear down only what is still out of the document
+    queueMicrotask(() => {
+      if (!this.isConnected) this.unmount()
+    })
+  }
+
+  private restoreScroll() {
+    for (const el of this.shadowRoot!.querySelectorAll('*')) {
+      const at = this.scrolled.get(el)
+      if (at) [el.scrollTop, el.scrollLeft] = at
+    }
+  }
+
+  private unmount() {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
