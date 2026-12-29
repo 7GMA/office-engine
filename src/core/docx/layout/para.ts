@@ -1086,8 +1086,10 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
           const to = x + w + (stop.a === 'decimal' ? following(m, { s: k, i: i + 1 }, false) : seg)
           end = w > 0 && to > avail && to <= most + 0.01 ? to : avail
         } else end = avail
+        // (after text at a stop past the line's end there is no room: the tab ends the line)
+        if (x > avail + 0.01 && end === avail) w = 0
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
-        if (stop.a === 'left' && x + w > avail + 0.01 && any) {
+        else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
           const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
           if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
         }

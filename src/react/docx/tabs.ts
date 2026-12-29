@@ -145,6 +145,14 @@ function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined
   return out
 }
 
+/** whether a line break stands between the tab `from` and the tab `to` */
+function brokenBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement): boolean {
+  const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT)
+  walker.currentNode = from
+  for (let n = walker.nextNode(); n && !to.contains(n); n = walker.nextNode()) if (n.nodeValue!.includes('\n')) return true
+  return false
+}
+
 /** moves the elements `by` px to the right of where the line has them */
 function hold(els: HTMLElement[], by: number) {
   for (const el of els) {
@@ -161,9 +169,12 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const tabs = tabsOf(pel)
   if (!tabs.length) return
   const stops = stopsOf(pel.dataset.tabs ?? '')
+  const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
+  const doc = pel.classList.contains('de-p')
+  const rtl = cs.direction === 'rtl'
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
-  // with the line at the margin)
-  const align = pel.classList.contains('de-p') ? undefined : pel.style.textAlign
+  // with the line at the margin; so do those of a centred or right-aligned paragraph of a document)
+  const align = !doc || (!rtl && /^(center|right)$/.test(pel.style.textAlign)) ? pel.style.textAlign : undefined
   yield () => {
     if (align !== undefined) pel.style.textAlign = 'left'
     for (const t of tabs) {
@@ -172,7 +183,6 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       if (t.style.marginLeft) t.style.marginLeft = ''
     }
   }
-  const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
   const edge = px(cs.borderLeftWidth)
   // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
@@ -181,15 +191,21 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const indR = px(cs.paddingRight)
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
-  /** where the lines end, and how far out text at a stop past that may end (0: not a document's paragraph) */
+  /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
   const right = width - indR
-  const most = align !== undefined || cs.direction === 'rtl' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
+  const most = !doc || rtl || pel.style.textAlignLast === 'justify' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
   /** how far to the right of where the line has it the text stands since the last tab */
   let shift = 0
+  /** what the tab's gap is so far */
+  let had = 0
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
     const own = t.getBoundingClientRect()
+    const bare = own.width / (scale || 1) - had
+    had = 0
+    // (the text moved is on the line above)
+    if (shift && (brokenBetween(pel, tabs[i - 1], t) || (own.top + own.bottom) / 2 > tabs[i - 1].getBoundingClientRect().bottom)) shift = 0
     /** the place of the tab, and of its stop; `out`: how far the line has it to the left of where it is */
     const place = (out: number) => {
       const x = (t.getBoundingClientRect().left - box.left) / (scale || 1) - edge + out
@@ -217,7 +233,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     let at = place(shift)
     let [w, all] = gapTo(at)
     /** the tab's margin: it takes back how far the text before it was moved, unless the text after it is as well */
-    let margin = shift
+    let margin = 0
     let held: HTMLElement[] | undefined
     if (all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most && (held = heldBy(pel, t, next))) {
       // (measured with room for all of it on the line)
@@ -229,13 +245,17 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         ;[at, w, margin] = [there, gap, Math.min(shift, right - 0.5 - line - gap - text)]
       } else held = undefined
     }
-    if (!held) margin = shift
-    shift -= margin
-    const by = shift
+    // (after text past the edge there is no room but at a stop further out: the tab ends the line)
+    if (!held && shift) w = 0
+    const by = shift - margin
+    shift = held ? by : 0
+    // (and the next tab, which is not laid out yet, takes no room there: it would take the text before it along to the next line)
+    const after = held && next && (next.getBoundingClientRect().width / (scale || 1))
+    if (after) had = -after
     const { leader } = at
     const abs = t.dataset.ptab
     // the gap is a no-break space (see .de-tabchar): what it lacks to be that wide is added to it
-    const gap = `${(Math.max(0, w) - own.width / (scale || 1)).toFixed(2)}px`
+    const gap = `${(Math.max(0, w) - bare).toFixed(2)}px`
     yield () => {
       if (!abs) {
         if (leader) t.dataset.ld = leader
@@ -244,6 +264,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       t.style.setProperty('--docx-gap', gap)
       t.style.marginLeft = margin ? `${margin.toFixed(2)}px` : ''
       if (by > 0.01) hold([t, ...(held ?? [])], by)
+      if (after) next.style.setProperty('--docx-gap', `${(-after).toFixed(2)}px`)
     }
   }
   if (align !== undefined) yield () => (pel.style.textAlign = align)
@@ -353,5 +374,9 @@ export function layoutTabs(root: ParentNode | null | undefined) {
     if (el.style.marginLeft) el.style.marginLeft = ''
   }
   layoutMarkers(root)
-  for (const pel of root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')) layoutParas([pel])
+  // (those of the page together; one in a table or a text box may move what is beside it)
+  const apart: HTMLElement[] = []
+  const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
+  layoutParas(paras)
+  for (const pel of apart) layoutParas([pel])
 }

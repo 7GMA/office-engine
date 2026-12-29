@@ -1,5 +1,5 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { markOnly } from '../../core/docx/sections'
@@ -490,11 +490,16 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
       if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} />)
       else {
+        // (one link around them, not one each)
+        const href = shown.t === 'text' ? shown.href : undefined
         let at = a
-        parts.forEach((text, k) => {
-          runs.push(<InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text } as Inline} ctx={inner} o={at} tabs />)
+        const views = parts.map((text, k) => {
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs />
           at += text.length
+          return view
         })
+        if (href) runs.push(<Fragment key={i}>{linked(inner, href, views)}</Fragment>)
+        else runs.push(...views)
       }
     }
     o += n

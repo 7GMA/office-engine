@@ -740,6 +740,11 @@ describe('tab stops past the end of the line (#768)', () => {
     expect(long[1]).toEqual(['aaaaaaaaa aaaaaaaaa aaaaaaaaa15', 468])
   })
 
+  test('a tab after such text that has no room ends the line: the text at the stop stays, what follows starts the next line', async () => {
+    expect(await ends(tabbed(stops(['center', 490], ['right', 500]) + indR(36), 'a', 'b', 'c'))).toEqual([['ab', 496], ['c', 12]])
+    expect(await ends(tabbed(right(468) + indR(36), 'a', 'bb', 'c'))).toEqual([['abb', 468], ['c', 12]])
+  })
+
   test('centre and decimal stops, and several stops after another', async () => {
     expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
     expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])

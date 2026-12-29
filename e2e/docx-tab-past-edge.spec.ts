@@ -113,3 +113,101 @@ test('editing: typing before and after the tab, the indent taken away, undo; the
   expect(blocks.map((p) => p.runs.map((x) => ('text' in x ? x.text : '')).join(''))).toEqual(['Chapter one\t156', 'after'])
   expect(v.errors).toEqual([])
 })
+
+const inRuns = (pPr: string, text: string) =>
+  `<w:p><w:pPr>${pPr}</w:pPr><w:r>${text.split(/([\t\n])/).filter(Boolean).map((t) => (t === '\t' ? '<w:tab/>' : t === '\n' ? '<w:br/>' : `<w:t xml:space="preserve">${t}</w:t>`)).join('')}</w:r></w:p>`
+/** the lines of each paragraph: its texts and tabs ('~') with where they start and end, pt from the paragraph's left edge */
+const lines = (v: Viewer) =>
+  v.page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('.de-page .de-p')].map((p) => {
+      const pr = p.getBoundingClientRect()
+      const k = (pr.width / p.offsetWidth) * (96 / 72)
+      const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+      const r = document.createRange()
+      const out: { y: number; at: [string, number, number][] }[] = []
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const tab = n.textContent === '\t'
+        const text = n.textContent!.trim()
+        if (!tab && !text) continue
+        r.selectNodeContents(n)
+        const rects = tab ? [n.parentElement!.getBoundingClientRect()] : [...r.getClientRects()].filter((x) => x.width)
+        for (const x of rects) {
+          const y = (x.top + x.bottom) / 2
+          let line = out.find((l) => Math.abs(l.y - y) < x.height / 2)
+          if (!line) out.push((line = { y, at: [] }))
+          line.at.push([tab ? '~' : text, (x.left - pr.left) / k, (x.right - pr.left) / k])
+        }
+      }
+      return out.map((l) => l.at)
+    }),
+  )
+type At = [string, number, number]
+const near = (a: number, b: number, by = 1) => Math.abs(a - b) <= by || a
+
+test('a tab on the line after such text goes by its own line: after a line break, and where the text wraps (#768)', async () => {
+  const v = await open(
+    inRuns(stops(['right', 500]), 'Chapter one\t15\nTwo\t16') +
+      inRuns(stops(['left', 100], ['right', 500]), `${'a'.repeat(30)}\t15\nbb\tcd`) +
+      inRuns(stops(['right', 500]), `One\t15\t${'words of a title that goes on '.repeat(4)}\tx`),
+  )
+  const [two, left, wrap] = await lines(v)
+  // the dots begin where the text before them ends
+  const [text, tab, num] = two[1] as At[]
+  expect([text[0], near(tab[1], text[2]), near(num[2], 500)]).toEqual(['Two', true, true])
+  expect(near(left[0].at(-1)![2], 500)).toBe(true)
+  expect(left[1].map((x) => x[0])).toEqual(['bb', '~', 'cd'])
+  expect(near(left[1][2][1], 100)).toBe(true)
+  // (the title goes on over the lines after the first, each from the margin)
+  expect(wrap[0].filter((x) => x[0] !== '~').map((x) => x[0])).toEqual(['One', '15'])
+  expect(near(wrap[1][0][1], 0)).toBe(true)
+  expect(near(wrap.at(-1)!.at(-1)![2], 500)).toBe(true)
+  expect(v.errors).toEqual([])
+})
+
+test('centred, right-aligned and justified paragraphs: the number stands at the stop, the text at the margin (#768)', async () => {
+  const jc = (a: string) => stops(['right', 468]) + indR(36) + `<w:jc w:val="${a}"/>`
+  const title = 'words of a long title that goes on '.repeat(3).trim()
+  const v = await open(['center', 'right', 'both'].map((a) => inRuns(jc(a), 'Chapter\t15') + inRuns(jc(a), `${title}\t15`)).join('') + inRuns(stops(['right', 300]) + '<w:jc w:val="center"/>', 'Chapter\t15'))
+  const got = await lines(v)
+  for (let k = 0; k < 3; k++) {
+    const [one, two] = [got[2 * k], got[2 * k + 1]]
+    expect([k, one.length, near(one[0][0][1], 0), near(one[0].at(-1)![2], 468)]).toEqual([k, 1, true, true])
+    expect([k, near(two.at(-1)![0][1], 0), near(two.at(-1)!.at(-1)![2], 468)]).toEqual([k, true, true])
+  }
+  // (a line inside the edge is as wide as its stop, and centred as a whole, as in the PDF)
+  const [line] = got[6]
+  expect([near(line[0][1], 84), near(line.at(-1)![2], 384)]).toEqual([true, true])
+  expect(v.errors).toEqual([])
+})
+
+test('a tab after such text that has no room ends the line; what follows it starts the next one (#768)', async () => {
+  const v = await open(inRuns(stops(['center', 490], ['right', 500]) + indR(36), 'a\tbb\tc') + inRuns(stops(['right', 468]) + indR(36), 'a\tbb\tc'))
+  for (const got of await lines(v)) {
+    expect(got.map((l) => l.filter((x) => x[0] !== '~').map((x) => x[0]))).toEqual([['a', 'bb'], ['c']])
+    expect(near(got[1].at(-1)![1], 0)).toBe(true)
+  }
+  expect(v.errors).toEqual([])
+})
+
+test('a link over the text, the tab and the number is one link (#768)', async () => {
+  const link = (attr: string) => `<w:p><w:pPr>${stops(['right', 468])}${indR(36)}</w:pPr><w:hyperlink ${attr}><w:r><w:t>Chapter 1</w:t><w:tab/><w:t>15</w:t></w:r></w:hyperlink></w:p>`
+  const v = await open(link('w:anchor="there"') + `<w:p><w:bookmarkStart w:id="1" w:name="there"/><w:r><w:t>there</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>`)
+  expect(await v.page.evaluate(() => [...document.querySelectorAll('.de-page a[data-anchor]')].map((a) => a.textContent))).toEqual(['Chapter 1\t15'])
+  expect((await read(v))[0]).toMatchObject({ lines: 1 })
+  expect((await read(v))[0].ends.at(-1)).toBe(468)
+  expect(v.errors).toEqual([])
+})
+
+test('the lines of long contents are laid out together, not each by itself (#768)', async () => {
+  const v = await viewer({ onSave: true }, { wait: false, viewport: { width: 1400, height: 1000 } })
+  const b64 = Buffer.from(await (await bareDocx(Array.from({ length: 300 }, (_, i) => inRuns(stops(['right', 468]) + indR(36), `Chapter ${i + 1}\t${i + 1}`)).join(''))).arrayBuffer()).toString('base64')
+  const cdp = await v.page.context().newCDPSession(v.page)
+  await cdp.send('Performance.enable')
+  const count = async () => (await cdp.send('Performance.getMetrics')).metrics.find((m) => m.name === 'LayoutCount')!.value
+  const was = await count()
+  await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'case.docx' }), b64)
+  await v.ready('docx')
+  // (one by one it is three for each of the 300)
+  expect((await count()) - was).toBeLessThan(300)
+  expect(v.errors).toEqual([])
+})
