@@ -12,13 +12,14 @@ import type {
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
-import { typedHref } from '../../core/url'
+import { typedHref, type TextLink } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
+import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
@@ -367,6 +368,12 @@ function withLink(d: object | undefined, look: RunSet): RunSet {
   return { ...rest, ...look }
 }
 
+/** `r`, a text run, in the link `lk` to `href` */
+const linked = (r: RRun, href: string, lk: string): RRun => ({ ...r, href, lk, s: { ...(r.s ?? {}), ...LINK_LOOK }, d: withLink(r.d, { ...LINK_LOOK }) })
+
+/** the fonts of code, as a save of Markdown tells them */
+const CODE_FONT = /courier|mono|consolas|menlo|fira code|source code/i
+
 export class DocxEditor implements RichHost<Paragraph> {
   readonly input: RichInput
   private pendSel: Sel | null = null
@@ -422,6 +429,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** paint format: run formatting copied from the caret, applied to the next selection */
   painter: RunSet | null = null
   onPainter?: (on: boolean) => void
+  /** what is changed as it is typed: addresses to links, quotes, dashes and signs to those of the language `lang` (see autoformat.ts) */
+  autoFormat: { links: boolean; typography: boolean; lang?: string } = { links: true, typography: false }
   /** every model change, after it was mirrored to the worker (collaboration hook) */
   onCommit?: (c: DocxCommit) => void
 
@@ -2786,6 +2795,72 @@ export class DocxEditor implements RichHost<Paragraph> {
     opInsertRuns(this, sel, [runs as RRun[]], { label: 'image' })
   }
 
+  // ---------------------------------------------------------------- as you type
+
+  /** the text of `p` up to `o`, with a sign for each character that is not plain text of its author (see autoformat.ts) */
+  private plainText(p: Paragraph, o: number): string {
+    // (code in the text of a Markdown or HTML file is its font)
+    const coded = this.client.info?.imported === 'markdown' || this.client.info?.imported === 'html'
+    return sliceRuns(p.runs as RRun[], 0, o).map((r) => {
+      if (r.t !== 'text') return OBJECT.repeat(rlen(r))
+      const is = r as Inline & { t: 'text' }
+      return is.tc?.k === 'del' ? GONE.repeat(is.text.length) : linkOf(r) !== undefined || (coded && CODE_FONT.test(is.s?.font ?? '')) ? TAKEN.repeat(is.text.length) : is.text
+    }).join('')
+  }
+
+  onTyped(at: Pos, text: string, entered = false) {
+    const { links, typography, lang } = this.autoFormat
+    const end = text.at(-1) ?? ''
+    if (!(links && /\s/.test(end)) && !(typography && /[\s"').]/.test(end))) return
+    const to = entered ? at : this.input.caret?.f
+    const p = to && this.para(to.pa)
+    if (!to || !p || p.ro || p.pid === undefined || p.code !== undefined) return
+    const before = this.plainText(p, to.o) + (entered ? '\n' : '')
+    const found = links && /\s/.test(end) ? typedLinks(before) : []
+    if (found.length) return void this.linkTyped(to.pa, p, found, this.history[this.history.length - 1]).catch((e) => console.error('[office-engine] link failed', e))
+    const r = typography ? retyped(before, lang) : null
+    if (!r) return
+    const runs = p.runs as RRun[]
+    const [left, rest] = splitRuns(runs, r.at)
+    const [mid, right] = splitRuns(rest, r.end - r.at)
+    const ins = r.sup ? formatRange(mid, 0, plen(mid), { va: 'sup' }, { va: 'sup' }) : [{ ...mid[mid.length - 1], text: r.text! }]
+    const by = plen(ins) - plen(mid)
+    const moved = (x: Pos): Pos => (x.pa === to.pa && x.o >= r.end ? { ...x, o: x.o + by } : x)
+    const now = this.input.caret ?? { a: to, f: to }
+    this.replace([to.pa], [this.withRuns(p, normalize([...left, ...ins, ...right]))], { a: moved(now.a), f: moved(now.f) }, r.sup ? { label: 'format' } : { label: 'autoformat', keep: [r.at, plen(right)] })
+  }
+
+  /**
+   * The addresses `links` typed in paragraph `p` made links, one step of Undo. The document takes an address in its own
+   * time: by then the paragraph can stand elsewhere, and what was typed (`step`) can be undone or changed: it stays then.
+   */
+  private async linkTyped(pa: string, p: Paragraph, links: TextLink[], step: Entry | undefined) {
+    const at = this.paraPos({ pa, o: 0 })
+    const text = runsText(p.runs as RRun[])
+    const lks = await Promise.all(links.map((l) => this.client.call('docx.link', l.href).catch(() => undefined)))
+    while (this.input.isComposing) await new Promise((r) => setTimeout(r, 50))
+    const to = at && this.posOf(at)
+    const now = to && this.para(to.pa)
+    const caret = this.input.caret
+    if (!now || now.ro || !caret || !step || !this.history.includes(step) || this.future.length) return
+    const plain = this.plainText(now, Infinity)
+    let runs = now.runs as RRun[]
+    links.forEach((l, i) => {
+      const lk = lks[i]
+      const word = text.slice(l.start, l.end)
+      // (where it was typed; text put in before it moved it: where it is, when it is there once)
+      const from = plain.startsWith(word, l.start) ? l.start : plain.indexOf(word)
+      if (!lk || from < 0 || (from !== l.start && plain.indexOf(word, from + 1) >= 0)) return
+      const [left, rest] = splitRuns(runs, from)
+      const [mid, right] = splitRuns(rest, l.end - l.start)
+      runs = [...left, ...mid.map((r) => linked(r, l.href, lk)), ...right]
+    })
+    if (runs === now.runs) return
+    const focused = this.input.focused
+    this.replace([to.pa], [this.withRuns(now, runs)], caret, { label: 'format', want: true })
+    if (!focused) this.pendingNoRefocus = true
+  }
+
   /** `at`: the selection the link is for (the dialog takes the focus, and the page's selection may not be known by then) */
   async setLink(url: string | null, at: Sel | null = this.input.sel()) {
     let sel = at
@@ -2810,7 +2885,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return
     }
     // (an object in the link that was goes with the new one; its look is not set)
-    this.patchRuns(sel, (r) => (r.t === 'text' ? { ...r, href, lk, s: { ...(r.s ?? {}), ...LINK_LOOK }, d: withLink(r.d, style) } : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
+    this.patchRuns(sel, (r) => (r.t === 'text' ? linked(r, href, lk) : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
   }
 
   /**

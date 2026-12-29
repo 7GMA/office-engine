@@ -126,6 +126,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }),
     [client, st, bump],
   )
+  editor.autoFormat = { links: viewer.autoLinks, typography: viewer.typography, lang: (client.info?.imported || client.info?.from ? undefined : meta?.lang) ?? str.locale }
   /**
    * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
    * where the box was scrolled to on the way there
