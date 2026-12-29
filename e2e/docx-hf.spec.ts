@@ -200,8 +200,9 @@ describe('docx header of several looks (#184)', () => {
   const ACME = p('center', '<w:b/><w:sz w:val="28"/>', 'ACME draft')
   const INTERNAL = p('right', '<w:i/><w:color w:val="C00000"/>', 'Internal only')
   const doc = (body: string) =>
-    bareDocx(para('one'), {
-      sectPr: '<w:headerReference w:type="default" r:id="h1"/>',
+    bareDocx(para('one') + para('two', '<w:pageBreakBefore/>'), {
+      // (two pages in view at once)
+      sectPr: '<w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="12240" w:h="5000"/>',
       files: { 'word/h1.xml': wordPart('hdr', body) },
       rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
     })
@@ -311,6 +312,28 @@ describe('docx header of several looks (#184)', () => {
     expect(typed).toContain('typed')
     expect(typed).toContain('<v:rect')
     expect(await apply(() => area.fill(''))).not.toMatch(/typed|<v:rect/)
+    expect(v.errors).toEqual([])
+  })
+
+  test('what each page works out in a field over several lines shows, also after another line of it is changed', async () => {
+    const r = (x: string) => `<w:r>${x}</w:r>`
+    const mark = (type: string) => r(`<w:fldChar w:fldCharType="${type}"/>`)
+    const t = (x: string) => r(`<w:t xml:space="preserve">${x}</w:t>`)
+    const code = (x: string) => r(`<w:instrText xml:space="preserve"> ${x} </w:instrText>`)
+    const page = mark('begin') + code('PAGE') + mark('separate') + t('8') + mark('end')
+    const sum = mark('begin') + code('=') + page + code('+ 40') + mark('separate') + t('48') + mark('end')
+    const { v, dlg, part } = await openDoc(`<w:p>${mark('begin')}${code('HYPERLINK "https://a.example"')}${mark('separate')}${t('Page ')}${page}${t(', ')}${sum}</w:p><w:p>${t('Address')}${mark('end')}</w:p>`)
+    const shows = (addr: string) =>
+      v.page.waitForFunction((want) => [...document.querySelectorAll('.de-page .de-hf')].map((e) => e.textContent!.replaceAll('\u00a0', ' ')).join('|') === want, [1, 2].map((n) => `Page ${n}, ${40 + n}${addr}`).join('|'))
+    await shows('Address')
+    await v.btn('Header & footer').click()
+    const area = dlg.locator('textarea')
+    const was = await area.inputValue()
+    expect(was).toEndWith('\nAddress')
+    await area.fill(was.replace('Address', 'Road'))
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await shows('Road')
+    expect(await part()).not.toContain('HYPERLINK')
     expect(v.errors).toEqual([])
   })
 })

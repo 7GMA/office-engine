@@ -7,10 +7,16 @@ import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
 import type { HFLine, HFSetResult } from '../src/core/docx/types'
 import { lineEdits, pairLines } from '../src/core/docx/hf-lines'
+import { FontBook } from '../src/core/font'
+import type { DrawItem } from '../src/core/draw/types'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { partOf, strayTokens } from '../src/react/docx/HeaderFooterDialog'
 import { problems } from './docx-valid'
 import { clients, commentParts, field, fld, instr, open, p, rangeEnd, rangeStart, run, sdt } from './docx-holds'
+import { testFont } from './font-builder'
 
 afterEach(() => {
   for (const c of clients.splice(0)) c.destroy()
@@ -19,10 +25,10 @@ afterEach(() => {
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 const part = (body: string) => `<w:hdr ${NS}>${body}</w:hdr>`
 
-/** a document with the header `body`, comments 1 to `comments` and the `styles` */
-async function header(body: string, comments = 0, styles = '') {
+/** a document of `pages` with the header `body`, comments 1 to `comments` and the `styles` */
+async function header(body: string, comments = 0, styles = '', pages = p(run('body'))) {
   const cm = comments ? commentParts(comments) : { files: {}, rels: '', types: '' }
-  const d = await open(p(run('body')), {
+  const d = await open(pages, {
     sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
     files: { ...cm.files, 'word/header1.xml': part(body) },
     styles,
@@ -169,9 +175,41 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
   })
 
   test('what a field in the result of another shows is of the outer one', async () => {
-    const h = await header(p(field('IF 1=1', run('in ') + field('DATE', run('May')) + run(' x'))))
+    const none = fld('begin') + instr('IF') + field('PAGE', run('8')) + instr('= 2 "two" ""') + fld('separate') + fld('end')
+    const h = await header(p(field('IF 1=1', run('in ') + field('DATE', run('May')) + run(' x') + none)))
     const blocks = ((await h.d.client.call('docx.hf', {})) as HFSetResult).headers.header!
     expect(blocks.flatMap((b) => (b.t === 'p' ? b.runs : [])).map((r) => r.fi?.[1])).toEqual(Array(blocks[0].t === 'p' ? blocks[0].runs.length : 0).fill('{IF 1=1}'))
+  })
+
+  test('what each page works out in a field over several lines, or beside one, is worked out after another line of it is changed', async () => {
+    const em = testFont({ family: 'Test Em', advance: 1000, space: 500 })
+    const heading = (t: string) => styled('<w:pStyle w:val="Heading1"/><w:pageBreakBefore/>', run(t))
+    const page = field('PAGE', run('8'))
+    const sum = fld('begin') + instr('=') + page + instr('+ 40') + fld('separate') + run('48') + fld('end')
+    const none = fld('begin') + instr('IF') + page + instr('= 2 "two" ""') + fld('separate') + fld('end')
+    const title = field('STYLEREF "heading 1"', run('Old'))
+    const simple = `<w:fldSimple w:instr=" PAGE ">${run('8')}</w:fldSimple>`
+    for (const code of [instr('HYPERLINK "https://a.example"'), instr('IF') + page + instr('= 1 "'), instr('IF') + sum + instr('= 1 "')]) {
+      const far = p(fld('begin'), code, fld('separate'), run('P'), page, run(' '), simple, run(' '), sum, run(' '), title, run(' '), none) + p(run('Addr'), fld('end'))
+      const h = await header(far + p(run('F'), sum, none), 0, '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>', styled('<w:pStyle w:val="Heading1"/>', run('One')) + heading('Two') + heading('Three'))
+      const pages = async () => {
+        const pkg = new OpcPackage(await ZipArchive.open(new BlobSource((await h.d.client.call('save')) as Blob)))
+        const drawn = await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Test Em', src: em }]), part: async () => null })
+        const words = (items: DrawItem[]): string => items.map((i) => (i.t === 'text' ? i.text : i.t === 'group' ? words(i.items) : '')).join('')
+        return drawn.map((x) => words(x.items).replaceAll(' ', ''))
+      }
+      const want = (addr: string, f: string) => ['P1141One', 'P2242Twotwo', 'P3343Three'].map((x, i) => `${x}${addr}${f}${41 + i}${i === 1 ? 'two' : ''}${['One', 'Two', 'Three'][i]}`)
+      expect(await pages()).toEqual(want('Addr', 'F'))
+      const was = await h.shown()
+      expect(was.rich).toBe(false)
+      // (the line beside it, then one of it)
+      await h.apply(was.text.replace('\nF', '\nG').split('\n'))
+      expect(await h.saved()).toStartWith(far)
+      expect(await pages()).toEqual(want('Addr', 'G'))
+      const now = await h.apply((await h.shown()).text.replace('Addr', 'Road').split('\n'))
+      expect(now.xml).not.toContain('HYPERLINK')
+      expect(await pages()).toEqual(want('Road', 'G'))
+    }
   })
 
   test('what stands in an instruction over several lines is not shown, and does not come out', async () => {

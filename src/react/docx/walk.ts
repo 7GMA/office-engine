@@ -92,6 +92,9 @@ export function drawnKey(of: Paragraph | Block[]): string {
   return k
 }
 
+/** `copy`, shown in the place of `of`, is found by its name */
+export const drawnAs = (copy: Paragraph, of: Paragraph) => void keys.set(copy, drawnKey(of))
+
 /** the footnotes and endnotes as the worker reads them (`docx.notes`) */
 export interface Notes {
   foot: Map<string, Block[]>

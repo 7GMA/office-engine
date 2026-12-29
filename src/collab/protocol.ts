@@ -154,10 +154,13 @@
  *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
  *   presentation has its time in UTC
  * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
- * - 70: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
+ * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
+ *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
+ *   written into the shape
+ * - 90: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
  *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  */
-export const OPS_REV = 70
+export const OPS_REV = 90
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -1,8 +1,9 @@
 /**
- * A shape that grows to its text (`spAutoFit`), given the size its text takes: the side the text is anchored to stays
- * where it is on the slide, and the groups around the shape go on holding what they hold.
+ * What typing does to a shape that fits its text. A shape that grows to its text (`spAutoFit`) is given the size its
+ * text takes: the side the text is anchored to stays where it is on the slide, and the groups around the shape go on
+ * holding what they hold. Text that shrinks to fit its shape (`normAutofit`) is given the scale it needs.
  */
-import { el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, setAttr, type RChild, type RNode } from '../raw'
+import { el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, setAttr, setOrdered, type RChild, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
 import { heightFor, widthFor } from './textframe'
 import type { SlideEl, SlideModel, TextBody } from './types'
@@ -14,8 +15,10 @@ import type { SlideEl, SlideModel, TextBody } from './types'
  */
 export interface TextSize {
   w?: number
-  h: number
+  h?: number
   box?: boolean
+  /** of text that shrinks to fit its shape: the step it needs, as [fontScale, lnSpcReduction] in shares (see `FIT_STEPS`) */
+  shrink?: [number, number]
 }
 
 interface Frame {
@@ -174,5 +177,27 @@ export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid:
   put(kidOf(xfrm, 'ext')!, { cx, cy })
   put(kidOf(xfrm, 'off')!, { x: f.x + f.w / 2 + mx - cx / 2, y: f.y + f.h / 2 + my - cy / 2 })
   groups.forEach((g, i) => was[i] && holdAll(g, was[i]))
+  return true
+}
+
+/**
+ * Writes the scale `size.shrink` of text that shrinks to fit its shape (`normAutofit`) into the shape's own body
+ * properties, unless the text is drawn by it already. Returns whether it did.
+ */
+export function shrinkText(shape: RNode, model: SlideModel, sid: number, size: TextSize): boolean {
+  const text = model.els.find((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)?.text
+  const [scale, reduce] = Array.isArray(size.shrink) ? size.shrink : []
+  // (the numbers come from the client: what is not a share is none)
+  if (text?.autofit !== 'norm' || !(scale! >= 0.01 && scale! <= 1) || !(reduce! >= 0 && reduce! < 1)) return false
+  if (Math.abs(scale! - (text.fontScale ?? 1)) < 1e-4 && Math.abs(reduce! - (text.lnReduce ?? 0)) < 1e-4) return false
+  const body = kidOf(kidOf(shape, 'txBody'), 'bodyPr')
+  if (!body) return false
+  const A = prefixOf(body.q)
+  const fit = el(`${A}normAutofit`, {
+    ...(scale! < 1 ? { fontScale: String(Math.round(scale! * 100000)) } : {}),
+    ...(reduce! > 0 ? { lnSpcReduction: String(Math.round(reduce! * 100000)) } : {}),
+  })
+  body.c = body.c.filter((c) => !(isNode(c) && /^(noAutofit|normAutofit|spAutoFit)$/.test(local(c.q))))
+  setOrdered(body, fit, 'normAutofit', ['prstTxWarp', 'noAutofit', 'normAutofit', 'spAutoFit', 'scene3d', 'sp3d', 'flatTx', 'extLst'])
   return true
 }
