@@ -394,28 +394,30 @@ function inkCss(s: RunStyle | undefined): CSSProperties {
 
 /**
  * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
- * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`.
+ * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`. The room it takes is
+ * a box; what is around the box says whether a line may end after it.
  */
 function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editable: boolean }) {
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
   return (
-    <span
-      className="de-marker"
-      contentEditable={editable ? false : undefined}
-      data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
-      style={{ ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined }}
-    >
-      {m.jc ? (
-        // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
-        <span className="de-marker-num" data-jc={m.jc}>
-          <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
-        </span>
-      ) : (
-        m.text
-      )}
-      {space}
+    <span className="de-marker" contentEditable={editable ? false : undefined}>
+      <span
+        className="de-marker-box"
+        data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
+        style={{ ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined }}
+      >
+        {m.jc ? (
+          // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
+          <span className="de-marker-num" data-jc={m.jc}>
+            <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
+          </span>
+        ) : (
+          m.text
+        )}
+        {space}
+      </span>
     </span>
   )
 }

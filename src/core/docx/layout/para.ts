@@ -969,7 +969,9 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left
-    const ln = fill(m, start, pen, avail, first)
+    // (a line without the first one's indent: what a word that goes to the next one has)
+    const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
+    const ln = fill(m, start, pen, avail, first, own)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {
@@ -1034,16 +1036,17 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
- * worked out as the pen reaches them.
+ * worked out as the pen reaches them. A word right after the number of a list item that is longer than a line (`own`)
+ * is cut beside the number, not below it. `cut`: the line ends inside a word.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean): { to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail): { cut?: boolean; to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean } {
   const segs = m.segs
   let x = 0
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
   /** after the last break opportunity */
-  let brk: { pos: Pos; inked: number; tabs: number } | null = null
+  let brk: { pos: Pos; inked: number; tabs: number; marker?: boolean } | null = null
   let any = false
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
@@ -1088,7 +1091,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         x += w
         inked = x
         any = true
-        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       const cp = t.codePointAt(i)!
@@ -1099,14 +1102,15 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         x += w
         any = true
         const next = t[i + 1]
-        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
       if (x + w > avail + 0.01 && any) {
-        const at = brk ?? (inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length } : null)
-        if (at) return { to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
+        const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length } : null
+        const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
       }
       x += w
       inked = x

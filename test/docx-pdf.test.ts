@@ -119,6 +119,26 @@ describe('line breaking', () => {
     expect((await broken(p0([run('abcdefghij')]), 80)).text).toEqual(['abcde', 'fghij'])
   })
 
+  test('a word longer than a line begins beside the number of its list item; one that has room below the number goes there (#861)', async () => {
+    const marker = { text: '1.', tab: true, s: { font: '"Test Em"', sz: 12 } }
+    // (the number 32 px wide, the text of the lines after it from 48 px of 208 on: 10 characters a line)
+    const listed = async (runs: string[], ps: Paragraph['ps'], width = 208, m: Paragraph['marker'] = marker) => (await broken({ ...p0(runs.map(run), ps), marker: m }, width)).text
+    const hang = { indL: 36, indFirst: -36 }
+    expect(await listed(['abcdefghijklmnop qr'], hang)).toEqual(['1.\tabcdefghij', 'klmnop qr'])
+    // in runs, and with a space after the number instead of a tab
+    expect(await listed(['abcdefg', 'hijklmnop'], hang)).toEqual(['1.\tabcdefghij', 'klmnop'])
+    expect(await listed(['abcdefghijklmnop'], hang, 208, { ...marker, text: '1. ', tab: false })).toEqual(['1. abcdefghij', 'klmnop'])
+    // beside another word a long one is not: it goes to the next line, as in a paragraph without a number
+    expect(await listed(['ab cdefghijklmno'], hang)).toEqual(['1.\tab ', 'cdefghijkl', 'mno'])
+    // the first line has less room than the others: a word with room on the next one goes there whole
+    expect(await listed(['abcdefghijk'], { indL: 0, indFirst: 0 })).toEqual(['1.\t', 'abcdefghijk'])
+    expect(await listed(['abcdefghijklmn'], { indL: 0, indFirst: 0 })).toEqual(['1.\tabcdefghij', 'klmn'])
+    // a hyphen ends a word
+    expect(await listed(['abcdefghijk-lmnopqrstuvw'], { indL: 0, indFirst: 0 })).toEqual(['1.\t', 'abcdefghijk-', 'lmnopqrstuvw'])
+    // a number wider than the line is broken at its own space, as before
+    expect(await listed(['abcdefghijklmnop'], { indL: 0, indFirst: 0 }, 80, { ...marker, text: 'No 12.' })).toEqual(['No ', '12.\t', 'abcde', 'fghij', 'klmno', 'p'])
+  })
+
   test('runs of other styles in one word are not broken apart; a hyphen is a break', async () => {
     const { text } = await broken(p0([run('xx ab'), { ...run('cd'), s: { font: '"Test Em"', sz: 12, b: true } }, run(' well-known')]), 112)
     expect(text).toEqual(['xx abcd ', 'well-', 'known'])
