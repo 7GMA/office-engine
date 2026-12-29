@@ -7,6 +7,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
 import { columnWidths } from '../table-fit'
+import { tableFrame, withoutHidden } from '../table-look'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
@@ -376,8 +377,10 @@ export interface CellBox {
   x: number
   w: number
   content: Stack
-  /** padding px: top, right, bottom, left */
+  /** padding px: top, right, bottom, left (with the room around the cell, `out`) */
   pad: [number, number, number, number]
+  /** cells that stand apart: from the grid's lines to the cell's own, as `pad` */
+  out?: [number, number, number, number]
   shd?: Rgba
 }
 
@@ -429,8 +432,51 @@ function cssBorder(v: string | undefined): Border | undefined {
   return { w: Number(m[1]), style: m[2], color: m[3] }
 }
 
+/** how long the lines of turned text get in a row that says no height, or less (px): the page of the view has the same (`.de-turn`) */
+export const TURNED = 450 * PX
+
+/**
+ * The content of a cell whose text is turned: laid out in lines `room` px long, or as long as its longest paragraph
+ * takes where `grow` (no longer than `TURNED`), then turned to stand in `width` px. It is not cut between pages.
+ */
+async function turned(env: Env, cell: TableCell, width: number, room: number, grow: boolean, f: FieldValues, depth: number): Promise<Stack> {
+  const at = (l: number) => stack(over(inCell(env, l), cell.shd), cell.blocks, l, f, depth)
+  let len = Math.max(1, room)
+  let s = await at(len)
+  if (grow && len < TURNED) {
+    const least = await at(TURNED)
+    // (by halving: the shortest lines that take no more of them than the longest do)
+    if (least.h < s.h - 0.01) {
+      let lo = len
+      ;[s, len] = [least, TURNED]
+      while (len - lo > 0.5) {
+        const mid = (lo + len) / 2
+        const m = await at(mid)
+        if (m.h > least.h + 0.01) lo = mid
+        else [s, len] = [m, mid]
+      }
+    }
+  }
+  const free = Math.max(0, width - s.h)
+  const off = cell.vAlign === 'middle' ? free / 2 : cell.vAlign === 'bottom' ? free : 0
+  const notes = s.notes.map((n) => ({ ref: n.ref, y: 0 }))
+  const draw = (x: number, y: number, sink: Sink) => {
+    const items: DrawItem[] = []
+    s.draw(0, off, { items, back: sink.back, anchor: (name) => sink.anchor(name, y), heading: (title, level) => sink.heading(title, level, y), float: (fo) => sink.float(fo, x, y) })
+    sink.items.push({ t: 'group', transform: cell.turn === 'rl' ? [0, 1, -1, 0, x + width, y] : [0, -1, 1, 0, x, y + len], items })
+  }
+  return {
+    h: len,
+    notes,
+    draw,
+    take: (_from, space, how = {}) => (len <= space + 0.01 || how.force || how.over ? { h: len, none: false, notes, draw } : { h: 0, next: { i: 0 }, none: true, notes: [], draw: () => {} }),
+  }
+}
+
 /** Lays a table out in a column `width` px wide. */
 export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1): Promise<TBox> {
+  t = withoutHidden(t)
+  const apart = (t.look?.gap ?? 0) * PX
   const grid = columnWidths(t, width / PX)
   let nCols = grid.length
   for (const r of t.rows) nCols = Math.max(nCols, r.cells.reduce((a, c) => a + Math.max(1, c.colSpan), r.before ?? 0))
@@ -465,16 +511,22 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const cx = edges[Math.min(g, cols.length)]
       const cw = edges[Math.min(g + span, cols.length)] - cx
       const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
+      // (half of the room between two cells is each one's; at the table's edge the cell has all of it)
+      const out = apart ? ([!ri, g + span >= cols.length, ri + rspan >= t.rows.length, !g].map((edge) => (edge ? apart : apart / 2)) as [number, number, number, number]) : undefined
+      out?.forEach((v, i) => (pad[i] += v))
       const inner = Math.max(1, cw - pad[1] - pad[3])
-      const content = await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
-      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
+      const said = (row.h ?? 0) * PX - (out ? pad[0] - out[0] + pad[2] - out[2] : pad[0] + pad[2])
+      const content = cell.turn
+        ? await turned(env, cell, inner, rspan > 1 ? 0 : said, !(row.exact && rspan === 1 && said > 0), f, depth)
+        : await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
+      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
       g += span
     }
     let h = 0
     for (const c of cells) if (c.cell.rowSpan <= 1) h = Math.max(h, c.content.h + c.pad[0] + c.pad[2])
     // an empty row is as high as its cells' padding and an empty line
     if (!cells.length) h = 0
-    const want = (row.h ?? 0) * PX
+    const want = (row.h ?? 0) * PX + (apart && row.h ? (ri ? apart / 2 : apart) + (ri === t.rows.length - 1 ? apart : apart / 2) : 0)
     h = row.exact && want > 0 ? want : Math.max(h, want)
     rows.push({ h, cells, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
   }
@@ -489,6 +541,13 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       if (need > h && !t.rows[ri + span - 1].exact) rows[ri + span - 1].h += need - h
     }
   }
+  // (turned text is as long as its cell is high: its paragraphs stand at the top, in the middle or at the bottom of that)
+  for (const r of rows)
+    for (const c of r.cells) {
+      if (!c.cell.turn) continue
+      const high = rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
+      if (high > c.content.h + 0.01) c.content = await turned(env, c.cell, Math.max(1, c.w - c.pad[1] - c.pad[3]), high, false, f, depth)
+    }
   let head = 0
   while (head < rows.length && rows[head].header) head++
   // (a table of header rows only has none to repeat: it is split like any other, as in the view)
@@ -513,7 +572,11 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   }
   const drawCell = (c: CellBox, cx: number, top: number, h: number, sink: Sink, shown?: Shown) => {
     const cell = c.cell
-    if (c.shd) sink.items.push({ t: 'path', d: rectPath(cx, top, c.w, h), fill: { t: 'color', color: c.shd } })
+    const [oT, oR, oB, oL] = c.out ?? [0, 0, 0, 0]
+    /** the cell's own box */
+    const [x1, y1, x2, y2] = [cx + oL, top + oT, Math.max(cx + oL, cx + c.w - oR), Math.max(top + oT, top + h - oB)]
+    if (c.shd) sink.items.push({ t: 'path', d: rectPath(x1, y1, x2 - x1, y2 - y1), fill: { t: 'color', color: c.shd } })
+    for (const [line, a, b] of [[cssBorder(cell.cross?.down), y1, y2], [cssBorder(cell.cross?.up), y2, y1]] as const) if (line) sink.items.push(...borderLine(line, x1, a, x2, b))
     if (shown) {
       const { part, fresh } = shown
       const padT = fresh ? c.pad[0] : 0
@@ -531,10 +594,20 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     const r0 = cssBorder(b.r)
     const b0 = cssBorder(b.b)
     const l0 = cssBorder(b.l)
-    if (t0) sink.items.push(...borderLine(t0, cx, top, cx + c.w, top))
-    if (b0) sink.items.push(...borderLine(b0, cx, top + h, cx + c.w, top + h))
-    if (l0) sink.items.push(...borderLine(l0, cx, top, cx, top + h))
-    if (r0) sink.items.push(...borderLine(r0, cx + c.w, top, cx + c.w, top + h))
+    if (t0) sink.items.push(...borderLine(t0, x1, y1, x2, y1))
+    if (b0) sink.items.push(...borderLine(b0, x1, y2, x2, y2))
+    if (l0) sink.items.push(...borderLine(l0, x1, y1, x1, y2))
+    if (r0) sink.items.push(...borderLine(r0, x2, y1, x2, y2))
+  }
+  /** the lines around the table (its cells stand apart), or around the part of it from `y` down */
+  const frame = tableFrame(t)
+  const drawFrame = (x0: number, y: number, h: number, sink: Sink, top = true, bottom = true) => {
+    if (!frame || h <= 0) return
+    const [a, b] = [x0 + x, x0 + x + total]
+    for (const [line, ...at] of [[top ? frame.t : undefined, a, y, b, y], [bottom ? frame.b : undefined, a, y + h, b, y + h], [frame.l, a, y, a, y + h], [frame.r, b, y, b, y + h]] as const) {
+      const css = cssBorder(line)
+      if (css) sink.items.push(...borderLine(css, ...at))
+    }
   }
   /**
    * All of a cell's content in `h` px of cell: a row of exact height shows what starts inside it (as do header rows
@@ -743,6 +816,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         const b = Math.min(e, i1)
         if (a < b) drawCell(c, x0 + x + c.x, y0 + top[a] - top[i0], top[b] - top[a], sink, s >= i0 ? shown : undefined)
       }
+      drawFrame(x0, y0, top[i1] - top[i0], sink, !i0, i1 === n)
     }
     return {
       h: top[n],
@@ -773,6 +847,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
           drawCell(c, x0 + x + c.x, y + rowTop(from, ri), h, sink, whole(c, h, lastRow(c) < to))
         }
       }
+      drawFrame(x0, y, rowTop(from, Math.min(to, rows.length)), sink)
     },
     take,
   }

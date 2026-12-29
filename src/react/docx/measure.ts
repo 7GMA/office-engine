@@ -14,8 +14,11 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
   const trs = Array.from(el.querySelector('table')?.tBodies[0]?.rows ?? [])
   if (!trs.length || trs.length !== to - from) return undefined
   const top = el.getBoundingClientRect().top
-  const ys = trs.map((tr) => tr.getBoundingClientRect().top - top)
-  ys.push(trs[trs.length - 1].getBoundingClientRect().bottom - top)
+  const rects = trs.map((tr) => tr.getBoundingClientRect())
+  // (a hidden row has no place: it is where the row before it ends)
+  let end = 0
+  const ys = rects.map((r, i) => (trs[i].hidden ? end : ((end = r.bottom - top), r.top - top)))
+  ys.push(end)
   let head = 0
   while (head < t.rows.length && t.rows[head].header) head++
   const keep = new Set<number>()

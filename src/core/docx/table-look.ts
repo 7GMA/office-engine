@@ -72,6 +72,8 @@ export function partsAt(look: TableLook, ri: number, g: number, span: number, ro
 }
 
 const SIDES = [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const
+/** the lines of a cell that stands apart from the others: the table's outer ones are around the table (`tableFrame`) */
+const INSIDE = { t: 'insideH', b: 'insideH', l: 'insideV', r: 'insideV' } as const
 const OPPOSITE = { t: 'b', b: 't', l: 'r', r: 'l' } as const
 
 /** what a cell is worked out from, and what comes out */
@@ -88,6 +90,39 @@ interface Worked {
 
 /** `over` put on `under`: what it says (`null` too: none) wins */
 const put = <T extends object>(under: T, over: T | undefined): T => (over ? { ...under, ...over } : under)
+
+/** the lines around a table whose cells stand apart (they have lines of their own then); undefined: it has none of its own */
+export function tableFrame(t: Table): CellBorders | undefined {
+  const { look } = t
+  if (!look?.gap) return undefined
+  const of = { ...look.style.wholeTable?.borders, ...look.own.borders }
+  return { t: of.top ?? undefined, r: of.right ?? undefined, b: of.bottom ?? undefined, l: of.left ?? undefined }
+}
+
+/** whether a row is left out. One in which a merged cell begins that goes on below stays: what the cell holds stands there */
+export const isHidden = (row: TableRow): boolean => !!row.hidden && !row.cells.some((c) => c.rowSpan > 1)
+
+/** how many of the rows [from, to) are shown */
+export function shownRows(t: Table, from: number, to: number): number {
+  let n = 0
+  for (let r = from; r < to; r++) if (!isHidden(t.rows[r])) n++
+  return n
+}
+
+const shownTables = new WeakMap<Table, Table>()
+
+/** the table without its hidden rows: as it is on the page (the same one for the same table) */
+export function withoutHidden(t: Table): Table {
+  if (!t.rows.some(isHidden)) return t
+  const have = shownTables.get(t)
+  if (have) return have
+  const out: Table = {
+    ...t,
+    rows: t.rows.flatMap((row, ri) => (isHidden(row) ? [] : [row.cells.some((c) => c.rowSpan > 1) ? { ...row, cells: row.cells.map((c) => (c.rowSpan > 1 ? { ...c, rowSpan: shownRows(t, ri, Math.min(t.rows.length, ri + c.rowSpan)) } : c)) } : row])),
+  }
+  shownTables.set(t, out)
+  return out
+}
 
 /**
  * The fill, the vertical alignment, the margins and the lines of every cell of `t`, worked out from its look and what each
@@ -120,7 +155,7 @@ export function dressTable(t: Table): Table {
       pad = put(pad!, region.mar)
       if (!region.borders) return
       // (inside the part, the lines between its cells are its insideH and insideV)
-      const edge = { t: ri <= r0 ? 'top' : 'insideH', b: ri + down - 1 >= r1 ? 'bottom' : 'insideH', l: g <= g0 ? 'left' : 'insideV', r: g + span - 1 >= g1 ? 'right' : 'insideV' } as const
+      const edge = !rank && look.gap ? INSIDE : ({ t: ri <= r0 ? 'top' : 'insideH', b: ri + down - 1 >= r1 ? 'bottom' : 'insideH', l: g <= g0 ? 'left' : 'insideV', r: g + span - 1 >= g1 ? 'right' : 'insideV' } as const)
       for (const [s] of SIDES) {
         const line = region.borders[edge[s]]
         if (line === undefined) continue
@@ -130,7 +165,7 @@ export function dressTable(t: Table): Table {
       }
     })
     // the table's own lines and margins, over the style's
-    const edge = { t: ri === 0 ? 'top' : 'insideH', b: ri + down >= rows ? 'bottom' : 'insideH', l: g === 0 ? 'left' : 'insideV', r: g + span >= cols ? 'right' : 'insideV' } as const
+    const edge = look.gap ? INSIDE : ({ t: ri === 0 ? 'top' : 'insideH', b: ri + down >= rows ? 'bottom' : 'insideH', l: g === 0 ? 'left' : 'insideV', r: g + span >= cols ? 'right' : 'insideV' } as const)
     for (const [s] of SIDES) {
       const line = look.own.borders?.[edge[s]]
       if (line !== undefined) (w.borders[s] = line), (w.rank[s] = -1)
@@ -152,7 +187,7 @@ export function dressTable(t: Table): Table {
       pad: [pad!.top!, pad!.right!, pad!.bottom!, pad!.left!],
     })
   })
-  if (lined) shareLines(all, cols)
+  if (lined && !look.gap) shareLines(all, cols)
   for (const { w, shd, vAlign, pad } of dressed) {
     const { cell, borders } = w
     if (cell.shd === shd && cell.vAlign === vAlign && cell.pad?.every((v, i) => v === pad[i]) && SIDES.every(([s]) => cell.borders[s] === borders[s])) continue

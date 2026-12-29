@@ -245,6 +245,8 @@ export interface ResolvedTableStyle {
   rs: RunStyle
   /** of all of the table: its w:tblPr and w:tcPr, and what a `wholeTable` condition adds */
   whole: TableRegion
+  /** see `TableLook.gap` */
+  gap?: number
   /** rows and columns in a band */
   band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
@@ -259,6 +261,17 @@ function lines(el: XEl | undefined): TableRegion['borders'] | undefined {
   const out: NonNullable<TableRegion['borders']> = {}
   for (const k of LINE_SIDES) if (read[k] !== undefined) out[k] = borderCss(read[k])
   return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * The room between two cells, pt. The file gives half of it: a table of a web page with a `cellspacing` of 2 px (30
+ * twips) is 15 in Word. (22 in is the widest page Word has.)
+ */
+function cellGap(tblPr: XEl | undefined): number | undefined {
+  const el = kid(tblPr, 'tblCellSpacing')
+  const w = num(el?.a.w)
+  if (w === undefined || (el!.a.type ?? 'dxa') !== 'dxa') return undefined
+  return Math.max(0, Math.min(w, 31680)) / 10
 }
 
 /** what a w:tcPr of a style says of a part's cells */
@@ -516,6 +529,7 @@ export class StyleSheet {
       r.band = [num(kid(tblPr, 'tblStyleRowBandSize')?.a.val) ?? r.band[0], num(kid(tblPr, 'tblStyleColBandSize')?.a.val) ?? r.band[1]]
       const borders = lines(kid(tblPr, 'tblBorders'))
       const mar = kid(tblPr, 'tblCellMar')
+      r.gap = cellGap(tblPr) ?? r.gap
       r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
       r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
@@ -544,11 +558,13 @@ export class StyleSheet {
     const size = (name: string, n: number | undefined) => Math.max(1, Math.trunc(num(kid(tblPr, name)?.a.val) ?? n ?? 1) || 1)
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
+    const gap = cellGap(tblPr) ?? ts.gap
     return {
       style,
       band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
+      ...(gap ? { gap } : {}),
     }
   }
 

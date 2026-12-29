@@ -701,6 +701,8 @@ export interface TableLook {
   on: { firstRow: boolean; lastRow: boolean; firstCol: boolean; lastCol: boolean; hBand: boolean; vBand: boolean }
   /** what the table says itself (w:tblPr), over its style */
   own: Pick<TableRegion, 'borders' | 'mar'>
+  /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
+  gap?: number
 }
 
 /** what a cell says itself (w:tcPr), over its table's look */
@@ -722,6 +724,10 @@ export interface TableCell {
   w?: number
   shd?: string
   vAlign?: 'top' | 'middle' | 'bottom'
+  /** its text is turned a quarter: read from the top down (`rl`) or from the bottom up (`lr`) */
+  turn?: 'rl' | 'lr'
+  /** the lines across it, as `CellBorders` gives them: from the top left corner down, from the bottom left one up */
+  cross?: { down?: string; up?: string }
   borders: CellBorders
   pad: [number, number, number, number]
   /** properties changed by the user, written back as the cell's own */
@@ -743,6 +749,8 @@ export interface TableRow {
   header?: boolean
   /** the row is deleted as a tracked change (w:trPr/w:del) */
   del?: boolean
+  /** the row is not shown (w:trPr/w:hidden) */
+  hidden?: boolean
   /** the row is not split across pages (w:cantSplit) */
   cantSplit?: boolean
 }
