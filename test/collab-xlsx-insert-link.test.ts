@@ -53,6 +53,8 @@ const pairs: Record<string, [(a: C) => Promise<unknown>, (b: C) => Promise<unkno
   'a link and text typed over the cell': [(a) => put(a, 1), (b) => typed(b, 1, 0, 'new'), 'new underline https://site.test'],
   'an address typed and a format given elsewhere': [(a) => typed(a, 3, 0, 'www.site.test'), (b) => b.call('xlsx.format', 0, cellAt(0), { color: '#ff0000' }), 'www.site.test underline https://www.site.test'],
   'a link taken off and the cell cleared': [(a) => a.call('xlsx.sheetOp', 0, { op: 'link', range: cellAt(1), link: null }), (b) => b.call('xlsx.sheetOp', 0, { op: 'clear', range: cellAt(1) })],
+  // (the second merge takes the first one apart, whose last row the link is on)
+  'a link on merged cells and a merge past it that takes them apart': [(a) => a.call('xlsx.sheetOp', 0, { op: 'link', range: { r0: 2, c0: 0, r1: 2, c1: 1 }, link: { to: 'https://site.test' } }), (b) => b.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: 0, c0: 2, r1: 1, c1: 2 } })],
   'a link to a sheet and that sheet renamed': [(a) => a.call('xlsx.sheetOp', 0, { op: 'link', range: cellAt(1), link: { at: 'Other!A1' } }), (b) => b.call('xlsx.bookOp', { op: 'rename', index: 1, name: 'New' }), 'a underline New!A1'],
 }
 for (const [name, [one, two, want]] of Object.entries(pairs))
@@ -64,6 +66,10 @@ for (const [name, [one, two, want]] of Object.entries(pairs))
       await settle([a.collab, b.collab])
       if (name.includes('taken off')) {
         await put(a.client, 1)
+        await settle([a.collab, b.collab])
+      }
+      if (name.includes('merged cells')) {
+        await a.client.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: 1, c0: 1, r1: 2, c1: 2 } })
         await settle([a.collab, b.collab])
       }
       const before = await state(a.client)

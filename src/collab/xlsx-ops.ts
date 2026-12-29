@@ -629,6 +629,8 @@ export function footprints(op: XOp): Foot[] {
       }
       // (it reads its key column, which may lie outside the cells it moves)
       if (o.op === 'sort') return [{ sheet: op.sheet, range: { ...o.range, c0: Math.min(o.range.c0, o.col), c1: Math.max(o.range.c1, o.col) } }]
+      // (it takes apart the merged cells it meets, past its own cells: where a link is put, a text is cleared or rows are sorted follows them)
+      if (o.op === 'merge' || o.op === 'unmerge') return [{ sheet: op.sheet, range: ALL }]
       // (a filter operation shows and hides rows of the sheet's filter, wherever it is: the whole sheet)
       if ('range' in o && o.range && o.op !== 'filter') return [{ sheet: op.sheet, range: o.range }]
       if (o.op === 'hideRows') return [{ sheet: op.sheet, range: { ...ALL, r0: o.a, r1: o.b } }]
