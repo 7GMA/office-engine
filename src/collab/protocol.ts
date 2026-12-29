@@ -140,8 +140,10 @@
  * - 59: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 60: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
+ *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  */
-export const OPS_REV = 59
+export const OPS_REV = 60
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

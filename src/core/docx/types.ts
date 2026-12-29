@@ -387,6 +387,8 @@ export interface Paragraph {
   bmAt?: number[]
   /** it carries what has no run of its own: a bookmark, an end of a comment range, a section break. Not empty without text. */
   holds?: boolean
+  /** of a header or footer: its text as the dialog shows it (see `partLines`) */
+  line?: string
   /** read-only (inside fields spanning paragraphs, text boxes, nested tables…) */
   ro?: boolean
   /** paragraph style id */
@@ -582,12 +584,16 @@ export type HeaderFooters = Pick<DocxMeta, 'header' | 'footer' | 'firstHeader' |
 
 export type HFKind = 'header' | 'footer' | 'firstHeader' | 'firstFooter'
 
-/** one paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count) */
+/**
+ * One paragraph of a header / footer; `text` may hold {PAGE} and {NUMPAGES} (page number, page count). In a part the
+ * document has, the lines are compared with those it has: what is the same is left as it is, and what is not said here
+ * (`align`, `b`, `sz`) too.
+ */
 export interface HFLine {
   text: string
   align?: 'left' | 'center' | 'right'
   b?: boolean
-  /** font size, pt */
+  /** font size, pt; 0: none of its own, that of the style */
   sz?: number
 }
 

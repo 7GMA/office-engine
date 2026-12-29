@@ -194,3 +194,63 @@ describe('docx sections', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('docx header of several looks (#184)', () => {
+  const p = (jc: string, rPr: string, text: string) => `<w:p><w:pPr><w:jc w:val="${jc}"/></w:pPr><w:r><w:rPr>${rPr}</w:rPr><w:t>${text}</w:t></w:r></w:p>`
+  const ACME = p('center', '<w:b/><w:sz w:val="28"/>', 'ACME draft')
+  const INTERNAL = p('right', '<w:i/><w:color w:val="C00000"/>', 'Internal only')
+  const doc = () =>
+    bareDocx(para('one'), {
+      sectPr: '<w:headerReference w:type="default" r:id="h1"/>',
+      files: { 'word/h1.xml': wordPart('hdr', ACME + INTERNAL) },
+      rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
+    })
+  const openDoc = async () => {
+    const v = await viewer({ editable: true, onSave: true }, { wait: false })
+    const b64 = Buffer.from(await (await doc()).arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'looks.docx' }), b64)
+    await v.ready('docx')
+    await v.page.locator('.de-page[data-page="1"] .de-hf').first().waitFor()
+    const dlg = v.page.locator('form[aria-label="Header and footer"]')
+    const part = async () => new OpcPackage(await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart])))).text('word/h1.xml')
+    return { v, dlg, part }
+  }
+
+  test('a letter typed in one line changes that line alone; undone, the part is as it was', async () => {
+    const { v, dlg, part } = await openDoc()
+    await v.page.locator('.de-page[data-page="1"] .de-hf').first().dblclick({ force: true })
+    await dlg.waitFor()
+    // the lines have no alignment, weight and size in common: none is shown as chosen
+    expect(await dlg.locator('input[type=radio]:checked').count()).toBe(0)
+    expect(await dlg.getByLabel('Bold').evaluate((el: HTMLInputElement) => [el.checked, el.indeterminate])).toEqual([false, true])
+    expect(await dlg.getByLabel('Font size (pt)').inputValue()).toBe('')
+    await dlg.locator('textarea').fill('ACME draft\nInternal only!')
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-page .de-hf')?.textContent?.includes('only!'))
+    expect(await v.page.locator('.de-page[data-page="1"] .de-hf').first().locator('p, .de-p').evaluateAll((els) => els.map((e) => getComputedStyle(e).textAlign))).toEqual(['center', 'right'])
+    const xml = await part()
+    expect(xml).toContain(ACME)
+    expect(xml).toContain(INTERNAL.replace('only', 'only!'))
+    await v.btn('Undo').click()
+    await v.page.waitForFunction(() => !document.querySelector('.de-page .de-hf')?.textContent?.includes('only!'))
+    expect(await part()).toContain(ACME + INTERNAL)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a control set goes on every line, the others on none; a preset has its own alignment', async () => {
+    const { v, dlg, part } = await openDoc()
+    await v.btn('Header & footer').click()
+    await dlg.getByText('Center', { exact: true }).click()
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await v.page.waitForTimeout(300)
+    expect(await part()).toContain(ACME + INTERNAL.replace('"right"', '"center"'))
+    await v.btn('Header & footer').click()
+    expect(await dlg.locator('input[type=radio]:checked').count()).toBe(1)
+    await dlg.locator('select[aria-label="Page number preset"]').selectOption({ label: 'Top right: 1' })
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await v.page.waitForTimeout(300)
+    const m = await metaOf((await v.save()).bytes)
+    expect(m.header?.map((b) => [lineOf(b), b.t === 'p' && b.ps.align])).toEqual([['{PAGE}', 'right']])
+    expect(v.errors).toEqual([])
+  })
+})

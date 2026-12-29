@@ -1,9 +1,11 @@
 /**
- * The fields of a header or footer part, which its dialog shows as tokens in the text and writes back from them. One
- * list for both: what reads the part to show it and what writes it anew each get theirs from here, over their own tree
+ * The fields and the lines of text of a header or footer part, which its dialog shows, the fields as tokens in the text,
+ * and writes back from them. One list for both: what reads the part to show it and what writes it anew each get theirs from here, over their own tree
  * of its XML, so that a token means the same field to both.
  */
 import { fieldLabel, fieldTokens } from './spec'
+import type { StyleSheet } from './styles'
+import { overStyles } from './toggle'
 
 /** what the list needs of an XML tree (a child that is no element has the name '') */
 export interface FieldTree<N> {
@@ -94,4 +96,122 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
   const tokens = fieldTokens(found.filter((f) => !f.gone).map((f) => f.label))
   let k = 0
   return found.map((f) => ({ token: f.gone ? '' : tokens[k++], at: f.at, pieces: f.pieces }))
+}
+
+/** what a stretch of a line's text is in the part */
+export interface LineSpot<N> {
+  at: number
+  len: number
+  /** the child of a run that is the text (`w:t`, `w:tab`…); of a field all it is made of (a `w:fldSimple` is its own run) */
+  nodes: { run: N; node: N }[]
+  field: boolean
+}
+
+/** a paragraph of the part's own (not of a table or a text box): a line of the dialog */
+export interface PartLine<N> {
+  p: N
+  text: string
+  /** where the text is, in its order */
+  spots: LineSpot<N>[]
+  /** it holds what the dialog does not show and only it has: a picture, a shape, an end of a field that goes on in another paragraph */
+  holds: boolean
+}
+
+const OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'contentPart'])
+
+/** the lines of the part `root` as its dialog shows them: no text that is hidden or that a tracked change deletes */
+export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: StyleSheet): PartLine<N>[] {
+  const kid = (n: N | undefined, name: string) => (n === undefined ? undefined : tree.kids(n).find((c) => tree.name(c) === name))
+  const val = (n: N | undefined) => (n === undefined ? undefined : tree.attr(n, 'val'))
+  const paras: N[] = []
+  const walk = (list: readonly N[]) => {
+    for (const n of list) {
+      const name = tree.name(n)
+      if (name === 'p') paras.push(n)
+      else if (name && !APART.has(name)) walk(tree.kids(n))
+    }
+  }
+  walk(root)
+  const fields = new Map<N, PartField<N>>()
+  const covered = new Set<N>()
+  for (const f of partFieldList(root, tree)) {
+    fields.set(f.at, f)
+    for (const { run, from, to } of f.pieces) (tree.name(run) === 'r' ? tree.kids(run).slice(from, to + 1) : [run]).forEach((n) => covered.add(n))
+  }
+  const eachRun = (n: N, fn: (run: N, gone: boolean) => void, gone = false) => {
+    for (const c of tree.kids(n)) {
+      const name = tree.name(c)
+      if (!name || APART.has(name)) continue
+      if (name === 'r') fn(c, gone)
+      else if (fields.has(c) || covered.has(c)) fn(c, gone)
+      else eachRun(c, fn, gone || name === 'del' || name === 'moveFrom')
+    }
+  }
+  // the marks of the fields that are not in the list (a link, one over several paragraphs): one never ended hides nothing
+  const ended = new Set<N>()
+  const across = new Set<number>()
+  const begun: { mark: N; i: number }[] = []
+  const mark = (c: N) => (tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined)
+  paras.forEach((p, i) =>
+    eachRun(p, (run) => {
+      for (const c of tree.kids(run)) {
+        const type = mark(c)
+        if (type === 'begin') begun.push({ mark: c, i })
+        else if (type === 'end') {
+          const b = begun.pop()
+          if (b) ended.add(b.mark).add(c)
+          for (let k = b?.i ?? i; k <= i; k++) if (b?.i !== i) across.add(k)
+        }
+      }
+    }),
+  )
+  for (const { i } of begun) across.add(i)
+  const objects = (n: N): boolean => tree.kids(n).some((c) => OBJECTS.has(tree.name(c)) || objects(c))
+  /** the open fields, each whether it is in its result */
+  const open: boolean[] = []
+  return paras.map((p, i) => {
+    const spots: LineSpot<N>[] = []
+    let text = ''
+    let holds = across.has(i)
+    const style = styles.para(val(kid(kid(p, 'pPr'), 'pStyle')))
+    const base = overStyles({ ...styles.docRs }, style.rs, styles.docRs)
+    const hidden = (run: N) => {
+      const rPr = kid(run, 'rPr')
+      const own = kid(rPr, 'vanish')
+      return own ? !/^(0|false|off)$/.test(val(own) ?? '') : !!overStyles(base, styles.char(val(kid(rPr, 'rStyle'))), styles.docRs).vanish
+    }
+    const put = (t: string, nodes: LineSpot<N>['nodes'], field = false) => {
+      if (!t) return
+      spots.push({ at: text.length, len: t.length, nodes, field })
+      text += t
+    }
+    const putField = (f: PartField<N> | undefined) => {
+      const all = f?.pieces.flatMap(({ run, from, to }) => (tree.name(run) !== 'r' ? [{ run, node: run }] : tree.kids(run).slice(from, to + 1).flatMap((node) => (['', 'rPr'].includes(tree.name(node)) ? [] : [{ run, node }]))))
+      if (f && all) put(f.token, all, true)
+    }
+    eachRun(p, (run, gone) => {
+      if (tree.name(run) !== 'r') return putField(fields.get(run))
+      holds ||= objects(run)
+      const none = gone || hidden(run)
+      for (const c of tree.kids(run)) {
+        putField(fields.get(c))
+        const type = mark(c)
+        if (covered.has(c)) continue
+        if (type === 'begin' && ended.has(c)) open.push(false)
+        else if (type === 'separate' && open.length) open[open.length - 1] = true
+        else if (type === 'end' && ended.has(c)) open.pop()
+        if (none || open.includes(false)) continue
+        switch (tree.name(c)) {
+          case 't': put(tree.text(c).replace(/\r\n|[\t\r\n]/g, ' '), [{ run, node: c }]); break
+          case 'tab': put('\t', [{ run, node: c }]); break
+          // (a break in the paragraph is a space: a line of the dialog is a paragraph)
+          case 'br': if (tree.attr(c, 'type') !== 'page') put(' ', [{ run, node: c }]); break
+          case 'cr': put(' ', [{ run, node: c }]); break
+          case 'noBreakHyphen': put('\u2011', [{ run, node: c }]); break
+          case 'softHyphen': put('\u00AD', [{ run, node: c }]); break
+        }
+      }
+    })
+    return { p, text, spots, holds }
+  })
 }

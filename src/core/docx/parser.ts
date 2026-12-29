@@ -32,7 +32,7 @@ import { overStyles } from './toggle'
 import { dressTable, partsAt } from './table-look'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
-import { partFieldList } from './hf-fields'
+import { partFieldList, partLines } from './hf-fields'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -200,6 +200,8 @@ export interface ConvHooks {
    * `partFieldList`)
    */
   partFields?: Map<XEl, [n: number, token: string]>
+  /** a header or footer: the text of its paragraphs as the dialog shows it (see `partLines`) */
+  partLines?: Map<XEl, string>
 }
 
 /**
@@ -704,6 +706,8 @@ export class Converter {
     const code = this.styles.code(sid)
     let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, sid, ...(code !== undefined ? { code } : {}) }
     if (ps.pageBreakBefore) cur.pb = true
+    const line = this.hooks.partLines?.get(el)
+    if (line !== undefined) cur.line = line
     // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
     const bm = this.bookmarks
     this.bookmarks = []
@@ -1941,8 +1945,9 @@ export class DocxDocument {
     await this.readDiagrams(rel.target, rels)
     const tree = { name: (n: XEl) => n.n, attr: (n: XEl, k: string) => n.a['w:' + k] ?? n.a[k], kids: (n: XEl) => n.c, text: (n: XEl) => n.t }
     const partFields = new Map(partFieldList(root.c, tree).map((f, i) => [f.at, [i, f.token] as [number, string]]))
+    const lines = new Map(partLines(root.c, tree, this.styles).map((l) => [l.p, l.text]))
     const read = (fieldsCut: boolean) => {
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, partLines: lines, diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       const out: Block[] = []
       for (const c of root.c) conv.blocks(c, out)
       conv.unfield(out)
