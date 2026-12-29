@@ -80,10 +80,16 @@ describe('Tab with paragraphs selected', () => {
     await tab(e, sel('0', 0, '1', 2), true)
     expect(shown(e)).toEqual(['Out -10', 'In 0'])
   })
-  test('over a table nothing goes; in a table Tab still goes to the next cell', async () => {
+  test('over a table: what is in it too, nothing goes; in a table Tab still goes to the next cell', async () => {
     const d = await docx(para('Above') + table([['a', 'b']]) + para('Below'))
     const before = shown(d)
-    for (const s of [sel('0', 0, '2', 5), sel('1.0.0.0', 0, '2', 5), sel('1.0.0.0', 0, '1.0.0.0', 1)]) expect(await tab(d, s)).toBe(true)
+    // (from inside a cell to below the table: not a place the indent buttons work on either)
+    for (const s of [sel('1.0.0.0', 0, '2', 5), sel('1.0.0.0', 0, '1.0.0.0', 1)]) expect(await tab(d, s)).toBe(true)
+    expect([shown(d), d.ed.canUndo]).toEqual([before, false])
+    expect(await tab(d, sel('0', 0, '2', 5))).toBe(true)
+    expect(shown(d)).toEqual(['Above 36', 'a 36', 'b 36', 'Below 36'])
+    d.ed.undo()
+    await d.settle()
     expect([shown(d), d.ed.canUndo]).toEqual([before, false])
   })
   test('tracked changes: no text is struck out', async () => {
