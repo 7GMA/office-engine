@@ -765,6 +765,53 @@ describe('balanced columns', () => {
     expect(t('after').x).toBe(96)
     expect(t('after').y).toBeCloseTo(t('p6').y + 16)
   })
+
+  /** a paragraph of `n` lines, "A1" to "An" */
+  const lines = (name: string, n: number, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}<w:r>${Array.from({ length: n }, (_, i) => `${i ? '<w:br/>' : ''}<w:t>${name}${i + 1}</w:t>`).join('')}</w:r></w:p>`
+  /** what each column holds, "A1-3 B1", of a section that ends with the empty paragraph of its continuous break */
+  const columns = async (body: string, cols = 2) => {
+    const pages = await layout(`${body}<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, `<w:cols w:num="${cols}" w:space="720"/>`)}</w:sectPr></w:pPr></w:p>` + para('after'), { sectPr: `<w:type w:val="continuous"/>${sect()}` })
+    expect(pages.length).toBe(1)
+    const all = texts(pages[0].items).filter((t) => t.text !== 'after')
+    // (the text of a table cell stands a little to the right of its column's)
+    const col = (x: number) => Math.floor((x - 95) / ((624 + 48) / cols))
+    const xs = [...new Set(all.map((t) => col(t.x)))].sort((a, b) => a - b)
+    const after = texts(pages[0].items).find((t) => t.text === 'after')!
+    // (what follows starts below the longest column)
+    for (const t of all) expect(t.y).toBeLessThan(after.y - 15)
+    return xs.map((x) => {
+      const out: string[] = []
+      for (const t of all.filter((t) => col(t.x) === x).sort((a, b) => a.y - b.y)) {
+        const [, name, n] = /^(\D+)(\d+)$/.exec(t.text)!
+        const last = out[out.length - 1]
+        if (last?.startsWith(name)) out[out.length - 1] = `${last.split('-')[0]}-${n}`
+        else out.push(name + n)
+      }
+      return out.join(' ')
+    })
+  }
+
+  test('no line of a paragraph stands alone in a balanced column (#862)', async () => {
+    // a paragraph of three lines is not cut at all
+    expect(await columns(lines('A', 3) + lines('B', 3) + lines('C', 3))).toEqual(['A1-3 B1-3', 'C1-3'])
+    // neither its first line alone at the bottom, nor its last at the top
+    expect(await columns(lines('A', 3) + lines('B', 4))).toEqual(['A1-3 B1-2', 'B3-4'])
+    expect(await columns(lines('A', 1) + lines('B', 4) + lines('C', 1))).toEqual(['A1 B1-2', 'B3-4 C1'])
+    expect(await columns(lines('A', 9), 3)).toEqual(['A1-4', 'A5-7', 'A8-9'])
+    // without the rule every line goes where the columns are shortest
+    const off = '<w:widowControl w:val="0"/>'
+    expect(await columns(lines('A', 3) + lines('B', 3, off) + lines('C', 3))).toEqual(['A1-3 B1-2', 'B3 C1-3'])
+  })
+
+  test('a balanced column keeps lines together, and a heading with what comes after it (#862)', async () => {
+    expect(await columns(lines('A', 2) + lines('B', 6, '<w:keepLines/>'))).toEqual(['A1-2', 'B1-6'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + lines('B', 3))).toEqual(['A1-3', 'H1 B1-3'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3']]))).toEqual(['A1-3 H1 r1', 'r2-3'])
+    expect(await columns(lines('A', 4) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2']]))).toEqual(['A1-4', 'H1 r1-2'])
+    // (a page has room for 54 lines: what is longer than a column is cut, as between pages)
+    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-36', 'A37-70'])
+    expect(await columns(Array.from({ length: 70 }, (_, i) => lines(`K${String.fromCharCode(65 + (i % 26))}`, 1, '<w:keepNext/>')).join('')).then((c) => c.length)).toBe(2)
+  })
 })
 
 describe('tables', () => {
