@@ -174,6 +174,9 @@ export interface TPara {
   lnPx?: number
   spcBef: number
   spcAft: number
+  /** the spacing above / below goes by the size of the text (`spcPct`), not by points: it shrinks with it */
+  befPct?: true
+  aftPct?: true
   bullet?: Bullet
   /** of a paragraph with no text: the bullet it gets once it has some (editor state) */
   emptyBullet?: Bullet
@@ -223,6 +226,8 @@ export interface TextBody {
   autofit?: 'norm' | 'shape'
   /** what the file shrinks the text by to fit: the runs' sizes here are already multiplied by it (editor state) */
   fontScale?: number
+  /** the share by which the file brings the lines closer to fit (`lnSpcReduction`): in the paragraphs' `lnPct` already */
+  lnReduce?: number
 }
 
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */
@@ -284,6 +289,9 @@ export interface TCell {
   br?: Stroke
   bt?: Stroke
   bb?: Stroke
+  /** the diagonal lines: from the top left corner to the bottom right one, and from the bottom left to the top right */
+  tlbr?: Stroke
+  bltr?: Stroke
   colSpan: number
   rowSpan: number
   hidden: boolean
@@ -333,8 +341,8 @@ export interface PRunSet {
   hl?: string | null
   /** percent of the font size (+30 superscript, -25 subscript), null = normal */
   baseline?: number | null
-  /** null: the link of the run it was made from is taken off */
-  link?: null
+  /** null: the link of the run it was made from is taken off; an address: the run links there */
+  link?: string | null
   /** what the run says of its own look is taken off (its language and its link stay); the values beside this go on top */
   clear?: true
 }

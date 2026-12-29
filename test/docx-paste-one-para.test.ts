@@ -141,3 +141,19 @@ describe('a word copied out of an item or a heading is a word', () => {
     ] as const) expect([html, isPartOfPara(html)]).toEqual([html, part])
   })
 })
+
+describe('what ends with a line break, as a slide copies it (#379)', () => {
+  for (const [name, html, one] of [
+    ['a paragraph', '<p>one</p>\n<p><br></p>', 'one'],
+    ['a list item', '<ul>\n<li>one</li>\n</ul>\n<p><br></p>', '• one'],
+  ] as const)
+    test(name, async () => {
+      const inside = await docx(para('XY') + para('next'))
+      await paste(inside, html, '0', 1)
+      expect(await both(inside)).toEqual([`${name === 'a list item' ? '• ' : ''}Xone`, 'Y', 'next'])
+      // (over a paragraph selected whole, as a triple click does: the paragraph after it is there already)
+      const over = await docx(para('Above') + para('Old') + para('Below'))
+      await paste(over, html, '1', 0, '2', 0)
+      expect(await both(over)).toEqual(['Above', one, 'Below'])
+    })
+})

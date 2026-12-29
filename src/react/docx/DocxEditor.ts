@@ -3180,6 +3180,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
       const back = under === undefined && !!paras[i - 1]?.under
       if (!h && !p.list && !leaves && !over && !back && under === undefined) return undefined
+      // (an empty line that ends what is pasted over paragraphs selected whole is the paragraph after them: nothing is
+      // made of it, or it would stand there as one more)
+      if (i === paras.length - 1 && !p.runs.length && !p.list && !h && under === undefined && typedOver(this, sel).next !== undefined) return undefined
       return (q: Paragraph) => {
         const plain = over !== undefined && q.sid === over
         const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
