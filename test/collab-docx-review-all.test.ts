@@ -68,6 +68,10 @@ const said = (c: Copy) => {
       : b.t === 'p' && [b.runs.map((r) => (r.t === 'text' ? [...r.text].map((ch) => [ch, r.s.b, tc(r.tc)]) : [[r.t, tc(r.tc)]])).flat(), tc(b.end), b.ps.align, !!b.ro]
   return JSON.stringify(c.st.blocks.map(show))
 }
+const paste = (c: Copy, pa: string) => {
+  c.ed.input.lastSel = caret(pa)
+  c.ed.pasteRich(caret(pa), { files: [], getData: (k: string) => (k === 'text/html' ? '<table><tr><td>h1</td><td>h2</td></tr></table>' : '') } as unknown as DataTransfer)
+}
 const digests = async (cs: Copy[]) => {
   const all = await Promise.all(cs.map((c) => (c.client as any).direct('collab.digest')))
   expect(new Set(all).size).toBe(1)
@@ -322,7 +326,7 @@ describe('random edits, all changes decided and taken back among them: every cop
           const pas = (c.st.blocks as Block[]).flatMap((b, bi) => (b.t === 'p' ? [String(bi)] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((x, ci) => x.blocks.flatMap((_, pi) => (c.ed.para(`${bi}.${ri}.${ci}.${pi}`) ? [`${bi}.${ri}.${ci}.${pi}`] : [])))) : [])).filter((pa) => c.ed.para(pa))
           const pa = pas[rnd(pas.length)]
           const n = textOf(c.ed.para(pa)!).length
-          const [o, what] = [rnd(n + 1), rnd(14)]
+          const [o, what] = [rnd(n + 1), rnd(15)]
           log.push(`${'AB'[who]} ${what} ${pa}:${o}`)
           c.ed.input.lastSel = caret(pa, o)
           if (what < 3) opInsert(c.ed, caret(pa, o), 'xyz'[what])
@@ -338,6 +342,7 @@ describe('random edits, all changes decided and taken back among them: every cop
             c.line.close()
             setTimeout(() => c.line.connect(), rnd(30))
           } else if (what === 12) acts.push(c.client.call('docx.hf', { raw: { header: HEAD } }))
+          else if (what === 13) paste(c, pa)
           else {
             // (a selection from a paragraph over a table)
             const top = pas.filter((x) => !x.includes('.'))
@@ -366,4 +371,25 @@ describe('random edits, all changes decided and taken back among them: every cop
       for (const c of [...cs, late]) c.close()
     })
   }
+})
+
+test('cells pasted over one with several paragraphs, with tracking on: each copy has what was pasted, and what Undo gives back', async () => {
+  const hub = new CollabHub()
+  const file = await bareDocx(para('a') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell(para('one') + para('two'))}${cell(para('b'))}</w:tr></w:tbl>` + para('z'))
+  const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+  await settle(cs)
+  const before = said(cs[1])
+  cs[0].ed.setTracking(true)
+  paste(cs[0], '1.0.0.0')
+  await settle(cs)
+  expect(said(cs[0])).toContain('["h",')
+  expect(said(cs[1])).toBe(said(cs[0]))
+  await digests(cs)
+  while (cs[0].ed.canUndo) {
+    cs[0].ed.undo()
+    await settle(cs)
+  }
+  expect(cs.map(said)).toEqual([before, before])
+  await digests(cs)
+  for (const c of cs) c.close()
 })

@@ -55,7 +55,8 @@ export type DocxOp =
   | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[]; over?: boolean; missed?: number[]; cuts?: Cut[]; look?: Look; into?: number }
   /**
    * `set`: the paragraphs of `before` the op wrote anew (a table pasted into a paragraph leaves its first half under
-   * its id): they come as `next` has them. The other paragraphs it keeps stay as each editor has them.
+   * its id), and those it put in a cell: they come as `next` has them. The other paragraphs it keeps stay as each editor
+   * has them.
    * `gone`: the paragraphs in the cells of the tables it takes away. An edit of one of them made meanwhile is not
    * independent of the op (see `touched`).
    * `moved`: where the text of the paragraphs it took apart or joined went: typing in them finds its place by that.
@@ -895,8 +896,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!was) continue
       cells = true
       const old = new Set(parasOf(was))
-      const pids = new Set(pidsOf([was]))
-      for (const p of parasOf(t)) if (!old.has(p) && pids.has(p.pid!)) set.push(p.pid!)
+      for (const p of parasOf(t)) if (!old.has(p)) set.push(p.pid!)
       into.push(...mergedInto(was, t))
     }
     return { set: uniq(set), op: { ...(cells ? { cells } : {}), ...(into.length ? { into } : {}) } }
