@@ -286,20 +286,25 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / (first.w * PX))) : 1
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
   const s = z * PX
+  // "Fit" is the first page's: one wider than it is drawn smaller, so that every page has its sides in view
+  const room = zoom === 'fit' && size.w ? size.w - PAD * 2 : Infinity
+  /** CSS pixels per point of a page `w` points wide */
+  const scaleOf = useCallback((w: number) => Math.min(s, Math.max(0.2 * PX, room / w)), [s, room])
   const layout = useMemo(() => {
     const tops = new Float64Array(count + 1)
     let y = PAD
     let maxW = 0
     for (let i = 0; i < count; i++) {
       const sz = sizes.current[i] ?? first
+      const k = scaleOf(sz.w)
       tops[i] = y
-      y += sz.h * s + GAP
-      maxW = Math.max(maxW, sz.w)
+      y += sz.h * k + GAP
+      maxW = Math.max(maxW, sz.w * k)
     }
     tops[count] = y - GAP + PAD
     return { tops, maxW, total: tops[count] }
-  }, [count, s, first, sizesVer]) // eslint-disable-line react-hooks/exhaustive-deps
-  const contentW = Math.max(size.w, layout.maxW * s + PAD * 2)
+  }, [count, scaleOf, first, sizesVer]) // eslint-disable-line react-hooks/exhaustive-deps
+  const contentW = Math.max(size.w, layout.maxW + PAD * 2)
   /** the last page whose top is at or above `y` (0 when none is) */
   const pageAt = useCallback(
     (y: number) => {
@@ -326,16 +331,17 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   const anchor = useRef<{ index: number; frac: number; end?: boolean } | null>(null)
   /** where the view was put last. It stays the place meant until the reader scrolls away from it: a page's size read meanwhile moves what is around it, not the view */
   const put = useRef(-1)
-  const layoutRef = useLatest({ layout, pageAt, s })
+  const layoutRef = useLatest({ layout, pageAt, scaleOf })
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const on = () => {
       if (Math.abs(el.scrollTop - put.current) < 1.5) return
       put.current = -1
-      const { layout, pageAt, s } = layoutRef.current
+      const { layout, pageAt, scaleOf } = layoutRef.current
       const i = pageAt(el.scrollTop)
-      const h = (sizes.current[i] ?? first).h * s + GAP
+      const sz = sizes.current[i] ?? first
+      const h = sz.h * scaleOf(sz.w) + GAP
       anchor.current = { index: i, frac: (el.scrollTop - layout.tops[i]) / h }
     }
     el.addEventListener('scroll', on, { passive: true })
@@ -345,7 +351,8 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
     const el = scrollRef.current
     const a = anchor.current
     if (!el || !a) return
-    const h = sizeOf(a.index).h * s + GAP
+    const sz = sizeOf(a.index)
+    const h = sz.h * scaleOf(sz.w) + GAP
     el.scrollTop = a.end ? el.scrollHeight : layout.tops[a.index] + a.frac * h
     if (put.current >= 0) put.current = el.scrollTop
   }, [layout]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -369,10 +376,11 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       const k = Math.max(0, Math.min(count - 1, i))
       el.scrollTop = layout.tops[k] - PAD + y
       // (said at once: a page's size read just now would put the old place back before the scroll is heard of)
-      anchor.current = { index: k, frac: (y - PAD) / ((sizes.current[k] ?? first).h * s + GAP) }
+      const sz = sizes.current[k] ?? first
+      anchor.current = { index: k, frac: (y - PAD) / (sz.h * scaleOf(sz.w) + GAP) }
       put.current = el.scrollTop
     },
-    [scrollRef, count, layout, first, s],
+    [scrollRef, count, layout, first, scaleOf],
   )
   /** End and Home: a scroll of the browser's own goes to the end known when the key is pressed, and stops at the first page size read on its way */
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -404,7 +412,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
         const own = page.getViewport({ scale: 1 })
         // (its size, which the place in view is kept by, may not have been read yet)
         onSize(index, own.width, own.height)
-        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.s - 8)
+        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.scaleOf(own.width) - 8)
       }
       goPage(index, y)
     },
@@ -594,7 +602,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   if (size.h > 0)
     for (const i of mounted) {
       const sz = sizeOf(i)
-      const w = sz.w * s
+      const k = scaleOf(sz.w)
       pages.push(
         <PdfPage
           key={i}
@@ -605,9 +613,10 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
           fault={fault}
           drawnBefore={drawnBefore.current}
           onWaiting={onWaiting}
-          s={s}
+          s={k}
           top={layout.tops[i]}
-          left={Math.max(PAD, (contentW - w) / 2)}
+          // (in the middle of the view, not of a wider page's width: that one would push the others out of it)
+          left={Math.max(PAD, (size.w - sz.w * k) / 2)}
           size={sz}
           label={t.pdf.page(i + 1, t.locale)}
           onSize={onSize}

@@ -698,11 +698,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tab-bar[hidden] {
   display: none;
 }
-/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box */
+/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box. They leave the tabs their part, and scroll too where they are long */
 .de-tab-bar {
   display: flex;
   align-items: stretch;
-  height: 34px;
+  min-height: 34px;
   flex: none;
   background: var(--de-head);
   border-top: 1px solid var(--de-border);
@@ -721,7 +721,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-tab-bar > .de-tabs {
   flex: 1;
-  min-width: 0;
+  min-width: 40%;
   border-top: 0;
 }
 .de-tab {
@@ -740,7 +740,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 /* the selected range's sum / count / average, beside (not inside) the scrolling tabs */
 .de-tab-stats {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -752,7 +755,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
   user-select: none;
 }
-.de-tab-stats span { display: inline-flex; gap: 4px; }
+.de-tab-stats span { display: inline-flex; flex: none; gap: 4px; }
+/* a narrow viewer: the figures on a line of their own, or the tabs beside them could not be reached */
+.de-tab-bar-narrow { flex-direction: column; }
+.de-tab-bar-narrow > .de-tabs { flex: none; }
+.de-tab-bar-narrow > .de-tab-stats { height: 26px; padding: 0 12px; border-left: 0; border-top: 1px solid var(--de-border); }
 
 /* ---------------------------------------------------------------- pptx */
 .de-thumbs {

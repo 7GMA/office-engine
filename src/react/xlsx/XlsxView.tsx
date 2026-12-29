@@ -769,6 +769,16 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
   }
 }
 
+/** The row under the grid: the sheets' tabs and the selection's figures, which have a line of their own in a narrow viewer. */
+function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) {
+  const [ref, size] = useSize<HTMLDivElement>()
+  return (
+    <div ref={ref} className={size.w > 0 && size.w < 640 ? 'de-tab-bar de-tab-bar-narrow' : 'de-tab-bar'} hidden={hidden}>
+      {children}
+    </div>
+  )
+}
+
 export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const meta = client.info.xlsx as WorkbookMeta
   const visible = meta.sheets.filter((s) => !s.hidden)
@@ -1104,7 +1114,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         onSelection={onSelection}
         said={said}
       />
-      <div className="de-tab-bar" hidden={headless}>
+      <TabBar hidden={headless}>
         <div className="de-tabs" role="tablist">
           {viewer.editable && (
           <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={() => void bookOp({ op: 'add', after: cur }, after(curId))}>
@@ -1165,7 +1175,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figure(stats.sum / stats.numericCount)) : '—') : '…'}</span>}
           {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
-      </div>
+      </TabBar>
       {viewer.editable && tabMenu && store.indexOf(tabMenu.id) >= 0 && (
         <ContextMenu
           x={tabMenu.x}
