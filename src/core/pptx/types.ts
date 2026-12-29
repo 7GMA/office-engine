@@ -12,9 +12,12 @@ export type Fill =
    * colors and centre, and both renderers draw the sides themselves (`rectGradient`)
    */
   | { t: 'grad'; css: string; rect?: [number, number, number, number] }
-  /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
-  /** `at`: where a stretched picture lies when not exactly over the box, in fractions of it (see `stretched`) */
-  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; at?: [number, number, number, number]; fx?: PicFx }
+  /**
+   * `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from;
+   * `at`: where a stretched picture lies when not exactly over the box, in fractions of it (see `stretched`);
+   * `still`: it is not to turn or flip with its shape
+   */
+  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling; at?: [number, number, number, number]; fx?: PicFx; still?: boolean }
   | { t: 'none' }
 
 /** how a picture's colors are changed (the effects of its `a:blip`) */

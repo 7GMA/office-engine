@@ -173,8 +173,10 @@
  * - 77: Mermaid, PlantUML and Graphviz texts are drawn as other pictures (lines that are now read, a note of those that
  *   are not), and some that could not be drawn are: a Markdown, HTML or diagram file with one opens as another document
  *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
+ * - 78: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
+ *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
  */
-export const OPS_REV = 77
+export const OPS_REV = 78
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -1263,6 +1263,12 @@ function clrMapOf(root: XEl, inherited: Record<string, string>): Record<string, 
 type Xform = (b: Box) => Box
 const identity: Xform = (b) => b
 
+/** a fill that does not turn with its shape */
+const isStill = (fill: XEl) => fill.a.rotWithShape === '0' || fill.a.rotWithShape === 'false'
+
+/** the fill of the group an element is in, for an element with this box */
+type GroupFill = (box?: Box) => Fill
+
 /**
  * A box of a group that is flipped or turned: where the group puts it, and how it is turned itself. The group turns
  * about its own centre; a flip mirrors where the box is, flips it, and turns it the other way.
@@ -1449,15 +1455,15 @@ class SlideRenderer {
 
   // ---- fills & lines --------------------------------------------------------
 
-  /** `grp`: the fill of the group the element is in, what `a:grpFill` stands for */
-  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: Fill): Fill | undefined {
+  /** `grp`: what `a:grpFill` stands for; `box`: the shape's, as it is turned and flipped */
+  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: GroupFill, box?: Box): Fill | undefined {
     if (!parent) return undefined
     for (const c of parent.c) {
       switch (c.n) {
         case 'noFill':
           return { t: 'none' }
         case 'grpFill':
-          return grp ?? { t: 'none' }
+          return grp?.(box) ?? { t: 'none' }
         case 'solidFill': {
           const col = colorOf(c, this.cc(phClr))
           return col ? { t: 'solid', c: col } : undefined
@@ -1471,17 +1477,26 @@ class SlideRenderer {
           if (stops.length === 1) return { t: 'solid', c: stops[0].col! }
           const list = stops.map((s) => `${s.col} ${s.pos}%`).join(', ')
           const round = kid(c, 'path')
+          // drawn in the shape's own space: a gradient that does not turn with the shape is turned and flipped back
+          const still = isStill(c) ? box : undefined
           if (round) {
             // where the first color sits: the middle of the rectangle `fillToRect` leaves (a side it does not say: the
             // box's), which may be outside the box
             const to = kid(round, 'fillToRect')
-            const [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            let [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            for (let k = Math.round((still?.rot ?? 0) / 90) & 3; k > 0; k--) [l, t, r, b] = [t, r, b, l]
+            if (still?.flipH) [l, r] = [r, l]
+            if (still?.flipV) [t, b] = [b, t]
             const x = +((l + 1 - r) * 50).toFixed(3)
             const y = +((t + 1 - b) * 50).toFixed(3)
             const at = x === 50 && y === 50 ? '' : ` at ${x}% ${y}%`
             return { t: 'grad', css: `radial-gradient(circle${at}, ${list})`, ...(round.a.path === 'rect' ? { rect: [l, t, r, b] as [number, number, number, number] } : {}) }
           }
-          const ang = (num(kid(c, 'lin')?.a.ang, 0)! / 60000 + 90) % 360
+          let ang = num(kid(c, 'lin')?.a.ang, 0)! / 60000
+          ang -= still?.rot ?? 0
+          if (still?.flipH) ang = 180 - ang
+          if (still?.flipV) ang = -ang
+          ang = +((((ang + 90) % 360) + 360) % 360).toFixed(4)
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
@@ -1489,7 +1504,7 @@ class SlideRenderer {
           const rel = id ? rels.get(id) : undefined
           if (!rel || rel.external) return undefined
           const fx = this.effects(kid(c, 'blip'), phClr)
-          const picture = { t: 'img' as const, target: rel.target, ...(fx ? { fx } : {}) }
+          const picture = { t: 'img' as const, target: rel.target, ...(fx ? { fx } : {}), ...(isStill(c) ? { still: true } : {}) }
           const tile = kid(c, 'tile')
           if (!tile) {
             const at = stretched(kid(c, 'srcRect')?.a, kid(kid(c, 'stretch'), 'fillRect')?.a)
@@ -1511,7 +1526,7 @@ class SlideRenderer {
   }
 
   /** a fill of the theme's lists: the ids it names are the theme part's own */
-  private themeFill(ref: XEl | undefined): Fill | undefined {
+  private themeFill(ref: XEl | undefined, box?: Box): Fill | undefined {
     if (!ref) return undefined
     const idx = num(ref.a.idx, 0)!
     if (!idx) return undefined
@@ -1519,7 +1534,7 @@ class SlideRenderer {
     const list = idx >= 1001 ? this.theme.bgFillStyles : this.theme.fillStyles
     const style = list[(idx >= 1001 ? idx - 1001 : idx - 1)]
     if (!style) return phClr ? { t: 'solid', c: phClr } : undefined
-    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, this.master?.themeRels ?? new Map(), phClr) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
+    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, this.master?.themeRels ?? new Map(), phClr, undefined, box) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
   }
 
   /**
@@ -1624,7 +1639,7 @@ class SlideRenderer {
     return fill?.t === 'grad' ? /#[0-9a-f]{6}|rgba\([\d.,]+\)/i.exec(fill.css)?.[0] : undefined
   }
 
-  private stroke(ln: XEl | undefined, lnRef: XEl | undefined, grp?: Fill): Stroke | undefined {
+  private stroke(ln: XEl | undefined, lnRef: XEl | undefined, grp?: GroupFill): Stroke | undefined {
     const refIdx = num(lnRef?.a.idx, 0)!
     const refLn = refIdx ? this.theme.lineStyles[refIdx - 1] : undefined
     const refColor = lnRef ? colorOf(lnRef, this.cc()) : undefined
@@ -1637,7 +1652,7 @@ class SlideRenderer {
     if (!color && ln && kid(ln, 'pattFill')) color = this.lineColor(this.fill(ln, new Map(), refColor))
     // the group's fill as the line's: with none there, no line (not the style's)
     if (ln && kid(ln, 'grpFill')) {
-      color = this.lineColor(grp)
+      color = this.lineColor(grp?.())
       if (!color) return undefined
     }
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
@@ -2023,7 +2038,7 @@ class SlideRenderer {
     return { chain, ph }
   }
 
-  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: Fill): void {
+  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: GroupFill): void {
     if (!tree) return
     for (const c of tree.c) {
       if (skipPh && (c.n === 'sp' || c.n === 'pic') && phOf(c)) continue
@@ -2105,15 +2120,15 @@ class SlideRenderer {
     return { geom: 'rect' }
   }
 
-  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: Fill) {
+  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: GroupFill) {
     const { chain, ph } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const style = kid(el, 'style')
     let fill: Fill | undefined
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp)
-    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'))
+    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
+    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
     const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'), grp)
     let { geom, adj, path: pathD, paths, def } = this.geometry(chain, box)
@@ -2150,7 +2165,7 @@ class SlideRenderer {
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
   }
 
-  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: Fill) {
+  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: GroupFill) {
     const { chain } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
@@ -2205,9 +2220,10 @@ class SlideRenderer {
     return Object.keys(fx).length ? fx : undefined
   }
 
-  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: Fill) {
+  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: GroupFill) {
     // what `a:grpFill` means inside: the group's own fill, which may itself be that of the group around it
-    const grp = this.fill(kid(el, 'grpSpPr'), part.rels, undefined, outer) ?? { t: 'none' as const }
+    const fills = kid(el, 'grpSpPr')
+    const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')

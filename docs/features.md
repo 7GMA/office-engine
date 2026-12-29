@@ -85,7 +85,7 @@ The format comes from the file's bytes (compound file, `{\rtf`, OpenDocument `mi
 
 **PowerPoint 97-2003 (`.ppt`)**
 
-- **Converted**: slide size, masters and title masters (backgrounds, shapes, placeholders, text styles, color schemes), slides with their own backgrounds and color schemes, hidden slides, footers / slide numbers / dates; about 190 shape types, freeforms, fills (solid, gradient, picture, texture, pattern), lines (dash, arrowheads), shadows, rotation and flips, groups, tables (as grouped cells); text with bullets (also numbered), fonts, sizes, colors, alignment, spacing, links, slide number and date fields; pictures; speaker notes and comments (saved in the file)
+- **Converted**: slide size, masters and title masters (backgrounds, shapes, placeholders, text styles, color schemes), slides with their own backgrounds and color schemes, hidden slides, footers / slide numbers / dates; about 190 shape types, freeforms, fills (solid, gradient, picture, texture, pattern), lines (dash, arrowheads), shadows, rotation and flips, groups, tables (as grouped cells); text with bullets (also numbered), fonts, sizes, colors, alignment, spacing, links, slide number and date fields; pictures with their crop, brightness, contrast, grayscale and black and white; speaker notes and comments (saved in the file)
 - **Not yet**: PowerPoint 95 and older files (an error says so), animations and transitions, sounds and movies, charts and embedded objects (their preview picture is shown); EMF / WMF pictures are kept in the file and shown as a placeholder
 
 **RTF**
@@ -96,7 +96,7 @@ The format comes from the file's bytes (compound file, `{\rtf`, OpenDocument `mi
 <a id="drawings-of-doc-and-rtf-files"></a>**Drawings of `.doc` and `.rtf` files** are written into the `.docx` with what the file says of them:
 
 - shape (preset shapes, freeforms, lines and connectors with arrowheads), flips and rotation, text direction, margins and vertical anchor of text
-- fill (solid, gradient, pattern, picture, texture, transparency), line (color, width, dashes), and of a picture its crop, mirroring, rotation, border, brightness, contrast and alternative text
+- fill (solid, gradient, pattern, picture, texture, transparency), line (color, width, dashes), and of a picture its crop, mirroring, rotation, border, brightness, contrast, grayscale, black and white, and alternative text
 - position (from the column, margin or page, aligned or at an offset), wrapping, in line with the text, behind the text, stacking order
 - WordArt as its text in its font and color; a WordArt watermark of a header the way Word writes a watermark
 - **Not carried**: shadows, 3-D effects, the path of WordArt in the text, the alignment of a horizontal line that is not full width. The rotation and flips of a group as a whole are carried only for a group that stands in the line (a drawing canvas); in a floating group, and in a group inside another, the shapes keep their own and are otherwise upright
