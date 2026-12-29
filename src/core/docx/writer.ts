@@ -3926,15 +3926,22 @@ function unlink(line: RawLine, text: string): void {
 function hfCopy(line: RawLine, id: () => number): RawLine {
   const now = new Map<RChild, RNode>()
   const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
-  /** `all`: in a field, of which all goes along */
+  const kept = (n: RNode): RNode => {
+    const own = clone(n)
+    now.set(n, own)
+    return own
+  }
+  /** `all`: in a field that shows, of which all goes along; else only what shows does, and nothing that holds none of it */
   const rec = (n: RNode, all = false): RChild[] => {
     const l = local(n.q)
+    if (/Pr$/.test(l)) return [clone(n)]
     if (HF_RANGE.test(l) || l === 'del' || l === 'moveFrom') return []
     if (l === 'sdt') return kidsOf(kidOf(n, 'sdtContent')).flatMap((c) => rec(c, all))
     all ||= shown.has(n)
-    if (RUN_LIKE.has(l) && !all && l !== 'r' && l !== 'fldSimple') return []
-    const own: RNode = { ...n, c: n.c.flatMap((c) => (!isNode(c) ? [c] : l !== 'r' || all || shown.has(c) || local(c.q) === 'rPr' ? rec(c, all) : [])) }
-    if (/^(r|ins|moveTo|hyperlink)$/.test(l) && hollow(own)) return []
+    const own: RNode = { ...n, c: kidsOf(n).flatMap((c) => (l !== 'r' ? rec(c, all) : all || shown.has(c) ? [kept(c)] : local(c.q) === 'rPr' ? [clone(c)] : [])) }
+    // (a field that does not show is none in the copy)
+    if (l === 'fldSimple' && !all) return own.c
+    if (l !== 'p' && !all && hollow(own)) return []
     now.set(n, own)
     return [own]
   }
@@ -4089,92 +4096,83 @@ function setLineLook(doc: DocxDocument, p: RNode, { align, b, sz }: HFLine): voi
   each(p)
 }
 
-/**
- * The fields of `root` with no token, those that end in another paragraph than they begin in and what fields are in their
- * results: the dialog shows the result as text. What is returned takes those away whose result is not what it was, and leaves the text: Word would work
- * the result out again, over what was typed. (A link does not have its text worked out.)
- */
-function untoldFields(root: RNode): () => void {
-  interface Untold {
-    begin: RNode
-    /** its marks and its instruction, with the fields in it */
-    own: RNode[]
-    inner: Untold[]
-    instr: string
-    /** where its result is in what stands in the runs */
-    from: number
-    to: number
+/** a field with no token, with the fields in it that have none: one over several paragraphs, or in the result of one */
+interface UntoldField {
+  /** the lines it begins and ends in; a half: behind that line, in a table */
+  from: number
+  to: number
+  /** the marks and the instructions, and the simple fields */
+  own: RNode[]
+}
+
+/** the fields of `root`, whose lines are `lines`, that the dialog has no token for: it shows their results as text */
+function untoldFields(root: RNode, lines: RawLine[]): UntoldField[] {
+  const named = new Set<RChild>()
+  const name = (n: RChild) => {
+    named.add(n)
+    if (isNode(n)) n.c.forEach(name)
   }
-  const textOf = (n: RNode) => attrText(n.c.filter((x) => typeof x === 'string').join(''))
-  const each = (n: RNode, fn: (c: RNode) => void) => {
+  for (const { pieces } of partFieldList<RChild>([root], RAW_TREE))
+    for (const { run, from, to } of pieces) for (const n of local((run as RNode).q) === 'r' ? (run as RNode).c.slice(from, to + 1) : [run]) name(n)
+  const lineOf = new Map(lines.map((l, i) => [l.p, i]))
+  /** everything in the runs, and the simple fields that hold some, in order, each with its line */
+  const all: { n: RNode; line: number }[] = []
+  let line = -0.5
+  const rec = (n: RNode) => {
     for (const c of kidsOf(n)) {
       const l = local(c.q)
-      if (l === 'r') kidsOf(c).forEach((x) => local(x.q) === 'rPr' || fn(x))
-      else if (!/Pr$/.test(l)) each(c, fn)
+      if (/Pr$/.test(l) || l === 'Fallback') continue
+      if (l === 'p') line = lineOf.get(c) ?? Math.floor(line) + 0.5
+      if (l === 'fldSimple') all.push({ n: c, line })
+      if (l === 'r') for (const x of kidsOf(c)) local(x.q) === 'rPr' || all.push({ n: x, line })
+      else rec(c)
     }
   }
+  rec(root)
   const mark = (n: RNode) => (local(n.q) === 'fldChar' ? getAttr(n, 'fldCharType', true) : undefined)
-  const named = new Set(partFieldList<RChild>([root], RAW_TREE).flatMap((f) => f.pieces.flatMap(({ run, from, to }) => (run as RNode).c.slice(from, to + 1))))
-  const read = () => {
-    // (a field the part never ends hides nothing: its marks are none)
-    const ended = new Set<RNode>()
-    const begun: RNode[] = []
-    each(root, (x) => {
-      if (mark(x) === 'begin') begun.push(x)
-      else if (mark(x) === 'end' && begun.length) ended.add(begun.pop()!).add(x)
-    })
-    const items: RNode[] = []
-    const untold: Untold[] = []
-    const open: Untold[] = []
-    /** those of `open` that are in their instruction */
-    const asking: Untold[] = []
-    each(root, (x) => {
-      const type = mark(x)
-      const f = open[open.length - 1]
-      const ask = asking[asking.length - 1]
-      if (type === 'begin' && ended.has(x)) {
-        const g = { begin: x, own: [x], inner: [], instr: '', from: 0, to: 0 }
-        ask?.inner.push(g)
-        open.push(g)
-        asking.push(g)
-      } else if (type === 'separate' && f && f === ask) {
-        f.own.push(x)
-        f.from = items.length
-        asking.pop()
-      } else if (type === 'end' && ended.has(x)) {
-        open.pop()
-        if (f === ask) asking.pop(), (f.from = items.length)
-        f.own.push(x)
-        f.to = items.length
-        if (!named.has(f.begin) && !/^\s*HYPERLINK\b/i.test(f.instr)) untold.push(f)
-      } else if (ask) {
-        ask.own.push(x)
-        if (local(x.q) === 'instrText') ask.instr += textOf(x)
-      } else items.push(x)
-    })
-    return { items, untold }
+  // (a mark with no other to it is not of a field)
+  const ended = new Set<RNode>()
+  const begun: RNode[] = []
+  for (const { n } of all) {
+    if (mark(n) === 'begin') begun.push(n)
+    else if (mark(n) === 'end' && begun.length) ended.add(begun.pop()!).add(n)
   }
-  const was = read()
-  const said = was.items.map(textOf)
-  return () => {
-    if (!was.untold.length) return
-    const now = read()
-    const at = new Map(now.items.map((n, i) => [n, i]))
-    const same = (i: number) => at.has(was.items[i]) && textOf(was.items[i]) === said[i]
-    /** how many of the first `i` are not what they were, or not behind what they were behind */
-    const other = [0]
-    for (let i = 0; i < said.length; i++) other.push(other[i] + (same(i) && (!i || at.get(was.items[i]) === at.get(was.items[i - 1])! + 1) ? 0 : 1))
-    const still = new Map(now.untold.map((f) => [f.begin, f]))
-    const gone = new Set<Untold>()
-    for (const f of was.untold) {
-      const g = still.get(f.begin)
-      const kept = g && g.to - g.from === f.to - f.from && (f.from === f.to || (at.get(was.items[f.from]) === g.from && same(f.from) && other[f.to] === other[f.from + 1]))
-      if (!kept) gone.add(f)
+  const out: UntoldField[] = []
+  /** the fields open, each whether it is in its result, and how many are not */
+  const open: boolean[] = []
+  let asking = 0
+  let f: UntoldField | undefined
+  for (const { n, line } of all) {
+    const type = mark(n)
+    if (named.has(n) && !asking) continue
+    if (type === 'begin' && ended.has(n)) {
+      if (!f) out.push((f = { from: line, to: line, own: [] }))
+      open.push(false)
+      asking++
     }
-    for (const f of gone) for (const g of f.inner) gone.add(g)
-    const up = parentMap(root)
-    for (const f of gone) for (const x of f.own) if (up.has(x)) takeOut(x, up, root)
+    if (!f && local(n.q) === 'fldSimple') out.push({ from: line, to: line, own: [n] })
+    if (f && (asking ? local(n.q) !== 'commentReference' : type === 'separate' || (type === 'end' && ended.has(n)) || local(n.q) === 'fldSimple')) f.own.push(n)
+    if (type === 'separate' && open.length && !open[open.length - 1]) asking--, (open[open.length - 1] = true)
+    else if (type === 'end' && ended.has(n)) {
+      if (!open.pop()) asking--
+      if (!open.length) f!.to = line, (f = undefined)
+    }
   }
+  return out
+}
+
+/** `fields` taken out of `root`: what the dialog shows of them stays, as text */
+function takeFields(root: RNode, fields: UntoldField[]): void {
+  const up = parentMap(root)
+  for (const f of fields)
+    for (const n of f.own) {
+      if (local(n.q) !== 'fldSimple') takeOut(n, up, root)
+      else {
+        const at = up.get(n)!
+        at.c.splice(at.c.indexOf(n), 1, ...kidsOf(n).filter((c) => local(c.q) !== 'fldData'))
+        for (const c of kidsOf(n)) up.set(c, at)
+      }
+    }
 }
 
 /** how much of a line that is not at its place is the same: from here on it is that line, moved (links and pictures go with it) */
@@ -4194,7 +4192,6 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   const id = () => ++lastId
   const field = (token: string) => had.get(token)?.map((n) => renewed(clone(n), id))
   const all = partLines<RChild>([root], RAW_TREE, doc.styles)
-  const settle = untoldFields(root)
   if (!all.length) {
     root.c.push(...parseRaw(lines.map((l) => hfParaXml(doc, k, l)).join('')))
     root.self = false
@@ -4205,7 +4202,7 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   // (the empty lines at the end, which the dialog does not show, stay)
   let n = all.length
   while (n > 1 && !all[n - 1].text.trim()) n--
-  const old = all.slice(0, n)
+  let old = all.slice(0, n)
   const from = pairLines(old.map((l) => l.text), lines.map((l) => l.text))
   // a line that is nearly another one, and more than the one at its place, was moved there, as it was or typed over
   const like = (i: number, j: number) => likeness(old[i].text, lines[j].text)
@@ -4222,6 +4219,21 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     from[j] = i
     sure[j] = true
     taken.add(i)
+  }
+  // a field the dialog has no token for stays if each line it is in does, with none put between them. Else it is text from
+  // here on: Word would work its result out again, over what was typed, and what stands in its instruction is not seen
+  const stays = (f: UntoldField): boolean => {
+    const [first, last] = [Math.ceil(f.from), Math.min(Math.floor(f.to), n - 1)]
+    if (first > last) return true
+    const j = from.indexOf(first)
+    for (let i = first; i <= last; i++) if (!inPlace.has(i) || from[j + i - first] !== i || lines[j + i - first].text !== old[i].text) return false
+    const next = j + last - first + 1
+    return last === f.to || next === lines.length || inPlace.has(from[next])
+  }
+  const changed = untoldFields(root, all).filter((f) => !stays(f))
+  if (changed.length) {
+    takeFields(root, changed)
+    old = partLines<RChild>([root], RAW_TREE, doc.styles).slice(0, n)
   }
   const left = new Set(old.keys())
   for (const i of from) left.delete(i)
@@ -4311,13 +4323,10 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
       list.c.splice(list.c.indexOf(beside) + (j ? 1 : 0), 0, p)
       up.set(p, list)
     }
-    p.self = !p.c.length
+    // (an empty line that was one is as the file writes it)
+    if (p.c.length || l.text) p.self = !p.c.length
     setLineLook(doc, p, lines[j])
   })
-  settle()
-  // (a line that stayed only for an end of a field that is no more)
-  const tops = parentMap(root)
-  for (const i of left) if (old[i].holds && tops.has(node(old[i])) && hollow(node(old[i]))) drop(node(old[i]))
   return serialize(nodes)
 }
 

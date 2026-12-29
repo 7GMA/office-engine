@@ -129,38 +129,72 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     for (const id of [1, 2]) for (const tag of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) expect(xml.split(`<w:${tag} w:id="${id}"/>`)).toHaveLength(2)
   })
 
-  test('a line of a field over several paragraphs keeps its end of the field', async () => {
-    const body = p(fld('begin'), instr('IF 1=1'), fld('separate'), run('yes')) + p(run('and'), fld('end')) + p(run('x'))
-    const h = await header(body)
-    expect((await h.shown()).text).toBe('yes\nand\nx')
-    expect((await h.apply(['yes', 'and', 'xy'])).xml).toBe(body.replace('>x<', '>xy<'))
-    expect((await h.apply(['x', 'yes', 'and'])).xml).toBe(p(run('x')) + body.replace(p(run('x')), ''))
+  test('a field over several paragraphs stays as it is until a line of it is another: then it is text, all of what it showed', async () => {
+    const inner = fld('begin') + instr('PAGE') + fld('separate') + run('7') + fld('end')
+    const simple = `<w:fldSimple w:instr=" PAGE ">${run('7')}</w:fldSimple>`
+    const link = instr('HYPERLINK "https://a.example"')
+    const plain = (...lines: string[][]) => lines.map((l) => p(...l.map((t) => run(t)))).join('')
+    for (const code of [instr('IF 1=1'), instr('IF ') + inner + instr(' = 7'), link, instr('IF 1=1') + fld('separate')])
+      for (const has of ['', inner, simple]) {
+        const field = p(run('at '), fld('begin'), code, fld('separate'), run('yes'), has) + p() + p(run('and'), fld('end'), run(' end'))
+        const [one, two] = [`at yes${has && '7'}`, 'and end']
+        const asText = plain(['at ', 'yes', ...(has ? ['7'] : [])], [], ['and', ' end'], ['x'])
+        const now = async (...lines: string[]) => (await (await header(field + p(run('x')))).apply(lines)).xml
+        // the lines beside it changed, moved, new or taken out
+        expect(await now(one, '', two, 'xy')).toBe(field + p(run('xy')))
+        expect(await now('x', one, '', two)).toBe(p(run('x')) + field)
+        expect(await now('new', one, '', two, 'x')).toEndWith(field + p(run('x')))
+        expect(await now(one, '', two)).toBe(field)
+        // (made from a line of it, a new one has text only)
+        const beside = (await now('new 7', one, '', two, 'x')).replace(field, '')
+        expect([text(beside), /fld/.test(beside)]).toEqual(['new 7x', false])
+        // a line of it typed over, joined, split, moved or taken out, one put in it
+        expect(await now(one, '', 'or end', 'x')).toBe(asText.replace('>and<', '>or<'))
+        expect(await now(`in${one.slice(2)}`, '', two, 'x')).toBe(asText.replace('>at <', '>in <'))
+        expect(await now(one, 'typed', two, 'x')).toBe(asText.replace('<w:p></w:p>', p(run('typed'))))
+        expect(await now(one, '', 'x')).toBe(asText.replace(plain(['and', ' end']), ''))
+        for (const lines of [[`${one} ${two}`, 'x'], [one, two, '', 'x'], [two, '', one, 'x'], [one, '', 'and', 'end', 'x'], [one, 'new', '', two, 'x'], [one.replace('yes', 'no'), '', two, 'x']]) {
+          const xml = await now(...lines)
+          expect(xml).not.toMatch(/fldChar|instrText|fldSimple/)
+          expect(xml.split('</w:p>').map(text).slice(0, -1)).toEqual(lines)
+        }
+      }
   })
 
-  test('a field over several paragraphs whose result is typed over is text from then on: it would be worked out again', async () => {
-    const link = p(fld('begin'), instr('HYPERLINK "https://a.example"'), fld('separate'), run('one')) + p(run('two'), fld('end'))
-    const inner = fld('begin') + instr('PAGE') + fld('separate') + run('7') + fld('end')
-    const far = (code: string) => p(run('at '), fld('begin'), code, fld('separate'), run('yes')) + p(run('and'), fld('end'), run(' end')) + p(run('x'))
-    const plain = (...lines: string[][]) => lines.map((l) => p(...l.map((t) => run(t)))).join('')
-    for (const code of [instr('IF 1=1'), instr('IF ') + inner + instr(' = 7')]) {
-      const now = async (...lines: string[]) => (await (await header(far(code))).apply(lines)).xml
-      expect(await now('at yes', 'or end', 'x')).toBe(plain(['at ', 'yes'], ['or', ' end'], ['x']))
-      expect(await now('at yes', 'x')).toBe(plain(['at ', 'yes'], ['x']))
-      expect(await now('at no', 'and end', 'x')).toBe(plain(['at ', 'no'], ['and', ' end'], ['x']))
-      // what is typed beside it leaves it
-      expect(await now('in yes', 'and ends', 'x')).toBe(far(code).replace('at ', 'in ').replace(' end<', ' ends<'))
-      // a line put in the middle of it
-      expect(await now('at yes', 'new', 'and end', 'x')).not.toContain('fldChar')
+  test('what is typed or moved into a line of an instruction is seen, and an end of a field alone holds no line', async () => {
+    const body = p(run('T')) + p(fld('begin'), instr('IF 1 = 1 "a')) + p(instr('b"'), fld('separate'), run('res')) + p(fld('end')) + p(run('x'))
+    const now = async (...lines: string[]) => (await (await header(body)).apply(lines)).shown.text
+    expect((await (await header(body)).shown()).text).toBe('T\n\nres\n\nx')
+    expect(await now('T', 'typed', 'res', '', 'x')).toBe('T\ntyped\nres\n\nx')
+    expect(await now('', 'T', 'res', '', 'x')).toBe('\nT\nres\n\nx')
+    expect(await now('T', '', 'res', 'x')).toBe('T\n\nres\nx')
+    // one that ends in a table goes when a line is put before the table
+    const tbl = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc>${p(run('cell'), fld('end'))}</w:tc></w:tr></w:tbl>`
+    const into = p(fld('begin'), instr('QUOTE'), fld('separate'), run('a')) + tbl + p(run('b'))
+    expect((await (await header(into)).apply(['a', 'c'])).xml).toBe(into.replace('>b<', '>c<'))
+    expect((await (await header(into)).apply(['a', 'new', 'b'])).xml).not.toMatch(/fldChar|instrText/)
+    // a simple field behind a mark of none has no token either
+    const simple = `<w:fldSimple w:instr=" PAGE ">${run('8')}</w:fldSimple>`
+    expect((await (await header(p(fld('begin'), run('a '), simple))).apply(['a 99'])).xml).toBe(p(fld('begin'), run('a '), run('99')))
+    // a mark with no other to it is of no field, and goes with its line
+    for (const lone of [fld('begin'), fld('end')]) expect((await (await header(p(run('a'), lone) + p(run('b')))).apply(['b'])).xml).toBe(p(run('b')))
+  })
+
+  test('two lines put in one and a new one beside: as many fields as the dialog has tokens, each line its text', async () => {
+    let s = 11
+    const rnd = (n: number) => (s = (s * 48271) % 2147483647) % n
+    const pick = <T,>(xs: T[]) => xs[rnd(xs.length)]
+    const line = (t: string) => p(...t.split(/(\{\w+\})/).filter(Boolean).map((x) => (x[0] !== '{' ? run(x) : rnd(2) ? `<w:fldSimple w:instr=" ${x.slice(1, -1)} ">${run('1')}</w:fldSimple>` : field(x.slice(1, -1), run('1')))))
+    for (let k = 0; k < 400; k++) {
+      const [a, b] = [pick(['ACME', 'ACME Ltd', 'Printed {DATE}', 'Town 12 {DATE}', 'Draft']), pick(['Page {PAGE}', 'Page {PAGE} of {NUMPAGES}', '{PAGE}', 'ACME {PAGE}'])]
+      const both = a + pick([' ', ' - ', ', ']) + b
+      const added = pick(['Confidential', 'Draft', 'Internal use only'])
+      const lines = pick([[added, both], [both, added], [added, both, added]])
+      const got = await (await header(line(a) + line(b))).apply(lines)
+      expect(got.shown.text).toBe(lines.join('\n'))
+      expect(got.xml.split(/<w:fldSimple |fldCharType="begin"/).length).toBe(both.split('{').length)
+      for (const c of clients.splice(0)) c.destroy()
     }
-    // a field in the result of one is as that one: a formula typed over is text, one that is not stays
-    const sum = fld('begin') + instr('=') + inner + instr('+ 40') + fld('separate') + run('47') + fld('end')
-    const nested = async (...lines: string[]) => (await (await header(far(instr('IF 1=1')).replace(run('yes'), run('yes ') + sum))).apply(lines)).xml
-    expect(await nested('at yes 9', 'and end', 'x')).toBe(plain(['at ', 'yes ', '9'], ['and', ' end'], ['x']))
-    expect(await nested('at no 47', 'and end', 'x')).toBe(p(run('at '), run('no '), sum) + plain(['and', ' end'], ['x']))
-    // (a link has its own text; a field that is never ended is none)
-    expect((await (await header(link)).apply(['one', 'too'])).xml).toBe(link.replace('two', 'too'))
-    const cut = p(fld('begin'), run('a')) + p(run('b'))
-    expect((await (await header(cut)).apply(['a', 'c'])).xml).toBe(cut.replace('>b<', '>c<'))
   })
 
   test('a formula, and an instruction that begins with no name of a field, have a token too: the text typed over one is text', async () => {
@@ -380,6 +414,15 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     const failed: string[] = []
     for (let k = 0; k < 250; k++) {
       const lines = Array.from({ length: 1 + rnd(4) }, () => styled(`<w:jc w:val="${pick(['left', 'center', 'right'])}"/>`, ...Array.from({ length: rnd(5) }, one)))
+      // (a field over some of the lines, which has no token)
+      let [a, b] = [-1, -1]
+      const far = lines.length > 1 && !rnd(4)
+      if (far) {
+        a = rnd(lines.length - 1)
+        b = a + 1 + rnd(lines.length - a - 1)
+        lines[a] = lines[a].replace('</w:pPr>', `</w:pPr>${fld('begin')}${instr('QUOTE')}${fld('separate')}`)
+        lines[b] = lines[b].replace(/<\/w:p>$/, `${fld('end')}</w:p>`)
+      }
       const h = await header(lines.join(''))
       const was = (await h.shown()).text.split('\n')
       const now = [...was]
@@ -408,13 +451,16 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       const got = await h.apply(now)
       // (a line typed over can hold what is a token only now, or take a number: read as text, the words are the same)
       const plain = (t: string) => t.replace(/ #\d+\}/g, '}').split('\n').filter((l) => l.trim() || !lineOps).join('\n').trimEnd()
-      const kept = lines.filter((l, i) => !lineOps && i !== at && was[i]?.trim() && !got.xml.includes(l))
+      const kept = lines.filter((l, i) => !lineOps && i !== at && was[i]?.trim() && !(i >= a && i <= b) && !got.xml.includes(l))
       // (pictures and equations are never lost)
       const objects = lines.join('').match(/<m:oMath>.*?<\/m:oMath>|<w:pict>/g) ?? []
       const lost = objects.filter((o) => got.xml.split(o).length !== lines.join('').split(o).length)
+      // (the field over several lines whole or not at all, a mark for each other one)
+      const halves = got.xml.includes('QUOTE') !== (far && got.xml.includes(lines.slice(a, b + 1).join(''))) || got.xml.split('"begin"').length !== got.xml.split('"end"').length
+      const wrong = problems(part(got.xml)).filter((x) => !(got.xml.includes('QUOTE') && /not ended in its paragraph|end without begin/.test(x)))
       // (no formula without its token)
-      const formulas = [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
-      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || problems(part(got.xml)).length) failed.push(`${problems(part(got.xml)).join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
+      const formulas = far ? [] : [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
+      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || halves || wrong.length) failed.push(`${wrong.join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
       for (const c of clients.splice(0)) c.destroy()
     }
     if (failed.length) console.log(`${failed.length} failed\n` + failed.slice(0, 3).join('\n'))

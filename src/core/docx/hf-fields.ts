@@ -108,7 +108,7 @@ export interface PartLine<N> {
   text: string
   /** where the text is, in its order */
   spots: LineSpot<N>[]
-  /** it holds what the dialog does not show and only it has: a picture, a shape, an equation, a symbol, an end of a field that goes on in another paragraph */
+  /** it holds what the dialog does not show and only it has: a picture, a shape, an equation, a symbol */
   holds: boolean
 }
 
@@ -145,33 +145,24 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
   }
   // the marks of the fields that are not in the list (a link, one over several paragraphs): one never ended hides nothing
   const ended = new Set<N>()
-  /** how many of them go on in a paragraph: for each, what it has more than the one before it */
-  const across = new Int32Array(paras.length + 1)
-  const begun: { mark: N; i: number }[] = []
+  const begun: N[] = []
   const mark = (c: N) => (tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined)
-  paras.forEach((p, i) =>
+  for (const p of paras)
     eachRun(p, (run) => {
       for (const c of tree.kids(run)) {
         const type = mark(c)
-        if (type === 'begin') begun.push({ mark: c, i })
-        else if (type === 'end') {
-          const b = begun.pop()
-          if (b) ended.add(b.mark).add(c)
-          if (b?.i !== i) across[b?.i ?? i]++, across[i + 1]--
-        }
+        if (type === 'begin') begun.push(c)
+        else if (type === 'end' && begun.length) ended.add(begun.pop()!).add(c)
       }
-    }),
-  )
-  for (const { i } of begun) across[i]++, across[i + 1]--
-  for (let i = 1; i < paras.length; i++) across[i] += across[i - 1]
+    })
   const objects = (n: N): boolean => tree.kids(n).some((c) => OBJECTS.has(tree.name(c)) || objects(c))
   /** the open fields, each whether it is in its result, and how many are not */
   const open: boolean[] = []
   let asking = 0
-  return paras.map((p, i) => {
+  return paras.map((p) => {
     const spots: LineSpot<N>[] = []
     let text = ''
-    let holds = across[i] > 0
+    let holds = false
     const style = styles.para(val(kid(kid(p, 'pPr'), 'pStyle')))
     const base = overStyles({ ...styles.docRs }, style.rs, styles.docRs)
     const hidden = (run: N) => {
