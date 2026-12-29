@@ -168,14 +168,16 @@
  * - 74: a fill or an outline of a slide's object shown from its `mc:Fallback` goes to the Fallback's shape too
  * - 75: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
  *   a LAMBDA written without any reads as the formula that calls it
+ * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
+ *   upload itself; see `MARKDOWN_REV`)
  */
-export const OPS_REV = 75
+export const OPS_REV = 76
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 72
+export const MARKDOWN_REV = 76
 
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 49

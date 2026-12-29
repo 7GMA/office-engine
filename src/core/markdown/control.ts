@@ -1,10 +1,10 @@
 /**
- * Control characters in a Markdown file (the separators in a scanned barcode). A document cannot hold them, so it has
- * their pictures instead (␝ for the group separator), and a save writes the characters again: without that they would be
- * gone from every paragraph of the file, edited or not. The Ctrl+Z an old DOS program ends a file with is not part of
- * the text.
+ * Control characters in a Markdown file (the separators in a scanned barcode, a form feed between two printed pages). A
+ * document cannot hold them, so it has their pictures instead (␝ for the group separator), and a save writes the
+ * characters again: without that they would be gone from every paragraph of the file, edited or not. The Ctrl+Z an old
+ * DOS program ends a file with is not part of the text.
  */
-const CONTROL = /[\u0001-\u0008\u000e-\u001f]/
+const CONTROL = /[\u0001-\u0008\u000b\u000c\u000e-\u001f]/
 const PICTURES = 0x2400
 
 /** where a text ends without the Ctrl+Z after it. (Looked for from the end: `/\u001a+$/` begins again at each one that is not there) */
