@@ -2996,10 +2996,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (the active cell stays: the block is from one corner to the other beside it)
     setSel({ ar: act.r, ac: act.c, from: { r: found.r0, c: found.c0 }, fr: found.r1, fc: found.c1 })
   }
-  // Ctrl/⌘+A from the viewer chrome / the page; a cell being edited keeps its own select-all
-  useSelectAll(() => {
+  // Ctrl/⌘+A from the viewer chrome / the page; a cell being edited keeps its own select-all. From the page the focus
+  // stays where the key found it: a host's button must not hand the sheet the keyboard (and its next Delete)
+  useSelectAll((fromPage) => {
     if (edit) return
-    focusGrid()
+    if (!fromPage) focusGrid()
     void selectAll()
   })
   const styleOf = (r: number, c: number) => store.row(sheet, r)?.find((x) => x[0] === c)?.[2] ?? store.placeStyle(sheet, r, c)

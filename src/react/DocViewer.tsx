@@ -791,7 +791,7 @@ function Viewer(props: DocViewerProps) {
     },
     [setDirty],
   )
-  const selectAll = useRef<(() => void) | null>(null)
+  const selectAll = useRef<((fromPage: boolean) => void) | null>(null)
   const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
   // (and not while the document shown is older than the source: the preview to come would take the edit away)
@@ -901,7 +901,8 @@ function Viewer(props: DocViewerProps) {
       const target = (e.composedPath()[0] ?? e.target) as Node | null
       if ((target && root.contains(target)) || isTextEntry(target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      // from the page: selected, but the focus stays where it is (a host button, say)
+      selectAll.current(true)
     }
     const doc = root.ownerDocument
     doc.addEventListener('keydown', on)
@@ -1177,7 +1178,7 @@ function Viewer(props: DocViewerProps) {
       // from the viewer's own chrome: the document, not the whole page (text fields keep their own select-all)
       if (isTextEntry(e.target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      selectAll.current(false)
     } else if (k === 'f') {
       // not from a dialog (it keeps the keyboard), nor from the source beside the document (it is not what the bar searches)
       if (!find.current || (e.target as HTMLElement).closest?.('[role=dialog], .de-src')) return
