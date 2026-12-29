@@ -1368,8 +1368,8 @@ class SlideRenderer {
 
   // ---- fills & lines --------------------------------------------------------
 
-  /** `grp`: the fill of the group the element is in, what `a:grpFill` stands for */
-  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: Fill): Fill | undefined {
+  /** `grp`: the fill of the group the element is in, what `a:grpFill` stands for; `box`: the shape's, as it is turned and flipped */
+  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: Fill, box?: Box): Fill | undefined {
     if (!parent) return undefined
     for (const c of parent.c) {
       switch (c.n) {
@@ -1390,17 +1390,26 @@ class SlideRenderer {
           if (stops.length === 1) return { t: 'solid', c: stops[0].col! }
           const list = stops.map((s) => `${s.col} ${s.pos}%`).join(', ')
           const round = kid(c, 'path')
+          // drawn in the shape's own space: a gradient that does not turn with the shape is turned and flipped back
+          const still = c.a.rotWithShape === '0' || c.a.rotWithShape === 'false' ? box : undefined
           if (round) {
             // where the first color sits: the middle of the rectangle `fillToRect` leaves (a side it does not say: the
             // box's), which may be outside the box
             const to = kid(round, 'fillToRect')
-            const [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            let [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            for (let k = Math.round((still?.rot ?? 0) / 90) & 3; k > 0; k--) [l, t, r, b] = [t, r, b, l]
+            if (still?.flipH) [l, r] = [r, l]
+            if (still?.flipV) [t, b] = [b, t]
             const x = +((l + 1 - r) * 50).toFixed(3)
             const y = +((t + 1 - b) * 50).toFixed(3)
             const at = x === 50 && y === 50 ? '' : ` at ${x}% ${y}%`
             return { t: 'grad', css: `radial-gradient(circle${at}, ${list})`, ...(round.a.path === 'rect' ? { rect: [l, t, r, b] as [number, number, number, number] } : {}) }
           }
-          const ang = (num(kid(c, 'lin')?.a.ang, 0)! / 60000 + 90) % 360
+          let ang = num(kid(c, 'lin')?.a.ang, 0)! / 60000
+          ang -= still?.rot ?? 0
+          if (still?.flipH) ang = 180 - ang
+          if (still?.flipV) ang = -ang
+          ang = +((((ang + 90) % 360) + 360) % 360).toFixed(4)
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
@@ -1426,7 +1435,7 @@ class SlideRenderer {
     return undefined
   }
 
-  private themeFill(ref: XEl | undefined, rels: Rels): Fill | undefined {
+  private themeFill(ref: XEl | undefined, rels: Rels, box?: Box): Fill | undefined {
     if (!ref) return undefined
     const idx = num(ref.a.idx, 0)!
     if (!idx) return undefined
@@ -1434,7 +1443,7 @@ class SlideRenderer {
     const list = idx >= 1001 ? this.theme.bgFillStyles : this.theme.fillStyles
     const style = list[(idx >= 1001 ? idx - 1001 : idx - 1)]
     if (!style) return phClr ? { t: 'solid', c: phClr } : undefined
-    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, rels, phClr) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
+    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, rels, phClr, undefined, box) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
   }
 
   /**
@@ -2010,8 +2019,8 @@ class SlideRenderer {
     const style = kid(el, 'style')
     let fill: Fill | undefined
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp)
-    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), part.rels)
+    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
+    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), part.rels, box)
     const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'), grp)
     let { geom, adj, path: pathD, paths, def } = this.geometry(chain, box)

@@ -143,7 +143,7 @@ describe('DOC drawings', () => {
       { spt: 202, rect: RECT, props: [[0x81, 540000], [0x82, 360000], [0x87, 1]] },
       { spt: 202, rect: RECT, props: [[0x1bf, off(4)]] },
     )
-    expect(drawn[0]).toContain('<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="0000FF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst>')
+    expect(drawn[0]).toContain('<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/>')
     expect(drawn[1]).toContain('<a:tile ')
     expect(drawn[2]).toContain('<a:stretch><a:fillRect/></a:stretch></a:blipFill>')
     expect(drawn[3]).toContain('<a:srgbClr val="FFFF00"><a:alpha val="34999"/>')
@@ -297,7 +297,8 @@ describe('RTF drawings', () => {
     const { drawn } = await rtf(String.raw`\pard\plain Text{\shp{\*\shpinst\shpleft0\shptop600\shpright1500\shpbottom2100\shpbxcolumn\shpbypara\shpwr3` + floating + String.raw`}}\par\pard\plain ` + inline + String.raw`\par`)
     expect(drawn).toHaveLength(2)
     expect(drawn[0]).toContain('<a:srcRect l="0" t="0" r="50000" b="0"/>')
-    for (const x of drawn) expect(x).toContain('<a:xfrm rot="5400000" flipH="1">')
+    // (turned before it is mirrored)
+    for (const x of drawn) expect(x).toContain('<a:xfrm rot="16200000" flipH="1">')
     expect(drawn[1]).toContain('<wp:inline ')
     expect(drawn[1]).toContain('<wp:extent cx="1905000" cy="952500"/>')
     expect(drawn[1]).toContain('descr="Red"')
@@ -552,14 +553,14 @@ describe('a group in the line that is turned or flipped', () => {
     const { drawn } = await rtf(`\\pard A{\\shpgrp{\\*\\shpinst\\shpleft0\\shptop0\\shpright1000\\shpbottom2000${space}{\\shp{\\*\\shpinst${rel}}}}}B\\par`)
     // (the file has the turned box, 1000 by 2000 twips)
     expect(drawn[0]).toContain('<wp:extent cx="1270000" cy="635000"/>')
-    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="5400000" flipH="1">')
+    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="16200000" flipH="1">')
     expect(drawn[0]).toContain('<a:chExt cx="1270000" cy="635000"/>')
   })
 
   test('DOC', async () => {
     const { drawn } = await convert({ rect: [0, 0, 1000, 2000], space: [0, 0, 100, 100], flags: 0x80, props: [[0x0004, 90 << 16]], tertiary: [[0x53f, on(0)]], kids: [{ spt: 1, rect: [0, 0, 100, 100] }] })
     expect(drawn[0]).toContain('<wp:extent cx="1270000" cy="635000"/>')
-    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="5400000" flipV="1">')
+    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="16200000" flipV="1">')
     expect(drawn[0]).toContain('<a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm>')
   })
 })
@@ -569,5 +570,31 @@ describe('the gray colors of Word 6/95 drawing objects', () => {
     const { drawn } = await rtf(String.raw`Text{\*\do\dobxcolumn\dobypara\dprect\dpx0\dpy0\dpxsize900\dpysize300\dpfillfggray50\dpfillbggray0\dpfillpat1\dplinegray100}\par`)
     expect(drawn[0]).toContain('<a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill>')
     expect(drawn[0]).toContain('<a:srgbClr val="808080"/></a:solidFill>')
+  })
+})
+
+describe('the look of a shape is read by one rule in DOC and RTF (#833)', () => {
+  const doc: ShapeSpec[] = [
+    { spt: 13, rect: RECT, flags: 0x80, props: [[0x04, 30 << 16], [0x180, 7], [0x181, 0x0000ff], [0x183, 0xff0000], [0x18b, 90 << 16], [0x18c, 100], [0x1bf, on(4, 5)]] },
+    { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(2)], [0x109, 13107]] },
+    { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(1, 2)]] },
+  ]
+  const check = (drawn: string[]) => {
+    expect(drawn[0]).toContain('<a:xfrm rot="19800000" flipV="1">')
+    expect(drawn[0]).toContain('<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="1"/>')
+    expect(drawn[1]).toContain('<a:grayscl/><a:lum bright="40000"/></a:blip>')
+    expect(drawn[2]).toContain('<a:biLevel thresh="50000"/></a:blip>')
+  }
+
+  test('DOC', async () => check((await convert(...doc)).drawn))
+
+  test('RTF', async () => {
+    const shp = (props: string) => `{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright2880\\shpbottom1440\\shpwr3${props}}}\\par `
+    const pic = (more: Record<string, string | number>) => shp(sp({ shapeType: 75, ...more, pib: `{\\pict${PICT}}` }))
+    const { drawn } = await rtf(
+      shp(sp({ shapeType: 13, rotation: 30 << 16, fFlipV: 1, fillType: 7, fillColor: 0x0000ff, fillBackColor: 0xff0000, fillAngle: 90 << 16, fillFocus: 100, fUseShapeAnchor: 1 })) +
+        pic({ pictureGray: 1, pictureBrightness: 13107 }) + pic({ pictureGray: 1, pictureBiLevel: 1 }),
+    )
+    check(drawn)
   })
 })

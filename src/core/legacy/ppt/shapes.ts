@@ -7,7 +7,7 @@ import type { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
 import { geomXml, isLineType } from '../art/geometry'
-import { anchorAttrs, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
+import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
 import { colorRef, P, Props, readFopt, type ColorCtx, type Prop } from '../art/props'
 import type { BlipStore } from './escher'
 import { emu, paragraphsXml, type TextEnv } from './paragraphs'
@@ -356,7 +356,7 @@ export class DrawingWriter {
     const ph = phXml(s.ph)
     return (
       `<p:pic>${this.nv('Pic', s, s.flags & 0x10 ? 'Object' : 'Picture', '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>', ph ? `<p:nvPr>${ph}</p:nvPr>` : '<p:nvPr/>')}` +
-      `<p:blipFill><a:blip r:embed="${rid}"/>${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      `<p:blipFill>${blipXml(p, rid)}${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
       `<p:spPr>${frameXml(f)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr></p:pic>`
     )
   }

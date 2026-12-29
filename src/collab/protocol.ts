@@ -137,8 +137,10 @@
  * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
+ * - 63: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
+ *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
  */
-export const OPS_REV = 58
+export const OPS_REV = 63
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

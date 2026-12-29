@@ -18,7 +18,7 @@ const EMU = 635
 const NUMBERS = [
   'rotation', 'dxTextLeft', 'dyTextTop', 'dxTextRight', 'dyTextBottom', 'anchorText', 'txflTextFlow', 'cropFromTop', 'cropFromBottom', 'cropFromLeft',
   'cropFromRight', 'pictureContrast', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'adjustValue', 'fillType', 'fillColor',
-  'fillOpacity', 'fillBackColor', 'fillBackOpacity', 'fillAngle', 'fillFocus', 'lineColor', 'lineOpacity', 'lineBackColor', 'lineWidth', 'lineStyle',
+  'fillOpacity', 'fillBackColor', 'fillBackOpacity', 'fillAngle', 'fillFocus', 'fillToLeft', 'fillToTop', 'fillToRight', 'fillToBottom', 'lineColor', 'lineOpacity', 'lineBackColor', 'lineWidth', 'lineStyle',
   'lineDashing', 'lineStartArrowhead', 'lineEndArrowhead', 'lineStartArrowWidth', 'lineStartArrowLength', 'lineEndArrowWidth', 'lineEndArrowLength',
   'posh', 'posrelh', 'posv', 'posrelv', 'pctHR', 'alignHR', 'dxHeightHR', 'dxWidthHR',
 ] as const
@@ -30,6 +30,7 @@ for (let k = 2; k <= 8; k++) IDS.push([`adjust${k}Value`, P.adjustValue + k - 1]
 
 /** boolean properties: the set that holds each, and its bit */
 const BOOLEANS: [string, number, number][] = [
+  ['pictureGray', P.pictureBooleans, 2], ['pictureBiLevel', P.pictureBooleans, 1], ['fUseShapeAnchor', P.fillBooleans, 5],
   ['fFilled', P.fillBooleans, 4], ['fLine', P.lineBooleans, 3], ['fHidden', P.groupBooleans, 1], ['fBehindDocument', P.groupBooleans, 5],
   ['fHorizRule', P.groupBooleans, 11], ['fPseudoInline', P.layoutBooleans, 0], ['gtextFBold', 0x00ff, 5], ['gtextFItalic', 0x00ff, 4],
 ]
