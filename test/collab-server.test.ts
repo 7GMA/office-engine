@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startCollab, type Collab } from '../src/collab'
+import { startCollab, type Collab, type UnsentStore } from '../src/collab'
 import { decode, encode } from '../src/collab/codec'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
@@ -13,6 +13,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { opInsert } from '../src/react/edit/input'
+import { Disk } from './unsent-disk'
 import { unzipBlob } from './package-closed'
 import { buildDeck, fullDeck } from './pptx-delete-deck'
 import { plen, runsText, type RRun } from '../src/react/edit/rich'
@@ -365,10 +366,10 @@ describe('reference collab server', () => {
 
   /** column A of `rows` rows: 30,000 characters each, what an undo of clearing them sends in one operation */
   const wide = (rows: number) => Array.from({ length: rows }, (_, r) => `${r}`.padEnd(30_000, 'long text ')).join('\n')
-  const enterWide = async (http: string, ws: string, room: string, name: string) => {
+  const enterWide = async (http: string, ws: string, room: string, name: string, keepUnsent: UnsentStore | false = false) => {
     const client = await DocumentClient.open(new File([await (await fetch(`${http}/rooms/${room}/file?base=0`)).arrayBuffer()], 'wide.csv'), { worker: false })
     await client.call('xlsx.load', 0)
-    const collab = startCollab(client, { transport: ws, room, user: { name }, keepUnsent: false })
+    const collab = startCollab(client, { transport: ws, room, user: { name }, keepUnsent })
     const seen: string[] = []
     collab.on('status', (s) => void seen.push(s))
     for (let i = 0; i < 500 && collab.status !== 'live'; i++) await sleep(10)
@@ -403,6 +404,50 @@ describe('reference collab server', () => {
         x.collab.close()
         x.client.destroy()
       }
+    }, 60_000)
+  }
+
+  for (const kept of [true, false]) {
+    test(`a line that breaks again and again, and a server started again, do not stop a large edit (changes ${kept ? 'kept' : 'not kept'} on the device)`, async () => {
+      const port = 15_000 + Math.floor(Math.random() * 1000)
+      const http = await start(port)
+      const room = `poor${kept}`
+      await fetch(`${http}/rooms/${room}/file`, { method: 'PUT', body: wide(230), headers: { 'X-File-Name': 'wide.csv' } })
+      // cut in the middle of the edit, seven times
+      let cuts = 0
+      let armed = false
+      const line = createServer((client) => {
+        const to = connect(port, 'localhost')
+        let up = 0
+        client.on('data', (d) => {
+          up += d.length
+          if (!armed || cuts >= 7 || up < 2_000_000) return void to.write(d)
+          cuts++
+          client.destroy()
+          to.destroy()
+          if (cuts === 4) void start(port)
+        })
+        to.pipe(client)
+        for (const [x, y] of [[client, to], [to, client]]) x.on('error', () => y.destroy()).on('close', () => y.destroy())
+      })
+      await new Promise<void>((r) => line.listen(0, 'localhost', r))
+      const a = await enterWide(http, `ws://localhost:${(line.address() as AddressInfo).port}/collab`, room, 'Ann', kept ? new Disk().page() : false)
+      const b = await enterWide(http, http.replace('http', 'ws') + '/collab', room, 'Bob')
+      await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 0, r1: 229, c1: 0 } })
+      await settle([a.collab, b.collab])
+      armed = true
+      await a.client.call('xlsx.undo')
+      await a.client.call('xlsx.set', 0, [{ r: 1, c: 4, input: 'later edit' }])
+      for (let i = 0; i < 3000 && a.collab.status !== 'error' && (a.collab.pending || b.collab.session.rev < 3); i++) await sleep(10)
+      expect([a.collab.session.error, a.collab.pending, cuts]).toEqual([undefined, 0, 7])
+      await settle([a.collab, b.collab])
+      expect([await b.text(229, 0), await b.text(1, 4)].map((x) => x?.slice(0, 7))).toEqual(['229long', 'later e'])
+      expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+      for (const x of [a, b]) {
+        x.collab.close()
+        x.client.destroy()
+      }
+      line.close()
     }, 60_000)
   }
 

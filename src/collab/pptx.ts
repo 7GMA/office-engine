@@ -11,6 +11,7 @@ import { conflictsP, newShapeId, transformP, type POp, type PSlideOp } from './p
 import type { PptxCollabResult } from './pptx-worker'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { TOO_LARGE } from './protocol'
 
 const CAPTURED = new Set<keyof Methods>(['pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.history', 'pptx.stamp', 'pptx.entered', 'pptx.forget'])
 
@@ -210,11 +211,18 @@ export class PptxCollab implements Adapter<POp> {
     to.push(target)
     const op: POp = { t: 'revert', id: this.id(), target, which, follows: true }
     const done = this.done
-    const r = (await this.submit!(op)) as PptxCollabResult
-    // (nothing of it is here to take back: the step is left, and the one before it taken)
-    if (op.rec === null) {
+    const pass = () => {
       this.undoStack = this.undoStack.filter((id) => id !== target)
       this.redoStack = this.redoStack.filter((id) => id !== target)
+    }
+    const r = (await this.submit!(op).catch((e: Error) => {
+      // (too large to share, and it stays so: passed by, so that the next undo is of what was done before it)
+      if (e.message === TOO_LARGE) pass()
+      throw e
+    })) as PptxCollabResult
+    // (nothing of it is here to take back: the step is left, and the one before it taken)
+    if (op.rec === null) {
+      pass()
       if (this.done !== done) return null
       return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
     }

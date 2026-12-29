@@ -7,7 +7,7 @@ import { decode, encode } from '../src/collab/codec'
 import { TOO_LARGE, type Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { conflictsX, transformX, type XOp } from '../src/collab/xlsx-ops'
-import { INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
+import { ARRAY_PART, INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
 import { ZipArchive } from '../src/core/zip'
 import { openSource } from '../src/core/source'
 import { book, rows, type CellSpec } from './xlsx-builder'
@@ -1599,7 +1599,7 @@ describe('collab xlsx: an edit larger than the room takes', () => {
   const pair = async (parts: number) => {
     const hub = new CollabHub()
     const join = async (name: string) => {
-      const client = await DocumentClient.open(await book({ sheets: [{ name: 'Data', rows: rows([['first']]) }] }), { worker: false })
+      const client = await DocumentClient.open(await book({ sheets: [{ name: 'Data', rows: rows([['first']]) + '<row r="401"><c r="A401"><f t="array" ref="A401:A402">{1;2}</f><v>1</v></c></row><row r="402"><c r="A402"><v>2</v></c></row>' }] }), { worker: false })
       await client.call('xlsx.load', 0)
       await sleep(20)
       const transport = new MemoryTransport(hub)
@@ -1667,6 +1667,12 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     expect(await said(paste(399, 2))).toBe(TOO_LARGE)
     await same(a, b)
     expect([a.collab.session.rev, (await at(b, 399, 0))?.slice(0, 7), await at(b, 399, 2)]).toEqual([rev, 'row 399', undefined])
+    // refused for what is where they go, over the cells cut themselves: known once they are cleared, before anybody hears
+    const { rev: held } = a.collab.session
+    const clip = await a.client.call('xlsx.copy', 0, { r0: 300, c0: 0, r1: 399, c1: 0 })
+    expect(await said(a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 301, c0: 0, r1: 400, c1: 0 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 300, c0: 0 }, moved: true, clears: true }))).toBe(ARRAY_PART)
+    await same(a, b)
+    expect([a.collab.session.rev, (await at(a, 300, 0))?.slice(0, 7), (await at(a, 399, 0))?.slice(0, 7)]).toEqual([held, 'row 300', 'row 399'])
     // one half of its undo, or of its redo, is refused: the other is taken back
     const { fits } = a.collab.session
     for (const which of ['undo', 'redo'] as const)

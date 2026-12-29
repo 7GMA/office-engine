@@ -219,6 +219,19 @@ export interface Snapshot<Op = unknown> {
   rev?: number
 }
 
+/**
+ * Operations too large to go in one message (a server closes the connection on a message past its limit, and the client
+ * would send it again for ever): `s` is piece `at` of the `of` their JSON was cut into. The pieces come in order, on one
+ * connection, with other messages between them or not; the hub reads the whole as if it had come at once. Sent only to a
+ * hub that says how much it takes so (`welcome.parts`). It stands where the operations do, and is no list: a server that
+ * refuses `ops` messages itself refuses these, and one that looks through their operations fails instead of finding none.
+ */
+export interface OpsPart {
+  at: number
+  of: number
+  s: string
+}
+
 export type ClientMsg =
   /**
    * Joins a room. `base`: on the first join, the snapshot the client joins from (default 0, the original upload), whose
@@ -232,14 +245,8 @@ export type ClientMsg =
    * stays as it is for the clients that made them.
    */
   | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number; needs?: number }
-  | { t: 'ops'; id: string; base: number; ops: unknown[] }
-  /**
-   * An `ops` message too large to go as one (a server closes the connection on a message past its limit, and the client
-   * would send it again for ever): `s` is piece `at` of the `of` its JSON was cut into. They come in order, on one
-   * connection, with other messages between them or not; the hub reads the whole as if it had come at once. Sent only
-   * to a hub that says how much it takes so (`welcome.parts`).
-   */
-  | { t: 'part'; at: number; of: number; s: string }
+  /** `ops`: the operations, or a part of them (see `OpsPart`) */
+  | { t: 'ops'; id: string; base: number; ops: unknown[] | OpsPart }
   | { t: 'presence'; data: unknown }
   /**
    * A fingerprint of the document as the client holds it after batch `seq`, with no change of its own pending (see
@@ -247,13 +254,17 @@ export type ClientMsg =
    */
   | { t: 'digest'; seq: number; d: string }
 
-/** the characters of one `part`: at three bytes each still under 1 MB, which is what the strictest servers take */
+/** the characters of one part: at three bytes each still under 1 MB, which is what the strictest servers take */
 export const PART = 256 * 1024
 /**
  * What a hub puts together of one message's parts, in characters: a full column of a sheet put back by an undo (about 53
  * million) goes through. It bounds what a connection makes the hub hold, and how long reading it holds everybody up.
  */
 export const MAX_PARTS = 64 * 1024 * 1024
+/** how long a hub waits for the next part (ms) before it lets go of those it has: a line of 25 kbit/s brings one in that */
+export const PART_WAIT = 5 * 60_000
+/** what it says then: the batch in flight is sent again, from its first part */
+export const PARTS_LOST = 'The rest of a change did not come; send it again'
 
 /** why an edit larger than that is not made: said where it was asked for */
 export const TOO_LARGE = 'This change is too large for a shared document, so it was not made.'
@@ -261,6 +272,12 @@ export const TOO_LARGE = 'This change is too large for a shared document, so it 
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 const optCount = (v: unknown): v is number | undefined => v === undefined || count(v)
 const optText = (v: unknown): v is string | undefined => v === undefined || (typeof v === 'string' && v.length > 0 && v.length <= 200)
+
+/** (so many and no more, none of them empty: parts that add up to nothing would fill the hub all the same) */
+function checkPart(raw: unknown): OpsPart | null {
+  const p = (raw ?? {}) as Record<string, unknown>
+  return count(p.at) && count(p.of) && p.at < p.of && p.of <= 10_000 && typeof p.s === 'string' && p.s ? { at: p.at, of: p.of, s: p.s } : null
+}
 
 /**
  * A message as a client may send it, or null: what arrives on a connection is whatever its sender wrote. A hub reads
@@ -292,9 +309,10 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
     }
   }
   if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null
-  if (m.t === 'ops') return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && Array.isArray(m.ops) ? { t: 'ops', id: m.id, base: m.base, ops: m.ops } : null
-  // (so many and no more, none of them empty: parts that add up to nothing would fill the hub all the same)
-  if (m.t === 'part') return count(m.at) && count(m.of) && m.at < m.of && m.of <= 10_000 && typeof m.s === 'string' && m.s ? { t: 'part', at: m.at, of: m.of, s: m.s } : null
+  if (m.t === 'ops') {
+    const ops = Array.isArray(m.ops) ? m.ops : checkPart(m.ops)
+    return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && ops ? { t: 'ops', id: m.id, base: m.base, ops } : null
+  }
   if (m.t === 'presence') return { t: 'presence', data: m.data }
   return null
 }
@@ -305,7 +323,7 @@ export type HubMsg =
    * base file to it (first join from a snapshot; see `Snapshot`); `reset` when the hub can't continue from the client's state (history lost or dropped, or another
    * history than the client's); `key`, what gives the client its `site` again when it reconnects; `digest`, the hub
    * compares fingerprints: a client sends its `digest` only then (a hub from before them refuses the message as
-   * malformed, which stops the client); `parts`, the characters of a message the hub takes in `part`s
+   * malformed, which stops the client); `parts`, the characters of one batch's operations the hub takes in parts (see `OpsPart`)
    */
   | { t: 'welcome'; site: number; key?: string; digest?: boolean; parts?: number; seq: number; from: number; log: Batch[]; peers: PeerInfo[]; reset?: boolean; ctx?: Entry[]; init?: unknown[]; origin?: string }
   | { t: 'batch'; b: Batch }

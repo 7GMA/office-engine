@@ -11,7 +11,7 @@
  */
 import { cssColor } from '../core/color'
 import { decode } from './codec'
-import { checkClientMsg, MALFORMED, MAX_PARTS, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { checkClientMsg, MALFORMED, MAX_PARTS, PART_WAIT, PARTS_LOST, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type OpsPart, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -292,9 +292,11 @@ export class CollabHub {
     let site = 0
     let rev = 0
     let closed = false
-    /** what is here of a message that comes in parts */
-    let parts: string[] = []
-    let size = 0
+    /** the batch that comes in parts, and what is here of it */
+    let coming: { id: string; got: string[]; size: number } | null = null
+    /** the batch whose parts were let go: the rest of them, still on their way, are nothing */
+    let lost: string | undefined
+    let late: ReturnType<typeof setTimeout> | undefined
     /** messages received while the room loads */
     let queued: ClientMsg[] | null = null
     const broadcast = (m: HubMsg, except?: number) => {
@@ -362,7 +364,33 @@ export class CollabHub {
         r.digests.clear()
       }
     }
-    const receive = (raw: ClientMsg): void => {
+    /** puts a part of batch `id` with those before it: the operations, once all of them are here */
+    const gather = (id: string, { at, of, s }: OpsPart): unknown[] | undefined => {
+      if (at === 0) [coming, lost] = [{ id, got: [], size: 0 }, undefined]
+      else if (id === lost) return
+      clearTimeout(late)
+      const c = coming
+      coming = null
+      if (c?.id === id && c.got.length === at && (c.size += s.length) <= MAX_PARTS) {
+        c.got.push(s)
+        if (c.got.length < of) {
+          coming = c
+          late = setTimeout(() => {
+            ;[coming, lost] = [null, id]
+            send({ t: 'error', message: PARTS_LOST })
+          }, PART_WAIT)
+          return
+        }
+        try {
+          const ops = decode(c.got.join(''))
+          if (Array.isArray(ops)) return ops
+        } catch {
+          // (not JSON)
+        }
+      }
+      send({ t: 'error', message: MALFORMED })
+    }
+    const receive = (raw: ClientMsg) => {
       if (closed) return
       // (from the network: whatever was sent)
       const msg = checkClientMsg(raw)
@@ -386,30 +414,7 @@ export class CollabHub {
         )
         return
       }
-      if (!room) {
-        parts = []
-        return send({ t: 'error', message: 'Not joined' })
-      }
-      if (msg.t === 'part') {
-        if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })
-        if (msg.at === 0) [parts, size] = [[], 0]
-        size += msg.s.length
-        if (msg.at !== parts.length || size > MAX_PARTS) {
-          parts = []
-          return send({ t: 'error', message: MALFORMED })
-        }
-        parts.push(msg.s)
-        if (parts.length < msg.of) return
-        const text = parts.join('')
-        parts = []
-        let whole: ClientMsg | undefined
-        try {
-          whole = decode<ClientMsg>(text)
-        } catch {
-          // (not JSON: said below)
-        }
-        return whole?.t === 'ops' ? receive(whole) : send({ t: 'error', message: MALFORMED })
-      }
+      if (!room) return send({ t: 'error', message: 'Not joined' })
       if (msg.t === 'ops') {
         if (room.ids.has(msg.id)) return
         // a room that was reset is gone: what is sent to it would be numbered after the old history and stored with the new
@@ -419,9 +424,12 @@ export class CollabHub {
         if (msg.base < room.start || msg.base < room.floor || room.seq - msg.base > (this.opts.maxBehind ?? 4000)) {
           return send({ t: 'error', message: TOO_OLD })
         }
+        // (all that is asked of a batch above is asked of its first part: nothing is kept of one that would be refused)
+        const ops = Array.isArray(msg.ops) ? msg.ops : gather(msg.id, msg.ops)
+        if (!ops) return
         const p = room.peers.get(site)
         const b: Batch = {
-          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops: msg.ops,
+          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops,
           time: Date.now(), user: p?.info.id ?? p?.info.name,
           ...(rev ? { rev } : {}),
         }
@@ -441,7 +449,8 @@ export class CollabHub {
       receive,
       close: () => {
         closed = true
-        parts = []
+        clearTimeout(late)
+        coming = null
         if (!room || !room.peers.has(site)) return
         room.peers.delete(site)
         broadcast({ t: 'leave', site })

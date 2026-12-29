@@ -16,7 +16,7 @@
  */
 import { cssColor } from '../core/color'
 import { encode } from './codec'
-import { OPS_REV, PART, PEER_COLORS, REFUSED_OPS, TOO_LARGE, type Batch, type ClientMsg, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
+import { OPS_REV, PART, PARTS_LOST, PEER_COLORS, REFUSED_OPS, TOO_LARGE, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
 import type { Transport } from './transport'
 import { arrived, Keeper, moveUp, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
 
@@ -111,11 +111,6 @@ export interface Adapter<Op> {
    */
   digest?(): Promise<string | undefined> | string | undefined
   /**
-   * An op that is not refused for its size: it completes, or takes back, what was shared already. Too large for the hub,
-   * it stops the session, with the document whole and the person told.
-   */
-  must?(op: Op): boolean
-  /**
    * An op its caller finishes once it is answered (a style made, then applied): put back after a reload it would be a
    * half of what was done, so it is not kept on the device, and nothing says it is.
    */
@@ -201,6 +196,8 @@ export interface SessionState<Op = unknown> {
   site: number
   /** the key the hub gave with `site` */
   key?: string
+  /** what the hub takes in parts, until the next one says: there may be edits before that, on a connection that is down */
+  most?: number
   joined: boolean
   counter: number
   log: Entry<Op>[]
@@ -425,6 +422,7 @@ export class CollabSession<Op = unknown> {
     this.rev = st.rev
     this.site = st.site
     this.key = st.key
+    this.most = st.most ?? 0
     this.joined = st.joined
     this.counter = st.counter
     this.log = st.log
@@ -460,6 +458,7 @@ export class CollabSession<Op = unknown> {
       rev: this.rev,
       site: this.site,
       key: this.key,
+      most: this.most,
       joined: this.joined,
       counter: this.counter,
       log: [...this.log],
@@ -595,10 +594,10 @@ export class CollabSession<Op = unknown> {
 
   /** whether the hub takes `op` as it is now, in parts if need be (one that takes none does not say what it takes) */
   fits(op: Op): boolean {
-    if (!this.most || this.adapter.must?.(op)) return true
+    if (!this.most) return true
     // (what it says may have changed since it was measured)
     if (op && typeof op === 'object') sizes.delete(op)
-    // (`wireSize` is off by the characters JSON escapes, up to six for one; the rest is for what the message says besides)
+    // (`wireSize` is off by the characters JSON escapes, up to six for one; the rest is for the list they go in)
     return wireSize(op) <= this.most / 8 || encode(op).length <= this.most - 1000
   }
 
@@ -791,13 +790,21 @@ export class CollabSession<Op = unknown> {
   private send() {
     const batch = this.inflight!
     this.sentBy = this.link
-    const msg: ClientMsg = { t: 'ops', id: batch.id, base: batch.base, ops: batch.items.map((i) => i.op).filter(notNull) }
-    if (!this.most || this.weight(batch) <= PART) return this.transport.send(msg)
-    const text = encode(msg)
+    const { id, base } = batch
+    const ops = batch.items.map((i) => i.op).filter(notNull)
+    if (!this.most || this.weight(batch) <= PART) return this.transport.send({ t: 'ops', id, base, ops })
+    const text = encode(ops)
     // (an edit the caller had applied already, or one that grew as it was moved past others': `submit` refuses the rest)
     if (text.length > this.most) return this.fail('A change is too large to reach the server', 'large')
     const of = Math.ceil(text.length / PART)
-    for (let at = 0; at < of; at++) this.transport.send({ t: 'part', at, of, s: text.slice(at * PART, (at + 1) * PART) })
+    for (let at = 0; at < of; at++) this.transport.send({ t: 'ops', id, base, ops: { at, of, s: text.slice(at * PART, (at + 1) * PART) } })
+  }
+
+  /** the batch in flight once more: its ops were rebased onto everything up to `rev` meanwhile, so that is their base now */
+  private sendAgain() {
+    if (!this.inflight) return
+    this.inflight.base = this.rev
+    this.send()
   }
 
   private weight(batch: { items: Item<Op>[] }): number {
@@ -809,12 +816,14 @@ export class CollabSession<Op = unknown> {
    * (the server says so, and the client hears it: it may still be sending when the connection goes), or again and again
    * on a large batch: sent once more it would close it once more, for ever, with everything behind it waiting. The
    * session stops, and what is pending is set aside for the person to copy, or to try again (`retry`): the count is a
-   * guess, which a poor link may give as well. Where nothing is kept a wrong one costs more, and it is made only of a
-   * batch that can be past the 16 MB of `BATCH_BYTES`, at three bytes for a character.
+   * guess, which a poor link may give as well. None is made with a hub that takes parts: no message is large then, so it
+   * is the link, and the batch is sent until it is there. Where nothing is kept a wrong guess costs more, and it is made
+   * only of a batch that can be past the 16 MB of `BATCH_BYTES`, at three bytes for a character.
    */
   private closedOn(batch: { items: Item<Op>[] }, link: number, tooBig: boolean) {
     if (this.inflight !== batch || this.sentBy !== link || this.status === 'error') return
     if (!tooBig) {
+      if (this.most) return
       if (this.weight(batch) <= (this.keeping ? BATCH_BYTES / 4 : BATCH_BYTES)) return
       this.drops++
       if (this.drops < DROPS) return
@@ -1124,10 +1133,8 @@ export class CollabSession<Op = unknown> {
         // (all that was sequenced is here: the changes of a page before are moved past it, then sent as ours)
         await this.takeUp()
         if (this.inflight) {
-          // not sequenced before the connection dropped: its ops were rebased onto everything up to
-          // `rev` meanwhile, so that is their base now (the hub ignores it if the first send arrived)
-          this.inflight.base = this.rev
-          this.send()
+          // not sequenced before the connection dropped (the hub ignores it if the first send arrived)
+          this.sendAgain()
         }
         await this.flush()
         // (what was to be sent was more than this hub takes)
@@ -1158,6 +1165,8 @@ export class CollabSession<Op = unknown> {
       case 'error':
         // (before the welcome it is about joining, not about what is pending)
         if (this.welcomed !== link) return this.fail(m.message)
+        // (let go while this end was asleep, say: nothing is wrong with what is pending)
+        if (m.message === PARTS_LOST) return this.sendAgain()
         // only what is refused for what it is is set aside: sent again, it would be refused again
         if (REFUSED_OPS.includes(m.message)) return this.fail(m.message, 'failed')
         this.stoppedWith()

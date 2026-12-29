@@ -119,8 +119,6 @@ export class XlsxCollab implements Adapter<XOp> {
   private steps = new Map<XOp, Inverse>()
   /** cells being cut and pasted, by both operations that do it */
   private moves = new WeakMap<XOp, Move>()
-  /** operations that take back the half of a step whose other half was refused */
-  private halves = new WeakSet<XOp>()
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
@@ -342,7 +340,7 @@ export class XlsxCollab implements Adapter<XOp> {
       if (this.undoStack.some((x) => x.kind === 'op' && x.id === clear.id)) {
         // (refused once the cells were cleared: they are put back)
         this.undoStack = this.undoStack.filter((x) => x.kind !== 'op' || x.id !== clear.id)
-        await this.restore(clear.id, 'prev')
+        await this.submit!({ t: 'revert', id: this.id(), target: clear.id, which: 'prev', follows: true })
       }
       if (this.done === done) this.redoStack = redo
       this.publishHistory()
@@ -425,9 +423,10 @@ export class XlsxCollab implements Adapter<XOp> {
       return Promise.all(which === 'prev' ? both : [...both].reverse()).then(
         ([paste, clear]) => (paste ? withCleared(paste, clear) : clear),
         async (err) => {
-          // (one of them refused, too large: the other alone would leave the cells nowhere, or twice)
+          // (one of them refused, too large: the other alone would leave the cells nowhere, or twice. It goes back as it
+          // came: a record says what was before and after, so it is as large either way)
           const done = await Promise.allSettled(both)
-          for (const [i, x] of [e, next].entries()) if (done[i].status === 'fulfilled') await this.restore(x.id, which === 'prev' ? 'next' : 'prev')
+          for (const [i, x] of [e, next].entries()) if (done[i].status === 'fulfilled') await this.submit!({ t: 'revert', id: this.id(), target: x.id, which: which === 'prev' ? 'next' : 'prev', follows: true })
           this.pass(e, next)
           throw err
         },
@@ -435,17 +434,6 @@ export class XlsxCollab implements Adapter<XOp> {
     }
     this.publishHistory()
     return this.back(e, which)
-  }
-
-  /** takes back (or makes again) one half of a step, the other half of which was refused */
-  private restore(target: string, which: 'prev' | 'next'): Promise<unknown> {
-    const op: XOp = { t: 'revert', id: this.id(), target, which, follows: true }
-    this.halves.add(op)
-    return this.submit!(op)
-  }
-
-  must(op: XOp): boolean {
-    return this.halves.has(op)
   }
 
   /** these steps cannot be taken: passed by, so that the next undo is of what was done before them */
@@ -579,7 +567,8 @@ export class XlsxCollab implements Adapter<XOp> {
       return this.write(op, kind)
     }
     try {
-      // (a paste that would be refused clears nothing. Over the very cells cut, that is known only once they are cleared)
+      // (a paste that would be refused clears nothing. Over the very cells cut, that is known only once they are cleared:
+      // they are put back before anybody hears of it, however many they are)
       const { clear, paste } = move
       const [g, to] = [(clear.op as { range: Range }).range, (paste.op as { range: Range }).range]
       if (!this.fits(paste)) throw new Error(TOO_LARGE)
@@ -587,6 +576,13 @@ export class XlsxCollab implements Adapter<XOp> {
       if (!over) await this.client.direct('collab.xlsx.vet', paste)
       const res = await this.write(op, kind)
       if (op.renamed && paste.op.op === 'paste') paste.op = { ...paste.op, cells: clearedClip(paste.op.cells, paste.op.from, paste.op.from.name ?? '', op.renamed) }
+      if (over)
+        try {
+          await this.client.direct('collab.xlsx.vet', paste)
+        } catch (e) {
+          await this.revert(res.undo)
+          throw e
+        }
       return res
     } catch (e) {
       move.refused = e

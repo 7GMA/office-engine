@@ -1262,6 +1262,51 @@ describe('what is larger than a server takes', () => {
     }, 60_000)
   }
 
+  test('a document handed over while offline knows what the room takes before it is connected again', async () => {
+    const hub = new CollabHub()
+    const a = await open('docx', hub, 'Ann')
+    takes(a.transport, 1 << 20)
+    await live(a)
+    a.transport.drop()
+    const next = restart(a, hub, { name: 'Ann', color: '#ff0000' })
+    takes(next.transport, 1 << 20)
+    // (the server is not there yet)
+    const connect = next.transport.connect.bind(next.transport)
+    next.transport.connect = () => next.transport.onStatus!('closed')
+    await until(() => next.collab.status === 'offline', 'offline')
+    const bytes = new Uint8Array(1 << 20)
+    bytes.set(PNG)
+    expect(await next.editor!.insertImages([new Blob([bytes], { type: 'image/png' })], caret(next, para(next, 1))).then(() => 'put', (e: Error) => e.message)).toBe(TOO_LARGE)
+    await type(next, 'AFTER', 1)
+    connect()
+    await settle([next])
+    expect(await times(next, 'AFTER')).toBe(1)
+    await same(hub, [next])
+    next.collab.close()
+  }, 60_000)
+
+  test('pptx: an undo larger than the room takes is refused and passed by', async () => {
+    const hub = new CollabHub()
+    const a = await open('pptx', hub, 'Ann')
+    takes(a.transport, 60_000)
+    await live(a)
+    const box = (x: number) => a.client.call('pptx.shapes', 0, [{ op: 'xfrm', top: (moved.els.find((e) => e.top !== undefined) as { top: number }).top, box: { x, y: 10, w: 60, h: 60 } }])
+    const moved = await a.client.call('pptx.slide', 0)
+    await box(10)
+    await box(20)
+    await settle([a])
+    const { fits } = a.collab.session
+    a.collab.session.fits = (op) => (op as { rec?: unknown }).rec === undefined
+    expect(await a.client.call('pptx.undo').then(() => 'undone', (e: Error) => e.message)).toBe(TOO_LARGE)
+    a.collab.session.fits = fits
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 1, redo: 0 })
+    await a.client.call('pptx.undo')
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 0, redo: 1 })
+    await settle([a])
+    await same(hub, [a])
+    a.collab.close()
+  }, 60_000)
+
   for (const away of [false, true]) {
     test(`text larger than the hub takes, in the document already when it is shared, stops the session and says so${away ? ' (typed offline)' : ''}`, async () => {
       const a = await open('docx', new CollabHub(), 'Ann')
