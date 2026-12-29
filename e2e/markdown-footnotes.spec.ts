@@ -71,6 +71,22 @@ test('a mark leads to its note and the number of a note back to its mark, by cli
   expect(v.errors).toEqual([])
 })
 
+test('a link to a heading in the text of a note goes there, by click and by key', async () => {
+  for (const params of [{}, EDIT]) {
+    const v = await open(`# Top part\n\n${filler}\n## The *end* part\n\nLast.[^y]\n\n[^y]: See [the top](#top-part).\n`, params)
+    for (const key of [false, true]) {
+      await v.page.evaluate(() => { document.querySelector('.de-scroll')!.scrollTop = 1e6 })
+      await seen(v, '.de-footnote')
+      const link = v.page.locator('.de-footnote a[data-anchor]')
+      if (key) await link.press('Enter')
+      else await link.click()
+      await seen(v, '.de-page [data-pa="0"]')
+    }
+    expect(v.errors).toEqual([])
+    await v.page.close()
+  }
+})
+
 test('back from a note while editing: the caret is behind the mark, and text goes in there', async () => {
   const v = await open(MD, EDIT)
   await v.page.locator('[data-footnote="1"] button').click()

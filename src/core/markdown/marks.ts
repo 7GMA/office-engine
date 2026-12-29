@@ -197,13 +197,16 @@ export function titleOf(r: Run, table: Table, kind: 'l' | 'p' = 'l'): string | u
   return ''
 }
 
+const NOTE_ONLY = /^\[\^[^\]\s]+\]$/
+
 /** where each construct written as it was stands: what two readings must have at the same place */
 export function placesOf(u: Unit): string[] {
   const out: string[] = []
   runLists(u).forEach((runs, list) => {
     let at = 0
     for (const r of runs) {
-      if (r.raw !== undefined) out.push(`${list}:${at}:${r.raw.replace(/\s+/g, ' ')}`)
+      // (whether a `[^label]` is a footnote's mark is said by its run, however it is written)
+      if (r.raw !== undefined && !NOTE_ONLY.test(r.raw)) out.push(`${list}:${at}:${r.raw.replace(/\s+/g, ' ')}`)
       at += r.math || r.pic !== undefined ? 1 : r.t.length
     }
   })

@@ -322,7 +322,7 @@ export const zhCn: Strings = {
     // the editable area and each of its pages, as screen readers name them
     documentArea: '文档正文',
     pageLabel: (n: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? n.toLocaleString(locale) : n} 页，共 ${locale ? count.toLocaleString(locale) : count} 页`,
-    notReplaced: (n: number) => `有 ${n} 处匹配未替换：它们位于页眉、页脚、文本框、域或嵌套表格中。`,
+    notReplaced: (n: number) => `有 ${n} 处匹配未替换：它们位于页眉、页脚、脚注、文本框、域或嵌套表格中。`,
     markdownLost: (what: string) => `Markdown 文件无法原样保留全部内容：${what}。`,
     htmlLost: (what: string) => `HTML 文件无法按显示内容保留全部：${what}。`,
     picturesLeft: (n: number) => `已略过 ${n} 张图片：剪贴板中只有其地址`,

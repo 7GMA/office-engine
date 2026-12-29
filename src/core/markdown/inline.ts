@@ -43,6 +43,9 @@ export interface References {
   notes?: Map<string, NoteText>
 }
 
+/** `[^label]`, what a footnote's mark is written as */
+export const NOTE_MARK = /^\[(\^[^\]\s]{1,200})\]/
+
 const PUNCTUATION = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
 const isEscapable = (c: string | undefined) => !!c && PUNCTUATION.includes(c)
 const isSpaceOrTab = (c: string | undefined) => c === ' ' || c === '\t'
@@ -419,8 +422,8 @@ function tree(items: Item[]): Inline[] {
 /** the footnote that the brackets from `i` to `end`, `[^label]`, are a mark of, if they are */
 function footnote(s: string, i: number, end: number, refs: References): NoteText | undefined {
   const note = refs.notes?.get(normalizeLabel(s.slice(i + 1, end - 1)))
-  // (a second definition of a label is text; a link or a picture is one also with a footnote's label as its text)
-  if (!note || (i === 0 && s[end] === ':') || (s[end] === '(' ? inlineTail(s, end) : s[end] === '[' && linked(s, end, refs))) return undefined
+  // (a link or a picture is one also with a footnote's label as its text)
+  if (!note || (s[end] === '(' ? inlineTail(s, end) : s[end] === '[' && linked(s, end, refs))) return undefined
   return note
 }
 
@@ -443,8 +446,8 @@ const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 /** the raw HTML the viewer reads as formatting, where each has its other end (`<sup>` and `<sub>`: Markdown has no marks for them) */
 export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
-/** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
-export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[]): Inline[] {
+/** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own; `head`: a heading or a cell, where no footnote is defined */
+export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[], head = false): Inline[] {
   const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
     if (!made) return undefined
     const c: Construct = { kind, lit: s.slice(from, to), shown, target }
@@ -695,6 +698,12 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
         mark.lastIndex = i
         if (mark.test(s)) {
           const end = mark.lastIndex
+          // (a second definition of a label is text, and no mark of the first)
+          if (i === 0 && !head && s[end] === ':' && refs.notes?.has(normalizeLabel(s.slice(1, end - 1)))) {
+            text(s.slice(0, end))
+            i = end
+            continue
+          }
           const c = note('footnote', i, end)
           const of = footnote(s, i, end, refs)
           if (of) {

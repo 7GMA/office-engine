@@ -144,12 +144,18 @@ export function settle(runs: Run[], drop = 0): Run[] {
     while (j < kept.length && space(kept[j].t)) j++
     const a = kept[i - 1]
     const b = kept[j]
+    // (a formula and a footnote's mark say no link: that is of the text beyond them)
+    let x = i - 1
+    while (x > 0 && bareOf(kept[x], kept[i].href)) x--
+    let y = j
+    while (y < kept.length - 1 && bareOf(kept[y], kept[i].href)) y++
+    const [left, right] = [kept[x], kept[y]]
     for (let k = i; k < j; k++) {
       // (in a code span a space is a space of code)
       // (a space is of a link only when it was: two links to one address stay two)
       const own = kept[k].href
-      const mk = shared(kept[k].mk, a.mk, b.mk)
-      kept[k] = { t: kept[k].t, m: a.m & b.m, ...(own && a.href === own && b.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
+      const mk = shared(kept[k].mk, left.mk, right.mk)
+      kept[k] = { t: kept[k].t, m: a.m & b.m, ...(own && left.href === own && right.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
     }
     i = j
   }
@@ -161,6 +167,9 @@ export function settle(runs: Run[], drop = 0): Run[] {
   }
   return out
 }
+
+/** whether a run in a link to `href` has no link of its own: a formula, a footnote's mark, a space between two of them */
+const bareOf = (r: Run, href: string | undefined) => !!href && (!!r.math || !!r.note || space(r.t))
 
 /** the marks in all of the three */
 function shared(own?: string, a?: string, b?: string): string | undefined {
@@ -208,6 +217,12 @@ function runKey(runs: Run[]): string {
   for (const r of runs) {
     if (r.math || r.pic !== undefined) {
       out.push(r.math ? [r.math.delim, r.math.tex] : [r.pic, r.alt ?? '', r.href ?? ''])
+      text = undefined
+      continue
+    }
+    // (a footnote's mark is not the text that reads like it)
+    if (r.note) {
+      out.push(['^', r.t, r.m])
       text = undefined
       continue
     }
@@ -355,7 +370,13 @@ export function unitsOfSource(md: string): SourceUnits {
           if (n.made) Object.assign(n.made, { lit: mark, shown: mark, id })
           out.push({ t: mark, m, note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
         } else if (n.t === 'link') {
+          const [from, had] = [out.length, n.made?.id]
           walk(n.children, m, href ?? safeHref(n.href), safeHref(n.href) && !href ? marks(mk, n.made) : mk)
+          // (around a formula or a footnote's mark only: nothing in the document says that it is a link)
+          if (n.made?.id && !had && !out.slice(from).some((r) => r.pic !== undefined || (r.href && r.t.trim()))) {
+            marked.delete(n.made.id)
+            delete n.made.id
+          }
         } else if (n.t === 'image') {
           const alt = cleanAlt(plain(n.children))
           const held = DATA_PICTURE.test(n.src) && !!dataPicture(n.src, 0, 0)
@@ -465,7 +486,7 @@ function plain(nodes: Inline[]): string {
 // ---------------------------------------------------------------- of a document
 
 /** what of a paragraph of the document a file cannot say */
-export type Unsaid = 'format' | 'indent' | 'break' | 'cells'
+export type Unsaid = 'format' | 'indent' | 'break' | 'cells' | 'picture'
 
 export type DocUnit = Unit & {
   /** the paragraph (or a table's first cell's) it is */
@@ -476,6 +497,8 @@ export type DocUnit = Unit & {
   extra?: Unsaid[]
   /** the pictures in it, with their addresses */
   pictures?: { pic: number; alt: string; src: string }[]
+  /** the footnotes with a mark in it that is text now: of a code block */
+  noted?: number[]
 }
 
 const MONO = /courier|mono|consolas|menlo|fira code|source code/i
@@ -609,8 +632,23 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
   const depth = list ? (p.ilvl ?? 0) + 1 : Math.max(0, Math.round(((p.ps.indL ?? 0) - q * 18) / 36))
   const base = { q, depth, pid: p.pid ?? 0, ...(p.from !== undefined && p.from !== p.pid ? { from: p.from } : {}) }
   if (p.code !== undefined) {
-    const text = p.runs.map((r) => (r.t === 'text' && !r.s.vanish && r.tc?.k !== 'del' ? r.text : '')).join('')
-    return { ...base, k: 'code', lang: p.code, text }
+    const noted: number[] = []
+    let left = false
+    // (it holds text only: a formula, a footnote's mark and a picture by its address are there as they are written)
+    const text = p.runs.map((r) => {
+      if (r.t === 'img' && r.tc?.k !== 'del') {
+        left ||= r.away === undefined
+        return r.away === undefined ? '' : `![${r.alt ?? ''}](${r.away})`
+      }
+      if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish || r.tc?.k === 'del') return ''
+      if (r.t === 'text') return r.text
+      if (r.math) return r.math.delim + r.math.tex + r.math.delim
+      const note = r.note?.[0] === 'foot' ? shown.notes[Number(r.note[1]) - 1] : undefined
+      if (!note) return ''
+      noted.push(Number(r.note![1]))
+      return note.mark
+    }).join('')
+    return { ...base, k: 'code', lang: p.code, text, ...(noted.length ? { noted } : {}), ...(left ? { extra: ['picture'] } : {}) }
   }
   const h = p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
   const pictures: NonNullable<DocUnit['pictures']> = []

@@ -315,7 +315,7 @@ export const de: Strings = {
     // the editable area and each of its pages, as screen readers name them
     documentArea: 'Dokumenttext',
     pageLabel: (n: number, count: number, locale: string | undefined = undefined) => `Seite ${locale ? n.toLocaleString(locale) : n} von ${locale ? count.toLocaleString(locale) : count}`,
-    notReplaced: (n: number) => (n === 1 ? '1 Treffer wurde nicht ersetzt: Er steht in einer Kopf- oder Fußzeile, einem Textfeld, einem Feld oder einer Tabelle in einer Tabelle.' : `${n} Treffer wurden nicht ersetzt: Sie stehen in Kopf- oder Fußzeilen, Textfeldern, Feldern oder Tabellen in Tabellen.`),
+    notReplaced: (n: number) => (n === 1 ? '1 Treffer wurde nicht ersetzt: Er steht in einer Kopf- oder Fußzeile, einer Fußnote, einem Textfeld, einem Feld oder einer Tabelle in einer Tabelle.' : `${n} Treffer wurden nicht ersetzt: Sie stehen in Kopf- oder Fußzeilen, Fußnoten, Textfeldern, Feldern oder Tabellen in Tabellen.`),
     markdownLost: (what: string) => `Die Markdown-Datei konnte nicht alles wie zuvor behalten: ${what}.`,
     htmlLost: (what: string) => `Die HTML-Datei konnte nicht alles wie angezeigt behalten: ${what}.`,
     picturesLeft: (n: number) => (n === 1 ? 'Ein Bild wurde ausgelassen: Die Zwischenablage enthält nur seine Adresse' : `${n} Bilder wurden ausgelassen: Die Zwischenablage enthält nur ihre Adressen`),

@@ -2,7 +2,7 @@
  * The footnotes and endnotes after the pages: of a document's web page and its print, and below the last page of a
  * Markdown document (the pages have their references only)
  */
-import { memo, type CSSProperties, type Ref } from 'react'
+import { memo, type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import { cssColor } from '../../core/color'
 import { listPlaces } from '../../core/docx/structure'
 import type { Block } from '../../core/docx/types'
@@ -83,13 +83,15 @@ interface NotesBelowProps {
   zoom: number
   docStyle: CSSProperties
   onBack: (id: string) => void
+  /** a click or Enter on a link to a place in the document */
+  onLink: (e: MouseEvent | KeyboardEvent) => void
 }
 
 /** the footnotes of a Markdown document, as a sheet of their own below its last page */
-export const NotesBelow = memo(function NotesBelow({ root, cited, notes, ctx, top, left, width, sides, zoom, docStyle, onBack }: NotesBelowProps) {
+export const NotesBelow = memo(function NotesBelow({ root, cited, notes, ctx, top, left, width, sides, zoom, docStyle, onBack, onLink }: NotesBelowProps) {
   const str = useStrings()
   return (
-    <div ref={root} className="de-footnotes" role="region" aria-label={str.docx.footnotes} style={{ top, left, width }}>
+    <div ref={root} className="de-footnotes" role="region" aria-label={str.docx.footnotes} style={{ top, left, width }} onClick={onLink} onKeyDown={onLink}>
       <div className="de-doc" style={{ ...docStyle, zoom, padding: `24px ${sides[1]}pt 24px ${sides[0]}pt` } as CSSProperties}>
         {(JSON.parse(cited) as [string, string][]).map(([id, mark]) => {
           const blocks = notes.foot.get(id) ?? []

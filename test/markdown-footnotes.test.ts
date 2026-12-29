@@ -248,6 +248,92 @@ test('what comes to stand against a mark does not take it in: the space deleted 
   }
 })
 
+describe('a mark in a code block, which holds text only', () => {
+  const MD = '```\ncode\n```\n\nAlpha[^a] $x$ beta.\n\nEnd[^b]\n\n[^a]: The *note*.\n\n    Its second.\n\n[^b]: Other.\n'
+  const TEXT = '```\ncodeAlpha[^a] $x$ beta.\n```\n\nEnd[^b]\n\n[^a]: The *note*.\n\n    Its second.\n\n[^b]: Other.\n'
+  test('joined into it, from above and from below: the mark is its text, and the footnote stays as text', async () => {
+    expect(await edited(MD, (d) => opBackspace(d.ed, caret({ pa: '1', o: 0 })))).toEqual({ text: TEXT, lost: [] })
+    expect(await edited(MD, (d) => opDelete(d.ed, { a: spot(d, 'code'), f: { pa: '1', o: 0 } }))).toEqual({ text: TEXT, lost: [] })
+    expect((await read(TEXT)).notes).toEqual([['1', 'Other.']])
+    // (and a picture, which was gone without a word)
+    const picture = '```\ncode\n```\n\nA ![pic](https://e.org/a.png)[^a]\n\n[^a]: Note.\n'
+    expect(await edited(picture, (d) => opBackspace(d.ed, caret({ pa: '1', o: 0 })))).toEqual({ text: '```\ncodeA ![pic](https://e.org/a.png)[^a]\n```\n\n[^a]: Note.\n', lost: [] })
+    // (a deletion that begins in the text above takes the block into the paragraph: there the mark is one)
+    const above = 'Alpha[^a] beta\n\n```\ncode\n```\n\n[^a]: Note.\n'
+    expect(await edited(above, (d) => opDelete(d.ed, { a: spot(d, ' b'), f: { pa: '1', o: 2 } }))).toEqual({ text: 'Alpha[^a] b`de`\n\n[^a]: Note.\n', lost: [] })
+  })
+  test('a paragraph given the look of a code block', async () => {
+    const md = '```\ncode\n```\n\nAlpha[^a] beta.\n\n[^a]: Note.\n'
+    const d = await open(md)
+    d.ed.input.sel = () => caret({ pa: '1', o: 2 })
+    d.ed.setPara({ style: (d.st.blocks[0] as Paragraph).sid })
+    for (let i = 0; i < 300 && (d.st.blocks[1] as Paragraph).code === undefined; i++) await new Promise<void>((r) => setImmediate(r))
+    expect(await d.save()).toEqual({ text: '```\ncode\n```\n\n```\nAlpha[^a] beta.\n```\n\n[^a]: Note.\n', lost: [] })
+    d.ed.undo()
+    expect(await d.save()).toEqual({ text: md, lost: [] })
+    d.client.destroy()
+  })
+  test('pasted and dragged into it; called elsewhere too, the footnote is one', async () => {
+    const md = '```\ncode\n```\n\nAlpha[^a] beta.\n[^a]: Note.\n'
+    const data = new Map<string, string>()
+    const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+    const put = (cut: boolean) => async (d: Doc) => {
+      d.ed.copy({ a: { pa: '1', o: 0 }, f: { pa: '1', o: 6 } }, dt, cut)
+      d.ed.pasteRich(caret({ pa: '0', o: 2 }), dt)
+      for (let i = 0; i < 300 && (i < 4 || d.ed.busy); i++) await new Promise<void>((r) => setImmediate(r))
+    }
+    for (const [cut, want] of [[false, '```\ncoAlpha[^a]de\n```\n\nAlpha[^a] beta.\n[^a]: Note.\n'], [true, '```\ncoAlpha[^a]de\n```\n\nbeta.\n\n[^a]: Note.\n']] as const) {
+      const d = await open(md)
+      await put(cut)(d)
+      expect(await d.save()).toEqual({ text: want, lost: [] })
+      while (d.ed.canUndo) d.ed.undo()
+      expect(await d.save()).toEqual({ text: md, lost: [] })
+      d.client.destroy()
+    }
+  })
+})
+
+test('a space beside a mark or a formula in the text of a link: the link stays one', async () => {
+  const defs = '\n\nEnd\n\n[^1]: Note.\n\n[^2]: Two.\n\n[r]: https://e.org "T"\n'
+  for (const it of ['[^1] text', 'link [^1]text', 'link [^1] text', 'link[^1] [^2] text', 'li **bo [^1] ld** nk', '$x$ text', 'link $x$ text', 'link $x$ [^1] text'].map((t) => (/^[l]/.test(t) ? t : 'link' + t)))
+    for (const tail of ['(https://e.org)', '(https://e.org "T")', '[r]']) {
+      const md = `a [${it}]${tail} b[^1][^2]${defs}`
+      expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, 'End')), 'Q'))).toEqual({ text: md.replace('End', 'EndQ'), lost: [] })
+      expect(await edited(md, (d) => opInsert(d.ed, caret({ pa: '0', o: 0 }), 'Q'))).toEqual({ text: 'Q' + md, lost: [] })
+    }
+})
+
+test('a link around a mark or a formula only is in the file as long as its line is, and said when it is not', async () => {
+  const defs = '\n\nEnd\n\n[^1]: Note.\n'
+  for (const it of ['[^1]', '**[^1]**', '$x$', ' [^1] ']) {
+    const md = `a[^1] [${it}](https://e.org) b${defs}`
+    expect(await edited(md, () => {})).toEqual({ text: md, lost: [] })
+    expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, 'End')), 'Q'))).toEqual({ text: md.replace('End', 'EndQ'), lost: [] })
+  }
+})
+
+test('a definition that is text stays that text, whatever is typed at it', async () => {
+  const md = 'a[^1]\n\n[^1]: Note.\n\n[^1]: Second.\n\n[^2]: Uncalled.\n\n[^2]: Again.\n'
+  for (const [pa, o, t] of [['1', 0, 'Q'], ['1', 0, 'Q '], ['1', 4, 'Q'], ['1', 11, 'Q'], ['2', 0, 'Q'], ['2', 4, 'Q'], ['3', 0, 'Q '], ['3', 5, 'Q']] as const) {
+    const d = await open(md)
+    opInsert(d.ed, caret({ pa, o }), t)
+    const { text, lost } = await d.save()
+    expect(lost).toEqual([])
+    const again = await open(text)
+    expect(shown(again.st.blocks)).toEqual(shown(d.st.blocks))
+    expect(noteTexts(again)).toEqual([['1', 'Note.']])
+    d.client.destroy()
+    again.client.destroy()
+  }
+})
+
+test('a mark that begins a heading or a cell is one before a ":" too', async () => {
+  const md = '# [^1]: x\n\n| [^1]: h | b |\n| - | - |\n| [^1]: c | d |\n\n[^1]: Note.\n'
+  expect(await read(md)).toEqual({ text: ['⟦1⟧: x', '⟦1⟧: h', 'b', '⟦1⟧: c', 'd'], notes: [['1', 'Note.']] })
+  expect(await edited(md, (d) => opInsert(d.ed, caret({ pa: '0', o: 4 }), 'Q'))).toEqual({ text: md.replace('x', 'xQ'), lost: [] })
+  expect(render(md)).toMatch(/<h1[^>]*><sup.*<td><sup/s)
+})
+
 test('a link with a title and a mark in its text pasted into another file keeps the title; the mark stays behind', async () => {
   const d = await open('a [li[^1]nk](https://e.org "T") b\n\n[^1]: Note.\n')
   const other = await open('Z\n')

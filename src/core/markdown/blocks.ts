@@ -35,7 +35,7 @@ interface Span {
 type Leaf = Span &
   (
     | { t: 'paragraph'; lines: string[]; /** the last line of a `$$` formula in it */ mathTo: number }
-    | { t: 'heading'; level: number; text: string }
+    | { t: 'heading'; level: number; text: string; atx?: boolean }
     | { t: 'rule' }
     | { t: 'fence'; mark: string; indent: number; lang: string; lines: string[] }
     | { t: 'indented'; lines: string[] }
@@ -401,7 +401,7 @@ class Parser {
       }
       if (first === '#' && (m = ATX_OPEN.exec(s))) {
         interrupt()
-        this.add({ t: 'heading', level: m[0].length, text: atxText(s, m[0].length), start: this.ln, end: this.ln })
+        this.add({ t: 'heading', level: m[0].length, text: atxText(s, m[0].length), atx: true, start: this.ln, end: this.ln })
         this.closeLeaf()
         return
       }
@@ -642,9 +642,9 @@ class Parser {
   /** the blocks as the tree has them, their text read */
   private blocks(nodes: Node[]): Block[] {
     const out: Block[] = []
-    const inline = (s: string) => {
+    const inline = (s: string, head = false) => {
       const made: Construct[] | undefined = this.constructs ? [] : undefined
-      const nodes = parseInline(s, this.refs, this.math, this.tags, made)
+      const nodes = parseInline(s, this.refs, this.math, this.tags, made, head)
       if (made?.length) this.constructs!.set(nodes, made)
       return nodes
     }
@@ -653,18 +653,18 @@ class Parser {
       if (n.t === 'paragraph') {
         // (nothing is left of one that was definitions)
         if (n.lines[0]) out.push({ t: 'paragraph', children: inline(n.lines[0]) })
-      } else if (n.t === 'heading') out.push({ t: 'heading', level: n.level, children: inline(n.text) })
+      } else if (n.t === 'heading') out.push({ t: 'heading', level: n.level, children: inline(n.text, n.atx) })
       else if (n.t === 'rule') out.push({ t: 'rule' })
       else if (n.t === 'fence' || n.t === 'indented') {
         const text = n.lines.length ? n.lines.join('\n') + '\n' : ''
         out.push({ t: 'code', lang: n.t === 'fence' ? n.lang : '', text, fenced: n.t === 'fence' })
       } else if (n.t === 'table') {
-        const head = n.head.map(inline)
+        const head = n.head.map((s) => inline(s, true))
         const rows = n.rows.map((cells) => {
           // as many cells as the header's, the missing ones empty while the document has not had too many of those
           const empty = Math.min(Math.max(0, head.length - cells.length), MAX_FILLED_CELLS - this.filled)
           this.filled += empty
-          return n.head.slice(0, cells.length + empty).map((_, k) => inline(cells[k] ?? ''))
+          return n.head.slice(0, cells.length + empty).map((_, k) => inline(cells[k] ?? '', true))
         })
         out.push({ t: 'table', align: n.align, head, rows })
       } else if (n.t === 'quote') out.push({ t: 'quote', children: this.blocks(n.children) })

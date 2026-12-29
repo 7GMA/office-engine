@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
@@ -2090,6 +2090,17 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   const noteOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-note-to]')?.dataset.noteTo
   const anchorOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-anchor]')?.dataset.anchor
+  /** a click or Enter on a link to a place in the document */
+  const followAnchor = (e: ReactMouseEvent | ReactKeyboardEvent) => {
+    const name = 'key' in e && e.key !== 'Enter' ? undefined : anchorOf(e.target)
+    if (name === undefined) return
+    if ('key' in e) e.preventDefault()
+    // (a press that selected text in the link is no click on it)
+    else if (!(getSel(e.currentTarget as HTMLElement)?.isCollapsed ?? true)) return
+    gotoAnchor(name)
+  }
+  const anchorRef = useRef(followAnchor)
+  anchorRef.current = followAnchor
 
   // ---- controller: zoom, page, headings, undo ----
   const { ctl, headless } = viewer
@@ -2282,17 +2293,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onKeyDown={(e) => {
             const note = e.key === 'Enter' ? noteOf(e.target) : undefined
             if (note !== undefined) return void (e.preventDefault(), gotoFootnote(note))
-            const name = e.key === 'Enter' ? anchorOf(e.target) : undefined
-            if (name === undefined) return
-            e.preventDefault()
-            gotoAnchor(name)
+            followAnchor(e)
           }}
           onClick={(e) => {
             const note = noteOf(e.target)
             if (note !== undefined && (getSel(e.currentTarget)?.isCollapsed ?? true)) gotoFootnote(note)
-            const name = anchorOf(e.target)
-            // (a press that selected text in the link is no click on it)
-            if (name !== undefined && (getSel(e.currentTarget)?.isCollapsed ?? true)) gotoAnchor(name)
+            followAnchor(e)
             if (!cm) return
             // a click on commented text shows its thread
             const ids = (e.target as HTMLElement).closest?.<HTMLElement>('[data-cm]')?.dataset.cm?.split(' ') ?? []
@@ -2351,6 +2357,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             zoom={z}
             docStyle={docStyle}
             onBack={(id) => backRef.current(id, true)}
+            onLink={(e) => anchorRef.current(e)}
           />
         )}
         {imgBox && (
