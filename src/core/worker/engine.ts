@@ -12,6 +12,7 @@ import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
+import { noteBoxes } from '../xlsx/comments'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { signsOf } from '../xlsx/numfmt'
@@ -452,6 +453,11 @@ export class Engine {
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':
         return this.need(this.xlsx).totals(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
+      case 'xlsx.noteBoxes': {
+        const wb = this.need(this.xlsx)
+        const at = wb.sheets[args[0] as number]
+        return at ? noteBoxes(wb.pkg, wb.comments, at.path) : []
+      }
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':

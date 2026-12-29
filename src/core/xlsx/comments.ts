@@ -9,7 +9,7 @@ import { plainStream } from '../xmlform'
 import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { PartData } from '../zipwrite'
-import { kid, kids, textOf, type XEl } from '../xml'
+import { decodeEntities, kid, kids, textOf, type XEl } from '../xml'
 import type { SheetInfo } from './types'
 import { colName, parseRef } from './workbook'
 
@@ -326,6 +326,56 @@ function moveShape(shape: string, dr: number, dc: number, r: number, c: number):
       return `<x:Anchor>${moved.join(', ')}</x:Anchor>`
     })
 }
+
+/** a note set to stay visible ("Show/Hide Note"): what is drawn on the sheet for it, where the file has it */
+export interface NoteBox {
+  /** the comment it is of */
+  id: string
+  /** the cell the note was on in the file: a note that moved takes its box along */
+  r: number
+  c: number
+  /** the corners of the box: a cell, and px from its top left */
+  from: { r: number; c: number; dx: number; dy: number }
+  to: { r: number; c: number; dx: number; dy: number }
+  text: string
+  /** the note begins with the name of its author, as Excel writes one */
+  named?: boolean
+  /** the fill of the box, `#rrggbb` */
+  fill?: string
+}
+
+/** the notes of the sheet at `path` that stay visible. A thread, or a note answered or changed (it is saved as one), has no such box */
+export async function noteBoxes(pkg: OpcPackage, store: XlsxComments, path: string): Promise<NoteBox[]> {
+  const out: NoteBox[] = []
+  const vml = store.parts.get(path)?.vml
+  let shapes: Map<string, string> | undefined
+  for (const { root, replies } of store.threads()) {
+    const at = root.at
+    const orig = store.orig.get(root.id)
+    if (!at || !('sheet' in at) || at.sheet !== path || replies.length || !orig?.note || !orig.ref || orig.note.text !== root.text) continue
+    shapes ??= noteShapes(vml && pkg.has(vml) ? await pkg.text(vml) : undefined)
+    const [r, c] = parseRef(orig.ref)
+    const shape = shapes.get(`${r},${c}`) ?? orig.shape
+    const visible = shape && /<x:Visible\s*(?:\/>|>\s*([^<]*?)\s*<)/i.exec(shape)
+    if (!shape || !visible || /^(?:f|false|0)$/i.test(visible[1] ?? '')) continue
+    const a = (/<x:Anchor>([^<]*)<\/x:Anchor>/.exec(shape)?.[1] ?? '').split(',').map((x) => Number(x.trim()))
+    if (a.length !== 8 || !a.every((x) => Number.isFinite(x))) continue
+    const fill = /^<v:shape\b[^>]*?\sfillcolor\s*=\s*["'](#[0-9a-f]{3}(?:[0-9a-f]{3})?)\b/i.exec(shape)?.[1].toLowerCase()
+    out.push({
+      id: root.id, r, c,
+      from: { c: a[0], dx: a[1], r: a[2], dy: a[3] },
+      to: { c: a[4], dx: a[5], r: a[6], dy: a[7] },
+      text: root.text,
+      ...(orig.note.author && legacyNamed(orig.note.xml, orig.note.author) ? { named: true } : {}),
+      ...(fill ? { fill: fill.length === 4 ? '#' + [...fill.slice(1)].map((x) => x + x).join('') : fill } : {}),
+    })
+  }
+  return out.sort((a, b) => a.r - b.r || a.c - b.c)
+}
+
+/** whether the text of a note (its XML) begins with `name:` */
+const legacyNamed = (xml: string, name: string) =>
+  [...xml.matchAll(/<(?:[\w.-]+:)?t\b[^>]*>([^<]*)</g)].map((m) => decodeEntities(m[1])).join('').startsWith(name + ':')
 
 function vmlShape(n: number, r: number, c: number): string {
   return (
