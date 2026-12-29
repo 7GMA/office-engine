@@ -27,9 +27,10 @@ const CHANGES: ReadonlySet<string> = new Set(['ins', 'del', 'moveTo', 'moveFrom'
  * The check boxes and drop-down lists among the runs of the paragraph `p` that are one object of the model each: what
  * each shows, by the mark its result follows (`separate`, else `end`), and the runs they are made of. Not one with
  * text for its result (what another program or a converter wrote is shown), inside the instruction of another field,
- * sharing a run with the marks of another, hidden, or partly in a tracked change.
+ * sharing a run with the marks of another, partly in a tracked change, or with a run that is `hidden` (by whatever
+ * makes it so: a style as well).
  */
-export function formFields(p: XEl, runs: Iterable<XEl>, paged: (instr: string) => boolean): { shown: Map<XEl, { text: string; sz?: number }>; runs: Set<XEl> } {
+export function formFields(p: XEl, runs: Iterable<XEl>, paged: (instr: string) => boolean, hidden: (run: XEl) => boolean): { shown: Map<XEl, { text: string; sz?: number }>; runs: Set<XEl> } {
   type Open = { instr: string; ff?: XEl; at?: XEl; marks: XEl[]; from: number; other: number; out: boolean }
   const out = { shown: new Map<XEl, { text: string; sz?: number }>(), runs: new Set<XEl>() }
   const all: XEl[] = []
@@ -56,7 +57,7 @@ export function formFields(p: XEl, runs: Iterable<XEl>, paged: (instr: string) =
             if (!shown) continue
             const own = all.slice(f.from)
             changes ??= changesOf(p)
-            const alone = own.every((x) => changes!.get(x) === changes!.get(own[0]) && !kid(kid(x, 'rPr'), 'vanish') && x.c.every((y) => y.n !== 'fldChar' || f.marks.includes(y)))
+            const alone = own.every((x) => changes!.get(x) === changes!.get(own[0]) && !hidden(x) && x.c.every((y) => y.n !== 'fldChar' || f.marks.includes(y)))
             // (what follows in this run is read later: another field that begins there is met then)
             if (!alone) continue
             out.shown.set(f.at ?? c, shown)

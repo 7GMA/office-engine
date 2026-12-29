@@ -762,7 +762,7 @@ export class Converter {
     this.fieldMarks = scan
     // (not in what is not shown, or is a page number's: the instruction of a field begun in a paragraph before)
     const savedForms = this.forms
-    const form = scan.form && !this.fields[this.fields.length - 1]?.hid ? formFields(el, this.cur.runs.keys(), (instr) => !!fieldKind(instr)) : undefined
+    const form = scan.form && !this.fields[this.fields.length - 1]?.hid ? formFields(el, this.cur.runs.keys(), (instr) => !!fieldKind(instr), (r) => !!this.lookOf(r, base).vanish) : undefined
     this.forms = form?.shown
     for (const r of form?.runs ?? []) scan.runs.add(r)
     const parts: Paragraph[] = [cur]
@@ -1011,9 +1011,15 @@ export class Converter {
     }
   }
 
+  /** the look of a run, in text of the look `base` */
+  private lookOf(r: XEl, base: RunStyle): RunStyle {
+    const rPr = kid(r, 'rPr')
+    return merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+  }
+
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+    const s = this.lookOf(r, base)
     const { src, d, cm, in: stands } = this.srcOf(r)
     // every object of the run is in the comment ranges its text is in, and stands where it does
     const sink: Sink =
@@ -1100,6 +1106,8 @@ export class Converter {
       switch (c.n) {
         case 'fldChar': {
           const type = c.a.fldCharType
+          // (a check box or a list of a form: one object, which stands for its field)
+          const form = this.forms?.get(c)
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
@@ -1128,7 +1136,7 @@ export class Converter {
             }
             if (f) {
               // (a field nothing was made of, one with an empty result, still has its place in a header)
-              if (f.fi && !f.named && !f.kind) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
+              if (f.fi && !f.named && !f.kind && !form) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
               otherChanges(f)
               // (the runs of a field inside another are that one's too)
               const around = this.fields[this.fields.length - 2]
@@ -1138,9 +1146,8 @@ export class Converter {
             this.openFields.delete(f?.n ?? 0)
           }
           part(c, type?.[0])
-          // (a check box or a list of a form: one object, which stands for its field)
-          const form = this.forms?.get(c)
-          if (form) sink.push({ t: 'ref', text: form.text, s: form.sz ? { ...s, sz: form.sz } : s, form: true, src, ...(d ? { d } : {}) })
+          // (at its end the field is no longer an open one, and says itself which it is)
+          if (form) sink.push({ t: 'ref', text: form.text, s: form.sz ? { ...s, sz: form.sz } : s, form: true, src, ...(d ? { d } : {}), ...(f?.fi && !this.fields.length ? { fi: f.fi } : {}) })
           break
         }
         case 'instrText':

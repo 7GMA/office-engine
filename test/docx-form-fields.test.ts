@@ -103,6 +103,33 @@ describe('the field of the form in the saved file', () => {
     expect(x.text()).toBe('ab Z\ufffc Ycd \ufffc ef')
   })
 
+  test('one with a run that is hidden, by itself or by a style, is no box: text typed beside it leaves its three runs as they were', async () => {
+    const styles = '<w:style w:type="character" w:styleId="Gone"><w:name w:val="Gone"/><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="Under"><w:name w:val="Under"/><w:basedOn w:val="Gone"/></w:style><w:style w:type="paragraph" w:styleId="GoneP"><w:name w:val="GoneP"/><w:rPr><w:vanish/></w:rPr></w:style>'
+    const runs = TICKED.split(/(?<=<\/w:r>)/)
+    const hide = (which: string, rPr: string) => runs.map((r, i) => (which[i] === 'h' ? r.replace('<w:r>', `<w:r><w:rPr>${rPr}</w:rPr>`) : r)).join('')
+    for (const which of ['h--', '-h-', '--h', 'hh-', 'h-h', '-hh', 'hhh'])
+      for (const look of ['<w:vanish/>', '<w:rStyle w:val="Gone"/>', '<w:rStyle w:val="Under"/>']) {
+        const line = p(run('ab '), hide(which, look), run(' cd'))
+        const x = await open(line, { styles })
+        expect(x.para().runs.some((r) => r.t === 'ref')).toBe(false)
+        await x.type('Z', 0)
+        // (an end that is hidden where the begin is not: the field is open to the reader, and its paragraph read only)
+        const typed = /^-.h$/.test(which) ? line : line.replace('ab ', 'Zab ')
+        expect([which, look, (await x.save()).body]).toEqual([which, look, typed])
+      }
+    // (the marks of a hidden paragraph shown again: the style of the paragraph hides the instruction)
+    const shownAgain = '<w:vanish w:val="0"/>'
+    const line = `<w:p><w:pPr><w:pStyle w:val="GoneP"/></w:pPr>${run('ab ', shownAgain)}${hide('h-h', shownAgain)}${run(' cd', shownAgain)}</w:p>`
+    const x = await open(line, { styles })
+    await x.type('Z', 0)
+    expect((await x.save()).body).toBe(line.replace('ab ', 'Zab '))
+    // and one a style hides that its runs show is a box
+    const y = await open(p(hide('hhh', '<w:rStyle w:val="Gone"/>' + shownAgain), run(' cd')), { styles })
+    expect(y.para().runs[0]).toMatchObject({ t: 'ref', text: '☒' })
+    await y.type('Z', y.end())
+    expect(marks((await y.save()).body)).toBe('be')
+  })
+
   test('one Backspace takes it whole; Undo brings it back', async () => {
     const x = await open(LINE)
     opBackspace(x.ed, x.sel(4))
