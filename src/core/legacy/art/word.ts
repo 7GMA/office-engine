@@ -6,7 +6,7 @@
 import { escAttr, escText } from '../../raw'
 import { geomXml, isLineType } from './geometry'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, srcRectXml, turned, xfrmXml, type Frame } from './paint'
-import { colorRef, P, type ColorCtx, type Props } from './props'
+import { P, shapeColors, type Props } from './props'
 
 export interface ArtShape {
   /** shape type (MSOSPT) */
@@ -73,13 +73,7 @@ const painted = (s: ArtShape) => s.spt !== 75 && (s.spt !== 0 || s.props.has(P.p
 export const drawable = (s: ArtShape) => painted(s) && s.spt !== 201
 
 /** the colors of a shape (Word has no color scheme: a scheme color keeps the property's default) */
-export function colors(p: Props): ColorCtx {
-  const base: ColorCtx = { scheme: [] }
-  const fill = colorRef(p.get(P.fillColor) ?? 0xffffff, base) ?? 'FFFFFF'
-  const line = colorRef(p.get(P.lineColor) ?? 0, base) ?? '000000'
-  const fillBack = colorRef(p.get(P.fillBackColor) ?? 0xffffff, { ...base, fill, line }) ?? 'FFFFFF'
-  return { ...base, fill, line, fillBack, lineBack: colorRef(p.get(P.lineBackColor) ?? 0xffffff, base) ?? 'FFFFFF', shadow: '808080' }
-}
+export const colors = (p: Props) => shapeColors(p)
 
 const fillOf = (s: ArtShape, image?: () => string) => (s.props.flag(P.fillBooleans, 4, painted(s)) ? fillXml(s.props, colors(s.props), image) : undefined)
 const lineOf = (s: ArtShape) => (s.props.flag(P.lineBooleans, 3, painted(s)) ? lineXml(s.props, colors(s.props)) : undefined)

@@ -402,6 +402,12 @@ describe('PowerPoint 97-2003', () => {
     ])
   })
 
+  test('a gradient to a darker or lighter fill color', async () => {
+    const b = oneSlide(() => [0x10cc01f0, 0x104602f0, 0x100000f0].map((v, i) => shape({ spt: 1, at: [100 + 400 * i, 100, 300, 300], props: [[P.fillType, 7], [P.fillFocus, 100], [P.fillColor, oa('FF0000')], [P.fillBackColor, v]] })))
+    const fills = shapes((await openPpt(b.build())).slides[0]).map((e) => e.fill)
+    expect(fills.map((f) => (f as { css: string }).css)).toEqual(['cc0000', 'ffb9b9', 'ff0000'].map((c) => `linear-gradient(180deg, #ff0000 0%, #${c} 100%)`))
+  })
+
   test('a gradient around a rectangle has it where the file says (#833)', async () => {
     const to = (l: number, t: number, r: number, b: number): [number, number][] => [[0x018d, fixed(l)], [0x018e, fixed(t)], [0x018f, fixed(r)], [0x0190, fixed(b)]]
     const fills = await fillsOf([

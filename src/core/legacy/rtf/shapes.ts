@@ -18,7 +18,7 @@ const EMU = 635
 const NUMBERS = [
   'rotation', 'dxTextLeft', 'dyTextTop', 'dxTextRight', 'dyTextBottom', 'anchorText', 'txflTextFlow', 'cropFromTop', 'cropFromBottom', 'cropFromLeft',
   'cropFromRight', 'pictureContrast', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'adjustValue', 'fillType', 'fillColor',
-  'fillOpacity', 'fillBackColor', 'fillBackOpacity', 'fillAngle', 'fillFocus', 'fillToLeft', 'fillToTop', 'fillToRight', 'fillToBottom', 'lineColor', 'lineOpacity', 'lineBackColor', 'lineWidth', 'lineStyle',
+  'fillOpacity', 'fillBackColor', 'fillBackOpacity', 'fillAngle', 'fillFocus', 'fillToLeft', 'fillToTop', 'fillToRight', 'fillToBottom', 'lineColor', 'lineOpacity', 'lineBackColor', 'shadowColor', 'lineWidth', 'lineStyle',
   'lineDashing', 'lineStartArrowhead', 'lineEndArrowhead', 'lineStartArrowWidth', 'lineStartArrowLength', 'lineEndArrowWidth', 'lineEndArrowLength',
   'posh', 'posrelh', 'posv', 'posrelv', 'pctHR', 'alignHR', 'dxHeightHR', 'dxWidthHR',
 ] as const
