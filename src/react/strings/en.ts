@@ -324,6 +324,9 @@ export const en = {
   },
 
   docx: {
+    // the editable area and each of its pages, as screen readers name them
+    documentArea: 'Document text',
+    pageLabel: (n: number, count: number, locale: string | undefined = undefined) => `Page ${locale ? n.toLocaleString(locale) : n} of ${locale ? count.toLocaleString(locale) : count}`,
     notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, text boxes, fields or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,

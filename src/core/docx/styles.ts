@@ -112,6 +112,12 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'cs': s.cs = onOff(c); break
       case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
       case 'shd': s.shd = shading(c); break
+      case 'lang': {
+        if (c.a.val) s.lang = c.a.val
+        if (c.a.eastAsia) s.langEa = c.a.eastAsia
+        if (c.a.bidi) s.langBidi = c.a.bidi
+        break
+      }
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
       case 'spacing': { const v = num(c.a.val); if (v !== undefined) s.spacing = v ? v / 20 : undefined; break }
     }

@@ -7,9 +7,12 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, Table, TableCell } from '../types'
 import { spaceOf } from '../spacing'
+import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { columnWidths } from '../table-fit'
 import { shownCell, tableSide } from '../table-look'
+import type { TagNode } from '../../draw/types'
+import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
@@ -24,7 +27,9 @@ export interface Sink {
   /** a heading (outline level 0-8) at y */
   heading(title: string, level: number, y: number): void
   /** a float of a paragraph whose top is at `y`, in a column whose left edge is at `x` */
-  float(f: FloatObj, x: number, y: number): void
+  float(f: FloatObj, x: number, y: number, tags?: ParaTags): void
+  /** where what is drawn stands in the structure of a tagged PDF; none: it is not tagged (headers, repeated rows) */
+  tag?: { tagger: Tagger; in: TagNode }
 }
 
 /** a paragraph laid out: its lines and the room around them */
@@ -133,18 +138,20 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
   const boxB = y + h + (last && pb.joinBottom ? pb.after : 0)
   const shd = color(ps.shd)
   if (shd) sink.items.push({ t: 'path', d: rectPath(boxL, boxT, boxR - boxL, boxB - boxT), fill: { t: 'color', color: shd } })
-  for (let k = from; k < to; k++) drawLine(pb.m, pb.lines[k], x, y + shift, sink.items)
+  const tags = sink.tag?.tagger.para(p, sink.tag.in)
+  for (let k = from; k < to; k++) drawLine(pb.m, pb.lines[k], x, y + shift, sink.items, tags)
   // a bookmark at the line its text begins on: what stands before a line break in its paragraph is above it
   p.bm?.forEach((name, i) => {
     const k = lineFrom(pb.m, pb.lines, pb.m.bm?.[i] ?? 0)
     if (k >= from && (k < to || last)) sink.anchor(name, k === 0 ? top : y + shift + pb.lines[k].top)
   })
   if (first) {
-    if (ps.outline !== undefined && ps.outline < 9) {
+    const level = headingLevel(p)
+    if (level) {
       const title = paraText(p)
-      if (title) sink.heading(title, ps.outline, top)
+      if (title) sink.heading(title, level - 1, top)
     }
-    if (withFloats) for (const fo of pb.m.floats) sink.float(fo, x, top)
+    if (withFloats) for (const fo of pb.m.floats) sink.float(fo, x, top, tags)
   }
   const line = (b: Border | undefined, x1: number, y1: number, x2: number, y2: number) => {
     if (b) sink.items.push(...borderLine(b, x1, y1, x2, y2))
@@ -476,8 +483,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       if (need > h && !t.rows[ri + span - 1].exact) rows[ri + span - 1].h += need - h
     }
   }
-  let head = 0
-  while (head < rows.length && rows[head].header) head++
+  let head = headerRows(rows)
   // (a table of header rows only has none to repeat: it is split like any other, as in the view)
   if (head === rows.length) head = 0
   /** for each row, the cells merged into it from rows above (a part of the table starting there draws them) */
@@ -500,6 +506,8 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   }
   const drawCell = (c: CellBox, cx: number, top: number, h: number, sink: Sink, shown?: Shown) => {
     const cell = c.cell
+    const node = sink.tag?.tagger.cell(t, cell, sink.tag.in)
+    const inside: Sink = node ? { ...sink, tag: { tagger: sink.tag!.tagger, in: node } } : sink
     if (c.shd) sink.items.push({ t: 'path', d: rectPath(cx, top, c.w, h), fill: { t: 'color', color: c.shd } })
     if (shown) {
       const { part, fresh } = shown
@@ -508,10 +516,10 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const free = fresh && part.next === undefined ? h - c.pad[0] - c.pad[2] - part.h : 0
       const off = cell.vAlign === 'middle' ? Math.max(0, free / 2) : cell.vAlign === 'bottom' ? Math.max(0, free) : 0
       if (shown.cut) {
-        const inner: Sink = { ...sink, items: [] }
+        const inner: Sink = { ...inside, items: [] }
         part.draw(cx + c.pad[3], top + padT + off, inner)
         sink.items.push({ t: 'group', clip: rectPath(cx - 1, top, c.w + 2, h), items: inner.items })
-      } else part.draw(cx + c.pad[3], top + padT + off, sink)
+      } else part.draw(cx + c.pad[3], top + padT + off, inside)
     }
     const b = shownCell(t, cell).borders
     const t0 = cssBorder(b.t)

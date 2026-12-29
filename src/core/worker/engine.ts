@@ -1,4 +1,6 @@
 import { DocxDocument } from '../docx/parser'
+import { coreProps } from '../coreprops'
+import { cleanLang } from '../docx/structure'
 import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
@@ -265,6 +267,7 @@ export class Engine {
     let pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     this.turnPhotos = !drawsStored({ imported, from, converted: converted?.format })
+    this.builtHere = !!(imported || from)
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
     this.kind = main.kind
@@ -321,6 +324,8 @@ export class Engine {
         return this.open(args[0] as DocSource, args[1] as OpenParams)
       case 'part':
         return this.need(this.pkg).blob(args[0] as string)
+      case 'props':
+        return this.pkg ? coreProps(this.pkg) : {}
       case 'plain.source':
         return this.plainText
       case 'text.reread':
@@ -620,6 +625,8 @@ export class Engine {
   }
 
   private warned = new Set<string>()
+  /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
+  private builtHere = false
   /** the name the open file was given (`&F` of a sheet's header or footer) */
   private fileName?: string
 
@@ -674,10 +681,10 @@ export class Engine {
    * the pages of `pdf`: a document's pages (`documentPages`), a workbook's (`sheetPages`), or the slides asked for,
    * their notes pages, links between slides as links between pages
    */
-  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint): Promise<Page[]> {
+  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint, tagged = false): Promise<Page[]> {
     // (a zone the runtime does not know is the request's mistake, whatever the file is)
     if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
-    if (this.docx) return this.documentPages(opts, fonts)
+    if (this.docx) return this.documentPages(opts, fonts, tagged)
     if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts, paint)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
@@ -707,12 +714,30 @@ export class Engine {
     return [...slides, ...notes]
   }
 
+  /** what the PDF says of itself: what the call names, else what the file says (`docProps/core.xml`, a document's language) */
+  private async pdfProps(opts: PdfExport): Promise<PdfOptions> {
+    const own = this.pkg ? await coreProps(this.pkg) : {}
+    const said = {
+      title: opts.title || own.title || opts.fallbackTitle,
+      author: opts.author || own.author,
+      subject: opts.subject || own.subject,
+      keywords: opts.keywords || own.keywords,
+      lang: cleanLang(opts.lang) || own.lang || (this.docx && !this.builtHere ? cleanLang(this.docx.styles.lang) : undefined),
+    }
+    return Object.fromEntries(Object.entries(said).filter(([, v]) => v))
+  }
+
   private async pdf(opts: PdfExport): Promise<Blob> {
-    return this.pdfFileOf(await this.pages(opts), opts)
+    return this.pdfFileOf(await this.pages(opts, this.fonts, undefined, this.tags(opts)), opts)
+  }
+
+  /** whether a document's PDF says its structure: not for a backend of the host's, which takes plain pages (it may copy or serialize them) */
+  private tags(opts: PdfExport): boolean {
+    return opts.tagged !== false && !this.pdfBackend
   }
 
   private async pdfFileOf(pages: Page[], opts: PdfExport, onRefused?: () => void): Promise<Blob> {
-    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
+    const info: PdfOptions = { ...(await this.pdfProps(opts)), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
     const bytes = this.pdfBackend ? await this.pdfBackend(pages, info) : await writePdf(pages, info)
     return bytes instanceof Blob ? (bytes.type ? bytes : new Blob([bytes], { type: 'application/pdf' })) : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
   }
@@ -748,7 +773,9 @@ export class Engine {
         check()
       },
     }
-    let pages = await this.pages(opts, fonts, paint)
+    // (a PDF file asked for says its structure as `pdf`'s does; the pictures of the pages have no use for it)
+    const tagged = !!opts.pdf && this.tags(opts)
+    let pages = await this.pages(opts, fonts, paint, tagged)
     if (opts.pdf) {
       const exact = (text: PagesText) =>
         // (text a shaper is needed for reads wrong from the glyphs of a file, as marks without one do: the browser
@@ -757,7 +784,7 @@ export class Engine {
       let file = exact(pagesText(pages))
       // (the platform measured text that is on no page: the pages left out are drawn after all)
       if (file && pages.length < paint.total) {
-        pages = await this.pages(opts, fonts, { ...paint, take: () => true })
+        pages = await this.pages(opts, fonts, { ...paint, take: () => true }, tagged)
         file = exact(pagesText(pages))
       }
       if (file) {
@@ -781,7 +808,7 @@ export class Engine {
    * A document's pages for its PDF (#48): laid out by the library, its text in the font files of `fonts.set`. Read
    * again from the file as it would be saved, so the view's own state is not touched.
    */
-  private async documentPages(opts: PdfExport, fonts: FontBook): Promise<Page[]> {
+  private async documentPages(opts: PdfExport, fonts: FontBook, tagged: boolean): Promise<Page[]> {
     const doc = this.need(this.docx)
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
@@ -791,6 +818,7 @@ export class Engine {
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+      tagged,
     })
     // (pages the document does not have are the request's mistake: a RangeError)
     for (const i of opts.pages ?? []) if (!all[i]) throw new RangeError(`No page ${i + 1}: the document has ${all.length}`)

@@ -32,6 +32,7 @@ import type {
 } from './types'
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
+import { spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
@@ -865,6 +866,7 @@ export class Converter {
           x = { ...x, cm }
         }
         this.made++
+        if (x.t === 'text' || x.t === 'ref' || x.t === 'field') x = { ...x, s: spoken(x.s, x.t === 'field' ? '' : x.text, this.styles.docRs) }
         // pictures, boxes, fields, note references inside w:ins / w:del belong to the change too
         if (this.tc && x.t !== 'text' && !x.tc) x = { ...x, tc: this.tc } as Inline
         // and those in a link are part of it, as its text is

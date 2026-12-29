@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
+import type { Block, DocxMeta, Inline, HFKind, ListMarker, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
@@ -11,6 +11,7 @@ import { pictureInfo, printedSize } from '../../core/picture'
 import { SAVES_SOURCE } from '../../core/plain'
 import { photoTurn } from '../edit/picture'
 import { turnedSize } from '../../core/docx/shapes'
+import { headingLevel, listPlaces, type ListPlace } from '../../core/docx/structure'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useLatest, useSize } from '../common/hooks'
 import { useDropPictures, useFileOps, useFind, useSelectAll, useViewer } from '../common/Slots'
@@ -43,7 +44,7 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, frameOf, joinsOf, inkOver, spaceAround, type RenderCtx, type Space } from './render'
+import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type LineNo, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
@@ -125,8 +126,9 @@ function outlineOf(blocks: Block[], titleId: string | undefined) {
   blocks.forEach((b, bi) => {
     if (b.t !== 'p' || b.pid === undefined) return
     const title = !!titleId && b.sid === titleId
-    const lvl = title ? 0 : b.ps.outline
-    if (lvl === undefined || lvl > 5) return
+    const level = headingLevel(b)
+    const lvl = title ? 0 : level !== undefined && level <= 6 ? level - 1 : undefined
+    if (lvl === undefined) return
     const text = shownText(b).trim()
     if (text) out.push({ bi, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text })
   })
@@ -1165,6 +1167,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // a document built here from a plain file or a message has no language of its own: the one written into it is ours
   const lang = client.info?.imported || client.info?.from ? undefined : meta?.lang
 
+  // where each list item stands in its list: told to screen readers, and what the web page makes its lists of
+  const places = useMemo(() => listPlaces(st.blocks), [st, version])
+
   // ---- File → Download as / Print: the pages as laid out on screen ----
   useFileOps({
     printable: async () => {
@@ -1177,12 +1182,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const sizes = boxes.map((b) => `${b.w}pt ${b.h}pt`)
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       const notes = (await client.call('docx.notes')) as Notes
+      const props = await client.call('props')
       return {
-        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle, meta?.back),
+        after: notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, web: true, t: str }, docStyle, meta?.back),
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
-        lang,
+        lang: lang ?? props.lang,
+        title: props.title,
         node: pages.flatMap((p, i) => {
           const box = boxes[i]
           const paper = names.size > 1 ? names.get(sizes[i]) : undefined
@@ -1194,7 +1201,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             // (the sheet left empty for a section to begin on an odd or even page)
             numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} />
+              <PageView index={i} count={pages.length} places={places} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} />
             </div>,
           ]
         }),
@@ -1239,7 +1246,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         return text
       }
       if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
-      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, back: meta?.back, asStored: photoTurn(client.info) === 'none' })
+      const props = await client.call('props')
+      return docxToHtml(blocks, { title: props.title ?? (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang: lang ?? props.lang, back: meta?.back, asStored: photoTurn(client.info) === 'none' })
     },
     stats: () => {
       let chars = 0
@@ -1798,7 +1806,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         }}
       >
         {meta && queue.length > 0 && fontsReady && (
-          <div ref={measureRef} className="de-measure de-doc" style={docStyle}>
+          <div ref={measureRef} className="de-measure de-doc" style={docStyle} lang={lang}>
             {queue.map(({ b, i, at }, k) => {
               const rows = parts[k]?.rows
               return (
@@ -1822,6 +1830,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         <div
           ref={pagesRef}
           className={isEditing ? 'de-pages de-editing' : 'de-pages'}
+          // (what the editable area is, and its name: asked for by screen readers)
+          role={isEditing ? 'textbox' : 'document'}
+          aria-multiline={isEditing || undefined}
+          aria-label={str.docx.documentArea}
+          lang={lang}
           data-drop={isEditing || undefined}
           // (capped: a page drawn past the end of the box's range must not lengthen it, and the box is scrolled by `ScrollMap` alone when pages move in it)
           style={{ height: spacerH, width: totalW, overflow: capped ? 'clip' : undefined, overflowAnchor: capped ? 'none' : undefined }}
@@ -1871,6 +1884,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             (i < first || i > last) && !pinned.has(i) ? null : (
               <PageView
                 key={i}
+                places={places}
                 index={i}
                 count={pageCount}
                 slice={p}
@@ -2022,6 +2036,8 @@ interface PageViewProps {
   onHF?: (k: HFKind) => void
   /** where the blocks' lines / rows are */
   lines: WeakMap<Block, Lines>
+  /** where each list item of the body stands in its list (`listPlaces`) */
+  places?: Map<ListMarker, ListPlace>
   /** the numbers of its lines, where its section numbers them */
   lineNos?: LineNo[]
 }
@@ -2029,7 +2045,7 @@ interface PageViewProps {
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos, places }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const { avail } = section
@@ -2045,7 +2061,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, web, colResize: editing ? colResize : undefined, t: str }
   }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, web, colResize, str])
   // (headers and footers are on every page: no headings and no ids of theirs)
-  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
+  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
   const { header: headerPart, footer: footerPart, hk, fk, editHeader, editFooter } = pageHF(meta ?? undefined, { hfKind: at.hfKind, refs: section.hf })
   const where: PageAt = { page: number, fmt, pages: (count && docPages) || 1, sectionPages: (count && sectionPages) || 1, section: at.sec + 1, styled: (id, last) => styledOn(styled, index, id, last) }
@@ -2090,6 +2106,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           to={to}
           head={head}
           height={height}
+          place={placeOf(places, b)}
         />,
       )
     }
@@ -2105,12 +2122,12 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   const pb = section.sx?.borders
   const half = (w: number | undefined) => (w ?? 0) / 2
   return (
-    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1}>
+    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1} {...(web ? {} : { role: 'group', 'aria-label': str.docx.pageLabel(index + 1, count, str.locale) })}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, '--docx-past': `${own.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
         {onHeader && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
+          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.header })} contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, header[i - 1], header[i + 1], ctx.addSpace)} frame={frameOf(header, i)} />
             ))}
@@ -2148,7 +2165,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
+          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.footer })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, footer[i - 1], footer[i + 1], ctx.addSpace)} frame={frameOf(footer, i)} />
             ))}

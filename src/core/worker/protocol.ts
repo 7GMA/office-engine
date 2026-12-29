@@ -1,4 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
+import type { CoreProps } from '../coreprops'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
@@ -51,8 +52,22 @@ export interface PdfExport {
    * pages of the sheets written
    */
   pages?: number[]
-  /** the document's title in the file's metadata */
+  /**
+   * the file's metadata: its title, author, subject, keywords and the language of its text (a tag, "de-DE"). What is
+   * not given is what the document says of itself (`docProps/core.xml`; of a Word file, else its default language)
+   */
   title?: string
+  author?: string
+  subject?: string
+  keywords?: string
+  lang?: string
+  /**
+   * documents: the PDF says its structure (headings, lists, tables, pictures' descriptions, links, notes) to screen
+   * readers, a tagged PDF (default true); false writes the pages only, a smaller file
+   */
+  tagged?: boolean
+  /** a title for a document that has none and none given (a converter's: the file's name) */
+  fallbackTitle?: string
   /**
    * the IANA time zone ("Europe/Berlin") the file's dates are written in: DATE and TIME fields, `&D` and `&T` of a
    * sheet's header or footer, automatic dates on slides (default the process's own, usually UTC on a server); an unknown one
@@ -164,6 +179,8 @@ export type CallsOf<F extends string> = Extract<keyof Methods, `${F}.${string}`>
 export interface Methods {
   open(src: Blob | ArrayBuffer | string, params: OpenParams): OpenResult
   part(path: string): Blob
+  /** what the open file says of itself (`docProps/core.xml`); of a file that says nothing, nothing */
+  props(): CoreProps
   /** the text of a plain file opened as a document (Markdown, HTML, diagrams, source code), null otherwise */
   'plain.source'(): string | null
   /** a source file's bytes as they were opened, null otherwise */

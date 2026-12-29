@@ -8,6 +8,7 @@ import { scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
+import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { shownCell, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
@@ -45,6 +46,8 @@ export interface RenderCtx {
   cell?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
   inHeading?: boolean
+  /** a header or footer: it is on every page, its headings are none of the document's */
+  edge?: boolean
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -529,6 +532,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       const span = (
         <span
           data-o={o}
+          lang={x.s.lang}
           style={inExact(tc ? trackCss(tc, runCss(s)) : runCss(s), exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
@@ -553,7 +557,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined)
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact)}>
+        <span {...obj} lang={x.s.lang} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact)}>
           {text}
         </span>
       )
@@ -674,7 +678,7 @@ function endsInBreak(p: Paragraph): boolean {
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, space, frame, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number }) {
+function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, place }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; place?: string }) {
   const visible = p.runs.length > 0
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
@@ -705,12 +709,18 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height }: { p: Parag
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
-  // (a paragraph split across pages is one heading, at its first part)
+  // (a paragraph split across pages is one heading, or one item, at its first part)
   const outlined = ctx.web && first && !ctx.repeat
-  const level = outlined && !ctx.inHeading && p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
+  const heading = first && !ctx.repeat && !ctx.edge && !ctx.measuring && !ctx.inHeading && p.runs.some((x) => x.t !== 'text' || !!x.text.trim()) ? headingLevel(p) : undefined
+  // (a web page has heading elements, up to h6)
+  const level = ctx.web && heading && heading <= 6 ? heading : 0
+  const item = first && !heading && !ctx.repeat && place ? place.split(' ').map(Number) : undefined
+  // (the web page has list elements made around its items, see `listElements`; a screen reader on the screen is told
+  // by roles, as no element can be added where text is edited)
+  const role = !ctx.web && item ? 'listitem' : heading && !level ? 'heading' : undefined
   // (the bookmarks of its text boxes are listed with its own: each is on the paragraph of the box)
   const inBoxes = outlined && p.bm ? namesIn(p.runs.flatMap((x) => (x.t === 'box' ? x.blocks : []))) : undefined
-  const inner = level ? { ...ctx, inHeading: true } : ctx
+  const inner = heading ? { ...ctx, inHeading: true } : ctx
   const Tag = (level ? `h${level}` : 'div') as 'div'
   let o = 0
   const runs: ReactNode[] = []
@@ -742,6 +752,11 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height }: { p: Parag
   return (
     <Tag
       dir={p.ps.bidi ? 'rtl' : undefined}
+      role={role}
+      aria-level={role ? (item?.[0] ?? heading) : undefined}
+      aria-posinset={role && item ? item[1] : undefined}
+      aria-setsize={role && item ? item[2] : undefined}
+      data-li={ctx.web && item ? `${item[0]} ${listItem(p)?.bullet ? 'ul' : 'ol'}` : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}`}
       data-boxed={boxed || undefined}
       style={style}
@@ -824,10 +839,13 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
+  const heads = headerRows(t.rows)
   const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
     const look = shownCell(t, c)
+    const places = rest ? undefined : listPlaces(c.blocks)
     return (
     <td
+      role={ri < heads && !rest ? 'columnheader' : undefined}
       key={rest ? `m${gcol}` : ci}
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
@@ -850,9 +868,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}
-            ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
+            // (what the copy shows is no second heading, list item or bookmark)
+            ctx={copy ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
             {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
+            place={placeOf(places, b)}
             frame={frameOf(c.blocks, i)}
             nested
           />
@@ -881,6 +901,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       cells = at.sort((a, b) => a.g - b.g).map((x) => x.node)
     }
     return (
+      // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
+      // header without it, and the page the rows stand on may not be drawn)
       <tr key={copy ? `h${ri}` : ri} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
         {cells}
       </tr>
@@ -976,12 +998,19 @@ export interface BlockViewProps {
   head?: number
   /** a paragraph part before the last: its height (px) */
   height?: number
+  /** a list item: its level, position and set size (`placeOf`): a string, so that an unchanged one is not drawn again */
+  place?: string
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height }: BlockViewProps) {
+export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block): string | undefined => {
+  const at = b.t === 'p' && b.marker ? places?.get(b.marker) : undefined
+  return at && `${at.level} ${at.pos} ${at.size}`
+}
+
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, place }: BlockViewProps) {
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} />
+      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} place={place} />
     case 'tbl':
       return (
         <div style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
