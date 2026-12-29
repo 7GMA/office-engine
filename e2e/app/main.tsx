@@ -122,6 +122,7 @@ const initial: DocViewerProps = {
   allowDownload: flag('allowDownload'),
   fileMenu: flag('fileMenu'),
   allowOpen: flag('allowOpen'),
+  about: flag('about'),
   nativeOdf: flag('nativeOdf'),
   autoFormat: q.has('autoFormat') ? { links: q.get('autoFormat')!.includes('links'), typography: q.get('autoFormat')!.includes('typography') } : undefined,
   thumbnails: flag('thumbnails'),
