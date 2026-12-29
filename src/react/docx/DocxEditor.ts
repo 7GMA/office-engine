@@ -34,7 +34,7 @@ import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { added, changeSpans, deletion, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
-import { keepCells, mergedInto } from './cells'
+import { followedCells, keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { eachParagraph, type Story } from './walk'
 import { gone, goneRow } from '../../core/docx/hidden'
@@ -1183,6 +1183,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     before.forEach((p, i) => this.countParts(c.list, p, at + i))
     const ends = c.cell ? undefined : this.endsAt(at - 1, at)
     const list = this.splice(pas[0], pas.length, next)
+    this.succeed(before, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
     const moved = this.followParts(list, at + next.length, before[before.length - 1], next[next.length - 1])
     // heights: estimate from what was there, remeasure soon
@@ -3492,6 +3493,42 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
+   * Of the paragraphs an edit replaced, those it took away, each with those it left in its place: what Undo and Redo
+   * know a cell by (see `heirs`), whoever made the edit.
+   */
+  private succeeded = new Map<number, Set<number>>()
+
+  private succeed(before: Paragraph[], next: Paragraph[]) {
+    const now = next.flatMap((p) => (p.pid !== undefined ? [p.pid] : []))
+    if (!now.length) return
+    for (const { pid } of before) {
+      if (pid === undefined || now.includes(pid)) continue
+      const heirs = this.succeeded.get(pid) ?? new Set()
+      for (const x of now) heirs.add(x)
+      this.succeeded.set(pid, heirs)
+    }
+  }
+
+  /**
+   * The tables `b` and `was`, the two sides of a step of the history, as `keepCells` can find their cells in `cur`, the
+   * table now. A paragraph both sides have, which the step therefore leaves alone, may be gone since with others in its
+   * place (a paste and a Backspace leave a cell with no id it had): those stand for it. The entry itself is not changed.
+   */
+  private heirs(b: Table, was: Table, cur: Table): [Table, Table] {
+    const there = new Map(parasIn(cur).map((p) => [p.pid!, p]))
+    const [own, other] = [new Set(pidsIn(b)), new Set(pidsIn(was))]
+    for (const pid of own) {
+      if (there.has(pid) || !other.has(pid) || !this.succeeded.has(pid)) continue
+      const seen = new Set([pid])
+      // (a set goes on over what is added to it while it is walked)
+      for (const x of seen) for (const y of this.succeeded.get(x) ?? []) seen.add(y)
+      const now = parasIn(cur).filter((p) => seen.has(p.pid!) && !own.has(p.pid!) && !other.has(p.pid!))
+      if (now.length) [b, was] = [followedCells(b, [pid], now), followedCells(was, [pid], now)]
+    }
+    return [b, was]
+  }
+
+  /**
    * About to undo (`side` before) or redo an entry of blocks. What the cells of its tables hold is not of the entry: the
    * paragraphs in them stay as they are now, edited since maybe. The other side of the entry has the tables as they are
    * now, to go back to. False: a cell that would go (of a row added, say) holds what someone else wrote there since, and
@@ -3504,8 +3541,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const same = (b: Block) => (x: Block): x is Table => x.t === 'tbl' && sameBlock(x, b)
     const now = from.map((b) => (b.t === 'tbl' && this.st.blocks.find(same(b))) || b)
     const put = list.map((b) => {
-      const [was, cur] = [from.find(same(b)), now.find(same(b))]
+      let [was, cur] = [from.find(same(b)), now.find(same(b))]
       if (b.t !== 'tbl' || !was || !cur) return b
+      ;[b, was] = this.heirs(b, was as Table, cur as Table)
       // (but those the step itself wrote, or took out of a cell, are as it had them, where nobody wrote in them since)
       const [had, there] = [was, cur].map((t) => new Map(parasIn(t).map((p) => [p.pid!, p])))
       const own = parasIn(b).filter((p) => {

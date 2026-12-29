@@ -8,7 +8,7 @@
 import type { Block, Inline, Paragraph } from '../core/docx/types'
 import { normalize, plen, runsText, sliceRuns, splitRuns, textDiff, type RRun } from '../react/edit/rich'
 import type { Moved } from '../react/docx/DocxEditor'
-import type { Into } from '../react/docx/cells'
+import { followedCells, type Into } from '../react/docx/cells'
 import { paraEdit, type Cut, type ParaEdit } from '../react/docx/merge'
 import type { DocxOp } from './docx'
 import { asOne, largest, parts as partsOf } from './docx-text'
@@ -432,7 +432,8 @@ export function startsOverBlocks(op: ParasOp, prior: BlocksOp): ParaEdit | null 
  * The same for a change of paragraphs (`prior`: Enter in one of them, the next one joined to it, bold over several): what
  * it did to the text each of them keeps under its id.
  */
-export function blocksOverParas(op: BlocksOp, prior: ParasOp): BlocksOp {
+export function blocksOverParas(changed: BlocksOp, prior: ParasOp): BlocksOp {
+  const op = cellsFollow(changed, prior)
   // (the paragraphs it put in a cell that is taken away go with the cell; merged into another, the cell isn't empty now)
   const { gone, into, moved } = toldBy(op)
   const made = prior.before.some((pid) => gone.has(pid) && !into.has(pid)) ? prior.next.flatMap((p) => (p.pid !== undefined && !gone.has(p.pid) ? [p.pid] : [])) : []
@@ -444,6 +445,31 @@ export function blocksOverParas(op: BlocksOp, prior: ParasOp): BlocksOp {
     if (typed) out = blocksOverText(out, typed)
   }
   return out
+}
+
+/**
+ * The cells of the tables the change is of, and the paragraphs a merge of them leaves out or puts others after (`into`),
+ * by the paragraphs `prior` left of them
+ */
+function cellsFollow(op: BlocksOp, prior: ParasOp): BlocksOp {
+  const { cells, set, gone, into } = toldBy(op)
+  const now = prior.next.filter((p) => p.pid !== undefined)
+  const lost = new Set(prior.before.filter((pid) => !now.some((p) => p.pid === pid)))
+  if (!cells || !lost.size) return op
+  const next = op.next.map((b) => followedCells(b, prior.before, now, set))
+  // (those left of a paragraph the merge takes away: none of them is in a cell of it)
+  const there = new Set(op.next.flatMap((b) => (b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((x) => (x.t === 'p' ? [x.pid] : [])))) : [])))
+  const made = [...new Set(now.flatMap((p) => (there.has(p.pid) || into.has(p.pid!) ? [] : [p.pid!])))]
+  let renamed = false
+  const pairs = [...into.values()].flatMap(([pid, to, text]): Into[] => {
+    const host = lost.has(to) ? (now[now.length - 1]?.pid ?? to) : to
+    const left = lost.has(pid) && made.length > 0
+    renamed ||= left || host !== to
+    // (the text the first had is not that of those left of it: each that holds any goes along)
+    return left ? made.map((m): Into => [m, host]) : [text === undefined ? [pid, host] : [pid, host, text]]
+  })
+  if (!renamed && next.every((b, i) => b === op.next[i])) return op
+  return { ...op, next, ...(renamed ? { into: pairs, gone: [...new Set([...gone, ...pairs.map(([pid]) => pid)])] } : {}) }
 }
 
 /**

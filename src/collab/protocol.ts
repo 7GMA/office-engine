@@ -240,8 +240,10 @@
  *   (`FmtPatch`): a copy of before would leave them out. On a protected sheet a format given, painted or cleared leaves
  *   each cell locked or hidden as it was: a copy of before would take that from the format given. In a document, of two
  *   texts put in at one place the new text of a tracked change that struck what is before it comes first (`mergeParas`)
+ * - 114: in a document, a change of a table (a row added, cells merged) sequenced after edits that replaced the paragraphs
+ *   of a cell takes those they left for that cell (`cellsFollow`): the cell no longer gets its old text back
  */
-export const OPS_REV = 113
+export const OPS_REV = 114
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
