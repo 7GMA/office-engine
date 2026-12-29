@@ -1350,7 +1350,10 @@ describe('a quote that is never closed (#656)', () => {
       await loadDelimited(d, { source: new Chunked(enc(text), 1 << 16), budget, pageRows: 2, onWarning: (t) => warnings.push(t) }, quiet)
       expect(d.maxRow).toBe(2)
     }
-    expect(warnings).toEqual(Array(2).fill('A quote in row 3 of the file is never closed: everything after it is in one cell. Correct that row and open the file again.'))
+    const quote = 'A quote in row 3 of the file is never closed: everything after it is in one cell. Correct that row and open the file again.'
+    // (and that one cell is more than a cell holds: said in the same message)
+    expect(warnings.map((w) => w.slice(0, quote.length))).toEqual([quote, quote])
+    expect(warnings[0]).toContain('Cell B3 of the file holds 2,600,007 characters')
     await load(enc('a,"end"'), 2, {}, quiet)
   }, 30000)
 

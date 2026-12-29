@@ -1198,10 +1198,14 @@ export async function pictureData(blocks: Block[], part: (target: string) => Pro
 
 // ---------------------------------------------------------------- PPTX
 
+/** the lines of a text's paragraphs, each with its bullet and a tab for each level below the first */
 const bodyText = (t: TextBody | undefined) =>
   t
     ? t.paras
-        .map((p) => (p.bullet ? p.bullet.text + ' ' : '') + p.runs.map((r) => (r.br ? '\n' : r.text)).join(''))
+        .map((p) => {
+          const indent = '\t'.repeat(p.lvl ?? 0)
+          return indent + (p.bullet ? p.bullet.text + ' ' : '') + p.runs.map((r) => (r.br ? '\n' + indent : r.text)).join('')
+        })
         .filter((l) => l.trim())
         .join('\n')
     : ''
@@ -1214,18 +1218,21 @@ function elementsText(els: SlideEl[], out: string[]) {
       const t = bodyText(el.text)
       if (t) out.push(t, '')
     } else if (el.t === 'table') {
-      for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ')).join('\t'))
+      for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ').trim()).join('\t'))
       out.push('')
     } else if (el.t === 'diagram') elementsText(el.els, out)
   }
 }
+
+const isTitle = (el: SlideEl) => el.t === 'shape' && !!el.isTitle
 
 /** Text of each slide (shapes, tables, diagrams, speaker notes). */
 export function slidesToText(slides: SlideModel[]): string {
   const out: string[] = []
   for (const s of slides) {
     out.push(`Slide ${s.number ?? s.index + 1}`, '')
-    elementsText(s.els, out)
+    // the title first, as an outline has it, wherever it is among the shapes
+    elementsText([...s.els].sort((a, b) => Number(isTitle(b)) - Number(isTitle(a))), out)
     if (s.notes?.trim()) out.push('Notes:', s.notes.trim(), '')
     out.push('')
   }

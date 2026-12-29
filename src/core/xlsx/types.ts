@@ -474,8 +474,8 @@ export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
 export interface XlsxEditResult {
-  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides) */
-  replaced?: { cells: number; left: number }
+  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
+  replaced?: { cells: number; left: number; long?: string[] }
   /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */

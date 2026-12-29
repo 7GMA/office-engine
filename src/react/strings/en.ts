@@ -614,6 +614,8 @@ export const en = {
     listEmpty: 'The list has no values',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: 'This cell takes a value of its list only.',
+    replaceTooLong: (cells: string, more: number) => `Not replaced, a cell holds at most 32,767 characters: ${cells}${more > 0 ? ` and ${more} more` : ''}.`,
+    cellTooLong: 'A cell holds at most 32,767 characters: nothing was entered.',
     listCapped: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} values are listed`,
     paint: 'Paint format (click, then select cells)',
     currency: 'Format as currency',

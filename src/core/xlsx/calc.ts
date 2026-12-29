@@ -35,6 +35,7 @@ import { saysNothing } from './layout'
 import type { Merge } from './types'
 import { filteredRow } from './filtered'
 import { externalKnown } from './external'
+import { MAX_CELL_TEXT } from './limits'
 import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
@@ -2733,6 +2734,10 @@ function store(d: SheetData, key: number, v: Value): boolean {
   } else if (v === null) {
     t = T_NUM
     val = 0
+  } else if (v.length > MAX_CELL_TEXT) {
+    // as Excel has it: a formula that gives more than a cell holds (`&`, SUBSTITUTE…) is #VALUE!
+    t = T_ERR
+    val = '#VALUE!'
   } else {
     t = T_STR
     val = v

@@ -20,7 +20,7 @@ import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPre
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
-import { decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
+import { attrValue, decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
@@ -442,14 +442,20 @@ export interface UndoEntry {
 /** the run maps of the edited texts of one slide (see `genMaps`) */
 export type GenSnap = [key: string, map: GenPara[]][]
 
-/** whether a slide part is hidden from the show (`show="0"` on its root) */
-export async function slideHidden(pkg: OpcPackage, path: string): Promise<boolean> {
-  // the root's attributes open the part: its first bytes are read, not the whole slide (every slide is asked when a deck opens)
+/** a name that only counts the slide ("Slide 3", "page1", "Page-2"): it says nothing its place does not */
+const COUNTED_NAME = /^(slide|page)[ _-]?\d+$/i
+
+/**
+ * What the list of slides says of a slide part: whether it is hidden from the show (`show="0"` on its root), and the
+ * name it gives itself (`p:cSld name`: a page's name in a drawing)
+ */
+export async function slideHead(pkg: OpcPackage, path: string): Promise<{ hidden: boolean; name?: string }> {
+  // both open the part: its first bytes are read, not the whole slide (every slide is asked when a deck opens)
   const reader = (await pkg.stream(path)).getReader()
   const chunks: Uint8Array[] = []
   let n = 0
   try {
-    while (n < 2048) {
+    while (n < 4096) {
       const { done, value } = await reader.read()
       if (done) break
       chunks.push(value)
@@ -464,7 +470,11 @@ export async function slideHidden(pkg: OpcPackage, path: string): Promise<boolea
     head.set(c, at)
     at += c.length
   }
-  return /<[\w:]*sld\b[^>]*\sshow="(?:0|false)"/.test(decodeXml(head.subarray(0, 4096)))
+  const xml = decodeXml(head.subarray(0, 4096))
+  const hidden = /<[\w:]*sld\b[^>]*\sshow="(?:0|false)"/.test(xml)
+  const said = /<(?:\w+:)?cSld\b[^>]*?\sname=(?:"([^"]*)"|'([^']*)')/.exec(xml)
+  const name = attrValue(said?.[1] ?? said?.[2] ?? '').trim()
+  return name && !COUNTED_NAME.test(name) ? { hidden, name } : { hidden }
 }
 
 export class PptxPresentation {
@@ -502,8 +512,8 @@ export class PptxPresentation {
       const rel = rels.get(s.a['r:id'])
       if (rel && pkg.has(rel.target)) slides.push({ index: slides.length, path: rel.target, hidden: false })
     }
-    // hidden slides say so on their own root: a show leaves them out, the list dims them
-    await Promise.all(slides.map(async (s) => void (s.hidden = await slideHidden(pkg, s.path))))
+    // hidden slides say so on their own root: a show leaves them out, the list dims them. A named one says it there too
+    await Promise.all(slides.map(async (s) => void Object.assign(s, await slideHead(pkg, s.path))))
     const meta: PresentationMeta = {
       w: emuToPx(num(sz?.a.cx, 9144000)),
       h: emuToPx(num(sz?.a.cy, 6858000)),
@@ -2224,7 +2234,8 @@ class SlideRenderer {
     const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
     // (the angle of `txXfrm` is from the shape's own: a shape a quarter turn round has its text upright by one back)
     const turn = at && ((at.rot ?? 0) + (readXfrm(path(el, 'spPr', 'xfrm'))?.rot ?? 0)) % 360
-    const shape: SlideEl = { t: 'shape', box, geom, adj, ...((text || held) && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) }
+    const title = part === this.slide && (ph?.type === 'title' || ph?.type === 'ctrTitle')
+    const shape: SlideEl = { t: 'shape', box, geom, adj, ...(title ? { isTitle: true as const } : {}), ...((text || held) && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) }
     out.push(shape)
     if (held) this.held.push({ content: held, shape, body: kid(el, 'bodyPr'), ...(color ? { color } : {}) })
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
