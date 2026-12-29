@@ -139,6 +139,8 @@ export interface Item<Op> {
    * that id by this page or the next, the hub takes it once.
    */
   batch?: string
+  /** how many ops, from this one, the record last named as that batch (see `named`) */
+  held?: number
   /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
   tied?: true
 }
@@ -470,7 +472,7 @@ export class CollabSession<Op = unknown> {
    */
   handoff(): SessionState<Op> {
     if (this.held) return this.held
-    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch })
+    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch, held: it.held })
     return {
       room: this.opts.room,
       user: this.opts.user,
@@ -561,15 +563,15 @@ export class CollabSession<Op = unknown> {
               this.emit('error', e as Error)
             }
           }
+          // (made later, its ids are some characters longer)
+          const undo = this.most ? await this.adapter.undoOf?.(ops) : undefined
+          if (!this.fits(made.map((it) => it.op as Op)) || (undo && !this.fits(undo, 100))) {
+            await takeBack()
+            return refuse()
+          }
         } catch (e) {
           await takeBack()
           return reject(e as Error)
-        }
-        // (made later, its ids are some characters longer)
-        const undo = this.most ? await this.adapter.undoOf?.(ops) : undefined
-        if (!this.fits(made.map((it) => it.op as Op)) || (undo && !this.fits(undo, 100))) {
-          await takeBack()
-          return refuse()
         }
         for (const it of made.slice(0, -1)) it.tied = true
         this.buffer.push(...made)
@@ -774,6 +776,17 @@ export class CollabSession<Op = unknown> {
   }
 
   /**
+   * The id of the batch of the `n` ops from `it`. A new one where more were in it before (the hub takes no parts now, or
+   * they grew): the record on the device may still say so, and with a part of them sequenced under that id the next page
+   * would take them all for sequenced. Should it find that record, it sends all of them again: twice rather than never.
+   */
+  private named(it: Item<Op>, n: number): string {
+    if (it.batch === undefined || n < (it.held ?? 0)) it.batch = this.batchId()
+    it.held = n
+    return it.batch
+  }
+
+  /**
    * Whether the op after `buffer[i]` must start a batch of its own: nothing new goes into a batch taken up from a
    * record, which the hub may have as the page before sent it.
    */
@@ -803,8 +816,8 @@ export class CollabSession<Op = unknown> {
     if (this.inflight) add(this.inflight.id, this.inflight.items)
     for (let from = 0, i = 1, bytes = 0; i <= this.buffer.length; i++) {
       bytes += wireSize(this.buffer[i - 1].op)
-      if (i < this.buffer.length && (this.together(this.buffer[i - 1]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
-      add((this.buffer[from].batch ??= this.batchId()), this.buffer.slice(from, i))
+      if (i < this.buffer.length && (this.together(this.buffer[i - 1], this.buffer[i]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
+      add(this.named(this.buffer[from], i - from), this.buffer.slice(from, i))
       from = i
       bytes = 0
     }
@@ -1282,7 +1295,7 @@ export class CollabSession<Op = unknown> {
     if (b.seq !== this.rev + 1) return this.fail(`Missed operations (${this.rev + 1}…${b.seq - 1})`)
     // (a batch a page before had sent, sequenced only now: ours by its id, taken up and not sent from here yet)
     const first = this.buffer[0]
-    if (!this.inflight && first?.taken && first.batch === b.id) this.inflight = { id: b.id, base: this.rev, items: this.buffer.splice(0, this.cut()) }
+    if (!this.inflight && first?.taken && first.batch === b.id) this.inflight = { id: b.id, base: this.rev, items: this.buffer.splice(0, first.held) }
     if (this.inflight && b.id === this.inflight.id) {
       // that page may have put more into it than its record heard of: applied as anyone's
       let more: Op[] = []
@@ -1534,7 +1547,7 @@ export class CollabSession<Op = unknown> {
       const next = this.buffer[i + 1]
       bytes += wireSize(it.op)
       // (nor does it go past where the record on the device says another batch starts)
-      return !this.together(it) && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
+      return !this.together(it, next) && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
     })
     return at >= 0 ? at + 1 : this.buffer.length
   }
@@ -1543,10 +1556,11 @@ export class CollabSession<Op = unknown> {
    * Whether the op after `it` must be in its batch. A hub that takes no parts gets a batch as one message, and what is
    * between may take 16 MB in one: two halves that are too large together and not each go one by one there, cut where any
    * batch is. Should the second be refused then, the others have the first alone (cells cut, and pasted nowhere): the
-   * session stops and says so, and this copy holds both.
+   * session stops and says so, and this copy holds both. (Named as two batches for such a hub, they stay two: the record
+   * on the device may still say so, and the next page would send the second again.)
    */
-  private together(it: Item<Op>): boolean {
-    return !!it.tied && this.most > 0
+  private together(it: Item<Op>, next: Item<Op> | undefined): boolean {
+    return !!it.tied && this.most > 0 && !next?.batch
   }
 
   /** a batch of several edits is no larger than `bytes`, nor than what the hub takes for sure (see `fits`) */
@@ -1581,7 +1595,7 @@ export class CollabSession<Op = unknown> {
     // are moved past it (`ack`) before they are sent — sent in its batch, they went to the room as made, wrong
     // (nor does it go past where the record on the device says another batch starts)
     const items = this.buffer.splice(0, this.cut())
-    const id = items[0].batch ?? this.batchId()
+    const id = this.named(items[0], items.length)
     this.inflight = { id, base: this.rev, items }
     this.send()
   }

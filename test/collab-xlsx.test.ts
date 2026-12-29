@@ -1756,6 +1756,48 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     for (const x of [a, b]) x.collab.close()
   }, 60_000)
 
+  const cut = async (a: Copy, n: number) => {
+    const range = { r0: 0, c0: 0, r1: n - 1, c1: 0 }
+    const clip = await a.client.call('xlsx.copy', 0, range)
+    return a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { ...range, c0: 2, c1: 2 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true })
+  }
+
+  test('cells cut take two ids and one for their batch, however their undo is measured: a room takes back what is among the last of them', async () => {
+    const { a, b } = await pair(60_000)
+    await fill(a, 0, 3)
+    const at = () => Number(a.collab.session.nextId().split('.')[1])
+    await same(a, b)
+    const before = at()
+    await cut(a, 3)
+    await same(a, b)
+    expect(at() - before - 1).toBe(3)
+    for (const x of [a, b]) x.collab.close()
+  })
+
+  test('the oldest of two hundred steps goes with its other half', async () => {
+    const { a, b } = await pair(60_000)
+    await fill(a, 0, 3)
+    await cut(a, 3)
+    for (let i = 0; i < 198; i++) await a.client.call('xlsx.set', 0, [{ r: i, c: 7, input: `${i}` }])
+    // (the cut is two of the two hundred)
+    const full = getLocalHistory(a.client)!.undo
+    await a.client.call('xlsx.set', 0, [{ r: 198, c: 7, input: '198' }])
+    expect([full, getLocalHistory(a.client)!.undo]).toEqual([199, 199])
+    for (const x of [a, b]) x.collab.close()
+  }, 60_000)
+
+  test('a document closed while a cut is measured: whoever asked is answered', async () => {
+    const { a, b } = await pair(60_000)
+    await fill(a, 0, 3)
+    const direct = a.client.direct.bind(a.client) as (...args: unknown[]) => Promise<unknown>
+    a.client.direct = ((method: string, ...args: unknown[]) => {
+      if (method === 'collab.xlsx.records') a.collab.close(), a.client.destroy()
+      return direct(method, ...args)
+    }) as typeof a.client.direct
+    expect(await Promise.race([said(cut(a, 3)), new Promise((r) => setTimeout(() => r('no answer'), 2000))])).toBe('Document closed')
+    b.collab.close()
+  })
+
   test('an edit that is refused leaves all of the two hundred steps before it', async () => {
     const { a, b } = await pair(60_000)
     for (let i = 0; i < 202; i++) await a.client.call('xlsx.set', 0, [{ r: i, c: 7, input: `${i}` }])

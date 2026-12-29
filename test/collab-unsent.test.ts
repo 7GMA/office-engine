@@ -1108,6 +1108,7 @@ describe('a batch the record names', () => {
 function takes(t: MemoryTransport, parts: number) {
   const on = t.onMessage!
   t.onMessage = (m) => on(m.t === 'welcome' ? { ...m, parts } : m)
+  return () => void (t.onMessage = on)
 }
 
 /** closes, as a server that takes no parts does, on a message larger than `max`; `said`: and says that was why */
@@ -1322,6 +1323,48 @@ describe('what is larger than a server takes', () => {
     await same(hub, [next])
     next.collab.close()
   }, 60_000)
+
+  // (the record is of a hub that takes parts, or none; the next one is of the other kind, and the page goes when the first
+  // batch is in the room and before it wrote its record again)
+  for (const [name, was, is] of [['no longer takes', 1 << 26, 0], ['begins to take', 0, 1 << 26]] as const)
+    test(`a server that ${name} parts, and a page that dies then: the undo of a large cut is there whole`, async () => {
+      const hub = new CollabHub()
+      const disk = new Disk()
+      const n = 170
+      const file = new File([Array.from({ length: n }, (_, r) => `${r}`.padEnd(30_000, 'long text ')).join('\n')], 'w.csv')
+      const a = await open('xlsx', hub, 'Ann', { disk, file })
+      const over = takes(a.transport, was)
+      await live(a)
+      const clip = await a.client.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: n - 1, c1: 0 })
+      await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: 3, r1: n - 1, c1: 3 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true })
+      await settle([a])
+      a.transport.drop()
+      await a.client.call('xlsx.undo')
+      await until(() => a.collab.kept, 'kept')
+      const { batches } = disk.list()[0]
+      expect(batches.map((b) => b.n)).toEqual(was ? [2] : [1, 1])
+      a.page!.die()
+      over()
+      takes(a.transport, is)
+      const log = () => hub.rooms.get('r')!.log
+      const before = log().length
+      const send = a.transport.send.bind(a.transport)
+      let first: string | undefined
+      a.transport.send = (m) => (m.t === 'ops' && m.id !== (first ??= m.id) ? undefined : send(m))
+      a.transport.connect()
+      await until(() => log().length > before, 'the first batch')
+      a.collab.close()
+      const next = await open('xlsx', hub, 'Ann', { disk, file })
+      takes(next.transport, is)
+      await live(next)
+      await settle([next])
+      const cells = (await next.client.call('xlsx.block', 0, 0, n)).rows.flatMap((r) => r.cells.filter((c) => c[1]).map((c) => c[0]))
+      expect([cells.length, new Set(cells)]).toEqual([n, new Set([0])])
+      // (named as two, they went as two, each once)
+      if (!was) expect(log().slice(before).map((b) => [b.id, b.ops.length])).toEqual(batches.map((b) => [b.id, b.n]))
+      await same(hub, [next], { file })
+      next.collab.close()
+    }, 60_000)
 
   test('connected again under another site, with changes that do not get through: what is made then is of the new one', async () => {
     const hub = new CollabHub()
