@@ -103,6 +103,12 @@ const sidesOf = (shown: [string, TrackMark | undefined][]): [string, string] => 
 /** records that a run of field `f` is in the change `tc`, or in none */
 const inChange = (f: FieldState, tc: TrackMark | undefined) => (f.marks ??= new Map()).set(JSON.stringify(tc) ?? '', tc)
 
+/** whether the content control `el` shows its prompt: what the file has in it is that, not an answer */
+const showsPrompt = (el: XEl): boolean => {
+  const is = kid(kid(el, 'sdtPr'), 'showingPlcHdr')
+  return !!is && !/^(0|false|off)$/.test(is.a.val ?? '')
+}
+
 /** the object of a page number field whose runs are not all in its own change says so (`other`): accepting or rejecting changes acts on it */
 function otherChanges(f: FieldState): void {
   const x = f.made
@@ -705,6 +711,8 @@ export class Converter {
   private boxDepth = 0
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
+  /** how many content controls that show their prompt the runs being read lie in */
+  private prompts = 0
   /** how many of them are content controls or tags, which text can be put back into (see `Stands.sd`) */
   private tagged = 0
   private wrapSeq = 0
@@ -762,9 +770,13 @@ export class Converter {
       case 'tbl':
         out.push(this.table(el))
         break
-      case 'sdt':
+      case 'sdt': {
+        const prompt = showsPrompt(el) ? 1 : 0
+        this.prompts += prompt
         for (const c of kid(el, 'sdtContent')?.c ?? []) this.blocks(c, out)
+        this.prompts -= prompt
         break
+      }
       case 'customXml':
       case 'ins':
       case 'smartTag':
@@ -1118,14 +1130,18 @@ export class Converter {
         case 'customXml':
         case 'bdo':
         case 'dir':
-        case 'sdt':
+        case 'sdt': {
           // (the wrappers are kept by the writer; runs in different ones must not merge, see `rp`)
           this.wraps.push(++this.wrapSeq)
           this.tagged++
+          const prompt = c.n === 'sdt' && showsPrompt(c) ? 1 : 0
+          this.prompts += prompt
           this.inlines(c.n === 'sdt' ? kid(c, 'sdtContent')?.c ?? [] : c.c, base, href, lk, sink)
+          this.prompts -= prompt
           this.tagged--
           this.wraps.pop()
           break
+        }
         case 'commentRangeStart':
         case 'commentRangeEnd':
           this.rangeMark(c)
@@ -1237,7 +1253,7 @@ export class Converter {
       return
     }
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
-      sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
+      sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(this.prompts ? { ph: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
     /** a field's mark or instruction that shares its run: a piece of its own (that of a page field is part of its one object) */
     const part = (c: XEl, fc?: string) => {
       if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })

@@ -5127,6 +5127,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // ---------------------------------------------------------------- find & replace
   const findAt = useRef(find.idx)
   findAt.current = find.idx
+  const findNow = useRef(find)
+  findNow.current = find
   useEffect(() => {
     if (!find.open || !find.q) {
       setFound(null)
@@ -5158,6 +5160,38 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setSel({ ar: m.r, ac: m.c, fr: m.r, fc: m.c })
       scrollIntoView(m.r, m.c)
     }, () => {})
+  }
+  /**
+   * After Replace of the one cell `m`, the `at`th match: the search goes on behind it, also when it still matches (cat
+   * replaced by cats). Asked of the worker for the sheet as it is now: the count shown may still be that of before.
+   */
+  const findOn = async (m: FindMatch, at: number) => {
+    const opts = { ...findOpts, shown: store.signs }
+    let stays = false
+    /** rows of a sheet still being read are yet to be searched */
+    let more = false
+    /** the first match of the rows from `r0` on that `is` one */
+    const first = async (r0: number, is: (x: FindMatch) => boolean) => {
+      for (;;) {
+        const res = await client.call('xlsx.findPart', place(), find.q, opts, { ms: 50, r0, limit: 20_000, first: true })
+        stays ||= res.matches.some((x) => x.r === m.r && x.c === m.c)
+        const found = res.matches.find(is)
+        more = !found && !res.done && res.rows === r0
+        if (found || res.done || more) return found
+        r0 = res.rows
+      }
+    }
+    let next = await first(m.r, (x) => x.r > m.r || x.c > m.c)
+    // (none among the rows read, and more to come: the first of the sheet is not the next one)
+    const waits = !next && more
+    const idx = next || waits ? at + (stays ? 1 : 0) : 0
+    if (!waits) next ??= await first(0, () => true)
+    // (the bar was closed, or another word typed, meanwhile: nothing is moved)
+    if (!findNow.current.open || findNow.current.q !== find.q) return
+    setFind((f) => ({ ...f, idx }))
+    if (!next) return
+    setSel({ ar: next.r, ac: next.c, fr: next.r, fc: next.c })
+    scrollIntoView(next.r, next.c)
   }
   const findBoxes = find.open ? matches : []
 
@@ -5883,8 +5917,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             const m = all ? undefined : await finder.current?.matchAt(at).catch(() => undefined)
             if (!all && !m) return
             void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, m && { r: m.r, c: m.c })).then((done) => {
-              // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
-              if (done && !all && !lastEdit.current) gotoMatch((at + 1) % found!.total)
+              // (also from a match that is not replaced in, a result of a formula, or Replace would stay on it)
+              if (done && m) void findOn(m, at).catch(() => {})
               if (done && all) {
                 const { cells, left, long } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total, long: undefined }
                 setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left), long && str.xlsx.replaceTooLong(long.slice(0, 3).join(', '), long.length - 3)].filter(Boolean).join(' '))

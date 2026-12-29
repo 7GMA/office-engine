@@ -4,7 +4,7 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
-import { collapsed, deleteRange, fieldUnits, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { cmd, isApple, keyOf } from '../common/keys'
 
 export interface RichPara {
@@ -21,6 +21,8 @@ export interface ReplaceOpts {
   after?: number
   /** how the new text looks is a guess: the paragraph is converted again (DOCX) */
   want?: boolean
+  /** a step of its own for Undo, not one with typing before or after it (Replace) */
+  apart?: boolean
 }
 
 /**
@@ -383,10 +385,13 @@ export function typedOver(host: RichHost, sel: Sel): { sel: Sel; next?: string }
   return last === undefined ? { sel } : { sel: { a: s, f: { pa: last, o: plen(host.para(last)!.runs) } }, next }
 }
 
-/** the look of what starts at `a` of `runs` and is about to be deleted; undefined: an object, or a link (what is typed where one was is not in it) */
-function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
-  const run = sliceRuns(runs, a, b)[0]
-  if (run?.t !== 'text' || linkOf(run) !== undefined) return undefined
+/** the first text of [a, b) of `p` that says a look (see `firstText`): the mark of a note says its own, not that of text */
+const saysLook = (host: RichHost, p: RichPara | undefined, a: number, b: number): RRun | undefined => (p ? firstText(p.runs, a, b, host.noteMarks?.(p)) : undefined)
+
+/** the look of the text at [a, b) of `p` that is about to be deleted; undefined: no text, or a link's (what is typed where one was is not in it) */
+function lookGone(host: RichHost, p: RichPara | undefined, a: number, b: number): RRun | undefined {
+  const run = saysLook(host, p, a, b)
+  if (!run || linkOf(run) !== undefined) return undefined
   const { tc: _tc, cm: _cm, ...look } = run
   return { ...look, text: '' }
 }
@@ -394,8 +399,39 @@ function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
 /** the same for the selection `sel` */
 function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
   const [s, e] = ordered(host, sel)
-  const runs = host.para(s.pa)?.runs ?? []
-  return lookGone(runs, s.o, e.pa === s.pa ? e.o : plen(runs))
+  const p = host.para(s.pa)
+  return lookGone(host, p, s.o, e.pa === s.pa ? e.o : plen(p?.runs ?? []))
+}
+
+/**
+ * The look of what is put over the selection `sel`, one rule for typing, a paste and Replace: that of the first character
+ * it replaces, as in Word. Not looked at: what is no text (a picture, a field, a note's reference, a symbol), a note's
+ * own mark, text marked as deleted and a content control's prompt. Of a link that goes on beside what is replaced the
+ * new text is a part; of one replaced whole it has the look without the link's. Undefined: a caret, or nothing replaced
+ * says a look (it is then that at the caret)
+ */
+export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
+  if (collapsed(sel)) return undefined
+  const [s, e] = ordered(host, sel)
+  const p = host.para(s.pa)
+  const runs = p?.runs ?? []
+  // (over several paragraphs: of the first one. From its very end what is replaced first is its mark: the look at the caret)
+  const b = e.pa === s.pa ? e.o : plen(runs)
+  const first = saysLook(host, p, s.o, b)
+  if (!first) {
+    // (a prompt replaced: not its look, nor that of what is left of it beside the new text)
+    if (!sliceRuns(runs, s.o, b).some((r) => r.ph)) return undefined
+    const answered = runs.filter((r) => !r.ph)
+    const near = lookAt(answered, plen(splitRuns(runs, s.o)[0].filter((r) => !r.ph)))
+    return near && { ...near, tc: undefined, cm: undefined }
+  }
+  const { tc: _tc, cm: _cm, fld, fn, ...look } = first
+  // (of a field's result only where that goes on before it: put at its start, the new text is no part of it)
+  const before = splitRuns(runs, s.o)[0].at(-1)
+  const result = fld && before?.fld === fld && before.fn === fn ? { fld, fn } : {}
+  const link = linkOf(first)
+  const own = link === undefined || link === linkIn(host, sel) ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+  return { ...own, ...result }
 }
 
 /** the look the caret at `sel` keeps from what was deleted there (see `goingOn`) */
@@ -516,7 +552,7 @@ export function opInsertRuns(
   if (after) lines = lines.slice(0, -1)
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
-  const kept = lookKept(host, sel)
+  const kept = lookKept(host, sel) ?? lookOver(host, sel)
   const plan = planAt(host, sel, lines.length > 1 || !!after)
   if (!plan) return
   const p = plan.paras[0]
@@ -614,8 +650,9 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   if (text) sel = typedOver(host, sel).sel
   const within = again ? again.within : linkIn(host, sel, text)
   const held = again ? again.held : heldIn(host, sel)
-  const kept = lookKept(host, sel)
-  const gone = text ? undefined : (kept ?? goneFrom(host, sel))
+  // (of letters an input method wrote again, the look is theirs: see `newIn`)
+  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel))
+  const gone = text ? undefined : (lookKept(host, sel) ?? goneFrom(host, sel))
   const plan = planAt(host, sel, false, !!again)
   if (!plan) return
   const style = host.pendingStyle?.()
@@ -634,7 +671,8 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     const runs = insertText(before, o + old, t.slice(old), style, plainRun(host, p), within, kept ?? (old ? undefined : again?.look), held)
     // (typed out of a link: how it looks without that is the document's to say)
     const look = linkOf(kept ?? lookAt(p.runs, o, within))
-    const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look
+    // (or a link replaced whole: how its text looks outside it is a guess too)
+    const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look || (kept?.d as { link?: unknown } | undefined)?.link === null
     const after = again?.after ?? 0
     const at = { pa: plan.at.pa, o: o + t.length + after }
     const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o], ...(after ? { after } : {}) })
@@ -701,7 +739,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
     if (at < o && !word) return opBackspace(host, caret({ pa, o: at }))
     const [a, b] = markWhole(host, p, from, o)
     const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, plen(p.runs) - b] })
-    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, lookGone(p.runs, a, b))
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, lookGone(host, p, a, b))
     return
   }
   if (host.backspaceAtStart?.(pa, p)) return
