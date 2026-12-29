@@ -42,7 +42,7 @@ import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, piec
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
 import { useDocFonts } from '../common/fonts'
 import { countBlocks } from './count'
@@ -1391,7 +1391,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         icon: 'styleMatch',
         sep: true,
         disabled: !s || !!s.img,
-        items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
+        items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, own: !o.k, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
       },
       { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => editor.clearFormat(), disabled: !s },
       { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a', str), run: () => editor.selectAll() },
@@ -1661,7 +1661,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       <div
         ref={scrollRef}
         className="de-scroll"
-        lang={viewer.pageLang}
         tabIndex={-1}
         onPointerDownCapture={dropJump}
         onKeyDownCapture={dropJump}
@@ -1786,7 +1785,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       </div>
       {outline && !headless && (
         <nav className="de-outline" aria-label={str.docx.outline}>
-          <div className="de-outline-head">
+          <div className="de-outline-head" lang={langOf(str)}>
             <span>{str.docx.outlineHead}</span>
             <button type="button" className="de-tb" title={str.docx.closeOutline} aria-label={str.docx.closeOutline} onClick={() => setOutline(false)}>
               <Icon name="close" size={16} />
@@ -1799,7 +1798,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               </button>
             ))
           ) : (
-            <div className="de-outline-empty">{str.docx.outlineEmpty}</div>
+            <div className="de-outline-empty" lang={langOf(str)}>{str.docx.outlineEmpty}</div>
           )}
         </nav>
       )}
@@ -1852,7 +1851,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         />
       )}
       {!isEditing && done && !headless && (
-        <button type="button" className={outline ? 'de-outline-toggle on' : 'de-outline-toggle'} title={str.docx.outline} onClick={() => setOutline((o) => !o)}>
+        <button type="button" lang={langOf(str)} className={outline ? 'de-outline-toggle on' : 'de-outline-toggle'} title={str.docx.outline} onClick={() => setOutline((o) => !o)}>
           <Icon name="outline" />
         </button>
       )}
@@ -1971,8 +1970,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, '--docx-past': `${own.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
-        {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
-        {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
+        {onHeader && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
+        {onFooter && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (

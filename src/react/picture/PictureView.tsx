@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { pictureUrl, svgImage } from '../../core/svgfile'
 import type { DocumentClient } from '../../core/worker/client'
 import { useFileOps } from '../common/Slots'
-import { formatNumber, useStrings } from '../strings'
+import { formatNumber, langOf, useStrings } from '../strings'
 
 type Pic = { url: string; w: number; h: number; alt: string } | { error: string }
 
@@ -54,7 +54,7 @@ export function PictureView({ client }: { client: DocumentClient }) {
   if ('error' in pic)
     return (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.picture.notDrawn}</strong>
           <div>{pic.error}</div>
         </div>

@@ -3,7 +3,7 @@ import { SourceError, type DocSource } from '../core/source'
 import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
-import { langAround, ViewerContext, type DropPictures, type FileOps, type KeptView, type ViewerApi } from './common/Slots'
+import { ViewerContext, type DropPictures, type FileOps, type KeptView, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
 import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
@@ -34,7 +34,7 @@ import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
 import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
-import { formatBytes, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
+import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
 import { cmd, keyOf, shortcut } from './common/keys'
@@ -778,15 +778,10 @@ function Viewer(props: DocViewerProps) {
   const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
-  // (the texts of the viewer are in the language of `strings`, which its root says; the document's are not: they stay in that of the page)
-  const [pageLang, setPageLang] = useState<string>()
-  useIsoLayoutEffect(() => {
-    if (rootRef.current) setPageLang(langAround(rootRef.current))
-  }, [t.lang])
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept, pageLang }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt, pageLang],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt],
   )
 
   const editSource = (text: string) => {
@@ -1199,7 +1194,7 @@ function Viewer(props: DocViewerProps) {
   if (error) {
     body = (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.bar.cannotOpen}</strong>
           <div>{errorText(error)}</div>
           {error instanceof PasswordError && (
@@ -1212,10 +1207,10 @@ function Viewer(props: DocViewerProps) {
     body = src || opened ? (
       <div className="de-center">
         <div className="de-spinner" />
-        <div>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
+        <div lang={langOf(t)}>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
       </div>
     ) : (
-      <div className="de-center">{t.bar.noDocument}</div>
+      <div className="de-center" lang={langOf(t)}>{t.bar.noDocument}</div>
     )
   } else if (isPicture) body = <PictureView key={clientKey(client)} client={client} />
   else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} />
@@ -1247,7 +1242,7 @@ function Viewer(props: DocViewerProps) {
   return (
     <IconsProvider icons={props.icons}>
     <UIComponentsProvider components={props.components}>
-    <div ref={rootRef} lang={t.lang ?? 'en'} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
       {toolbar && (
         <div className="de-bar">
           {client && (
@@ -1259,13 +1254,14 @@ function Viewer(props: DocViewerProps) {
           <span className="de-title" title={title}>
             {title}
           </span>
-          <span className="de-status" ref={setStatusEl} hidden={!client} />
-          {client && client.size > 0 && <span className="de-status">{fmtBytes(client.size)}</span>}
+          <span className="de-status" lang={langOf(t)} ref={setStatusEl} hidden={!client} />
+          {client && client.size > 0 && <span className="de-status" lang={langOf(t)}>{fmtBytes(client.size)}</span>}
           {client && props.collab && <CollabBar client={client} state={collab} />}
           {toolbarExtra}
           {client && hasSource && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode' + (codeShown ? ' de-mode-on' : '')}
               onClick={() => {
                 // (a text older than the document is not offered for typing: what is typed into it would take the
@@ -1284,6 +1280,7 @@ function Viewer(props: DocViewerProps) {
           {cmCtl && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode de-cm-toggle' + (cmState.open ? ' de-mode-on' : '')}
               onClick={() => cmCtl.toggle()}
               title={cmCtl.canComment ? t.bar.commentsTitle(commentKeys(t)) : t.bar.comments}
@@ -1296,7 +1293,7 @@ function Viewer(props: DocViewerProps) {
             </button>
           )}
           {client && allowEdit && !readOnly && !codeShown && (
-            <button type="button" className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
+            <button type="button" lang={langOf(t)} className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
               <Icon name={editing ? 'view' : 'edit'} size={16} />
               {editing ? t.bar.view : t.bar.edit}
             </button>
@@ -1307,6 +1304,7 @@ function Viewer(props: DocViewerProps) {
             // (a second click waits for the save that runs: see saveFile)
             <button
               type="button"
+              lang={langOf(t)}
               className={dirty ? 'de-mode de-save-dirty' : 'de-mode'}
               aria-disabled={saving}
               onMouseDown={(e) => e.preventDefault()}
@@ -1324,7 +1322,7 @@ function Viewer(props: DocViewerProps) {
       {/* with the pane closed, for as long as the page is not of the text there is: why, when that is the text which failed
           to open (not one since corrected, whose document is still to come) */}
       {!codeShown && held?.error && builtFrom.get(held.of as object) === saveSession.source && (
-        <div className="de-src-notice" role="status">
+        <div className="de-src-notice" role="status" lang={langOf(t)}>
           {t.bar.pageHeld(held.why)}
         </div>
       )}
@@ -1362,6 +1360,7 @@ function Viewer(props: DocViewerProps) {
         {codeShown && (
           <div
             className="de-split-handle"
+            lang={langOf(t)}
             role="separator"
             aria-orientation={stacked ? 'horizontal' : 'vertical'}
             aria-label={t.bar.resizeSource}
@@ -1420,7 +1419,7 @@ function Viewer(props: DocViewerProps) {
         <DetailsDialog
           client={client}
           file={[
-            [t.details.name, saveName],
+            [t.details.name, saveName, true],
             [
               t.details.type,
               client.info?.from

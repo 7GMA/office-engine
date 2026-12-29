@@ -61,7 +61,7 @@ import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 
 const BLOCK = 128
@@ -1103,7 +1103,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       <div className="de-tab-bar" hidden={headless}>
         <div className="de-tabs" role="tablist">
           {viewer.editable && (
-          <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={() => void bookOp({ op: 'add', after: cur }, after(curId))}>
+          <button type="button" className="de-tab de-tab-add" lang={langOf(str)} title={str.xlsx.addSheet} onClick={() => void bookOp({ op: 'add', after: cur }, after(curId))}>
             <Icon name="sheetAdd" size={16} />
           </button>
         )}
@@ -1153,7 +1153,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           )
         })}
         </div>
-        <div className="de-tab-stats" aria-live="polite">
+        <div className="de-tab-stats" lang={langOf(str)} aria-live="polite">
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
           {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
           {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
@@ -1306,6 +1306,7 @@ function LinkCard(props: {
   return (
     <div
       className="de-linkcard"
+      lang={langOf(str)}
       style={props.style}
       role="group"
       aria-label={str.edit.openLink}
@@ -1327,7 +1328,7 @@ function LinkCard(props: {
             <span className="de-linkcard-icon">
               <Icon name={l.href ? 'link' : 'table'} size={16} />
             </span>
-            <div className="de-linkcard-text">
+            <div className="de-linkcard-text" lang="">
               {href ? (
                 <a href={href} target={/^(?:https?|ftps?):/i.test(href) ? '_blank' : undefined} rel="noopener noreferrer" title={l.href}>
                   {text}
@@ -2363,6 +2364,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           type="button"
           data-fill-tag
           className="de-fill-tag"
+          lang={langOf(str)}
           title={str.xlsx.fillOptions}
           aria-label={str.xlsx.fillOptions}
           style={{
@@ -2430,6 +2432,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             type="button"
             tabIndex={-1}
             data-filter-col={c}
+            lang={langOf(str)}
             className={'de-filter-btn' + (on ? ' on' : '') + (filterAt?.col === c ? ' open' : '')}
             title={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
             aria-label={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
@@ -4839,7 +4842,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       <div className="de-foffer" role="listbox" aria-label={str.xlsx.functions}>
         {sugg.map((f) => (
           // (the field keeps the keyboard)
-          <div key={f.name} role="option" aria-selected={false} className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
+          <div key={f.name} role="option" aria-selected={false} lang="en" className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
             <span className="de-fsug-name">{f.name}</span>
           </div>
         ))}
@@ -4861,15 +4864,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const on = i === sugIdx
           return (
             <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} onMouseEnter={() => setSugIdx(i)} onClick={() => accept(f)}>
-              <span className="de-fsug-name">{f.name}</span>
-              {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
-              {on && <div className="de-fsug-desc">{f.desc}</div>}
+              <span className="de-fsug-name" lang={f.of === undefined ? 'en' : undefined}>{f.name}</span>
+              {f.of === undefined && <span className="de-fsug-args" lang="en">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
+              {on && <div className="de-fsug-desc" lang="en">{f.desc}</div>}
             </div>
           )
         })}
       </div>
     ) : (
-      <div className="de-fassist de-fhint" onMouseDown={(e) => e.preventDefault()}>
+      <div className="de-fassist de-fhint" lang="en" onMouseDown={(e) => e.preventDefault()}>
         <div>
           {hint!.name}(
           {[...hint!.args, ...(hint!.variadic ? ['...'] : [])].map((a, i, all) => (
@@ -4972,6 +4975,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             <button
               type="button"
               tabIndex={-1}
+              lang={langOf(str)}
               className={'de-list-btn' + (list ? ' open' : '')}
               title={`${str.xlsx.listOpen} (${shortcut('alt+↓', str)})`}
               aria-label={str.xlsx.listOpen}
@@ -5102,7 +5106,6 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       <div
         ref={scrollRef}
         className="de-grid"
-        lang={viewer.pageLang}
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}

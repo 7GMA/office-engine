@@ -24,7 +24,7 @@ import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
-import { formatCount, formatNumber, useStrings } from '../strings'
+import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 
 interface SlideCache {
@@ -1214,6 +1214,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           <button
             key={p.id}
             type="button"
+            lang={langOf(str)}
             className={'de-cm-pin' + (cmState.active === p.id ? ' on' : '')}
             style={{ left: p.x * scale, top: p.y * scale }}
             title={str.edit.comment}
@@ -1271,7 +1272,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   return (
     <div ref={rootRef} style={{ display: 'flex', flex: 1, minWidth: 0 }}>
       {showThumbs && (
-        <div ref={thumbRef} className="de-thumbs" lang={viewer.pageLang}>
+        <div ref={thumbRef} className="de-thumbs">
           <div style={{ height: 20 + meta.count * tPitch, position: 'relative' }}>{thumbs}</div>
         </div>
       )}
@@ -1279,7 +1280,6 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         <div
           ref={scrollRef}
           className="de-scroll"
-          lang={viewer.pageLang}
           tabIndex={0}
           onKeyDown={onKeyDown}
           // (the box being edited has put its own on the clipboard already)
@@ -1293,7 +1293,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         </div>
         {!headless && <ZoomControl zoom={zoom} effective={scale} onChange={setZoom} />}
         {!viewer.editable && !headless && (
-          <button type="button" className="de-mode de-present-btn" title={str.pptx.presentTitle.replace('⇧F5', shortcut('shift+f5', str))} onClick={() => setPresenting(current)}>
+          <button type="button" lang={langOf(str)} className="de-mode de-present-btn" title={str.pptx.presentTitle.replace('⇧F5', shortcut('shift+f5', str))} onClick={() => setPresenting(current)}>
             <Icon name="present" size={14} />
             {str.pptx.present}
           </button>

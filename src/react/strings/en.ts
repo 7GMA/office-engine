@@ -889,6 +889,6 @@ export const en = {
 }
 
 export type Strings = typeof en & {
-  /** BCP 47 tag of the language the texts are in, where a table's `locale` does not say it (`lang` of the viewer's root) */
+  /** BCP 47 tag of the language the texts are in, where a table's `locale` does not say it (the `lang` of the parts that show them) */
   lang?: string
 }

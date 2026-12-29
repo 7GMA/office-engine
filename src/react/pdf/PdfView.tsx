@@ -14,7 +14,7 @@ import { useFileOps, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
-import { formatNumber, useStrings, type Strings } from '../strings'
+import { formatNumber, langOf, useStrings, type Strings } from '../strings'
 import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
 import { printPdf } from './print'
@@ -62,7 +62,7 @@ function useFault(ranges: Ranges | null): Fault | null {
 function Lost({ fault, ranges, say }: { fault: Fault; ranges: Ranges; say?: boolean }) {
   const t = useStrings()
   return (
-    <div className="de-error" role={say ? 'status' : undefined}>
+    <div className="de-error" role={say ? 'status' : undefined} lang={langOf(t)}>
       <div>{t.pdf.fault[fault]}</div>
       <button
         type="button"
@@ -228,7 +228,7 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
   if (error)
     return (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.pdf.notShown}</strong>
           <div>{error}</div>
         </div>
@@ -238,7 +238,7 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
     return (
       <div className="de-center">
         {locked && !prompt ? (
-          <div className="de-error" role="alert">
+          <div className="de-error" role="alert" lang={langOf(t)}>
             <strong>{t.pdf.notShown}</strong>
             <div>{t.pdf.password}</div>
             <PasswordButton onClick={() => askPassword(locked, false, false)} />
@@ -619,7 +619,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-      <div ref={scrollRef} className="de-scroll de-pdf" lang={viewer.pageLang} tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
+      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
           {/* before and after all pages, what "select all" ends in (see `copy.ts`): not seen, not said, moving nothing */}
           <span className="de-pdf-edge" aria-hidden="true">
@@ -631,7 +631,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
           </span>
         </div>
       </div>
-      <div className="de-pdf-said" role="status">
+      <div className="de-pdf-said" role="status" lang={langOf(t)}>
         {waiting > 0 && fault ? t.pdf.fault[fault] : ''}
       </div>
       {!headless && <ZoomControl zoom={zoom} effective={z} onChange={setZoom} />}

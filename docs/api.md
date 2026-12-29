@@ -446,7 +446,7 @@ export const fr: Strings = { ...en, locale: 'fr-FR', common: { ...en.common, can
 // <DocViewer src={file} strings={fr} />
 ```
 
-The viewer says the language of its texts on its root element (`lang`), for screen readers: the table's `locale`, or its `lang` where the texts are in another language than the numbers and dates; English for `locale` alone or for a table of a few texts. The document itself stays in the language of your page, which your own `<html lang>` says. On a `.de-root` of your own (standalone views) set `lang` yourself. The names of keys in tooltips and menus are texts too (`keys`: `Strg`, `Umschalt`, `Eingabe` in German); Apple platforms show their symbols.
+The parts of the viewer that hold its own texts (bars, menus, dialogs, labels) say their language (`lang`), for screen readers: the table's `locale`, or its `lang` where the texts are in another language than the numbers and dates. It is English for `locale` alone or for a table of a few texts, and none for a whole table with neither. The document, its comments, headings and sheet names have the language of your page, which your own `<html lang>` says, also when you change it. Components of your own (`components`) set `lang` themselves. The names of keys in tooltips and menus are texts too (`keys`: `Strg`, `Umschalt`, `Eingabe` in German); Apple platforms show their symbols.
 
 A host can keep its own language tables in its app and pass them through `strings`; no engine registration is needed. A new optional package locale follows the German and Chinese entries: add its typed table, a `src/locales/<code>.ts` entry and the corresponding build/package export. Locale parity tests check complete keys and nonempty texts.
 

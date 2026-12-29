@@ -135,7 +135,7 @@ export function DocxToolbar(props: {
   // style picker: built-ins first (with shortcuts), then the document's other quick styles
   const styleOpts: DropOption<string>[] = styleChoices(styles, t).map(({ value, label, k, s, look, sep }) => {
     const hint = k === 'normal' ? shortcut('mod+alt+0', t) : k?.startsWith('h') ? shortcut(`mod+alt+${k.slice(1)}`, t) : undefined
-    return { value, label, hint, style: k ? { lineHeight: 1.25, ...(k === 'normal' ? {} : (stylePreview(s) ?? look)) } : stylePreview(s), sep }
+    return { value, label, own: !k, hint, style: k ? { lineHeight: 1.25, ...(k === 'normal' ? {} : (stylePreview(s) ?? look)) } : stylePreview(s), sep }
   })
   const styleValue = st?.style && styleOpts.some((o) => o.value === st.style) ? st.style : st && !st.style ? (styles.find((x) => x.canon === 'normal')?.id ?? '') : ''
 

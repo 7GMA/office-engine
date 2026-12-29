@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { en, formatBytes, formatCount, formatNumber, resolveStrings } from '../src/react/strings'
+import { en, formatBytes, formatCount, formatNumber, langOf, resolveStrings } from '../src/react/strings'
 import { de } from '../src/locales/de'
 import { zhCn } from '../src/locales/zh-cn'
 
@@ -145,7 +145,7 @@ test('clipboard feedback is translated and receives numeric counts', () => {
 })
 
 describe('#378 the language of the texts', () => {
-  const lang = (...a: Parameters<typeof resolveStrings>) => resolveStrings(...a).lang ?? 'en'
+  const lang = (...a: Parameters<typeof resolveStrings>) => langOf(resolveStrings(...a))
   test('a table is in its locale, or in the language it names', () => {
     expect(lang()).toBe('en')
     expect(lang(undefined, de)).toBe('de-DE')
@@ -164,5 +164,12 @@ describe('#378 the language of the texts', () => {
     expect(lang(undefined, { file: { menu: 'Ablage' } }, german)).toBe('de-DE')
     expect(lang('en-GB', { locale: 'en-GB', edit: { textColor: 'Text colour' } }, german)).toBe('de-DE')
     expect(lang(undefined, en, german)).toBe('en')
+  })
+  test('a whole table that does not say its language: none', () => {
+    const french = { ...en, common: { ...en.common, cancel: 'Annuler' } }
+    expect(lang(undefined, french)).toBeUndefined()
+    expect(lang('fr-FR', french, resolveStrings(undefined, de))).toBeUndefined()
+    expect(lang(undefined, { file: { menu: 'Fichier' } }, resolveStrings(undefined, french))).toBeUndefined()
+    expect(lang(undefined, { ...french, lang: 'fr' })).toBe('fr')
   })
 })
