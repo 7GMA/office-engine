@@ -940,8 +940,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const k of [c.at - 1, c.at + 1]) if (list[k]) this.st.dirty.add(list[k])
       if (c.at < this.st.frontier) this.st.frontier++
     }
-    if (c.cell && (this.st.blocks[c.cell[0]] as Table).tid !== undefined) this.commitTable(c.cell[0])
-    else this.sendParas(p.pid, [this.specOf(list, this.partsOf(list, p.pid, c.at), c.at)])
+    if (c.cell && (this.st.blocks[c.cell[0]] as Table).tid !== undefined) this.commitTable(c.cell[0], [p.pid])
+    else this.sendParas(p.pid, [this.specOf(list, this.partsOf(list, p.pid, c.at), c.at)], [], true)
     this.onDirty?.()
     this.changed()
   }

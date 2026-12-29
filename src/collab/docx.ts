@@ -1173,6 +1173,10 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
   }
 
+  /**
+   * What is put back is converted again, as by an undo of the user's own: a paragraph a collaborator sent stands here
+   * with the look they had it with until the engine has said how it looks, and a step made in that moment holds it so.
+   */
   private undoStep(u: Step) {
     const ed = this.ed
     if (u.t === 'paras') {
@@ -1180,9 +1184,9 @@ export class DocxCollab implements Adapter<DocxOp> {
         // re-insert next to the neighbour it had
         const at = (n: { pid: number; k: number } | undefined) => (n ? this.locate(n.pid)[n.k] : undefined)
         const prev = at(u.prev)
-        if (prev && ed.para(prev.pa)) return ed.replace([prev.pa], [prev.p, ...u.before], this.sel(), { history: false, label: 'collab' })
+        if (prev && ed.para(prev.pa)) return ed.replace([prev.pa], [prev.p, ...u.before], this.sel(), { history: false, label: 'collab', want: true })
         const after = at(u.after)
-        if (after && ed.para(after.pa)) return ed.replace([after.pa], [...u.before, after.p], this.sel(), { history: false, label: 'collab' })
+        if (after && ed.para(after.pa)) return ed.replace([after.pa], [...u.before, after.p], this.sel(), { history: false, label: 'collab', want: true })
         // no paragraph to place it by (it stood between tables, or alone in a cell): back where it was
         const pa = u.home && this.homePa(u.home)
         if (pa !== undefined) for (const p of [...u.before].reverse()) ed.restore(pa, p)
@@ -1192,7 +1196,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!first) return
       const pas = u.next.map((_, i) => first.pa.replace(/\d+$/, String(first.index + i)))
       if (pas.some((pa, i) => ed.para(pa)?.pid !== u.next[i].pid)) return
-      ed.replace(pas, u.before, this.sel(), { history: false, label: 'collab' })
+      ed.replace(pas, u.before, this.sel(), { history: false, label: 'collab', want: true })
       return
     }
     const k = u.next.length ? bkey(u.next[0]) : null
@@ -1210,7 +1214,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       const put = u.next.find((x) => x.t === 'p' && x.pid === now.pid)
       return put && put !== b && ed.sameNow(put, now) ? b : now
     })
-    ed.replaceBlocks(bi, u.next.length, back, null, false)
+    ed.replaceBlocks(bi, u.next.length, back, null, false, true)
   }
 
   // ---------------------------------------------------------------- selection across remote edits
