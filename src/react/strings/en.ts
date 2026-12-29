@@ -281,6 +281,11 @@ export const en = {
     larger: 'Larger',
     fitWidth: 'Fit page width',
     fitWidthMenu: 'Fit to page width',
+    pictureHeld: {
+      group: 'A group of pictures has no original size and cannot be given another picture here',
+      canvas: 'A drawing canvas cannot be resized or given another picture here',
+      vmlGroup: 'A picture in a group of an old-style drawing cannot be changed here',
+    },
     originalSize: 'Original size',
     replaceImage: 'Replace image',
     replaceImageMenu: 'Replace image…',

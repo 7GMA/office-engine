@@ -56,7 +56,7 @@ const started = new WeakSet<DocumentClient>()
 function findObj(root: HTMLElement, pa: string, o: number): HTMLElement | null {
   for (const p of root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`)) {
     for (const sp of p.querySelectorAll<HTMLElement>(`[data-obj][data-o="${o}"]`)) {
-      if (sp.closest('[data-pa]') === p) return sp.querySelector('img') ?? sp
+      if (sp.closest('[data-pa]') === p) return sp.querySelector('.de-pic') ?? sp.querySelector('img') ?? sp
     }
   }
   return null
@@ -155,6 +155,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  // (what a refused command says: in the language of now)
+  const strNow = useLatest(str)
   const [outline, setOutline] = useState(false)
   const [painter, setPainter] = useState(false)
   const [img, setImg] = useState<FormatState['img'] | null>(null)
@@ -164,7 +166,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const resizeRatio = useRef<number | null>(null)
 
   useEffect(() => {
-    editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt ? p : x))
+    editor.onRefused = (why) => setToast(strNow.current.docx.pictureHeld[why])
+    editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held ? p : x))
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
     editor.onPage = (pg, sects) => {
@@ -174,7 +177,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     editor.onHF = (r) => setMeta((m) => (m ? withHF(m, r) : m))
     editor.onPainter = setPainter
     return () => {
-      editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
+      editor.onRefused = editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
     }
   }, [editor, holdPlace])
 
@@ -964,7 +967,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   const askAlt = () => {
     const cur = editor.state()?.img
-    if (!cur) return
+    if (!cur || editor.refused(cur, 'alt')) return
     setPrompt({
       title: str.edit.altText,
       label: str.edit.altLabel,
@@ -1006,9 +1009,19 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const imageActions: ImageActions = {
     original: () => {
       const el = imgEl()
-      if (el?.naturalWidth) editor.imageOriginal(el.naturalWidth, el.naturalHeight)
+      // (a picture cut, grouped or with shapes beside it is in a frame: its own `<img>` is the one with its key)
+      const own = el?.tagName === 'IMG' ? el : el?.querySelector<HTMLImageElement>('img[data-oe-own]')
+      if (own?.naturalWidth) editor.imageOriginal(own.naturalWidth, own.naturalHeight)
+      else if (img)
+        // (a picture that fills a shape of a group has no `<img>`: read from the file)
+        void (client.call('part', img.target) as Promise<Blob>).then(createImageBitmap).then((b) => editor.imageOriginal(b.width, b.height), () => {})
     },
-    replace: () => void pickFiles('image/*', false).then((f) => (f[0] && editingNow.current ? editor.replaceImage(f[0]) : undefined)),
+    replace: () => {
+      // (said before a file is asked for)
+      const x = img && { held: img.held }
+      if (x && editor.refused(x, 'replace')) return
+      void pickFiles('image/*', false).then((f) => (f[0] && editingNow.current ? editor.replaceImage(f[0]) : undefined))
+    },
     alt: askAlt,
     download: !viewer.canDownload
       ? undefined
@@ -1061,7 +1074,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     e.preventDefault()
     e.stopPropagation()
     const el = imgEl()
-    if (!img || !imgBox || !el) return
+    if (!img || !imgBox || !el || editor.refused(img, 'size')) return
     const { w: w0, h: h0, x: x0, y: y0 } = imgBox
     const ptPerPx = img.w / Math.max(1, w0)
     const sx = e.clientX
@@ -1439,7 +1452,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             // a copy of a table's header rows on a following page shows them, the rows themselves are edited on the first
             if (t.closest('.de-head-copy')) return void e.preventDefault()
             // clicking a picture selects it (resize handles, image tools)
-            const obj = t.tagName === 'IMG' || t.classList.contains('de-away') ? t.closest<HTMLElement>('[data-obj]') : null
+            const obj = t.tagName === 'IMG' || t.classList.contains('de-away') || t.closest('.de-pic') ? t.closest<HTMLElement>('[data-obj]') : null
             const pos = obj && pagesRef.current ? posFromDom(pagesRef.current, obj, 0) : null
             if (pos) {
               e.preventDefault()
@@ -1678,7 +1691,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
-      <div className="de-page-inner de-doc" style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
+      <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb })} style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
@@ -1689,7 +1702,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
           </div>
         )}
         <div
-          className={nCols > 1 ? 'de-page-cols' : undefined}
+          className={nCols > 1 ? 'de-page-body de-page-cols' : 'de-page-body'}
           style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
         >
           {nCols > 1

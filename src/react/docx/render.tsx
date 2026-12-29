@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
 import { pictureKey } from './own-pictures'
@@ -11,8 +11,10 @@ import { mathEl } from '../common/math'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
-import { useMediaUrl } from '../common/hooks'
-import { DiagramView } from '../pptx/Slide'
+import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
+import { DiagramView, PicView } from '../pptx/Slide'
+import { framesOf, groupElement, grown, pictureElement } from '../../core/docx/shapes'
+import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
@@ -169,6 +171,117 @@ function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; 
   // (in a table cell a picture wider than the cell is cut at its edge, see `.de-tbl .de-pic`: not over the next cell)
   return ctx.cell ? <span className="de-pic" style={{ width: size.width }}>{img}</span> : img
 }
+
+/** the alternative texts of a drawing and of what it holds, as one label */
+const labelOf = (...texts: (string | undefined)[]) => [...new Set(texts.filter(Boolean))].join(', ') || undefined
+
+/** of a frame of shapes: in a table cell it is cut at the cell's edge as a picture is (see `.de-tbl .de-cut`) */
+const shapeClass = (ctx: RenderCtx) => (ctx.cell ? 'de-ddgm de-cut' : 'de-ddgm')
+
+/** a drawing of a `w:pict` beside its picture, at its own size */
+function Beside({ ctx, d }: { ctx: RenderCtx; d: DiagramModel }) {
+  return (
+    <span className={shapeClass(ctx)} style={{ width: d.box.w, height: d.box.h }}>
+      {!ctx.measuring && <DiagramView el={d} client={ctx.client} live />}
+    </span>
+  )
+}
+
+/**
+ * A picture: its bitmap, or, where more than that is drawn of it, what a slide draws of such a picture, or the whole
+ * group it stands in. The picture itself comes first in the page: it is what a selection is drawn round.
+ */
+function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> }) {
+  const group = ctx.measuring ? undefined : groupElement(x)
+  const el = ctx.measuring || x.group ? undefined : pictureElement(x)
+  const own = pictureKey(ctx.client, x)
+  const boxed = !!(el || x.group || x.beside)
+  const shown = x.hidden ? null : !boxed ? (
+    <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+  ) : (
+    <span className="de-pic" style={{ width: `${x.w}pt`, height: `${x.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
+      {el ? (
+        <PicView el={el} client={ctx.client} live own={own} />
+      ) : group ? (
+        <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
+      ) : x.group ? null : (
+        <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+      )}
+    </span>
+  )
+  if (!x.beside) return shown
+  return (
+    <>
+      {x.beside.before && <Beside ctx={ctx} d={x.beside.before} />}
+      {shown}
+      {x.beside.after && <Beside ctx={ctx} d={x.beside.after} />}
+    </>
+  )
+}
+
+/**
+ * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that grows with its text is drawn at
+ * the height the text takes; the others keep their size, and what does not fit is cut.
+ */
+function TextBoxView({ x, ctx, obj }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown> }) {
+  const host = useRef<HTMLSpanElement>(null)
+  const frames = framesOf(x)
+  const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
+  const [tall, setTall] = useState(0)
+  const watched = !!grows && !!x.drawing && !ctx.measuring
+  useIsoLayoutEffect(() => {
+    const el = host.current
+    if (!el || !watched) return
+    const read = () => setTall(el.offsetHeight)
+    read()
+    const seen = new ResizeObserver(read)
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [watched])
+  const drawing = x.drawing && grows && tall > (x.h * 4) / 3 + 1 ? grown(x.drawing, grows, tall).drawing : x.drawing
+  let at = 0
+  return (
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ width: x.w ? `${x.w}pt` : undefined, ...(grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+      {drawing && !ctx.measuring && (
+        <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
+          <DiagramView el={drawing} client={ctx.client} live />
+        </span>
+      )}
+      {frames.map((f, k) => {
+        const [l, t, r, b] = f.margins
+        const [il, it, ir, ib] = f.ins
+        // (the shape's text rectangle; turned with the shape, and upside down with one mirrored top to bottom)
+        const area = { width: x.w ? Math.max(0, f.box.w - l - r) : undefined, height: Math.max(0, f.box.h - t - b) }
+        const turn = (f.box.rot ?? 0) + (f.box.flipV ? 180 : 0)
+        const style: CSSProperties = {
+          ...(f.grow
+            ? { position: 'relative', margin: `${t}px 0 ${b}px ${l}px`, width: area.width, minHeight: area.height }
+            : { position: 'absolute', left: f.box.x + l, top: f.box.y + t, ...area, overflow: 'hidden' }),
+          padding: `${it}px ${ir}px ${ib}px ${il}px`,
+          justifyContent: f.anchor === 'ctr' ? 'safe center' : f.anchor === 'b' ? 'safe flex-end' : undefined,
+          ...(f.vert ? { writingMode: f.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl' } : {}),
+          ...(turn % 360 ? { transform: `rotate(${turn}deg)`, transformOrigin: `${f.box.w / 2 - l}px ${f.box.h / 2 - t}px` } : {}),
+          ...(f.color ? { color: cssColor(f.color), caretColor: cssColor(f.color) } : inkOver(f.fill)),
+        }
+        const from = at
+        at += f.n
+        return (
+          <span key={k} className="de-tframe" style={style}>
+            {x.blocks.slice(from, at).map((b, i) => (
+              <BlockView key={from + i} block={b} ctx={ctx} />
+            ))}
+          </span>
+        )
+      })}
+    </span>
+  )
+}
+
+/**
+ * A shape that floats over or behind the text is shown where the PDF has it, and takes no room in the line. One the text
+ * goes around or above and below is shown in the line, as a floating picture with that wrapping is.
+ */
+const floating = (x: Extract<Inline, { t: 'shape' }>): x is Extract<Inline, { t: 'shape' }> & { fl: Float; diagram: DiagramModel } => !!x.diagram && !x.label && x.fl?.wrap === 'none'
 
 /**
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
@@ -331,6 +444,8 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
         </span>
       )
     case 'img': {
+      // (hidden: the run is there, and nothing of it is shown)
+      if (x.hidden && !x.beside) return <span {...obj} />
       const img =
         x.away !== undefined ? (
           // (not in the document: a box with its alt text, the same wherever the page is drawn; nothing is fetched)
@@ -338,7 +453,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
             {awayLabel({ alt: x.alt, away: x.away })}
           </span>
         ) : (
-          <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={pictureKey(ctx.client, x)} />
+          <Picture ctx={ctx} x={x} />
         )
       return (
         <span {...obj}>
@@ -347,25 +462,24 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       )
     }
     case 'box':
-      return (
-        <span
-          {...obj}
-          className="de-tbox"
-          style={{ width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), ...inkOver(x.fill), border: x.border }}
-        >
-          {x.blocks.map((b, i) => (
-            <BlockView key={i} block={b} ctx={ctx} />
-          ))}
-        </span>
-      )
+      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} />
     case 'shape': {
+      if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
       if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (floating(x))
+        return ctx.measuring ? (
+          <span {...obj} />
+        ) : (
+          <FloatOnPage fl={x.fl} w={x.w} h={x.h} obj={obj} label={x.alt}>
+            <DiagramView el={x.diagram} client={ctx.client} live />
+          </FloatOnPage>
+        )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram)
         return (
-          <span {...obj} className="de-ddgm" style={{ width: `${x.w}pt`, height: `${x.h}pt` }}>
+          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
             {!ctx.measuring && <DiagramView el={x.diagram} client={ctx.client} live />}
           </span>
         )
@@ -460,6 +574,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     style.height = height
   }
   const editable = ctx.editable && pa !== undefined
+  // (a shape over or behind the text is placed from its paragraph)
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
   const end = last ? p.end : undefined
   if (end) (style as Record<string, unknown>)['--docx-end'] = authorColor(end.author)

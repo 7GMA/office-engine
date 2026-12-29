@@ -1,5 +1,5 @@
 import type { ChartModel } from '../xlsx/chart'
-import type { SlideEl } from '../pptx/types'
+import type { Box, SlideEl } from '../pptx/types'
 /** All lengths in points unless stated otherwise. */
 
 export interface RunStyle {
@@ -222,6 +222,21 @@ type InlineRun =
       fl?: Float
       /** the part of the picture shown: fractions cut off the left, top, right and bottom (a:srcRect) */
       crop?: [number, number, number, number]
+      look?: PicLook
+      /**
+       * The file keeps it and nothing draws it (`hidden` of `wp:docPr` or `cNvPr`, a VML shape's `visibility`): no view,
+       * print, PDF or download shows it
+       */
+      hidden?: boolean
+      /**
+       * What the picture's commands cannot write: a `group` of several (it cannot be given another picture), a `canvas`
+       * of several (nor another size), a VML group (nothing of it)
+       */
+      held?: 'group' | 'canvas' | 'vmlGroup'
+      /** the group or canvas the picture stands in, where that holds more than the picture: drawn in its place */
+      group?: PicGroup
+      /** the other shapes of the same `w:pict`, drawn before and after the picture */
+      beside?: { before?: DiagramModel; after?: DiagramModel }
     }
   /** `instr`: what the file says more than the kind (`PAGE \* roman`, `SECTIONPAGES`): written back with the field */
   /**
@@ -229,13 +244,19 @@ type InlineRun =
    * that is not its own (`tc`); `sides`: what the result reads then with the changes accepted, and rejected
    */
   | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; d?: RunSet; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string]; cm?: string[] }
-  | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string; cm?: string[] }
   /**
-   * `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout.
+   * A text box, or a group with text boxes: `drawing`, its shapes and pictures, and over them the text, `blocks`, where
+   * `frames` say, each frame the next `n` of them (without `frames`: one over the whole box, which grows with it); `fill`, the color behind the first of them
+   */
+  | { t: 'box'; w: number; h: number; blocks: Block[]; frames?: TextFrame[]; fill?: string; drawing?: DiagramModel; hidden?: boolean; alt?: string; alts?: (string | undefined)[]; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string; cm?: string[] }
+  /**
+   * `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout;
+   * `diagram`: the shapes of a diagram (SmartArt), or a shape or group of the document that holds no text;
+   * `rule`: a horizontal line across this share (0-1) of the text's width, `h` high, in this color.
    * `fc`: the run is a mark of a field whose result is text of its own, which of them it has: `b` begin, `s` separate,
    * `e` end
    */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string; cm?: string[]; fc?: string }
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; lk?: string; cm?: string[]; fc?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
@@ -286,19 +307,42 @@ export interface Float {
   dist: [number, number, number, number]
 }
 
-/** a drawing shape of no text (a rectangle, a line, an arrow): its preset outline, fill and line, drawn by the PDF layout */
-export interface ShapeGeo {
-  prst: string
-  /** the preset's adjust values, where the file sets them */
-  adj?: Record<string, number>
-  /** '#rrggbb'; none when absent */
+/** where the text of a text box stands on its shape (px of the drawing) */
+export interface TextFrame {
+  /** how many of the box's blocks are this text */
+  n: number
+  /** the shape's place, size, turn and mirroring */
+  box: Box
+  /** how far in from the box the shape's text rectangle is: left, top, right, bottom */
+  margins: [number, number, number, number]
+  /** and the text's own insets inside that */
+  ins: [number, number, number, number]
+  /** where the text stands when it has room to spare */
+  anchor: 't' | 'ctr' | 'b'
+  /** text that does not run across: the `vert` of its `bodyPr` */
+  vert?: string
+  /** the box grows with its text; without it, what does not fit is cut */
+  grow?: boolean
+  /** the color behind the text: what its automatic color goes by */
   fill?: string
-  line?: string
-  /** the line's width, pt */
-  lw?: number
-  flipH?: boolean
-  flipV?: boolean
+  /** the color of text that says none, where the shape's style gives one */
+  color?: string
+  /** the shape among the drawing's elements */
+  el?: number
 }
+
+/** what a picture's run is drawn as, where it stands for more than one picture: a group or a canvas, drawn whole */
+export interface PicGroup {
+  /** its shapes and pictures, in the space they were laid out for */
+  drawing: DiagramModel
+  /** which of them is the picture the run is (the one a replacement replaces) */
+  first: number
+  /** the alternative texts of the pictures, by their place in `drawing` */
+  alts: (string | undefined)[]
+}
+
+/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring */
+export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean }
 
 /** WordArt text drawn across a shape (a VML textpath: watermarks) */
 export interface WordArt {

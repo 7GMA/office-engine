@@ -155,7 +155,7 @@ export interface FormatState {
   /** table cells the selection covers (more than one: they can be merged); the caret's cell is merged */
   cells?: { n: number; merged: boolean; shd?: string; vAlign?: string }
   /** a single image is selected */
-  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number }
+  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number; held?: 'group' | 'canvas' | 'vmlGroup' }
   canUndo: boolean
   canRedo: boolean
 }
@@ -2948,22 +2948,26 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     if (!sel) return
     const [s] = ordered(this, sel)
-    this.patchObjects(sel, (x) => {
+    const changed = this.patchObjects(sel, (x) => {
       // (a picture that is not in the document is as large as its words)
-      if (x.t !== 'img' || x.away !== undefined) return x
+      if (x.t !== 'img' || x.away !== undefined || this.refused(x, 'size')) return x
       const k = f === 'fit' ? this.roomAt(s.pa) / x.w : f
       return { ...x, w: +(x.w * k).toFixed(1), h: +(x.h * k).toFixed(1), resized: true }
     })
-    this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
+    if (changed) this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
   }
 
-  private patchObjects(sel: Sel, fn: (x: Inline) => Inline) {
+  /** whether it changed anything: a command that changes nothing is no step to undo, and nothing to send */
+  private patchObjects(sel: Sel, fn: (x: Inline) => Inline): boolean {
     const [s, e] = ordered(this, sel)
     const p = this.para(s.pa)
-    if (!p || s.pa !== e.pa) return
+    if (!p || s.pa !== e.pa) return false
     const [left, rest] = splitRuns(p.runs as RRun[], s.o)
     const [mid, right] = splitRuns(rest, e.o - s.o)
-    this.replace([s.pa], [this.withRuns(p, [...left, ...(mid as Inline[]).map(fn), ...right] as RRun[])], sel, { label: 'image' })
+    const next = (mid as Inline[]).map(fn)
+    if (next.every((x, i) => x === mid[i])) return false
+    this.replace([s.pa], [this.withRuns(p, [...left, ...next, ...right] as RRun[])], sel, { label: 'image' })
+    return true
   }
 
   pasteRich(sel: Sel, data: DataTransfer): boolean {
@@ -3801,31 +3805,52 @@ export class DocxEditor implements RichHost<Paragraph> {
   private patchImage(fn: (x: Inline & { t: 'img' }) => Inline) {
     const sel = this.imageSel()
     if (!sel) return
-    this.patchObjects(sel, (x) => (x.t === 'img' ? fn(x) : x))
+    if (!this.patchObjects(sel, (x) => (x.t === 'img' ? fn(x) : x))) return
     this.pendingSel = sel
     this.pendingNoRefocus = this.input.formatting
   }
 
+  /** told why a command of the selected picture does nothing (see `Inline` `img` `held`) */
+  onRefused?: (why: 'group' | 'canvas' | 'vmlGroup') => void
+
+  /** whether a picture's `what` cannot be written into the file; said where so */
+  refused(x: { held?: 'group' | 'canvas' | 'vmlGroup' }, what: 'size' | 'original' | 'alt' | 'replace'): boolean {
+    // (the size of one of its pictures is not that of a group)
+    const no = x.held === 'vmlGroup' || (x.held === 'canvas' && what !== 'alt') || (x.held === 'group' && (what === 'replace' || what === 'original'))
+    if (no) this.onRefused?.(x.held!)
+    return no
+  }
+
+  /** the selected picture, where its `what` can be written */
+  private writable(what: 'size' | 'original' | 'alt' | 'replace'): boolean {
+    const at = this.imageSel()?.a
+    const p = at && this.para(at.pa)
+    const x = p && (splitRuns(p.runs as RRun[], at.o)[1][0] as Inline | undefined)
+    return x?.t !== 'img' || !this.refused(x, what)
+  }
+
   /** exact size in pt */
   setImageSize(w: number, h: number) {
+    if (!this.writable('size')) return
     this.patchImage((x) => ({ ...x, w: +Math.max(4, w).toFixed(1), h: +Math.max(4, h).toFixed(1), resized: true }))
   }
 
   /** natural pixel size of the picture → pt, limited to the text width */
   imageOriginal(nw: number, nh: number) {
     const sel = this.imageSel()
-    if (!sel) return
+    if (!sel || !this.writable('original')) return
     const k = Math.min(1, this.roomAt(ordered(this, sel)[0].pa) / Math.max(1, nw * 0.75))
     this.setImageSize(nw * 0.75 * k, nh * 0.75 * k)
   }
 
   setAltText(alt: string) {
+    if (!this.writable('alt')) return
     this.patchImage((x) => ({ ...x, alt: alt || undefined, altSet: true }))
   }
 
   async replaceImage(file: Blob) {
     const sel = this.imageSel()
-    if (!sel) return
+    if (!sel || !this.writable('replace')) return
     const { rid, path } = await this.addPicture(file)
     const dims = await imageSize(file)
     this.input.restore(sel)
@@ -3969,7 +3994,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [, right] = splitRuns(p.runs as RRun[], s.o)
       const x = right[0] as Inline | undefined
       // (the picture tools are for a picture the document holds)
-      if (x?.t === 'img' && x.away === undefined) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o }
+      if (x?.t === 'img' && x.away === undefined && !x.hidden) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o, ...(x.held ? { held: x.held } : {}) }
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),

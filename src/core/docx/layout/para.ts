@@ -360,7 +360,7 @@ const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
   const size = (s.sz ?? env.size) * PX
-  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
+  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(env.ink) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
 }
 
 export const color = (hex: string | undefined): Rgba | undefined => (hex ? (parseColor(hex) ?? undefined) : undefined)
@@ -667,23 +667,26 @@ async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: Sym
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
-/** what `obj` draws, its first `width` px of it */
-function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number): typeof obj {
+/** what `obj` draws, its first `width` px of it, and what reaches `past` px beyond its frame */
+function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number, past = 0): typeof obj {
   return {
     w: width,
     h: obj.h,
     draw(x, y, out) {
       const items: DrawItem[] = []
       obj.draw(x, y, items)
-      out.push({ t: 'group', clip: rectPath(x, y, width, obj.h), items })
+      out.push({ t: 'group', clip: rectPath(x - past, y - past, width + 2 * past, obj.h + 2 * past), items })
     },
   }
 }
 
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
-export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
+export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: number): Promise<MPara> {
   const env = over(on, p.ps.shd)
-  const { key, late } = fieldKey(p, f)
+  const fields = fieldKey(p, f)
+  const late = fields.late
+  // (a horizontal rule is as wide as the room it is measured for)
+  const key = p.runs.some((x) => x.t === 'shape' && x.rule) ? `${fields.key}~${room}` : fields.key
   let byPara = mcache.get(env)
   if (!byPara) mcache.set(env, (byPara = new WeakMap()))
   let byKey = byPara.get(p)
@@ -865,11 +868,14 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
           break
         }
-        let obj = await env.object(x, f, x.fl ? undefined : env.behind)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
         if (!obj) break
         // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
-        const room = env.cell === undefined || x.t !== 'img' || x.fl ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
-        if (room !== undefined && obj.w > room) obj = cut(obj, room)
+        // (shapes likewise, the floating ones the view shows in the line too: those with text around them, placed across
+        // by the text)
+        const framed = x.t === 'img' ? !x.fl : x.t === 'shape' && !x.label && (!x.fl || (x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)))
+        const most = env.cell === undefined || !framed ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
+        if (most !== undefined && obj.w > most) obj = cut(obj, most, x.t === 'shape' ? 6 : 0)
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)

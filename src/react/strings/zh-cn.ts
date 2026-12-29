@@ -277,6 +277,11 @@ export const zhCn: Strings = {
     larger: '放大',
     fitWidth: '适应页面宽度',
     fitWidthMenu: '适应页面宽度',
+    pictureHeld: {
+      group: '图片组没有原始大小，此处也无法替换其中的图片',
+      canvas: '此处无法调整绘图画布的大小或替换其中的图片',
+      vmlGroup: '此处无法更改旧格式绘图组合中的图片',
+    },
     originalSize: '原始大小',
     replaceImage: '替换图片',
     replaceImageMenu: '替换图片…',
