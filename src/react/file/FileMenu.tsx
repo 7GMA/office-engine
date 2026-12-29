@@ -59,8 +59,8 @@ export interface FileActionsOptions {
   office?: () => Promise<void>
   /** a picture file (SVG): downloads are the Word document, PDF and the picture itself */
   picture?: { label: string; ext: string; download: () => Promise<void> }
-  /** a mail message's attachments: each is saved from the menu */
-  attachments?: { name: string; size: string; download: () => Promise<void> }[]
+  /** a mail message's attachments: each is saved from the menu; `in`: those of an attached message, under its name */
+  attachments?: { name: string; size: string; in?: { message: number; path: string[] }; download: () => Promise<void> }[]
   rename?: () => void
   details?: () => void
   close?: () => void
@@ -72,6 +72,12 @@ export interface FileActions {
   options: DropOption<string>[]
   busy: boolean
   run: (action: string) => void
+}
+
+/** "Attachments", or for an attached message's: "Attachments › its subject" (of a long way down, its end) */
+function attachmentsHead(word: string, path: string[] = []): string {
+  const short = path.slice(-2).map((s) => (s.length > 40 ? `${s.slice(0, 39).replace(/[\ud800-\udbff]$/, '')}…` : s))
+  return [word, ...(path.length > 2 ? ['…'] : []), ...short].join(' › ')
 }
 
 /** actions that open a picker / dialog right away (no busy state) */
@@ -122,7 +128,15 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     ])
   }
   if (o.canDownload && kind && o.attachments?.length) {
-    section(o.attachments.map((a, i) => ({ value: `attachment:${i}`, label: a.name, file: true, icon: 'save', hint: a.size, ...(i ? {} : { head: t.file.attachments }) }) as DropOption<string>))
+    const all = o.attachments
+    section(
+      all.map((a, i) => {
+        // (a heading for the message's own, and one for those of each attached message)
+        const first = !i || a.in?.message !== all[i - 1].in?.message
+        const head = first ? { head: attachmentsHead(t.file.attachments, a.in?.path), sep: i > 0 } : {}
+        return { value: `attachment:${i}`, label: a.name, file: true, icon: 'save', hint: a.size, ...head } as DropOption<string>
+      }),
+    )
   }
   const tail: DropOption<string>[] = []
   if (kind && o.details) tail.push({ value: 'details', label: t.file.details, icon: 'info' })

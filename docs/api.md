@@ -626,7 +626,8 @@ const doc = await DocumentClient.open(fileOrUrl, { onProgress: console.log })
 doc.kind                                   // 'docx' | 'xlsx' | 'pptx' | 'pdf' (a PDF file, read with 'pdf.read')
 doc.info.from                              // 'pages' / 'keynote' / 'numbers' / 'visio' / 'eml' / 'msg': an Apple or Visio file, converted to docx / pptx / xlsx / pptx,
                                            // or a mail message (.eml / .emlx, .msg / .oft) as docx (view only)
-doc.info.mail                              // a mail message: { subject, attachments: [{ name, type, size }] }
+doc.info.mail                              // a mail message: { subject, attachments: [{ name, type, size, in? }] }; `in`: the file
+                                           // is of an attached message ({ message: its number, path: subjects down to it })
 await doc.call('mail.attachment', 0)       // an attachment's file (a Blob of its type)
 // open(src, { mail: { texts: { from: 'Von', … }, locale: 'de-DE' } }): the words of a message's header and the locale of its dates
 doc.info.imported                          // 'csv' / 'tsv' / 'text' / 'markdown' / 'html' / 'svg' / 'mermaid' / 'plantuml' / 'graphviz' / 'code': a plain file, built as xlsx / docx (editable)
