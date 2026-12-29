@@ -145,7 +145,7 @@ function nodes(e: XEl): MNode[] {
   }
 }
 
-const ACCENTS: Record<string, string> = Object.assign(Object.create(null), { '\u0300': '`', '\u0301': '´', '\u0302': '^', '\u0303': '~', '\u0304': '¯', '\u0305': '‾', '\u0306': '˘', '\u0307': '˙', '\u0308': '¨', '\u030c': 'ˇ', '\u20d6': '←', '\u20d7': '→', '\u20e1': '↔' })
+export const ACCENTS: Record<string, string> = Object.assign(Object.create(null), { '\u0300': '`', '\u0301': '´', '\u0302': '^', '\u0303': '~', '\u0304': '¯', '\u0305': '‾', '\u0306': '˘', '\u0307': '˙', '\u0308': '¨', '\u030c': 'ˇ', '\u20d6': '←', '\u20d7': '→', '\u20e1': '↔' })
 
 /**
  * The equation of a paragraph's item (`a14:m`, or an `mc:AlternateContent` of math and runs) as a `math` element;
