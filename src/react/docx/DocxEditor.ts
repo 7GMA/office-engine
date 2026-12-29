@@ -2757,10 +2757,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const t = this.tableAt(bi)
     if (!t) return false
     const g = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
-    const next = unmergeCell(t, ri, ci, (tpl) => {
-      const p = tpl.blocks.find((b): b is Paragraph => b.t === 'p') ?? (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined) as Paragraph)
-      return { ...this.emptyPara(p), pd: { pageBreak: false }, ps: p.ps, sid: p.sid }
-    })
+    const next = unmergeCell(t, ri, ci, (tpl) => this.cellPara(tpl))
     if (!next) return false
     this.putTable(bi, t, next, ri, g)
     return true
