@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { sizedPdf } from '../test/pdf-builder'
+import { book, rows } from '../test/xlsx-builder'
 import { rowsToXlsx } from '../src/core/convert'
 import { useBrowser, viewer, type Viewer } from './harness'
 
@@ -11,6 +12,10 @@ const LANDSCAPE = [842, 595] as const
 /** opens a file made here */
 const opened = (body: Uint8Array, name: string, width: number, height = 700) =>
   viewer({ src: `gen/${name}`, name, controller: 1 }, { viewport: { width, height }, touch: true, setup: (v) => v.ctx.route('**/gen/*', (r) => r.fulfill({ body: Buffer.from(body) })) })
+
+/** a workbook of `n` sheets, the first of which gives long figures */
+const sheets = (n: number) =>
+  book({ sheets: Array.from({ length: n }, (_, i) => ({ name: `Region ${i + 1}`, rows: rows([i ? [i] : [123456789012.25, 987654321098.75, 555555555555.5]]) })) })
 
 /** the left and right sides of page `n`, scrolled to */
 async function sides(v: Viewer, n: number) {
@@ -48,8 +53,52 @@ describe('a narrow viewer (#449)', () => {
     const v = await opened(new Uint8Array(await big.arrayBuffer()), 'big.xlsx', 700)
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
-    const tabs = (await v.page.locator('.de-tabs').boundingBox())!
-    expect(tabs.width).toBeGreaterThan(270)
+    /** whether the figures and the tabs have all they need: nothing of them scrolls */
+    const whole = (v: Viewer, sel: string) => v.page.locator(sel).evaluate((el) => el.scrollWidth <= el.clientWidth)
+    // one short sheet: the figures have the rest of the row
+    expect(await whole(v, '.de-tab-stats')).toBe(true)
+    expect(await whole(v, '.de-tabs')).toBe(true)
+    // many sheets: the tabs have 40% of it, and the last one is scrolled to
+    const many = await opened(new Uint8Array(await (await sheets(12)).arrayBuffer()), 'many.xlsx', 700)
+    await many.page.keyboard.press('ControlOrMeta+a')
+    await many.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
+    expect(Math.abs((await many.page.locator('.de-tabs').boundingBox())!.width - 280)).toBeLessThan(2)
+    expect((await many.page.locator('.de-tab-bar').boundingBox())!.height).toBe(34)
+    await many.page.getByRole('tab', { name: 'Region 12' }).scrollIntoViewIfNeeded()
+    await many.page.getByRole('tab', { name: 'Region 12' }).tap()
+    await many.page.waitForFunction(() => document.querySelector('.de-tab[aria-selected=true]')?.textContent === 'Region 12')
+  })
+
+  test('sheet: the part the tabs keep follows sheets added and renamed, and the viewer’s width', async () => {
+    const v = await viewer({ src: 'gen/few.xlsx', name: 'few.xlsx', editable: true }, { viewport: { width: 700, height: 500 }, setup: async (v) => { const b = Buffer.from(await (await sheets(1)).arrayBuffer()); await v.ctx.route('**/gen/*', (r) => r.fulfill({ body: b })) } })
+    /** the figures and the tabs are both whole (short names), or the tabs have 40% of the row */
+    const is = (want: 'whole' | '40%') =>
+      v.page.waitForFunction((want) => {
+        const [row, tabs, figures] = ['.de-tab-bar', '.de-tabs', '.de-tab-stats'].map((x) => document.querySelector(x)!)
+        return want === 'whole' ? [tabs, figures].every((el) => el.scrollWidth <= el.clientWidth) : Math.abs(tabs.getBoundingClientRect().width - row.clientWidth * 0.4) < 2
+      }, want, { timeout: 5000 })
+    await v.page.locator('.de-cell').first().click()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
+    await is('whole')
+    const tab = v.page.getByRole('tab', { name: 'Region 1' })
+    await tab.dblclick()
+    await v.page.locator('.de-tabs input').fill('A sheet with quite a long name')
+    await v.page.keyboard.press('Enter')
+    await v.page.locator('.de-tab-add').click()
+    await v.page.getByRole('tab', { name: 'A sheet' }).click()
+    await v.page.locator('.de-cell').first().click()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
+    await is('40%')
+    await v.page.setViewportSize({ width: 900, height: 500 })
+    await v.page.setViewportSize({ width: 700, height: 500 })
+    await is('40%')
+    await v.page.getByRole('tab', { name: 'A sheet' }).dblclick()
+    await v.page.locator('.de-tabs input').fill('A')
+    await v.page.keyboard.press('Enter')
+    await is('whole')
+    expect(v.errors).toEqual([])
   })
 
   test('document: the Find field is not under the outline button', async () => {

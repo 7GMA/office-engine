@@ -772,6 +772,32 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
 /** The row under the grid: the sheets' tabs and the selection's figures, which have a line of their own in a narrow viewer. */
 function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) {
   const [ref, size] = useSize<HTMLDivElement>()
+  // What the tabs take side by side, for the part of the row they keep (`--de-tabs-need` in styles.css). Each tab is
+  // watched, whose width the row has no say in: a new name, another font. Set before the browser paints.
+  const watch = useRef<{ ro: ResizeObserver; tabs: Set<Element> } | null>(null)
+  useLayoutEffect(() => {
+    const row = ref.current?.querySelector('.de-tabs')
+    if (!row) return
+    const { ro, tabs } = (watch.current ??= {
+      ro: new ResizeObserver(() => {
+        const css = getComputedStyle(row)
+        const own = [...row.children].map((t) => t.getBoundingClientRect().width)
+        const need = own.reduce((sum, w) => sum + w, 0) + (own.length - 1) * (parseFloat(css.columnGap) || 0) + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight)
+        ref.current?.style.setProperty('--de-tabs-need', `${Math.ceil(need)}px`)
+      }),
+      tabs: new Set(),
+    })
+    const now = new Set(row.children)
+    for (const t of tabs) if (!now.has(t)) (tabs.delete(t), ro.unobserve(t))
+    for (const t of now) if (!tabs.has(t)) (tabs.add(t), ro.observe(t))
+  })
+  useEffect(
+    () => () => {
+      watch.current?.ro.disconnect()
+      watch.current = null
+    },
+    [],
+  )
   return (
     <div ref={ref} className={size.w > 0 && size.w < 640 ? 'de-tab-bar de-tab-bar-narrow' : 'de-tab-bar'} hidden={hidden}>
       {children}

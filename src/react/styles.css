@@ -698,7 +698,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tab-bar[hidden] {
   display: none;
 }
-/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box. They leave the tabs their part, and scroll too where they are long */
+/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box. They leave the tabs what these need, up to 40% of the row, and scroll too where they are long */
 .de-tab-bar {
   display: flex;
   align-items: stretch;
@@ -721,7 +721,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-tab-bar > .de-tabs {
   flex: 1;
-  min-width: 40%;
+  /* what they need (see `TabBar`), and 40% of the row at most: the figures have the rest */
+  min-width: min(40%, var(--de-tabs-need, 100%));
   border-top: 0;
 }
 .de-tab {
