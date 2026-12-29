@@ -31,6 +31,7 @@ import {
 import { Cells, keep, work } from './formula/kept'
 import { isoToSerial } from './formula/dates'
 import { expandShared, formulaAt } from './structure'
+import { saysNothing } from './layout'
 import type { Merge } from './types'
 import { filteredRow } from './filtered'
 import { externalKnown } from './external'
@@ -1572,7 +1573,8 @@ export class Calc {
         const row = d?.rows[r]
         const k = row ? colAt(row, c) : 0
         const xf = this.wb.styles.xfs[row && k < row.length && row[k] === c ? (row[k + 3] as number) : 0]
-        const col = d?.colInfo.find((ci) => c >= ci.min && c <= ci.max)
+        // (not an element that says a text to measure and nothing else: that column has no width of its own)
+        const col = d?.colInfo.find((ci) => c >= ci.min && c <= ci.max && !saysNothing(ci))
         return { format: xf?.numFmt, align: xf?.hAlign, locked: xf?.locked, width: col ? col.w / 7 : undefined }
       },
     }

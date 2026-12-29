@@ -5,25 +5,25 @@ import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
 import { measureOf, type Measure } from './anchors'
-import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap } from './cellxtra'
+import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
 import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { readExternalLinks, type ExternalSheet } from './external'
-import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { elapsedFormat, formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow } from './filtered'
-import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
-import { linksAt } from './links'
+import { linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
@@ -31,7 +31,7 @@ import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { watchDataTables } from './datatable'
 import { joinCols } from './layout'
-import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { DEFAULT_COL_W, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
@@ -39,10 +39,13 @@ import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import { dateGroup, limits, type Criterion } from './criteria'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
+
+/** the last row of a range: a whole column runs on to the end of a sheet read from a text file longer than Excel's */
+export const lastRowOf = (g: { r0: number; r1: number }): number => (wholeColumns(g) ? Infinity : g.r1)
 
 export const T_NUM = 0
 export const T_SST = 1
@@ -337,7 +340,7 @@ export class SheetData implements MarkHolder {
     this.marks.set(F.dirtyValidations, v)
   }
   colInfo: ColInfo[] = []
-  defaultColW = 64
+  defaultColW = DEFAULT_COL_W
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
@@ -1330,12 +1333,44 @@ export class XlsxWorkbook {
     }
   }
 
+  /** the color of a part of a rich text */
+  private runColor(a: Attrs): string | undefined {
+    return sheetColor({ a } as XEl, this.theme)
+  }
+
+  /** the parts of the inline texts asked for so far, by what the cells hold of them (null: a text of one font) */
+  private inlineRuns = new WeakMap<CellXtra, TextRun[] | null>()
+
+  /**
+   * The parts with a font of their own of the text `v` of cell `key`, stored in the cell itself (`<is>`): read as a
+   * shared string is, when it is shown first. Undefined: it has none, or the cell holds another text by now.
+   */
+  private richInline(d: SheetData, key: number, v: string): TextRun[] | undefined {
+    const x = xtraOf(d.xtra, key, T_STR, v)
+    if (!x?.is || d.formulas.has(key) || d.depOf.has(key)) return undefined
+    let runs = this.inlineRuns.get(x)
+    if (runs === undefined) {
+      const h = new SstHandler((a) => this.runColor(a))
+      try {
+        const p = new SaxParser(h)
+        p.write(`<si>${x.is}</si>`)
+        p.end()
+      } catch {
+        // (what another copy of a room sent is not XML: the plain text)
+      }
+      // (nor are parts that say another text than the cell)
+      runs = (h.strings[0] === v && h.rich.get(0)) || null
+      this.inlineRuns.set(x, runs)
+    }
+    return runs ?? undefined
+  }
+
   private loadSst(onProgress?: (loaded: number, total: number) => void): Promise<void> {
     if (!this.sstLoading) {
       this.sstLoading = (async () => {
         const rel = relOfType(this.rels, 'sharedStrings')
         if (!rel || !this.pkg.has(rel.target)) return
-        const h = new SstHandler((a) => sheetColor({ a } as XEl, this.theme))
+        const h = new SstHandler((a) => this.runColor(a))
         this.sst = h.strings
         this.rich = h.rich
         await parseXmlStream(await this.pkg.stream(rel.target, onProgress), h)
@@ -1418,6 +1453,7 @@ export class XlsxWorkbook {
         // (one form of the columns, whatever runs the file cut them in: see `joinCols`)
         d.colInfo = joinCols(d.colInfo)
         const rels = await this.pkg.rels(info.path).catch(() => undefined)
+        readPlaces(d, rels)
         if ([...(rels?.values() ?? [])].some((r) => !r.external && r.type.endsWith('/drawing'))) d.measure = measureOf(d)
         watchDataTables(d)
         d.done = true
@@ -1530,7 +1566,7 @@ export class XlsxWorkbook {
   }
 
   private snapshot(sheet: number, d: SheetData, rowSizes: [number, number][], header: boolean): SheetProgress {
-    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done }
+    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done, ...(d.pages ? { paged: true } : {}) }
     if (header) {
       p.colInfo = d.colInfo
       p.defaultColW = d.defaultColW
@@ -1612,9 +1648,12 @@ export class XlsxWorkbook {
             cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
           }
-          case T_STR:
-            cells.push([c, formatText(v as string, xf.numFmt), s, 0])
+          case T_STR: {
+            const text = formatText(v as string, xf.numFmt)
+            const runs = d.xtra.size && text === v ? this.richInline(d, r * MAX_COL + c, v) : undefined
+            cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
+          }
           case T_BOOL:
             cells.push([c, v ? 'TRUE' : 'FALSE', s, 2])
             break
@@ -1704,14 +1743,14 @@ export class XlsxWorkbook {
    * the sheet's filter hides are left out, as Excel's status bar does (rows hidden by hand still count). A sheet read
    * by pages is read up to `pagedLimit` rows from the first of the range: past that the figures say `partial`.
    */
-  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS): Promise<RangeStats> {
+  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
     const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
     const d = this.sheetsData.get(sheet)
     if (!d) return out
     await this.settled()
     const r0 = Math.max(0, range.r0)
-    // (a sheet read by pages can hold more rows than a workbook: its range is not cut at MAX_ROWS)
-    let r1 = Math.min(d.pages ? d.maxRow : MAX_ROWS - 1, range.r1)
+    // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
+    let r1 = Math.min(lastRowOf(range), Math.max(d.maxRow, d.rows.length - 1))
     const c0 = Math.max(0, range.c0)
     const c1 = Math.min(MAX_COL - 1, range.c1)
     if (r1 < r0 || c1 < c0) return out
@@ -1722,6 +1761,11 @@ export class XlsxWorkbook {
     const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
+    // the format the figures are shown in: the active cell's when it is counted, else the first number's
+    let first: number | undefined
+    let active: number | undefined
+    // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
+    let lost = 0
     const scan = (r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
@@ -1732,6 +1776,7 @@ export class XlsxWorkbook {
         const formula = d.formulas.has(r * MAX_COL + c)
         if ((t === T_EMPTY || (t === T_STR && v === '')) && !formula) continue
         out.count++
+        if (t === T_ERR) out.errors = (out.errors ?? 0) + 1
         let num: number | undefined
         if (t === T_NUM) num = v as number
         else if (t === T_DATE) {
@@ -1741,7 +1786,12 @@ export class XlsxWorkbook {
         if (num !== undefined && Number.isFinite(num)) {
           out.numericCount++
           const sum = out.sum + num
-          if (Number.isFinite(sum)) out.sum = sum
+          if (Number.isFinite(sum)) {
+            lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
+            out.sum = sum
+          }
+          first ??= row[k + 3] as number
+          if (look.at && r === look.at.r && c === look.at.c) active = row[k + 3] as number
         }
       }
     }
@@ -1763,6 +1813,53 @@ export class XlsxWorkbook {
         }
       }
     }
+    if (Number.isFinite(out.sum + lost)) out.sum += lost
+    const shown = active ?? first
+    if (shown !== undefined) {
+      // (said only where it writes something: General, and cells with an error, leave the figures as they are)
+      if (Object.keys(this.written(first!, out, look.signs)).length) out.format = first
+      Object.assign(out, this.written(shown, out, look.signs))
+    }
+    return out
+  }
+
+  /**
+   * The sum and the average of `of`, figures already counted, in the format of the active cell `at` when it holds a
+   * number, else of the first number counted: what changes as the active cell moves within a selection, without the
+   * selection being counted again.
+   */
+  async figures(sheet: number, at: { r: number; c: number }, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors' | 'format'>, signs?: ShownSigns): Promise<Pick<RangeStats, 'sumText' | 'averageText'>> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return {}
+    await this.settled()
+    const size = d.pages?.size
+    const row = size ? (await d.pages!.peek(Math.floor(at.r / size)))[at.r % size] : d.rows[at.r]
+    let shown = of.format ?? -1
+    for (let k = 0; row && k < row.length; k += 4) {
+      if (row[k] !== at.c) continue
+      const style = row[k + 3] as number
+      const format = this.styles.xfs[style]?.numFmt
+      if (row[k + 1] === T_NUM || (row[k + 1] === T_DATE && format && format !== 'General')) shown = style
+    }
+    return this.written(shown, of, signs)
+  }
+
+  /** the sum and the average of `of` as a cell in format `style` shows a number: none with an error among the cells, or in General */
+  private written(style: number, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors'>, signs?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'> {
+    const xf = this.styles.xfs[style]
+    const out: Pick<RangeStats, 'sumText' | 'averageText'> = {}
+    if (!xf || of.errors || !of.numericCount) return out
+    // (15 significant digits, as Excel holds a number)
+    const figure = (v: number) => {
+      const n = Number(v.toPrecision(15))
+      const fmt = elapsedFormat(xf.numFmt, n)
+      if (!fmt || fmt === '@' || /^general$/i.test(fmt)) return undefined
+      const f = this.formatted(n, fmt === xf.numFmt ? xf : { numFmt: fmt }, signs)
+      return f.invalid ? undefined : f.text.trim() || undefined
+    }
+    const [sum, average] = [figure(of.sum), figure(of.sum / of.numericCount)]
+    if (sum !== undefined) out.sumText = sum
+    if (average !== undefined) out.averageText = average
     return out
   }
 
@@ -1777,7 +1874,7 @@ export class XlsxWorkbook {
     if (!d) return null
     await this.settled()
     const start = range.r1 + 1
-    const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
+    const limit = Math.max(d.maxRow, d.rows.length - 1)
     if (start < 0 || start > limit) return null
     /** the columns of `c0..c1` that hold something in row `r` */
     const held = (r: number, c0: number, c1: number): Set<number> => {
@@ -1894,18 +1991,29 @@ export class XlsxWorkbook {
     return new Blob(blobs, { type: sep === '\t' ? 'text/tab-separated-values' : 'text/csv' })
   }
 
-  /** cells whose shown value (or formula) contains `query`, in row order */
-  async find(sheet: number, query: string, opts: FindOptions = {}, limit = 20_000): Promise<FindMatch[]> {
+  /**
+   * The cells whose shown value (or formula) contains `query`, in row order: all of them counted, `limit` of them
+   * returned, from the one `part.from` says. While the sheet is read, the rows that are whole are searched.
+   */
+  async find(sheet: number, query: string, opts: FindOptions = {}, part: FindPart = {}): Promise<FindResult> {
+    const limit = part.limit ?? 20_000
     const d = this.sheetsData.get(sheet)
     const out: FindMatch[] = []
-    if (!d || !query) return out
+    const from = Math.max(0, part.from ?? 0)
+    let total = 0
+    if (!d || !query) return { matches: out, from, total, rows: 0, done: !!d?.done }
+    const done = d.done
+    // (the last row of a sheet being read may have more cells coming; of a sheet read by pages, the rows its scan passed are there to be read)
+    const known = d.pages && !d.pages.complete ? Math.min(d.maxRow + 1, d.pages.scanned) : Math.max(d.maxRow + 1, d.rows.length)
+    const end = done ? known : Math.max(0, known - 1)
+    const r0 = Math.max(0, part.r0 ?? 0)
     const signs = signsOf(opts.shown)
     const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
     const q = norm(query)
     const xfs = this.styles.xfs
     if (opts.formulas) expandShared(d)
     const scan = (r: number, row: unknown[]) => {
-      for (let k = 0; k < row.length && out.length < limit; k += 4) {
+      for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         const t = row[k + 1] as number
         const v = row[k + 2]
@@ -1919,27 +2027,28 @@ export class XlsxWorkbook {
         else text = String(v)
         if (!text) continue
         const h = norm(text)
-        if (opts.whole ? h === q : h.includes(q)) out.push({ r, c, text })
+        if (!(opts.whole ? h === q : h.includes(q))) continue
+        if (total++ >= from && out.length < limit) out.push({ r, c, text })
       }
     }
-    const last = Math.max(d.maxRow, d.rows.length - 1)
-    if (!d.pages) {
-      for (let r = 0; r <= last && out.length < limit; r++) {
-        const row = d.rows[r]
-        if (row) scan(r, row)
+    // block by block (a page, of a sheet read by pages), each read for the look only: a look for some time stops after one
+    const size = d.pages?.size ?? 1024
+    const until = part.ms === undefined ? Infinity : performance.now() + part.ms
+    let next = r0
+    while (next < end && !(part.first && out.length >= limit)) {
+      const p = Math.floor(next / size)
+      const rows = d.pages ? await d.pages.peek(p) : d.rows
+      const base = d.pages ? p * size : 0
+      const stop = Math.min(end, (p + 1) * size)
+      for (; next < stop; next++) {
+        const row = rows[next - base]
+        if (row) scan(next, row)
       }
-    } else {
-      // page by page, each read for the look only
-      const size = d.pages.size
-      for (let p = 0; p * size <= last && out.length < limit; p++) {
-        const rows = await d.pages.peek(p)
-        for (let k = 0; k < rows.length && out.length < limit; k++) {
-          const row = rows[k]
-          if (row) scan(p * size + k, row)
-        }
-      }
+      if (performance.now() >= until) break
     }
-    return out
+    // (there are fewer than were asked from, an edit took some: the last ones)
+    if (part.ms === undefined && !r0 && from && total <= from && total) return this.find(sheet, query, opts, { ...part, from: Math.max(0, total - limit) })
+    return { matches: out, from, total, rows: next, done: done && next >= end }
   }
 
   /** what cell (r, c) holds, and where it links to (`withLinks`) */

@@ -4,7 +4,7 @@
  */
 import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
-import type { BookOp, CellInput, ClipCell, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
+import type { BookOp, CellInput, ClipCell, FmtBlock, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
 import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns } from '../core/xlsx/filtered'
 import { canonCols, rowKey } from '../core/xlsx/layout'
@@ -46,6 +46,8 @@ const siteOf = (id: string) => {
 export interface Carried {
   /** the format a paint-format op points at, as content (a style index is this workbook's alone) */
   style?: XfSpec
+  /** the block of a paint format with its formats as content */
+  block?: FmtBlock
   /** the formats of the cells a paste writes, as content, by their index in the op's cells (see `SheetOp` paste) */
   styles?: Record<number, XfSpec>
   /** the range a filter was put on, cut to the cells the sheet had here (null: taken off; see `SheetOp` filter `exact`) */
@@ -101,6 +103,12 @@ export class XlsxCollabWorker {
   /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
   async vet(op: XOp): Promise<void> {
     if (op.t === 'sheet') await this.ed.vet(await this.sheet(op.sheet), [op.op])
+    // (where the sheet is gone by now, applying it finds that out)
+    else if (op.t === 'book' && op.op.op === 'duplicate') {
+      const path = op.op.path
+      const at = this.wb.sheets.findIndex((s) => s.path === path)
+      if (at >= 0) await this.ed.vetCopy(at)
+    }
   }
 
   /** whether the rows / columns `op` deletes hold something put in them (see `XlsxEditor.holds`) */
@@ -158,6 +166,13 @@ export class XlsxCollabWorker {
     return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
   }
 
+  /** a block of formats with each of them as content */
+  private async blockContent(block: FmtBlock): Promise<FmtBlock> {
+    const styles: Record<number, XfSpec> = {}
+    for (const st of [...block.xfs.flat(), ...(block.cols ?? []), ...(block.rows ?? [])]) styles[st] ??= await this.ed.xfSpec(st)
+    return { ...block, styles }
+  }
+
   private async applyMarked(op: XOp, styles: Record<string, number>, marks: MarkOwner | null, kind: ApplyKind, inputs?: CellInput[]): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
     // an op without a record is never taken back: what it marked stays
     const keep = () => marks && this.ed.markKeep(marks)
@@ -165,6 +180,8 @@ export class XlsxCollabWorker {
     let carried: Carried | undefined =
       op.t === 'fmt' && op.patch.xf !== undefined && !op.patch.style
         ? { style: await this.ed.xfSpec(op.patch.xf) }
+        : op.t === 'fmt' && op.patch.block && !op.patch.block.styles
+          ? { block: await this.blockContent(op.patch.block) }
         : op.t === 'sheet' && op.op.op === 'paste' && !op.op.styles
           ? { styles: await this.pasteStyles(op.op.cells) }
           : inputs
@@ -185,6 +202,8 @@ export class XlsxCollabWorker {
     let run: XOp =
       carried?.style && op.t === 'fmt'
         ? { ...op, patch: { ...op.patch, style: carried.style } }
+        : carried?.block && op.t === 'fmt'
+          ? { ...op, patch: { ...op.patch, block: carried.block } }
         : carried?.styles && op.t === 'sheet' && op.op.op === 'paste'
           ? { ...op, op: { ...op.op, styles: carried.styles } }
           : carried?.cells && op.t === 'set'

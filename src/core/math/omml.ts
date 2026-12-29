@@ -208,6 +208,14 @@ function bigOf(n: MNode): Big | undefined {
 
 const isStop = (n: MNode) => n.t === 'mo' && STOP.has(n.x ?? '')
 
+/** an equation (`m:oMath`, `m:oMathPara` for one that stands by itself) of a MathML tree, with its namespace declared */
+export function nodeOmml(node: MNode, display: boolean, w = 'w:'): string {
+  const body = new Writer(w).node(node)
+  if (!body) return ''
+  const decl = ` xmlns:m="${M_NS}"`
+  return display ? `<m:oMathPara${decl}><m:oMath>${body}</m:oMath></m:oMathPara>` : `<m:oMath${decl}>${body}</m:oMath>`
+}
+
 /** the attribute value of a text: line breaks and tabs as character references, so they come back as they were */
 const attrText = (s: string) => escAttr(s).replace(/\r/g, '&#13;').replace(/\n/g, '&#10;').replace(/\t/g, '&#9;')
 

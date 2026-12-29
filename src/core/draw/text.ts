@@ -55,6 +55,8 @@ export interface ParaRun {
 export interface ParaSpec {
   runs: ParaRun[]
   align: 'left' | 'center' | 'right' | 'justify'
+  /** justified: the last line too (Excel's "Distributed") */
+  distribute?: boolean
   /** px: the left margin of every line, and how far the first line starts from it (negative: a hanging indent) */
   marL: number
   indent: number
@@ -328,7 +330,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       let x = x0 + (p.align === 'center' ? free / 2 : p.align === 'right' ? free : 0)
       // justified: the room left goes to the spaces between words (not to those that end the line)
       const just = { stretch: 0, spaces: 0 }
-      if (p.align === 'justify' && !line.last) {
+      if (p.align === 'justify' && (!line.last || p.distribute)) {
         let pending = 0
         forEach(runs, line, (r, a, b) => {
           for (let i = a; i < b; i++) {
