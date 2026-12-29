@@ -11,7 +11,7 @@ import { hash128, hexOf } from '../hash'
 import { dataPicture } from '../htmlimport'
 import { bare, safeHref } from '../url'
 import { parseSource, type Source } from './blocks'
-import { TAG } from './inline'
+import { normalizeLabel, TAG } from './inline'
 import type { Block, Construct, Inline } from './tree'
 
 export const BOLD = 1
@@ -33,7 +33,7 @@ export interface Run {
   at?: string
   /** an address the source has in angle brackets, and it stays in them */
   angle?: boolean
-  /** the mark of a footnote of the file: its number (the text is the mark as written, `[^label]`) */
+  /** the mark of a footnote of the file: its number (the text is the mark as written, `[^label]`: a label is one in any case) */
   note?: number
   /** what is written for it as it is: the construct of the file it is */
   raw?: string
@@ -220,7 +220,7 @@ function runKey(runs: Run[]): string {
     }
     // (a footnote's mark is not the text that reads like it)
     if (r.note) {
-      out.push(['^', r.t, r.m])
+      out.push(['^', normalizeLabel(r.t), r.m])
       text = undefined
       continue
     }
@@ -273,8 +273,10 @@ export interface SourceUnits {
 
 /** a footnote of a file */
 export interface SourceNote {
-  /** as its marks are written */
+  /** `[^label]`, as it is defined */
   mark: string
+  /** how each of its marks is written, in the order of the text, and the paragraph (`pid`) of its unit */
+  marks: { t: string; pid: number }[]
   /** the mark of the runs that show it (see `Run.mk`), without which of them it is */
   id: string
   /** its first and last line */
@@ -313,7 +315,7 @@ export function unitsOfSource(md: string): SourceUnits {
     const lit = `[^${n.label}]`
     const id = `${hexOf(hash128(lit), 8)}.n${k + 1}`
     marked.set(id, { kind: 'footnote', lit, shown: lit, id })
-    return { mark: lit, id, from: n.lines[0], to: n.lines[1], units: [] }
+    return { mark: lit, marks: [], id, from: n.lines[0], to: n.lines[1], units: [] }
   })
   let noted = 0
   const marks = (before: string | undefined, c: Construct | undefined) => {
@@ -364,9 +366,11 @@ export function unitsOfSource(md: string): SourceUnits {
         else if (n.t === 'math') out.push({ t: '', m: 0, math: { tex: n.tex, delim: n.display ? '$$' : '$' } })
         else if (n.t === 'note') {
           // (in a link it is none of it; however it is written here, it is the same mark)
-          const { mark, id } = notes[n.note.number - 1]
+          const { mark, marks, id } = notes[n.note.number - 1]
+          const t = n.made?.lit ?? mark
+          marks.push({ t, pid })
           if (n.made) Object.assign(n.made, { lit: mark, shown: mark, id })
-          out.push({ t: mark, m, note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
+          out.push({ t, m, note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
         } else if (n.t === 'link') {
           const [from, had] = [out.length, n.made?.id]
           walk(n.children, m, href ?? safeHref(n.href), safeHref(n.href) && !href ? marks(mk, n.made) : mk)
@@ -591,7 +595,43 @@ export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new
       out.push(u)
     }
   }
+  asWritten(out, notes)
   return out
+}
+
+/** gives each mark in `units` the letters it has in the file, where it is known which one it is: `[^Note]` for the footnote `[^note]` */
+function asWritten(units: DocUnit[], notes: SourceNote[]) {
+  if (!notes.some((n) => n.marks.some((x) => x.t !== n.mark))) return
+  const at = new Map<number, { r: Run; pid: number }[]>()
+  for (const u of units)
+    for (const r of u.k === 'text' ? u.runs : u.k === 'table' ? u.rows.flat(2) : []) if (r.note) listed(at, r.note, { r, pid: u.pid })
+  for (const [note, marks] of at) {
+    const all = notes[note - 1].marks
+    const pair = (had: { t: string }[], here: { r: Run }[]) => had.length === here.length && here.forEach(({ r }, k) => (r.t = had[k].t))
+    // (as many as in the file: they are in its order)
+    if (all.length === marks.length) {
+      pair(all, marks)
+      continue
+    }
+    if (all.every((x) => x.t === all[0].t)) for (const { r } of marks) r.t = all[0].t
+    // (else those before and behind the change, and those of a paragraph that has as many)
+    const n = Math.min(all.length, marks.length)
+    let k = 0
+    for (; k < n && all[k].pid === marks[k].pid; k++) marks[k].r.t = all[k].t
+    for (let j = 1; j <= n - k && all[all.length - j].pid === marks[marks.length - j].pid; j++) marks[marks.length - j].r.t = all[all.length - j].t
+    const had = new Map<number, typeof all>()
+    const here = new Map<number, typeof marks>()
+    for (const x of all) listed(had, x.pid, x)
+    for (const x of marks) listed(here, x.pid, x)
+    for (const [pid, list] of here) pair(had.get(pid) ?? [], list)
+  }
+}
+
+/** puts `x` in the list at `key` */
+function listed<T>(lists: Map<number, T[]>, key: number, x: T) {
+  const list = lists.get(key)
+  if (list) list.push(x)
+  else lists.set(key, [x])
 }
 
 function tableUnit(t: Table, shown: Shown): DocUnit {

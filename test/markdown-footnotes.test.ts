@@ -14,7 +14,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { ZipArchive } from '../src/core/zip'
 import { render } from '../packages/markdown/src/index'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { opBackspace, opDelete, opInsert } from '../src/react/edit/input'
+import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
 import { docxToMarkdown, docxToText, pictureData } from '../src/react/file/text'
 import { testFont } from './font-builder'
@@ -276,6 +276,16 @@ describe('a mark in a code block, which holds text only', () => {
     expect(await d.save()).toEqual({ text: md, lost: [] })
     d.client.destroy()
   })
+  test('a line with a mark and a picture, cut and pasted into it, keeps both', async () => {
+    const d = await open('```\ncode\n```\n\nA ![pic](https://e.org/a.png)[^a] b\n\nEnd\n\n[^a]: Note.\n')
+    const data = new Map<string, string>()
+    const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+    d.ed.copy({ a: { pa: '1', o: 0 }, f: { pa: '1', o: 6 } }, dt, true)
+    d.ed.pasteRich(caret({ pa: '0', o: 4 }), dt)
+    for (let i = 0; i < 300 && (i < 4 || d.ed.busy); i++) await new Promise<void>((r) => setImmediate(r))
+    expect(await d.save()).toEqual({ text: '```\ncodeA ![pic](https://e.org/a.png)[^a] b\n```\n\nEnd\n\n[^a]: Note.\n', lost: [] })
+    d.client.destroy()
+  })
   test('pasted and dragged into it; called elsewhere too, the footnote is one', async () => {
     const md = '```\ncode\n```\n\nAlpha[^a] beta.\n[^a]: Note.\n'
     const data = new Map<string, string>()
@@ -304,6 +314,56 @@ test('a space beside a mark or a formula in the text of a link: the link stays o
       expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, 'End')), 'Q'))).toEqual({ text: md.replace('End', 'EndQ'), lost: [] })
       expect(await edited(md, (d) => opInsert(d.ed, caret({ pa: '0', o: 0 }), 'Q'))).toEqual({ text: 'Q' + md, lost: [] })
     }
+})
+
+describe('a `[^label]` that no definition belongs to is text, and stays as it is written', () => {
+  const NOTE = '\n\n[^1]: Note.\n'
+  /** Backspace at the start of paragraph `pa` */
+  const join = (pa: string) => (d: Doc) => void opBackspace(d.ed, caret({ pa, o: 0 }))
+  const EDITS: [string, string, (d: Doc) => void | Promise<void>, string][] = [
+    ['joined to a quote', '> quoted text\n\n[^todo] stays', join('1'), '> quoted text[^todo] stays'],
+    ['joined to a paragraph', 'one\n\nsee [^todo] here', join('1'), 'onesee [^todo] here'],
+    ['joined from above', 'one [^todo]\n\ntwo [^x]', (d) => opDelete(d.ed, { a: { pa: '0', o: 11 }, f: { pa: '1', o: 0 } }), 'one [^todo]two [^x]'],
+    ['split before it', 'one [^todo] two', (d) => opEnter(d.ed, caret({ pa: '0', o: 4 })), 'one\n\n[^todo] two'],
+    ['split behind it', 'one [^todo] two', (d) => opEnter(d.ed, caret({ pa: '0', o: 11 })), 'one [^todo]\n\ntwo'],
+    ['cut and pasted', 'one [^todo] two\n\nend', (d) => move(d, { a: { pa: '0', o: 4 }, f: { pa: '0', o: 12 } }, { pa: '1', o: 0 }), 'one two\n\n[^todo] end'],
+    ['in a heading', '# one\n\nsee [^todo]', join('1'), '# onesee [^todo]'],
+    ['in an item', '- one\n- see [^todo]\n\nend [^x]', join('2'), '- one\n- see [^todo]end [^x]'],
+    ['in a cell', '| a [^todo] | b |\n| - | - |\n| c | d |', (d) => opInsert(d.ed, caret({ pa: '0.0.0.0', o: 1 }), 'Q'), '| aQ [^todo] | b |\n| - | - |\n| c | d |'],
+    ['in the text of a link', 'one\n\nsee [a [^todo] b](https://e.org) [^x]', join('1'), 'onesee [a [^todo] b](https://e.org) [^x]'],
+    ['with other letters', 'one [^Todo]\n\nsee [^todo] [^TODO]', join('1'), 'one [^Todo]see [^todo] [^TODO]'],
+  ]
+  async function move(d: Doc, from: Sel, to: { pa: string; o: number }) {
+    const data = new Map<string, string>()
+    const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+    d.ed.copy(from, dt, true)
+    d.ed.pasteRich(caret(to), dt)
+    for (let i = 0; i < 300 && (i < 4 || d.ed.busy); i++) await new Promise<void>((r) => setImmediate(r))
+  }
+  for (const [what, md, act, want] of EDITS)
+    test(what, async () => {
+      // (in a file with a footnote too)
+      for (const end of ['\n', `\n\nx[^1]${NOTE}`]) {
+        const d = await open(md + end)
+        await act(d)
+        expect(await d.save()).toEqual({ text: want + end, lost: [] })
+        d.client.destroy()
+      }
+    })
+  test('a definition nobody calls, joined: text, its own and what refers to no definition', async () => {
+    expect(await edited('[^x]: one\n\ntwo [^y]\n', join('1'))).toEqual({ text: '[^x]: onetwo [^y]\n', lost: [] })
+    expect(await edited('one\n\n[^x]: two [^y]\n', join('1'))).toEqual({ text: 'one[^x]: two [^y]\n', lost: [] })
+    // (an item's text defines none)
+    expect(await edited(`- [^x]: one\n\ntwo\n\n[^X] [^1]${NOTE}`, join('2'))).toEqual({ text: `- [^x]: one\n\ntwo[^X] [^1]${NOTE}`, lost: [] })
+    expect(await edited(`a\n\n[^x][^1] b${NOTE}`, join('1'))).toEqual({ text: `a[^x][^1] b${NOTE}`, lost: [] })
+  })
+  test('a mark keeps the letters it is written with', async () => {
+    const def = '\n\n[^note]: Text.\n'
+    expect(await read(`A[^Note] b[^note]${def}`)).toEqual({ text: ['A⟦1⟧ b⟦1⟧'], notes: [['1', 'Text.']] })
+    expect(await edited(`One\n\ntwo[^Note] x[^note]${def}`, join('1'))).toEqual({ text: `Onetwo[^Note] x[^note]${def}`, lost: [] })
+    // (one of them deleted: the others)
+    expect(await edited(`One[^NOTE]\n\ntwo[^NOTE] x${def}`, (d) => opDelete(d.ed, { a: { pa: '0', o: 1 }, f: { pa: '1', o: 0 } }))).toEqual({ text: `Otwo[^NOTE] x${def}`, lost: [] })
+  })
 })
 
 test('a link around a mark or a formula only is in the file as long as its line is, and said when it is not', async () => {

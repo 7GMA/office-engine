@@ -1204,13 +1204,15 @@ interface Verdict {
  * What the constructs of a unit as written say: `made` against those of its source, and the document's unit. A new unit
  * made from another (`apart`) may hold what that one had; it need not.
  */
-function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], made: Construct[], ids: PictureIds, marks: Resolved<unknown>): Verdict {
+function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], made: Construct[], ids: PictureIds, marks: Resolved<unknown>, known: Known): Verdict {
   // what the text stands for by its marks, and what the document says by itself (formulas, pictures it holds)
   const source = [...unmarked, ...marks.shown]
   const from = new Set(marks.shown)
   const out: Verdict = { added: [], missing: [], changed: [] }
   if (!made.length && !source.length && !marks.altered.length) return out
   const id = (c: Construct) => `${c.kind}\0${c.lit}`
+  // (which text is the mark of a footnote the file defines is told by `same`; any other `[^label]` is text to be written as it was)
+  const told = (c: Construct) => c.kind === 'footnote' && (known.called.has(labelIn(c.lit)) || known.uncalled.has(labelIn(c.lit)))
   // (one construct copied is there as often as its mark is)
   const left = new Map<string, Construct[]>()
   for (const c of source) {
@@ -1225,8 +1227,7 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
   const gone: Construct[] = [...marks.altered]
   for (const list of left.values()) {
     for (const c of list) {
-      // (which text is a footnote's mark is told by `same`)
-      if (TAG.test(c.lit) || c.kind === 'footnote') continue
+      if (TAG.test(c.lit) || told(c)) continue
       // (it came with the text the unit holds)
       if (from.has(c)) out.missing.push(c)
       else if (had) {
@@ -1235,12 +1236,12 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
         else gone.push(c)
       }
       // (split off another paragraph: what it says of that one's text must still stand)
-      else if ((c.kind === 'html' || c.kind === 'tag') && now(c)) out.missing.push(c)
+      else if ((c.kind === 'html' || c.kind === 'tag' || c.kind === 'footnote') && now(c)) out.missing.push(c)
     }
   }
   for (const c of extra) {
     // (formatting, and the escapes a block of HTML needs)
-    if (TAG.test(c.lit) || c.kind === 'footnote' || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
+    if (TAG.test(c.lit) || told(c) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
     // (what the document itself asks for)
     if ((c.kind === 'link' || c.kind === 'reference' || c.kind === 'math' || c.kind === 'picture') && now(c)) {
       // (the same link with other text: its address, its title stand)
@@ -1347,7 +1348,8 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   })
 
   for (const u of doc) {
-    const said = u.k === 'text' && !u.h ? textOf(u) : ''
+    // (none is defined in a heading, nor on the line of an item's marker)
+    const said = u.k === 'text' && !u.h && !u.list ? textOf(u) : ''
     const mark = said[0] === '[' && NOTE_MARK.exec(said)?.[0]
     if (mark && said[mark.length] === ':') pictures.uncalled.add(labelIn(mark))
   }
@@ -1426,7 +1428,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
         if (angled && got_.some((x) => x.made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && !angled.has(c.target)))) wrong[k] = true
         const g = got_[0]
         const unmarked = (o?.made ?? madeFrom(doc[k])?.made ?? []).filter((c) => !c.id && !c.bare)
-        verdicts[k] = judge(doc[k], o, unmarked, got_.flatMap((x) => x.made).filter((c) => !c.bare), ids, marks[k])
+        verdicts[k] = judge(doc[k], o, unmarked, got_.flatMap((x) => x.made).filter((c) => !c.bare), ids, marks[k], pictures)
         // (a table takes its quote along only while its lines do)
         around[k] = !!o && o.q === doc[k].q && o.depth === doc[k].depth && o.around.includes('q') && o.around !== g.around && !(o.k === 'text' && doc[k].k === 'text' && o.list !== (doc[k] as typeof o).list)
       }

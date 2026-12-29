@@ -104,6 +104,11 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
         }
         continue
       }
+      // (a footnote's mark is written as it reads: its label may have other letters than the definition's)
+      if (at[from].note) {
+        places.push({ from, to, c: { ...c, lit: text.slice(from, to) } })
+        continue
+      }
       const words = wordsOf(c)
       const here = spoken(text.slice(from, to))
       const p = placeIn(here, words)

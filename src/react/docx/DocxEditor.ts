@@ -3639,7 +3639,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const text = (t: string): Inline => ({ t: 'text', text: t, s })
       const runs = textBlocks(clip.blocks).flatMap((b, i) => [
         ...(i ? [text('\n')] : []),
-        ...clean(b as Paragraph).flatMap((r) => (r.t === 'text' ? [{ ...text(r.text), ...(r.tc ? { tc: r.tc } : {}) }] : r.t === 'ref' ? [r] : [])),
+        ...clean(b as Paragraph).flatMap((r) => (r.t === 'text' ? [{ ...text(r.text), ...(r.tc ? { tc: r.tc } : {}) }] : r.t === 'ref' || r.t === 'img' ? [r] : [])),
       ]) as RRun[]
       const end = { pa, o: o + plen(runs) }
       this.replace([pa], [this.withRuns(p, normalize([...left, ...runs, ...right]))], { a: end, f: end }, { label: 'paste', want: true, keep: [o, plen(right)] })

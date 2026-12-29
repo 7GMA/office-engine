@@ -711,8 +711,8 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
             i = end
             continue
           }
-          // (nothing makes a link of it: it is one piece of the text)
-          if (c && s[end] !== '(' && s[end] !== '[' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          // (nothing makes a link of it: it is one piece of the text, a footnote's mark behind it too)
+          if (c && s[end] !== '(' && (s[end] !== '[' || marked(s, end, refs)) && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue
