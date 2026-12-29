@@ -476,6 +476,11 @@ export class StyleSheet {
     return this.defs.has(id)
   }
 
+  /** the name of a style of any kind (a built-in one's is the English one in every language of Word) */
+  nameOf(id: string): string | undefined {
+    return this.defs.get(id)?.name
+  }
+
   /** Paragraph styles offered in the style picker (Normal, Title, Heading 1…). */
   quickStyles(): StyleInfo[] {
     const pretty = (n: string) => n.replace(/^heading (\d)$/i, 'Heading $1').replace(/^\w/, (c) => c.toUpperCase())

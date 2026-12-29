@@ -274,6 +274,63 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
+const isAsking = (n: RNode): boolean => local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), 'showingPlcHdr')
+
+/** for each item of the file, which of its paragraphs are in a content control that shows its prompt */
+const askingCache = new WeakMap<DocxDocument, Map<number, Set<number>>>()
+function askingParas(doc: DocxDocument, item: number): Set<number> {
+  let m = askingCache.get(doc)
+  if (!m) askingCache.set(doc, (m = new Map()))
+  let ords = m.get(item)
+  if (!ords) {
+    m.set(item, (ords = new Set()))
+    if (/showingPlcHdr/.test(doc.items[item] ?? '')) {
+      const nodes = parseItem(doc, item)
+      const held = new Set<RNode>()
+      const visit = (list: RChild[], inside: boolean) => {
+        for (const n of list) if (isNode(n)) local(n.q) === 'p' ? inside && held.add(n) : visit(n.c, inside || isAsking(n))
+      }
+      visit(nodes, false)
+      collectParasRaw(nodes).forEach((loc, ord) => held.has(loc.node) && ords!.add(ord))
+    }
+  }
+  return ords
+}
+
+/**
+ * The runs of the file that are the prompt of a content control, and still are in `spec`: the control says it shows its
+ * prompt, they are in the style of one (by its name: the id is not the same in every language), and the text is the one
+ * it was, whatever pieces it is in. An answer has it another way.
+ */
+function promptRuns(doc: DocxDocument, spec: ParaSpec): Set<RNode> {
+  const out = new Set<RNode>()
+  const loc = doc.origLoc.get(spec.from)
+  const p = loc && /showingPlcHdr/.test(doc.items[loc.item] ?? '') ? origPara(doc, spec.from) : undefined
+  if (!p) return out
+  const styled = (r: RNode) => {
+    const style = kidOf(kidOf(r, 'rPr'), 'rStyle')
+    const id = style && getAttr(style, 'val', true)
+    return !!id && [id, doc.styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))
+  }
+  const around = aroundRuns(p)
+  const of = (r: RNode): RNode | undefined => around.get(r)?.find(isAsking) ?? (askingParas(doc, loc!.item).has(loc!.ord) ? p : undefined)
+  const texts = new Map<RNode, { was: string; now: string }>()
+  for (const r of runsOfPara(p)) {
+    const n = of(r)
+    if (n) texts.set(n, { was: (texts.get(n)?.was ?? '') + textIn(r), now: '' })
+  }
+  for (const run of spec.parts.flat() as SpecRun[]) {
+    const r = 'obj' in run ? undefined : origRun(doc, run.src)
+    const t = r && texts.get(of(r) ?? r)
+    if (t) t.now += (run as { text: string }).text
+  }
+  for (const r of runsOfPara(p)) {
+    const t = texts.get(of(r) ?? r)
+    if (t && t.was === t.now && styled(r)) out.add(r)
+  }
+  return out
+}
+
 /**
  * A source run with one of its objects alone: the `k`-th (counted as the parser meets them), without the run's other
  * objects and without its text, which the model holds as runs of their own. A `k` past the objects is one of its texts
@@ -314,13 +371,31 @@ function objectRun(run: RNode, k: number): RNode {
 
 /** of the properties of text, those that are no format: its language and direction, that it is hidden, tracked changes */
 const KEPT_WHEN_CLEARED = new Set(['lang', 'rtl', 'cs', 'noProof', 'vanish', 'webHidden', 'specVanish', 'ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'oMath', 'mdMark'])
-/** those that make the look of a link */
-const LINK_ELS = new Set(['rStyle', 'color', 'u'])
+/** and those that stay on what is more than text (`RunSet.clear`): the look of a link, a note's mark raised, the font of an equation */
+const KEPT_ON = { link: new Set(['rStyle', 'color', 'u']), note: new Set(['rStyle', 'vertAlign']), math: new Set(['rFonts']) }
+
+/** what was set on text besides "Clear formatting" (which takes nothing off a prompt, see `promptRuns`) */
+const besideClear = (set: RunSet): RunSet => Object.fromEntries(Object.entries(set).filter(([k, v]) => k !== 'clear' && v !== null))
+
+/**
+ * `applyRunSet` on text of the document. "Clear formatting" leaves what is more than a look there: the style of the mark
+ * of a note (the text of one the writer chose too, and a reference to it), a style that hides text or shows it, which
+ * would come or go with it, and the font of characters that have a place of their own in it (Wingdings, `text`)
+ */
+function formatRun(rPr: RNode, set: RunSet, W: string, styles: DocxDocument['styles'], text = '') {
+  const style = set.clear ? kidOf(rPr, 'rStyle') : undefined
+  const id = style && getAttr(style, 'val', true)
+  const stays = !!id && (/^(foot|end)note reference$/i.test(styles.nameOf(id) ?? '') || styles.char(id).vanish !== undefined)
+  const font = set.clear && set.font === null && /[\uF000-\uF0FF]/.test(text) ? kidOf(rPr, 'rFonts') : undefined
+  applyRunSet(rPr, set, W)
+  if (stays) setOrdered(rPr, style, 'rStyle', RPR_ORDER)
+  if (font) setOrdered(rPr, font, 'rFonts', RPR_ORDER)
+}
 
 function applyRunSet(rPr: RNode, set: RunSet, W: string) {
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(rPr, node, l, RPR_ORDER)
-  if (set.clear) for (const x of [...kidsOf(rPr)]) if (!KEPT_WHEN_CLEARED.has(local(x.q)) && !(set.clear === 'link' && LINK_ELS.has(local(x.q)))) put(local(x.q), undefined)
+  if (set.clear) for (const x of [...kidsOf(rPr)]) if (!KEPT_WHEN_CLEARED.has(local(x.q)) && !(set.clear !== true && KEPT_ON[set.clear]?.has(local(x.q)))) put(local(x.q), undefined)
   // null: the element goes, the property comes from the style again
   const toggle = (l: string, on: boolean | null) => put(l, on === null ? undefined : on ? el(W + l) : el(W + l, { [val]: '0' }))
   if (set.b !== undefined) {
@@ -763,12 +838,14 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
 }
 
 /**
- * The list that starts at 1 with the paragraph `pid`, an item of the list `numId` on level `ilvl`: it has the same
- * definition, so that what follows in the other counts on from it. Made once for each paragraph.
+ * The list the items of `numId` are in after a "Restart at 1" (`restart`), which starts at 1 on the level that was asked
+ * for. It has the same definition, so the levels above that one count on. Made once for all its items.
  */
-async function restartedList(doc: DocxDocument, numId: string, ilvl: number, pid: number): Promise<string> {
-  const made = doc.restarted.get(pid)
-  if (made?.of === numId) return made.id
+async function restartedList(doc: DocxDocument, numId: string, restart: { id: number; lvl: number }): Promise<string> {
+  const ilvl = restart.lvl
+  const key = `${restart.id}:${ilvl}:${numId}`
+  const made = doc.restarted.get(key)
+  if (made) return made
   const path = relOfType(doc.rels, 'numbering')?.target
   if (!path || !doc.pkg.has(path)) return numId
   const nodes = parseRaw(await doc.pkg.text(path))
@@ -790,21 +867,23 @@ async function restartedList(doc: DocxDocument, numId: string, ilvl: number, pid
     const after = next.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && level(c) > ilvl)
     next.c.splice(after < 0 ? next.c.length : after, 0, own)
   }
-  removeKids(own, 'startOverride')
+  // (a start the list had for a level above is not said again: that level goes on)
+  for (const o of kidsOf(next, 'lvlOverride')) if (level(o) <= ilvl) removeKids(o, 'startOverride')
+  next.c = next.c.filter((c) => c === own || !isNode(c) || local(c.q) !== 'lvlOverride' || kidsOf(c).length > 0)
   own.c.unshift(el(W + 'startOverride', { [W + 'val']: '1' }))
   own.self = next.self = false
   root.c.splice(root.c.lastIndexOf(nums[nums.length - 1]) + 1, 0, next)
   const out = serialize(nodes)
   doc.pkg.setPart(path, out)
   doc.numbering = new Numbering(parseXml(out), doc.theme)
-  doc.restarted.set(pid, { of: numId, id })
+  doc.restarted.set(key, id)
   return id
 }
 
 /** whether a paragraph's changes may reach the list it is in (nearly every paragraph made by an Enter says it has no page break) */
 const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak' && k !== 'mark')
 
-async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: string, pid?: number) {
+async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: string) {
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(pPr, node, l, PPR_ORDER)
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
@@ -841,11 +920,12 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
       put('numPr', numPr(numId, pd.ilvl))
     }
   }
-  if (pd.restart !== undefined && pd.restart === pid) {
+  // (it may come from a peer: checked)
+  if (pd.restart && Number.isSafeInteger(pd.restart.id) && [0, 1, 2, 3, 4, 5, 6, 7, 8].includes(pd.restart.lvl)) {
     const cur = kidOf(pPr, 'numPr')
     const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId
     const ilvl = Number((cur && attrOf(kidOf(cur, 'ilvl'), val)) ?? styleNum?.ilvl ?? 0)
-    if (numId && numId !== '0') put('numPr', numPr(await restartedList(doc, numId, ilvl, pid), ilvl))
+    if (numId && numId !== '0') put('numPr', numPr(await restartedList(doc, numId, pd.restart), ilvl))
   }
 }
 
@@ -1293,19 +1373,19 @@ function textIn(n: RNode): string {
  * `set` applied to the `w:rPr` of the runs under `n` (of a field, a note's reference, a symbol), and in an equation to
  * that of its runs (`m:r`, after their `m:rPr`) and of the control characters it has properties for (`m:ctrlPr`)
  */
-function formatRuns(n: RNode, set: RunSet, W: string) {
+function formatRuns(n: RNode, set: RunSet, W: string, styles: DocxDocument['styles']) {
   const l = local(n.q)
   // (not into a ctrlPr that holds its properties in a tracked change)
   if (l === 'r' || (l === 'ctrlPr' && kidsOf(n).every((c) => local(c.q) === 'rPr'))) {
     let rPr = kidsOf(n).find((c) => c.q === W + 'rPr')
     if (!rPr) n.c.splice(n.c.findIndex((c) => isNode(c) && local(c.q) === 'rPr') + 1, 0, (rPr = el(W + 'rPr')))
-    applyRunSet(rPr, set, W)
+    formatRun(rPr, set, W, styles)
     rPr.self = false
     n.self = false
     // (ruby has runs of its own inside the run: its text and its annotation)
     if (!kidOf(n, 'ruby')) return
   }
-  for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W)
+  for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W, styles)
 }
 
 const CONTROL_TAG = inTags(`<(\\/?)(?:[\\w.-]+:)?(sdtPr|AlternateContent|Choice|Fallback|id)(?=[\\s/>])((?:"[^"]*"|'[^']*'|[^"'>])*)>`)
@@ -1515,7 +1595,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
   const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
-  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W, spec.pid)
+  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)
@@ -1691,6 +1771,11 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   })
 
   const pieces: Piece[] = []
+  let prompts: Set<RNode> | undefined
+  const isPrompt = (run: { src?: SrcRef }) => {
+    const r = origRun(doc, run.src)
+    return !!r && (prompts ??= promptRuns(doc, spec)).has(r)
+  }
   const filled = new Set<RNode>()
   /**
    * A run of the model, written from the run `src` of the file: it stands where that one did, or where the one it names
@@ -1733,7 +1818,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if (mixed && !run.other) return false
       const out = piece(run, (_around, changes) => {
         const own = clone({ ...node, c: content.c })
-        if (run.set) formatRuns(own, run.set, W)
+        if (run.set) formatRuns(own, run.set, W, doc.styles)
         body += fieldXml(own, scopeOf(doc, content), changes)
         map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
       })
@@ -1772,7 +1857,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const own = clone(source)
           // (what the first and the last run hold outside the field is text of its own, which the model has)
           own.c = own.c.filter((c, i) => !isNode(c) || local(c.q) === 'rPr' || ((k !== f.from || i >= f.begin) && (k !== f.to || i <= f.end)))
-          if (run.set) formatRuns(own, run.set, W)
+          if (run.set) formatRuns(own, run.set, W, doc.styles)
           ownFormatChange(kidOf(own, 'rPr'), src)
           body += serialize(moved(textFor(own, deletes(chain)), scopeOf(doc, source), scope()))
           map.push({ src: k === at ? run.src : src, d: run.set, cm: run.cm })
@@ -1809,7 +1894,9 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
         const out = piece(run, (around) => {
           let rPr = baseRPr(run.src)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
-          if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+          // (nor is the prompt said to be cleared then: what is typed into it later has the look the page shows)
+          const set = run.set?.clear && isPrompt(run) ? besideClear(run.set) : run.set
+          if (set && Object.keys(set).length) formatRun((rPr ??= el(W + 'rPr')), set, W, doc.styles, run.text)
           // (a document read from Markdown: the mark is the text's, whatever run of the file it is written from)
           if (doc.markdown && (run.mk || kidOf(rPr, 'mdMark'))) {
             if (rPr) removeKids(rPr, 'mdMark')
@@ -1835,7 +1922,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
             props = serialize(rPr!)
           }
           body += `<${W}r>${props}${content(run.text)}</${W}r>`
-          map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
+          map.push({ src: run.src, d: set && Object.keys(set).length ? set : undefined, cm: run.cm, in: run.in })
           lastText = { start, end: body.length, text: run.text, key, props, content }
         })
         out.text = run.text
@@ -1844,7 +1931,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const from = origRun(doc, run.src)
           const out = piece(run, (_around, changes) => {
             let rPr = baseRPr(from ? run.src : undefined)
-            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            if (run.set) formatRun((rPr ??= el(W + 'rPr')), run.set, W, doc.styles)
             const mark = sourceMark(from)
             if (mark && !kidOf(rPr, mark.q)) (rPr ??= el(W + 'rPr')).c.push(clone(mark))
             // (the instruction of the file, when it is one of a page number: checked here too, a spec may come from a peer)
@@ -1864,7 +1951,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
         if (y && typeof y.char === 'string' && /^[0-9A-Fa-f]{1,4}$/.test(y.char) && (y.font === undefined || typeof y.font === 'string'))
           piece(run, () => {
             let rPr = baseRPr(undefined)
-            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            if (run.set) formatRun((rPr ??= el(W + 'rPr')), run.set, W, doc.styles)
             body += runXml(rPr, `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
             map.push({ d: run.set, cm: run.cm, in: run.in })
           })
@@ -1893,7 +1980,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
             let xml = mathOmml({ tex: m.tex, delim: m.delim }, W, true)
             if (run.set) {
               const [node] = parseRaw(xml) as [RNode]
-              formatRuns(node, run.set, W)
+              formatRuns(node, run.set, W, doc.styles)
               xml = serialize(node)
             }
             body += xml
@@ -1953,7 +2040,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               const ext = frame && kidOf(frame, 'ext')
               if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
             }
-            if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
+            if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W, doc.styles)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
             map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })

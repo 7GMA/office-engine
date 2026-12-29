@@ -2093,7 +2093,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     this.format(plain(sel ? this.para(sel.a.pa) : undefined), none, {
       want: true,
-      fit: (run, d) => (linkOf(run) === undefined ? d : { ...inLink, clear: 'link' }),
+      fit: (run, d) => {
+        // (a note's mark, an equation: see `untaken`)
+        const { note, eq, math } = run as RRun & { note?: unknown; eq?: boolean; math?: object }
+        if (note) return { ...d, clear: 'note' }
+        if (eq || math) return { ...d, clear: 'math' }
+        return linkOf(run) === undefined ? d : { ...inLink, clear: 'link' }
+      },
       look: (p, run) => {
         const { color, u, ...s } = plain(p)
         return linkOf(run) === undefined ? { ...s, color, u } : s
@@ -2110,13 +2116,26 @@ export class DocxEditor implements RichHost<Paragraph> {
     return listOf(p) === 'number' && p!.pid !== undefined && p!.marker?.num?.n !== 1 ? pa : undefined
   }
 
-  /** "Restart at 1": that item is the first again, and those after it count on from there */
+  /**
+   * "Restart at 1": that item is the first of a new list, and those after it in the same list are items of it too (as in
+   * Word: it holds when the first one goes). What a restart after it, or another list, has stays.
+   */
   restartList() {
     const sel = this.input.sel()
     const pa = this.restartable(sel)
     if (!sel || !pa) return
     const p = this.para(pa)!
-    this.replace([pa], [{ ...p, pd: { ...p.pd, restart: p.pid }, edited: true }], sel, { label: 'para', want: true })
+    const all = this.parasIn(0, this.st.blocks.length - 1)
+    const taken = new Set(all.map((x) => this.para(x)!.pd?.restart?.id))
+    // (a page opened again may count from an id it gave before)
+    let id = this.nextPid++
+    while (taken.has(id)) id = this.nextPid++
+    const pas = all.slice(all.indexOf(pa)).filter((x) => {
+      const q = this.para(x)!
+      return x === pa || (q.pid !== undefined && listOf(q) && q.marker?.list === p.marker?.list && q.pd?.restart?.id === p.pd?.restart?.id)
+    })
+    const restart = { id, lvl: levelOf(p) }
+    this.replace(pas, pas.map((x) => ({ ...this.para(x)!, pd: { ...this.para(x)!.pd, restart }, edited: true })), sel, { label: 'para', want: true })
   }
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
@@ -2126,6 +2145,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const next = pas.map((pa) => {
       const p = this.para(pa)!
       const pd = { ...(patch.style !== undefined ? restyled(p, patch.style) : p.pd), ...patch }
+      // (put in a list, or out of it: it is no item of the one that was restarted)
+      if (patch.list !== undefined) delete pd.restart
       return { ...p, pd, ps: { ...p.ps, ...optimistic }, edited: true, sid: patch.style ?? p.sid }
     })
     this.replace(pas, next, sel, { label: 'para', want: true })

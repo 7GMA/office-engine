@@ -1,8 +1,10 @@
 /** "Clear formatting" gives text the look of its style again, and a numbered item can be the first of its list again (#346) */
 import { expect, test } from 'bun:test'
 import type { Block, Paragraph, RunStyle } from '../src/core/docx/types'
+import { saveMarkdown } from '../src/core/markdown/save'
 import { opEnter, opInsert } from '../src/react/edit/input'
-import { bareDocx, listParts, para, type DocxParts } from './docx-builder'
+import { plen, type RRun } from '../src/react/edit/rich'
+import { bareDocx, listParts, para, wordPart, type DocxParts } from './docx-builder'
 import { docxRoom } from './docx-room'
 import { caret, load, textOf } from './docx-table-harness'
 
@@ -73,6 +75,126 @@ test('Clear formatting on a link: the font goes, it still looks like a link, and
   d.close(), again.close()
 })
 
+const note = (kind: 'footnote' | 'endnote', text: string) => `<w:${kind} w:id="2"><w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:${kind}Ref/></w:r><w:r><w:t>${text}</w:t></w:r></w:p></w:${kind}>`
+const NOTES: DocxParts = {
+  styles: STYLES + '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style><w:style w:type="character" w:styleId="Platzhaltertext"><w:name w:val="Placeholder Text"/><w:rPr><w:color w:val="808080"/></w:rPr></w:style><w:style w:type="character" w:styleId="Hidden"><w:name w:val="Hidden"/><w:rPr><w:vanish/></w:rPr></w:style>',
+  files: { 'word/footnotes.xml': wordPart('footnotes', note('footnote', 'foot')), 'word/endnotes.xml': wordPart('endnotes', note('endnote', 'end')) },
+  rels: ['footnotes', 'endnotes'].map((n) => `<Relationship Id="r${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${n}" Target="${n}.xml"/>`).join(''),
+  types: ['footnotes', 'endnotes'].map((n) => `<Override PartName="/word/${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${n}+xml"/>`).join(''),
+}
+/** all of the document cleared: what a run with `mark` in it is saved as */
+const cleared = async (body: string, all: boolean, pa = '0') => {
+  const d = await open(body, NOTES)
+  const len = (i: number) => plen((d.blocks[i] as Paragraph).runs as RRun[])
+  const end = d.blocks.length - 1
+  if (all) d.ed.input.lastSel = { a: { pa: '0', o: 0 }, f: { pa: String(end), o: len(end) } }
+  else d.ed.input.lastSel = { a: { pa, o: 0 }, f: { pa, o: len(Number(pa)) } }
+  d.ed.clearFormat()
+  await d.settle()
+  const xml = await d.xml()
+  const of = (mark: string) => [...xml.matchAll(/<(?:w|m):r>.*?<\/(?:w|m):r>/g)].map((m) => m[0]).find((r) => r.includes(mark))
+  return { d, xml, of }
+}
+
+test('Clear formatting: the mark of a footnote or an endnote keeps its style, or its own raised place, and loses the rest', async () => {
+  const mark = (kind: string, rPr: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:${kind}Reference w:id="2"/></w:r>`
+  const body = p(run('text', LOUD) + mark('footnote', '<w:rStyle w:val="FootnoteReference"/><w:b/><w:color w:val="FF0000"/>') + run(' more')) + p(run('b') + mark('endnote', '<w:sz w:val="40"/><w:vertAlign w:val="superscript"/>'))
+  for (const all of [false, true]) {
+    const { d, of } = await cleared(body, all)
+    expect(of('footnoteReference')).toBe('<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="2"/></w:r>')
+    expect(of('>text<')).toBe('<w:r><w:t xml:space="preserve">text</w:t></w:r>')
+    if (all) expect(of('endnoteReference')).toBe('<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference w:id="2"/></w:r>')
+    const raised = (blocks: Block[]) => blocks.flatMap((b) => (b as Paragraph).runs.flatMap((r) => (r.t === 'ref' ? [(r as { s?: RunStyle }).s?.va] : [])))
+    expect(raised(d.blocks)).toEqual(['sup', 'sup'])
+    const again = await d.reopen()
+    expect(raised(again.blocks)).toEqual(['sup', 'sup'])
+    again.close()
+    d.ed.undo()
+    await d.settle()
+    expect(raised(d.blocks)).toEqual(['sup', 'sup'])
+    const undone = await d.xml()
+    expect(undone).toContain('<w:rStyle w:val="FootnoteReference"/><w:b/><w:color w:val="FF0000"/></w:rPr><w:footnoteReference')
+    expect(undone).toContain('<w:sz w:val="40"/><w:vertAlign w:val="superscript"/></w:rPr><w:endnoteReference')
+    d.close()
+  }
+})
+
+test('Clear formatting: a note with a mark of its own, and a reference to a note, stay raised; Wingdings characters keep their font', async () => {
+  const mark = '<w:rStyle w:val="FootnoteReference"/>'
+  const own = `<w:r><w:rPr>${mark}</w:rPr><w:footnoteReference w:id="2" w:customMarkFollows="1"/></w:r>${run('*', `${mark}<w:b/>`)}`
+  const fld = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`
+  const ref = `${fld('begin')}<w:r><w:instrText xml:space="preserve"> NOTEREF _Ref1 \\f \\h </w:instrText></w:r>${fld('separate')}${run('7', `${mark}<w:b/>`)}${fld('end')}`
+  const { d, of } = await cleared(p(run('a', LOUD) + own + run('b', LOUD) + ref) + p(run('\uF0FC', '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/><w:b/>') + run('c', '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/>')), true)
+  for (const x of ['>*<', '>7<']) expect(of(x)).toContain('<w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>')
+  expect(of('\uF0FC')).toContain('<w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr>')
+  for (const x of ['>a<', '>b<', '>c<']) expect(of(x)).toBe(`<w:r><w:t xml:space="preserve">${x[1]}</w:t></w:r>`)
+  d.close()
+})
+
+test('Clear formatting takes no text out of sight and brings none back: a style that hides, or shows what its paragraph hides', async () => {
+  const styles = NOTES.styles + '<w:style w:type="paragraph" w:styleId="Veiled"><w:name w:val="Veiled"/><w:rPr><w:vanish/></w:rPr></w:style>'
+  const d = await open(p(run('seen', LOUD) + run('hid', '<w:rStyle w:val="Hidden"/><w:b/>')) + p(run('shown', '<w:rStyle w:val="Hidden"/><w:b/>'), '<w:pStyle w:val="Veiled"/>') + para('End'), { ...NOTES, styles })
+  const seen = () => d.blocks.map((b) => (b as Paragraph).runs.map((r) => (r as { text?: string }).text ?? '').join(''))
+  const was = seen()
+  expect(was[0]).toBe('seen')
+  await clear(d, '0', 0, '2', 3)
+  expect(seen()).toEqual(was)
+  const again = await d.reopen()
+  expect(again.blocks.map((b) => (b as Paragraph).runs.map((r) => (r as { text?: string }).text ?? '').join(''))).toEqual(was)
+  expect((await d.xml()).match(/w:val="Hidden"/g)?.length).toBe(2)
+  d.close(), again.close()
+})
+
+const PROMPT = '<w:rStyle w:val="Platzhaltertext"/>'
+const control = (inner: string, pr = '<w:showingPlcHdr/>') => `<w:sdt><w:sdtPr><w:id w:val="7"/>${pr}<w:text/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+
+test('Clear formatting leaves the prompt of a content control as it is: in the line, around the paragraph, a part of it, in a cell; not an answer', async () => {
+  const inLine = p(run('Name: ', '<w:b/>') + control(run('Click ', PROMPT) + run('here', PROMPT)))
+  const around = control(p(run('Click here', PROMPT)))
+  for (const [body, all] of [[inLine, false], [inLine, true], [around + para('x'), false], [around + para('x'), true]] as const) {
+    const { d, xml } = await cleared(body, all)
+    expect(xml.match(/Platzhaltertext/g)?.length).toBe(1)
+    expect(xml).toContain('<w:showingPlcHdr/>')
+    expect(xml).not.toContain('<w:b/>')
+    expect(look(d.blocks[0], (d.blocks[0] as Paragraph).runs.length - 1)[3]).toBe('#808080')
+    d.close()
+  }
+  // (a part of it)
+  const d = await open(around + para('x'), NOTES)
+  await clear(d, '0', 0, '0', 5)
+  expect((await d.xml()).replace(/<[^>]+>/g, '')).toContain('Click here')
+  expect(await d.xml()).toMatch(/<w:rStyle w:val="Platzhaltertext"\/><\/w:rPr><w:t[^>]*>Click/)
+  // (a format set on it afterwards is written)
+  d.ed.input.lastSel = { a: { pa: '0', o: 0 }, f: { pa: '0', o: 10 } }
+  d.ed.toggle('b')
+  await d.settle()
+  expect(await d.xml()).toMatch(/<w:rStyle w:val="Platzhaltertext"\/><w:b\/>/)
+  // (written over: it is an answer)
+  opInsert(d.ed, { a: { pa: '0', o: 0 }, f: { pa: '0', o: 10 } }, 'Ann')
+  await d.settle()
+  await clear(d, '0', 0, '0', 3)
+  expect(await d.xml()).not.toContain('Platzhaltertext')
+  d.close()
+  // (the style on text that is no prompt goes)
+  const plain = await cleared(p(run('grey', PROMPT) + control(run('answer', PROMPT), '')), false)
+  expect(plain.xml).not.toContain('Platzhaltertext')
+  plain.d.close()
+  const cell = await cleared(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${around}${para('t')}</w:tc></w:tr></w:tbl>${para('x')}`, true)
+  expect(cell.xml).toContain('Platzhaltertext')
+  cell.d.close()
+})
+
+test('Clear formatting: an equation keeps its font; text hidden by its style stays hidden', async () => {
+  const eq = '<m:oMath><m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:b/><w:color w:val="FF0000"/></w:rPr><m:t>x</m:t></m:r></m:oMath>'
+  const { d, xml, of } = await cleared(p(run('a', '<w:b/>') + eq + run('secret', '<w:rStyle w:val="Hidden"/>') + run('b', '<w:b/>')), false)
+  expect(of('<m:t>')).toBe('<m:r><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t>x</m:t></m:r>')
+  expect(xml).toMatch(/<w:rStyle w:val="Hidden"\/><\/w:rPr><w:t[^>]*>secret/)
+  expect(xml).not.toContain('<w:b/>')
+  const again = await d.reopen()
+  expect(textOf(again.blocks[0])).not.toContain('secret')
+  d.close(), again.close()
+})
+
 const LIST = listParts('<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>', '<w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/>')
 const item = (t: string, l = 0) => para(t, `<w:numPr><w:ilvl w:val="${l}"/><w:numId w:val="1"/></w:numPr>`)
 const marks = (blocks: Block[]) => blocks.map((b) => (b.t === 'p' ? `${b.marker?.text ?? '-'} ${textOf(b)}` : b.t))
@@ -124,6 +246,100 @@ test('Restart at 1 in a list made here, twice, and on a deeper level', async () 
   await restart(deep, '2')
   expect(marks(deep.blocks)).toEqual(['1. a', 'a) b', 'a) c', '2. d'])
   deep.close()
+})
+
+test('Restart at 1 moves the items after it to the new list: it holds without its first item, and in a list with a start of its own', async () => {
+  // (five items, the third restarted and deleted)
+  const d = await open(['a', 'b', 'c', 'd', 'e'].map((t) => item(t)).join(''), LIST)
+  await restart(d, '2')
+  expect(marks(d.blocks)).toEqual(['1. a', '2. b', '1. c', '2. d', '3. e'])
+  d.ed.replaceBlocks(2, 1, [], caret('2'))
+  await d.settle()
+  expect(marks(d.blocks)).toEqual(['1. a', '2. b', '1. d', '2. e'])
+  const again = await d.reopen()
+  expect(marks(again.blocks)).toEqual(['1. a', '2. b', '1. d', '2. e'])
+  again.close()
+  // (one step each)
+  d.ed.undo()
+  d.ed.undo()
+  await d.settle()
+  expect(marks(d.blocks)).toEqual(['1. a', '2. b', '3. c', '4. d', '5. e'])
+  expect([...(await d.xml()).matchAll(/<w:numId w:val="(\d+)"/g)].map((m) => m[1]).join('')).toBe('11111')
+  d.ed.redo()
+  await d.settle()
+  expect(marks(d.blocks)).toEqual(['1. a', '2. b', '1. c', '2. d', '3. e'])
+  d.close()
+})
+
+const FROM3 = { ...LIST, files: Object.fromEntries(Object.entries(LIST.files!).map(([k, v]) => [k, String(v).replace(/(<w:num w:numId="1">.*?)<\/w:num>/, '$1<w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride></w:num>')])) }
+
+test('Restart at 1 in a list that starts at 3: its first item, one in the middle, one on a deeper level, items in a table', async () => {
+  const body = item('a') + item('b') + item('x', 1) + item('y', 1) + para('text') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${item('c')}</w:tc></w:tr></w:tbl>` + item('d')
+  const cell = (blocks: Block[]) => marks(blocks.flatMap((b) => (b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)) : [b])))
+  for (const [pa, want] of [
+    ['0', ['1. a', '2. b', 'a) x', 'b) y', '- text', '3. c', '4. d']],
+    ['1', ['3. a', '1. b', 'a) x', 'b) y', '- text', '2. c', '3. d']],
+    ['3', ['3. a', '4. b', 'a) x', 'a) y', '- text', '5. c', '6. d']],
+    ['5.0.0.0', ['3. a', '4. b', 'a) x', 'b) y', '- text', '1. c', '2. d']],
+  ] as const) {
+    const d = await open(body, FROM3)
+    expect(cell(d.blocks)).toEqual(['3. a', '4. b', 'a) x', 'b) y', '- text', '5. c', '6. d'])
+    await restart(d, pa)
+    expect(cell(d.blocks)).toEqual([...want])
+    const again = await d.reopen()
+    expect(cell(again.blocks)).toEqual([...want])
+    d.ed.undo()
+    await d.settle()
+    expect(cell(d.blocks)).toEqual(['3. a', '4. b', 'a) x', 'b) y', '- text', '5. c', '6. d'])
+    d.close(), again.close()
+  }
+})
+
+test('Restart at 1 in a Markdown file with text between two parts of a list: the second part is 1, 2, in the file too', async () => {
+  const md = '3. a\n4. b\n\ntext\n\n5. c\n6. d\n'
+  const d = await load(new File([md], 'a.md'))
+  await restart(d, '3')
+  expect(marks(d.blocks)).toEqual(['3. a', '4. b', '- text', '1. c', '2. d'])
+  expect(saveMarkdown(md, d.st.blocks, new Map()).text).toBe('3. a\n4. b\n\ntext\n\n1. c\n2. d\n')
+  d.close()
+})
+
+test('Restart at 1 before and after another restart, and after the list was switched off and on', async () => {
+  const d = await open(['a', 'b', 'c', 'd', 'e', 'f'].map((t) => item(t)).join(''), LIST)
+  await restart(d, '4')
+  await restart(d, '1')
+  expect(marks(d.blocks)).toEqual(['1. a', '1. b', '2. c', '3. d', '1. e', '2. f'])
+  await restart(d, '2')
+  // (the item before it is gone: the one restarted twice)
+  d.ed.replaceBlocks(2, 1, [], caret('2'))
+  await d.settle()
+  expect(marks(d.blocks)).toEqual(['1. a', '1. b', '1. d', '1. e', '2. f'])
+  d.ed.input.lastSel = caret('1')
+  d.ed.toggleList('number')
+  await d.settle()
+  d.ed.toggleList('number')
+  await d.settle()
+  expect(marks(d.blocks)).toEqual(['1. a', '2. b', '1. d', '1. e', '2. f'])
+  d.close()
+})
+
+test('in a room: an item added to the list while another restarts it', async () => {
+  for (const [parts, first] of [[LIST, 1], [FROM3, 3]] as const)
+    for (const from of parts === LIST ? [1] : [0, 1])
+      for (const at of [0, 1, 2, 3])
+        for (const who of [0, 1]) {
+          const { a, b, shows } = await docxRoom(item('a') + item('b') + item('c') + item('d'), (x) => marks(x), { styles: STYLES, ...parts })
+          const [x, y] = who ? [b, a] : [a, b]
+          x.ed.input.lastSel = caret(String(from))
+          x.ed.restartList()
+          opEnter(y.ed, caret(String(at), 1))
+          opInsert(y.ed, caret(String(at + 1)), 'new')
+          const texts = ['a', 'b', 'c', 'd']
+          texts.splice(at + 1, 0, 'new')
+          let n = first - 1
+          const want = texts.map((t) => `${(n = t === 'abcd'[from] ? 1 : n + 1)}. ${t}`)
+          expect([from, at, who, await shows()]).toEqual([from, at, who, want])
+        }
 })
 
 test('in a room: both see the same, also when each restarts another item at once', async () => {
