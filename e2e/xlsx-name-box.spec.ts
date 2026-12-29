@@ -14,7 +14,7 @@ const file = async () =>
         tail:
           '<mergeCells count="1"><mergeCell ref="F2:G3"/></mergeCells>' +
           '<dataValidations count="2"><dataValidation type="whole" showInputMessage="1" promptTitle="Qty" prompt="Enter 1-10" sqref="E5"><formula1>1</formula1><formula2>10</formula2></dataValidation>' +
-          '<dataValidation type="list" showInputMessage="1" prompt="One of two" sqref="E6"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
+          '<dataValidation type="list" showInputMessage="1" showErrorMessage="1" prompt="One of two" sqref="E6"><formula1>"a,b"</formula1></dataValidation></dataValidations>',
       },
       { name: 'Second', rows: rows([[1]]) },
       { name: 'Kept', rows: rows([[1]]), state: 'hidden' },
@@ -88,6 +88,116 @@ test('a name shows for its cells, a merged cell too; one that is none is said an
   await v.page.keyboard.type('C9')
   await v.clickCell('A3')
   await says(v, 'A3')
+  expect(v.errors).toEqual([])
+})
+
+/** what has the keyboard */
+const focused = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const a = document.activeElement!
+    return a.matches('.de-fx-ref input') ? 'name box' : a.matches('.de-fx-input') ? 'bar' : a.matches('.de-cell-sink') ? 'grid' : a.matches('.de-cell-edit') ? 'cell' : a.getAttribute('aria-label') || a.id || a.tagName
+  })
+
+test('the Name box is clicked while a cell is typed in: that is entered, and what is typed next is the Name box’s', async () => {
+  const v = await open()
+  await v.clickCell('A8')
+  await v.page.keyboard.type('kept')
+  await go(v, 'B9')
+  await says(v, 'B9')
+  expect(await v.shown('A8')).toBe('kept')
+  // in the formula bar
+  await v.page.locator('.de-fx-input').click()
+  await v.page.keyboard.type('bar')
+  await go(v, 'B10')
+  await says(v, 'B10')
+  expect(await v.shown('B9')).toBe('bar')
+  // a formula half typed, with its bracket open
+  await v.page.keyboard.type('=SUM(A1:A3')
+  await go(v, 'A9')
+  await says(v, 'A9')
+  await v.waitShown('B10', '6')
+  // a formula that points at another sheet: that one is left again, the Name box is typed into on the way
+  await v.page.keyboard.type('=')
+  await v.page.locator('.de-tab[role=tab]', { hasText: 'Second' }).click()
+  await v.clickCell('A1')
+  await v.page.waitForFunction(() => (document.querySelector('.de-fx-input') as HTMLTextAreaElement).value === '=Second!A1')
+  await box(v).click()
+  await v.page.waitForFunction(() => document.activeElement?.matches('.de-fx-ref input'))
+  expect(await tab(v)).toBe('Data')
+  await v.page.keyboard.type('Far')
+  await v.page.keyboard.press('Enter')
+  await says(v, 'Far')
+  expect(await tab(v)).toBe('Second')
+  await go(v, 'Data!A9')
+  await says(v, 'A9')
+  expect(await v.shown('A9')).toBe('1')
+  // Tab goes back to the cells
+  await box(v).click()
+  await v.page.keyboard.press('Tab')
+  expect(await focused(v)).toBe('grid')
+  expect(v.errors).toEqual([])
+})
+
+test('a cell typed in is left for another field: the keyboard stays there; a button of the toolbar gives it back', async () => {
+  const v = await open()
+  await v.page.evaluate(() => {
+    const el = document.createElement('input')
+    el.id = 'outside'
+    el.style.cssText = 'position:fixed;right:0;bottom:0;z-index:99'
+    document.body.append(el)
+  })
+  const outside = v.page.locator('#outside')
+  await v.clickCell('A8')
+  await v.page.keyboard.type('one')
+  await outside.click()
+  await v.page.keyboard.type('page')
+  expect(await outside.inputValue()).toBe('page')
+  expect(await v.shown('A8')).toBe('one')
+  await v.clickCell('A9')
+  await v.page.keyboard.type('two')
+  const size = v.page.locator('.de-tb input').first()
+  await size.click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.type('20')
+  await v.page.keyboard.press('Enter')
+  expect(await v.shown('A9')).toBe('two')
+  await v.clickCell('A10')
+  await v.page.keyboard.type('three')
+  await v.btn('Bold').click()
+  await v.page.waitForFunction(() => document.activeElement?.matches('.de-cell-sink'))
+  expect(await v.shown('A10')).toBe('three')
+  expect(v.errors).toEqual([])
+})
+
+test('a value the cell does not take: it is open again, with the keyboard, or without it when a field of the page has that', async () => {
+  const v = await open()
+  await v.page.evaluate(() => {
+    const el = document.createElement('input')
+    el.id = 'outside'
+    el.style.cssText = 'position:fixed;right:0;bottom:0;z-index:99'
+    document.body.append(el)
+  })
+  const editor = v.page.locator('textarea.de-cell-edit')
+  await v.clickCell('E6')
+  await v.page.keyboard.type('zz')
+  await box(v).click()
+  await editor.waitFor()
+  await v.page.waitForFunction(() => document.activeElement?.matches('.de-cell-edit'))
+  expect(await editor.inputValue()).toBe('zz')
+  await v.page.keyboard.press('Escape')
+  await v.page.keyboard.type('yy')
+  await v.page.locator('#outside').click()
+  await editor.waitFor()
+  await v.page.waitForTimeout(100)
+  expect(await focused(v)).toBe('outside')
+  await v.page.keyboard.type('page')
+  expect(await v.page.locator('#outside').inputValue()).toBe('page')
+  // the cell is clicked again, and put right
+  await editor.click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.type('a')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('E6', 'a')
   expect(v.errors).toEqual([])
 })
 

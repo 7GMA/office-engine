@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, MAX_JOINED, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
@@ -11,7 +11,7 @@ import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
-import { claimFocus, useForceUpdate, useSize } from '../common/hooks'
+import { claimFocus, isTextEntry, useForceUpdate, useSize } from '../common/hooks'
 import { Finder, type FindState } from './finder'
 import { useLongScroll } from '../docx/longscroll'
 import { useFileOps, useViewer, useSelectAll } from '../common/Slots'
@@ -276,8 +276,8 @@ class XlsxStore {
   private born = 0
   /** the id of the sheet shown (the grid that asked for something may be gone when the answer comes) */
   shown = ''
-  /** focus the grid when the next sheet grid mounts */
-  focusGrid = false
+  /** what the next sheet grid does as it mounts: true, it takes the keyboard; 'name', its Name box does; 'left', nothing */
+  focusGrid: boolean | 'name' | 'left' = false
   /** a table's new row is awaited: what is done meanwhile is its (`held.ts`) */
   held: Held | null = null
   /** rows the user went away from, with something still to enter: a save waits for them */
@@ -1297,13 +1297,14 @@ const LIST_CARD_H = 240
  * The Name box: the address or the name of what is selected; an address or a name typed in it is gone to with Enter.
  * The text is shown as text, and the field lies over it, seen while it is typed in.
  */
-function NameBox({ text, onGo, onLeave }: { text: string; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
+function NameBox({ text, field, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
   const str = useStrings()
   const [typed, setTyped] = useState<string | null>(null)
   return (
     <div className="de-fx-ref" title={text}>
       <span aria-hidden>{text}</span>
       <input
+        ref={field}
         aria-label={str.xlsx.nameBox}
         value={typed ?? text}
         spellCheck={false}
@@ -1315,7 +1316,8 @@ function NameBox({ text, onGo, onLeave }: { text: string; onGo: (text: string) =
         onBlur={() => setTyped(null)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return
-          if (e.key === 'Escape') {
+          // (Tab: back to the cells too, not into the formula bar, where the cell would be edited)
+          if (e.key === 'Escape' || (e.key === 'Tab' && !e.shiftKey)) {
             e.preventDefault()
             e.stopPropagation()
             setTyped(null)
@@ -1594,6 +1596,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const hlRef = useRef<HTMLDivElement>(null)
   const rulerRef = useRef<HTMLDivElement>(null)
   const fxRef = useRef<HTMLTextAreaElement>(null)
+  /** the Name box */
+  const nameRef = useRef<HTMLInputElement>(null)
   /** the function the keys are on in the list offered, for the text it was offered for (`key`); `keyed`: the keys went there */
   const [sugAt, setSugAt] = useState<{ key: string; idx: number; keyed: boolean } | null>(null)
   /** the names a formula of the sheet can use, read when one is begun */
@@ -1998,9 +2002,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // the grid's keyboard input is a hidden text field (see `de-cell-sink`): a view that cannot edit has none
     const target = (editable ? editRef.current : null) ?? el ?? null
-    if (store.focusGrid) {
+    const to = store.focusGrid
+    if (to) {
       store.focusGrid = false
-      target?.focus({ preventScroll: true })
+      if (to === 'name') nameRef.current?.focus({ preventScroll: true })
+      else if (to !== 'left') target?.focus({ preventScroll: true })
     } else claimFocus(target) // keyboard first: a focused host page control keeps the focus
     return () => {
       if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: scroll.now() }
@@ -2897,9 +2903,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (gone) return
     }
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
-    // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
-    const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
-    if (!no || !editableNow.current || e.refused === e.value || editNow.current || sid !== e.sheet || !at || !scrollRef.current!.contains(at)) return
+    // (typing in another cell by now, or gone to another sheet: not called back)
+    const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement
+    if (!no || !editableNow.current || e.refused === e.value || editNow.current || sid !== e.sheet || !scrollRef.current) return
+    // (a dialog or a field of the page has the keyboard by now: the cell is open again, the keyboard is not taken from there)
+    unasked.current = !!at && at !== document.body && (!!at.closest('[role="dialog"]') || !scrollRef.current.closest('.de-root')?.contains(at))
     // (the block it was typed in is selected again, that cell the active one)
     if (cells.length === 1) setSel(sel)
     setEdit({ ...e, refused: e.value, caret: e.value.length, caretEnd: e.value.length, sync: e.sync + 1 })
@@ -2908,7 +2916,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Enter / Escape and the editor's blur all run before React re-renders: the first
   // one closes the edit, the blur that follows must neither write nor write twice
   const closed = useRef<EditState | null>(null)
-  const commit = (move?: [number, number] | Go, row?: Held) => {
+  /** the edit that opens next does not take the keyboard */
+  const unasked = useRef(false)
+  /** `to`: what takes the keyboard from the field that is left */
+  const commit = (move?: [number, number] | Go, row?: Held, to?: EventTarget | null) => {
     const e = edit
     // (its sheet deleted: nothing is written, the view says so)
     if (!e || closed.current === e || store.indexOf(e.sheet) < 0) return
@@ -2919,10 +2930,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       noteFunctions(value)
       lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
     } else if (row) lastRun.current = addRowFor(row)
-    if (e.sheet !== sid) return backTo(e, move)
+    const left = leaves(to)
+    // (the grid of the other sheet has a Name box and a toolbar of its own)
+    if (e.sheet !== sid) return backTo(e, move, left && (to === nameRef.current ? 'name' : !scrollRef.current?.closest('.de-xlsx')?.contains(to as Element) && 'left'))
     if (Array.isArray(move)) moveBy(move[0], move[1], false)
     else if (move) goOn(move)
-    focusGrid()
+    if (!left) focusGrid()
+  }
+
+  /**
+   * Whether the keyboard goes where it is to stay when a cell is left for `to`: a text field (the Name box, one of the
+   * toolbar), a dialog, anything of the page around the viewer. A button of the viewer gives it back to the grid.
+   */
+  const leaves = (to?: EventTarget | null) => {
+    const el = to as Element | null | undefined
+    if (!el?.closest || el === editRef.current || el === fxRef.current) return false
+    return isTextEntry(el) || !!el.closest('[role="dialog"]') || !scrollRef.current?.closest('.de-root')?.contains(el)
   }
 
   const cancel = () => {
@@ -3212,7 +3235,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** formula edited from another sheet: return to the edited cell's sheet */
-  const backTo = (e: EditState, go?: [number, number] | Go) => {
+  const backTo = (e: EditState, go?: [number, number] | Go, keys?: 'name' | 'left' | false) => {
     const to = store.indexOf(e.sheet)
     if (to < 0) return
     const t = store.sheet(to)
@@ -3222,7 +3245,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const r = Math.max(0, e.r + move[0])
     const c = Math.max(0, e.c + move[1])
     t.sel = (!Array.isArray(go) && block) || { ar: r, ac: c, fr: r, fc: c }
-    store.focusGrid = true
+    store.focusGrid = keys || true
     onSheet(to)
   }
 
@@ -3289,6 +3312,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!edit) return
     const el = inputEl()
     if (!el) return
+    if (unasked.current) return void (unasked.current = false)
     const root = el.getRootNode() as Document | ShadowRoot
     if (root.activeElement !== el) el.focus({ preventScroll: true })
     else if (edit.sync && el === editRef.current && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
@@ -5175,7 +5199,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     <>
       {/* data-shown: the cell whose content the bar shows, once it is read (what tests wait for) */}
       <div className="de-fx" data-shown={detailReady ? `${colName(sel.ac)}${sel.ar + 1}` : undefined}>
-        <NameBox text={selectedName ?? (oneCell ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`)} onGo={gotoText} onLeave={focusGrid} />
+        <NameBox text={selectedName ?? (oneCell ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`)} field={nameRef} onGo={gotoText} onLeave={focusGrid} />
         {editable ? (
           <textarea
             ref={fxRef}
@@ -5203,7 +5227,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               if (hold.current) return
               // back to the first line for the next cell
               e.currentTarget.scrollTop = 0
-              if (edit && (edit.bar || !own)) commit()
+              if (edit && (edit.bar || !own)) commit(undefined, undefined, e.relatedTarget)
             }}
           />
         ) : (
@@ -5346,7 +5370,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                   if (!edit || !inCell || hold.current) return
                   // moving into the formula bar keeps editing there
                   if (e.relatedTarget && e.relatedTarget === fxRef.current) return setEdit((p) => (p ? { ...p, bar: true, sync: 0 } : p))
-                  commit()
+                  commit(undefined, undefined, e.relatedTarget)
                 }}
               />
             )}
