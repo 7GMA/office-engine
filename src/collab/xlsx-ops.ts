@@ -216,6 +216,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const s = span(op.c0, op.c1, 'col')
       return s ? { ...op, c0: s[0], c1: s[1] } : null
     }
+    case 'widen': {
+      const cols = op.cols.flatMap(({ c, px }) => {
+        const s = span(c, c, 'col')
+        return s ? [{ c: s[0], px }] : []
+      })
+      return cols.length ? { ...op, cols } : null
+    }
     case 'rowHeight': {
       const s = span(op.r0, op.r1, 'row')
       return s ? { ...op, r0: s[0], r1: s[1] } : null
@@ -631,6 +638,7 @@ export function footprints(op: XOp): Foot[] {
       if (o.op === 'hideRows') return [{ sheet: op.sheet, range: { ...ALL, r0: o.a, r1: o.b } }]
       if (o.op === 'hideCols') return [{ sheet: op.sheet, range: { ...ALL, c0: o.a, c1: o.b } }]
       if (o.op === 'colWidth') return [{ sheet: op.sheet, range: { ...ALL, c0: o.c0, c1: o.c1 } }]
+      if (o.op === 'widen') return o.cols.map(({ c }) => ({ sheet: op.sheet, range: { ...ALL, c0: c, c1: c } }))
       if (o.op === 'rowHeight') return [{ sheet: op.sheet, range: { ...ALL, r0: o.r0, r1: o.r1 } }]
       if (o.op === 'rowHeights') return o.rows.map(([r0, r1]) => ({ sheet: op.sheet, range: { ...ALL, r0, r1 } }))
       return [{ sheet: op.sheet, range: ALL }]

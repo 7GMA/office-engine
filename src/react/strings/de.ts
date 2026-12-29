@@ -721,6 +721,7 @@ export const de: Strings = {
       `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
     cellLocked: 'Diese Zelle ist gesperrt und das Blatt ist geschützt. Heben Sie den Blattschutz auf (in Excel), um sie zu ändern.',
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
+    fitGivenUp: 'Das Anpassen wurde nicht abgeschlossen: Zeilen oder Spalten haben sich beim Messen verschoben. Versuchen Sie es erneut.',
     sortPaged: 'Dieses Blatt ist zu groß, um als Ganzes sortiert zu werden: Markieren Sie die Zeilen, die sortiert werden sollen (zum Beispiel A10:D200)',
     filterPaged: 'Dieses Blatt ist zu groß, um als Ganzes gefiltert zu werden: Markieren Sie die Zeilen, die gefiltert werden sollen (zum Beispiel A10:D200)',
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',

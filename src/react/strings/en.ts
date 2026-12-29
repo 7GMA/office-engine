@@ -747,6 +747,7 @@ export const en = {
       `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,
     cellLocked: 'This cell is locked and the sheet is protected. Unprotect the sheet (in Excel) to change it.',
     sheetLoading: 'The sheet is still loading — try again in a moment',
+    fitGivenUp: 'Fitting was not finished: rows or columns moved while they were measured. Try again.',
     sortPaged: 'This sheet is too large to be sorted whole: select the rows to sort (A10:D200, for example)',
     filterPaged: 'This sheet is too large to be filtered whole: select the rows to filter (A10:D200, for example)',
     cellGone: 'The cell you were typing in was deleted by someone else',

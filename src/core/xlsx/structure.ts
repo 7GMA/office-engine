@@ -587,6 +587,31 @@ export function setColStyle(d: SheetData, c0: number, c1: number, style: (st: nu
   d.dirtyCols = true
 }
 
+/**
+ * The rows of r0 to r1 that are shown and have a height of their own to lose. Hidden is what the grid's axis takes for
+ * hidden: marked so, or of no height. Where Excel hides the rows the file has no element for (`zeroHeight`), a row that
+ * holds nothing but its height keeps it: without it the row would not be written, and Excel would hide it.
+ */
+export function rowsWithHeight(d: SheetData, r0: number, r1: number): number[] {
+  const out: number[] = []
+  for (const [r, a] of d.rowAttrs) {
+    if (r < r0 || r > r1 || a.hidden || a.ht === undefined || Math.round((a.ht * 4) / 3) === 0) continue
+    if (d.zeroHeight && !d.rows[r]?.length && !a.x && !a.kept) continue
+    out.push(r)
+  }
+  return out
+}
+
+/** takes the heights of `rows` away (see `rowsWithHeight`) */
+export function clearRowHeights(d: SheetData, rows: number[]) {
+  for (const r of rows) {
+    const { ht: _, auto: __, ...rest } = d.rowAttrs.get(r)!
+    if (Object.keys(rest).length) d.rowAttrs.set(r, rest)
+    else d.rowAttrs.delete(r)
+    d.dirtyRows.add(r)
+  }
+}
+
 export function setRowHeight(d: SheetData, r0: number, r1: number, px: number) {
   for (let r = r0; r <= r1; r++) {
     const cur = d.rowAttrs.get(r)

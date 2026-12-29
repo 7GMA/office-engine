@@ -95,8 +95,9 @@ describe('a row is as high as its largest font (#650)', () => {
     const b = (await v.page.locator('.de-grip-r[data-grip-row="3"]').boundingBox())!
     await v.page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2)
     await v.page.waitForTimeout(300)
-    // (a double click writes the height of a line of the font, as it did: 1.2 of it and 3)
-    expect(await height(4)).toBe(61)
+    // (a double click writes no height either: the row goes on following what it holds)
+    expect(await height(4)).toBe(large)
+    expect((await saved()).xml).not.toContain(' ht=')
     // more lines than the large font needs: the row grows
     await v.clickCell('B3')
     await v.page.keyboard.type('1')
@@ -109,7 +110,7 @@ describe('a row is as high as its largest font (#650)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('a row with a height set by hand keeps it (#726); a double click fits it, and a second one is no step of Undo', async () => {
+  test('a row with a height set by hand keeps it (#726); a double click takes it away, and a second one is no step of Undo', async () => {
     const { v, height, changed, size } = await open([2, 3, 4].map((r) => row(r, 'Large', ' ht="15" customHeight="1"')).join(''))
     for (const r of [2, 3, 4]) await size(`A${r}`, '36')
     await v.page.waitForTimeout(300)
@@ -129,13 +130,14 @@ describe('a row is as high as its largest font (#650)', () => {
       await v.page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2)
     }
     await twice()
-    expect(await changed(4, 20)).toBe(61)
+    const followed = await changed(4, 20)
+    expect(followed).toBeGreaterThan(48)
     await v.typeCell('C1', 'q')
     await twice()
     await v.page.waitForTimeout(300)
     await v.page.keyboard.press('ControlOrMeta+z')
     await v.waitShown('C1', '')
-    expect(await height(4)).toBe(61)
+    expect(await height(4)).toBe(followed)
     expect(v.errors).toEqual([])
   })
 

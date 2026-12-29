@@ -696,10 +696,14 @@ export type SheetOp =
   /**
    * Columns widened for what an edit wrote. `joins`: the step of that edit (`XlsxEditResult.step`), which they become
    * part of wherever it is by now (one Undo takes back both). Undone meanwhile, they stay as they are; so does a column
-   * whose width was set since.
+   * whose width was set since. Without `joins`: these widths (they may be narrower ones) as a step of their own.
    */
   | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
-  | { op: 'rowHeight'; r0: number; r1: number; px: number }
+  /**
+   * Gives the rows r0 to r1 the height `px` (0: hides them). Without `px` the heights they have are taken away, but those
+   * of hidden rows: each is then as high as its cells need (`rowfit.ts`), as after Excel's AutoFit.
+   */
+  | { op: 'rowHeight'; r0: number; r1: number; px?: number }
   /**
    * The heights an edit's rows are given where none follows by itself (Wrap text on merged cells), each `[r0, r1, px]`.
    * `joins`: as of `widen`, the step of that edit, which they become part of. A row whose height was set since keeps it; in a

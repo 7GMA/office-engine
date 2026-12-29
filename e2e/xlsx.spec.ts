@@ -1592,8 +1592,9 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
   /** a workbook with column A 20 characters wide and rows that say no height */
   async function wrapped(data: string) {
     const blob = await book({ sheets: [{ name: 'W', rows: data, head: '<cols><col min="1" max="1" width="20" customWidth="1"/></cols>' }], styles: WRAP })
-    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
-    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'wrapped.xlsx', editable: true, onSave: true })
+    // (not in the address: a workbook of many rows is longer than the server takes there)
+    const body = Buffer.from(await blob.arrayBuffer())
+    const v = await viewer({ src: 'gen/wrapped.xlsx', name: 'wrapped.xlsx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body })) })
     await v.page.locator('.de-cell').first().waitFor()
     return v
   }
@@ -1635,6 +1636,28 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     await v.clickCell('A3')
     await v.page.keyboard.press('Delete')
     await v.page.waitForFunction(() => document.querySelector('[data-row="2"]')!.getBoundingClientRect().height === 20)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Wrap text grows every row of a long column (#721)', async () => {
+    const long = 'Taxi from the airport to the customer office and back again'
+    // 1,501 rows, each with a height the file gives and nobody set by hand (as LibreOffice writes them)
+    const v = await wrapped(Array.from({ length: 1501 }, (_, i) => text(i + 1, `${i + 1} ${long}`, 0, ' ht="15" customHeight="false"')).join(''))
+    await v.page.locator('.de-head-c[data-col="0"]').click()
+    await v.btn('Wrap text').click()
+    const height = async (r: number) => (await v.page.locator(`.de-head-r[data-row="${r - 1}"]`).boundingBox())!.height
+    await v.page.waitForFunction(() => document.querySelector('.de-head-r[data-row="1"]')!.getBoundingClientRect().height > 20)
+    for (const ref of ['A1001', 'A1501']) {
+      await v.page.locator('.de-fx-ref input').fill(ref)
+      await v.page.keyboard.press('Enter')
+      const r = Number(ref.slice(1))
+      await v.page.waitForFunction((i) => (document.querySelector(`.de-head-r[data-row="${i}"]`)?.getBoundingClientRect().height ?? 0) > 20, r - 1)
+      expect(await height(r)).toBeGreaterThan(40)
+    }
+    // no height is saved: the rows follow their text, here and in Excel
+    const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+    expect(xml).toContain('<row r="1501"')
+    expect(xml).not.toContain(' ht=')
     expect(v.errors).toEqual([])
   })
 
@@ -1719,7 +1742,7 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('Wrap text and a double click on the edge of a row count merged cells as before the view fitted rows (#178)', async () => {
+  test('Wrap text and a double click on the edge of a row count a merged cell by the width of all its columns (#178, #721)', async () => {
     const long = 'a long text in a merged cell that does not fit in one line of its two columns, so it wraps'
     const v = await sheetOf(line(2, at('A2', long)) + line(3, at('A3', 'A title', 2)), { tail: '<mergeCells count="2"><mergeCell ref="A2:B2"/><mergeCell ref="A3:C3"/></mergeCells>' })
     const title = await rowHeight(v, 3)
@@ -1730,10 +1753,13 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     const grip = (await v.page.locator('.de-grip-r[data-grip-row="2"]').boundingBox())!
     await v.page.mouse.dblclick(grip.x + 5, grip.y + grip.height / 2)
     await v.page.waitForTimeout(500)
-    // the title's row is as high as its font, as a double click made it before
-    expect(await rowHeight(v, 3)).toBe(42)
-    expect(await savedRow(v, 2)).toContain('ht="146.25" customHeight="1"')
-    expect(await savedRow(v, 3)).toContain('ht="31.5"')
+    // the title's row has no height of its own to take away: it stays as high as its font, and none is written
+    expect(await rowHeight(v, 3)).toBe(title)
+    // (at the width of its first column alone it was written 146.25 pt)
+    const ht = Number(/ ht="([\d.]+)" customHeight="1"/.exec(await savedRow(v, 2))?.[1])
+    expect(ht).toBeGreaterThan(45)
+    expect(ht).toBeLessThan(100)
+    expect(await savedRow(v, 3)).not.toContain(' ht=')
     expect(v.errors).toEqual([])
   })
 

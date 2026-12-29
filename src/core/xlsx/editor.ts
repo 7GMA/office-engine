@@ -34,7 +34,7 @@ import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValid
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
-import { defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
@@ -4303,8 +4303,16 @@ export class XlsxEditor {
         if (op.joins === undefined) return lay(() => op.cols.forEach(({ c, px }) => setColWidth(d, c, c, px)))
         this.widen(sheet, d, op.cols, op.joins)
         return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
-      case 'rowHeight':
-        return lay(() => setRowHeight(d, op.r0, op.r1, op.px))
+      case 'rowHeight': {
+        const { px } = op
+        if (px !== undefined) return lay(() => setRowHeight(d, op.r0, op.r1, px))
+        const rows = rowsWithHeight(d, op.r0, op.r1)
+        // (none to take away: no step, and what can be redone stays)
+        if (!rows.length) return { sheet, range: all }
+        const res = lay(() => clearRowHeights(d, rows))
+        // (named: the heights written for rows that are not fitted by themselves join it)
+        return { ...res, step: this.steps }
+      }
       case 'rowHeights':
         if (op.joins === undefined) return lay(() => op.rows.forEach(([r0, r1, px]) => setRowHeight(d, r0, r1, px)))
         this.heighten(sheet, d, op.rows, op.joins)

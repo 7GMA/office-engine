@@ -168,6 +168,8 @@ class SheetState {
   /** the sheet has conditional formats (`BlockOut.cond`); some of them give borders */
   cond = false
   condBorders = false
+  /** the sheet's default row height was set by hand (`BlockOut.setRows`; kept while the blocks are read again) */
+  setRows = false
   blocks = new Map<number, CachedBlock>()
   inflight = new Set<number>()
   /** how many edits changed rows here: a block asked for before one holds the rows of before it */
@@ -296,7 +298,7 @@ interface Clip extends CopyOnClipboard {
 }
 
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
-const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'outline', 'gridlines', 'colWidth', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
+const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'outline', 'gridlines', 'colWidth', 'widen', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
 
 class XlsxStore {
   /** by the sheet's place in the list now (what the worker's calls take): moved along when the list changes */
@@ -552,6 +554,7 @@ class XlsxStore {
           const old = edits !== s.edits
           const cf = looksOf(res.rows)
           if (res.cond) s.cond = true
+          s.setRows = !!res.setRows
           s.condBorders ||= hasBorders(cf)
           blocks.set(b, { rows, own, fixed, cf, setRows: res.setRows, complete: res.complete && !old, rowsAt, ...(old ? { stale: true } : {}) })
           if (blocks.size > 400) {
@@ -4172,92 +4175,196 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const { c, px } of cols) if (live.colAxis.own(c) === px) live.autoW.set(c, px)
   }
 
-  /** the width of a column for its longest text (double click on its edge); undefined: it holds only headings merged across */
-  const fitCol = async (c: number) => {
-    let best = 0
-    // (a heading merged across columns has them all, as in Excel)
-    const across = s.merges.filter((m) => m.c1 > m.c0 && m.c0 <= c && c <= m.c1)
-    let left = false
-    const total = Math.min(s.rows, 20_000)
-    for (let r0 = 0; r0 < total; r0 += BLOCK * 8) {
-      for (const [r, cells] of await rowsOf(r0, Math.min(total - 1, r0 + BLOCK * 8 - 1))) {
-        const cell = cells.find((x) => x[0] === c)
-        if (cell?.[1] && across.some((m) => m.r0 <= r && r <= m.r1)) {
-          left = true
-          continue
-        }
-        const css = (cell && styles[cell[2]]) as Record<string, string | number> | undefined
-        if (cell?.[1] && css?.whiteSpace !== 'pre-wrap') best = Math.max(best, textWidth(oneLine(cell[1]), css ?? {}, meta.baseFont as Record<string, string>, basePx))
-      }
-    }
-    return best ? Math.min(600, Math.ceil(best) + 12) : left ? undefined : colAxis.def
-  }
+  /** the rows read at a time to fit rows or columns, and how long one is measured before the view has its turn (ms) */
+  const FIT_CHUNK = 1000
+  const FIT_SLICE = 50
+  /** the fits by a double click that are being measured (a second click on the same edge does not start another) */
+  const fitting = useRef(new Set<string>())
 
   /**
-   * Row heights from what the rows hold: those of wrapped text, wide as its column. `shrink`: rows may get lower
-   * (double click on an edge); else they only grow (Wrap text was turned on: a height set by hand is not undone).
+   * Runs `measure`, which may take long, and makes the one operation it answers, if any: one step of Undo. `measure`
+   * asks `go` as it goes on: it gives the view its turn, and says false when the fit is given up: the rows (the columns,
+   * by `axis`) have moved meanwhile, so what was measured is of others (that is said), or the sheet or the document is gone.
    */
-  const fitRows = async (range: Range, shrink: boolean, into?: [number, number, number][]) => {
-    const live = s
-    const sizes: [number, number][] = []
-    const last = Math.min(range.r1, range.r0 + 999)
-    const own = new Set<number>()
-    const held = await rowsOf(range.r0, last, own)
-    for (let r = range.r0; r <= last; r++) {
-      const cells = held.get(r) ?? []
-      if (live.rowAxis.hidden(r)) continue
-      let h = shrink ? live.rowAxis.def : 0
-      // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
-      let now = (own.has(r) ? live.rowBase.get(r) : undefined) ?? live.rowAxis.def
-      // (one without a height of its own is as high as its largest font needs)
-      const font = fontNeed(cells)
-      if (!own.has(r)) now = Math.max(now, font)
-      for (const [c, text, si, kind] of cells) {
-        const css = (styles[si] ?? {}) as Record<string, string | number>
-        if (!text) {
-          // (an empty cell asks for its font's height when that is a large one)
-          const px = fontPx(css.fontSize, basePx)
-          if (shrink && fontRowHeight(px, basePx)) h = Math.max(h, Math.ceil(px * 1.2) + 3)
-          continue
-        }
-        if (css.textRotate) {
-          const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
-          h = Math.max(h, turned)
-          if (!own.has(r) && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
-        } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.own(c) - 6, kind !== 1))
-        else if (shrink) h = Math.max(h, Math.ceil(fontPx(css.fontSize, basePx) * 1.2) + 3)
-      }
-      if (h && (shrink ? h !== now : h > now)) sizes.push([r, shrink ? h : Math.max(h, font)])
+  const fit = async (axis: 'row' | 'col', key: string | undefined, measure: (go: () => Promise<boolean>) => Promise<SheetOp | undefined>) => {
+    if (key && fitting.current.has(key)) return
+    if (key) fitting.current.add(key)
+    const path = meta.sheets[place()]?.path
+    let moved = false
+    const watch = (res: XlsxEditResult) => {
+      const m = res.relocated
+      // (one of ours taken back and made again around another's moves nothing by itself)
+      if (!m || res.rebased) return
+      if (m.kind === 'move') moved ||= m.from === path || m.to === path
+      else if (m.kind === 'sort') moved ||= axis === 'row' && m.sheet === path
+      else if (m.kind === 'shift') moved ||= m.axis === axis && m.sheet === path
     }
-    for (let i = 0; i < sizes.length; ) {
-      let j = i
-      while (j + 1 < sizes.length && sizes[j + 1][0] === sizes[j][0] + 1 && sizes[j + 1][1] === sizes[i][1]) j++
-      if (into) into.push([sizes[i][0], sizes[j][0], sizes[i][1]])
-      else await sheetOp({ op: 'rowHeight', r0: sizes[i][0], r1: sizes[j][0], px: sizes[i][1] })
-      i = j + 1
+    store.watching.add(watch)
+    let since = performance.now()
+    const go = async () => {
+      if (performance.now() - since > FIT_SLICE) {
+        await new Promise((done) => setTimeout(done))
+        since = performance.now()
+      }
+      return !moved && !client.closed && place() >= 0
+    }
+    try {
+      const op = await measure(go)
+      if (op && (await go())) await sheetOp(op)
+      else if (moved) store.say(str.xlsx.fitGivenUp)
+    } catch (e) {
+      if (!client.closed) sayRefused(e)
+    } finally {
+      store.watching.delete(watch)
+      if (key) fitting.current.delete(key)
     }
   }
 
   /**
-   * The rows of `range` that are not fitted to a wrapped text (`rowfit.ts`) are given its height when Wrap text is
-   * turned on: those of merged cells, and every row of a sheet whose default height was set by hand. All of them in one
-   * operation, a part of the step `joins` that wrapped the text: one Undo takes back both.
+   * The widths of the runs of columns for their longest texts, down to the last row (double click on an edge). One of
+   * headings merged across only keeps its width, as does an empty one of the default width.
    */
-  const wrapUnfitted = async (ranges: Range | Range[], joins: XlsxEditResult['step']) => {
-    const rows: [number, number, number][] = []
+  const fitCols = (runs: [number, number][]) =>
+    fit('col', `col ${sid} ${runs.join(' ')}`, async (go) => {
+      const live = s
+      const meant = (c: number) => runs.some(([a, b]) => c >= a && c <= b)
+      const best = new Map<number, number>()
+      // (a heading merged across columns has them all, as in Excel)
+      const across = live.merges.filter((m) => m.c1 > m.c0 && runs.some(([a, b]) => m.c0 <= b && a <= m.c1))
+      const headed = new Set<number>()
+      const over = new Map<number, Merge[]>()
+      for (let from = 0; from < live.rows; from += FIT_CHUNK) {
+        const held = await rowsOf(from, Math.min(live.rows, from + FIT_CHUNK) - 1)
+        for (const [r, cells] of held) {
+          if (!(await go())) return
+          for (const [c, text, si] of cells) {
+            if (!text || !meant(c)) continue
+            let merges = over.get(c)
+            if (!merges) over.set(c, (merges = across.filter((m) => m.c0 <= c && c <= m.c1)))
+            if (merges.some((m) => m.r0 <= r && r <= m.r1)) {
+              headed.add(c)
+              continue
+            }
+            const css = (styles[si] ?? {}) as Record<string, string | number>
+            if (css.whiteSpace !== 'pre-wrap') best.set(c, Math.max(best.get(c) ?? 0, textWidth(oneLine(text), css, meta.baseFont as Record<string, string>, basePx)))
+          }
+        }
+        if (!(await go())) return
+      }
+      const cols: { c: number; px: number }[] = []
+      for (const [a, b] of runs) for (let c = a; c <= b; c++) {
+        const w = best.get(c)
+        if (!w && (headed.has(c) || live.colAxis.own(c) === colAxis.def)) continue
+        cols.push({ c, px: w ? Math.min(600, Math.ceil(w) + 12) : colAxis.def })
+      }
+      if (cols.length === 1) return { op: 'colWidth', c0: cols[0].c, c1: cols[0].c, px: cols[0].px }
+      return cols.length ? { op: 'widen', cols } : undefined
+    })
+
+  /**
+   * The rows of `range` that are not fitted to a wrapped text (`rowfit.ts`) are given its height: those of wrapped
+   * merged cells, and every row of a sheet whose default height was set by hand. All in one operation, a part of the step
+   * `joins` (Wrap text turned on, heights taken away by a double click on an edge): one Undo takes back both.
+   * `autoFit` (the double click): in such a sheet a large font gets its height written too.
+   */
+  const wrapUnfitted = async (ranges: Range | Range[], joins: XlsxEditResult['step'], autoFit?: boolean) => {
+    const found: [number, number][] = []
     for (const range of Array.isArray(ranges) ? ranges : [ranges]) {
-      if ([...s.blocks.values()].some((b) => b.setRows)) await fitRows(range, false, rows)
-      else {
-        const merged = s.merges.filter((m) => m.r0 >= range.r0 && m.r0 <= range.r1 && m.c0 <= range.c1 && m.c1 >= range.c0)
-        // (rows one after another are read and measured together, as many as `fitRows` takes)
-        const starts = [...new Set(merged.map((m) => m.r0))].sort((a, b) => a - b)
-        for (let i = 0, j = 0; i < starts.length; i = j) {
-          for (j = i + 1; j < starts.length && starts[j] === starts[j - 1] + 1 && j - i < 1000; j++);
-          await fitRows({ ...range, r0: starts[i], r1: starts[j - 1] }, false, rows)
+      // (not asked of the blocks: the edit just laid out may have dropped them all)
+      if (s.setRows) found.push([range.r0, range.r1])
+      else for (const m of s.merges) if (m.r0 >= range.r0 && m.r0 <= range.r1 && m.c0 <= range.c1 && m.c1 >= range.c0) found.push([m.r0, m.r0])
+    }
+    // (joined where they touch or overlap: a row is read and measured once, however many ranges hold it)
+    const spans: [number, number][] = []
+    for (const [r0, r1] of found.sort((a, b) => a[0] - b[0])) {
+      const run = spans[spans.length - 1]
+      if (run && r0 <= run[1] + 1) run[1] = Math.max(run[1], r1)
+      else spans.push([r0, r1])
+    }
+    if (!spans.length) return
+    await fit('row', undefined, async (go) => {
+      const live = s
+      /** rows one after another of one height are one entry */
+      const sizes: [number, number, number][] = []
+      // to the last row that holds something or has a height of its own: a column selected whole ends far past it
+      let end = live.rows - 1
+      for (const r of live.rowBase.keys()) if (r > end) end = r
+      for (const [r0, r1] of spans) {
+        for (let from = r0; from <= Math.min(r1, end); from += FIT_CHUNK) {
+          const last = Math.min(r1, end, from + FIT_CHUNK - 1)
+          const own = new Set<number>()
+          const held = await rowsOf(from, last, own)
+          for (let r = from; r <= last; r++) {
+            if (!(await go())) return
+            const cells = held.get(r) ?? []
+            if (live.rowAxis.hidden(r)) continue
+            let h = 0
+            // whether the row is one that is not fitted by itself, and needs its height written
+            let unfitted = live.setRows
+            // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
+            let now = (own.has(r) ? live.rowBase.get(r) : undefined) ?? live.rowAxis.def
+            // (one without a height of its own is as high as its largest font needs)
+            const font = fontNeed(cells)
+            if (!own.has(r)) now = Math.max(now, font)
+            // the line of a large font, of an empty cell too (1.2 of it and 3), where only a written height makes room
+            let line = 0
+            for (const [c, text, si, kind] of cells) {
+              const css = (styles[si] ?? {}) as Record<string, string | number>
+              if (autoFit && live.setRows) {
+                const px = fontPx(css.fontSize, basePx)
+                if (fontRowHeight(px, basePx)) line = Math.max(line, Math.ceil(px * 1.2) + 3)
+              }
+              if (!text) continue
+              if (css.textRotate) {
+                const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
+                h = Math.max(h, turned)
+                if (!own.has(r) && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
+              } else if (css.whiteSpace === 'pre-wrap') {
+                // (a merged cell has the width of all its columns; with all of them hidden it shows nothing to make room for)
+                const merge = live.merges.find((m) => m.r0 === r && m.c0 === c)
+                let width = live.colAxis.own(c)
+                for (let k = c + 1; merge && k <= merge.c1; k++) width += live.colAxis.own(k)
+                if (merge && !width) continue
+                h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - 6, kind !== 1))
+                unfitted ||= kind !== 1 && !!merge
+              }
+            }
+            h = Math.max(h, line)
+            // (`now` has the room the view gives a large font, more than its line)
+            if (!unfitted || !(line ? h !== now : h > now)) continue
+            const px = line ? h : Math.max(h, font)
+            const run = sizes[sizes.length - 1]
+            if (run && run[1] === r - 1 && run[2] === px) run[1] = r
+            else sizes.push([r, r, px])
+          }
         }
       }
+      if (sizes.length) return { op: 'rowHeights', rows: sizes, ...(joins === undefined ? {} : { joins }) }
+    })
+  }
+
+  /**
+   * The step that edits made as one are named by, for what joins them: that of the last of them that changed something
+   * (one of several ranges may have had nothing to change).
+   */
+  const stepOf = (res: XlsxEditResult | null): XlsxEditResult['step'] => res?.step ?? [...(res?.earlier ?? [])].reverse().find((x) => x.step !== undefined)?.step
+
+  /**
+   * AutoFit of the runs of rows (double click on an edge): their heights are taken away, so that each follows its cells
+   * by itself (`rowfit.ts`), here, on paper and in Excel; those that cannot are measured, as for *Wrap text*. One step.
+   */
+  const autoFitRows = async (runs: [number, number][]) => {
+    const key = `row ${sid} ${runs.join(' ')}`
+    if (!fewEnough(runs.length) || fitting.current.has(key)) return
+    fitting.current.add(key)
+    let step: XlsxEditResult['step']
+    try {
+      const ops = runs.map(([r0, r1]): SheetOp => ({ op: 'rowHeight', r0, r1 }))
+      const sent = ops.length > 1 ? client.call('xlsx.sheetOps', place(), ops, true) : client.call('xlsx.sheetOp', place(), ops[0])
+      if (await run(sent.then((r) => ((step = stepOf(r)), r)), 'edit', 'carries')) await wrapUnfitted(runs.map(([r0, r1]) => ({ r0, r1, c0: 0, c1: MAX_COL })), step, true)
+    } finally {
+      fitting.current.delete(key)
     }
-    if (rows.length) await sheetOp({ op: 'rowHeights', rows, joins })
   }
 
   const activeCss = (styles[styleOf(act.r, act.c)] ?? {}) as Record<string, string | number>
@@ -4271,7 +4378,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmtAt = (range: Range | Range[], patch: FmtPatch, focus = true) => {
     if (Array.isArray(range) && !fewEnough(range.length)) return Promise.resolve(false)
     let step: XlsxEditResult['step']
-    const done = run(client.call('xlsx.format', place(), range, patch).then((r) => ((step = r?.step), r)))
+    const done = run(client.call('xlsx.format', place(), range, patch).then((r) => ((step = stepOf(r)), r)))
     // Wrap text shows all of the text: a row without a height of its own follows by itself (`rowfit.ts`), and none is
     // written but where no row is fitted so (see `wrapUnfitted`). A number format shows its numbers: the columns widen
     if (patch.wrap) void done.then((ok) => (ok ? wrapUnfitted(range, step) : undefined))
@@ -4873,16 +4980,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fitGrip = async (grip: HTMLElement) => {
     const col = grip.dataset.gripCol
     const i = Number(col ?? grip.dataset.gripRow)
-    if (col !== undefined) {
-      let n = 0
-      for (const [a, b] of sizedWith('col', i))
-        for (let c = a; c <= b && n < 200; c++, n++) {
-          const px = await fitCol(c)
-          if (px !== undefined) await sheetOp({ op: 'colWidth', c0: c, c1: c, px })
-        }
-    } else {
-      for (const [a, b] of sizedWith('row', i)) await fitRows({ r0: a, c0: 0, r1: b, c1: 0 }, true)
-    }
+    if (col !== undefined) await fitCols(sizedWith('col', i))
+    // (the whole sheet selected reaches every row, those still being read too)
+    else await autoFitRows(sizedWith('row', i).map(([a, b]): [number, number] => [a, !many && sel.whole === 'all' ? Math.max(b, MAX_ROW) : b]))
   }
   /** the columns (rows) sized with `i` when its edge is dragged: all that are selected whole, where it is one of them */
   const sizedWith = (axis: 'col' | 'row', i: number): [number, number][] => {
