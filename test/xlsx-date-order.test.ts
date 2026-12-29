@@ -115,7 +115,7 @@ describe('alone', () => {
     }
     const read = [
       ['=DAY("05/12/2026"+0)', '5'], ['=DAY(--"05/12/2026")', '5'], ['=DAY(IF(TRUE,"05/12/2026",""))', '5'], ['=DAY(LEFT("05/12/2026",10))', '5'], ['=DAY(+"05/12/2026")', '5'], ['=SUM(COUNTIF(A1:A4,{">=01/12/2026","x"}))', '2'],
-      ['=LET(d,"05/12/2026",DAY(d))', '5'], ['=XLOOKUP(9,B1:B4,A1:A4,"05/12/2026")-46356', '5'], ['=DAY(LOOKUP(2,{1,2},{"","05/12/2026"}))', '5'], ['=DAY(VLOOKUP(1,{1,"05/12/2026"},2,FALSE))', '5'], ['=DAY(HLOOKUP(1,{1;"05/12/2026"},2,FALSE))', '5'], ['=ROUND("05/12/2026"%*100,0)-46356', '5'], ['=DAY("05/12/"&"2026 "&"")+0*DAY("05/12/2026"&"")', '5'], ['=LAMBDA(d,DAY(d))("05/12/2026")', '5'], ['=DAY("05-12-2026")', '5'], ['=DAY("5-12-26")', '5'], ['=DAY("5/12/26")', '5'],
+      ['=LET(d,"05/12/2026",DAY(d))', '5'], ['="05/12/2026"%', '463.61'], ['=LOOKUP(1,{1,"05/12/2026";2,"x";3,"y"})-46356', '5'], ['=XLOOKUP(1,{1,2},{"05/12/2026","x"})-46356', '5'], ['=XLOOKUP(9,B1:B4,A1:A4,"05/12/2026")-46356', '5'], ['=DAY(LOOKUP(2,{1,2},{"","05/12/2026"}))', '5'], ['=DAY(VLOOKUP(1,{1,"05/12/2026"},2,FALSE))', '5'], ['=DAY(HLOOKUP(1,{1;"05/12/2026"},2,FALSE))', '5'], ['=ROUND("05/12/2026"%*100,0)-46356', '5'], ['=DAY("05/12/"&"2026 "&"")+0*DAY("05/12/2026"&"")', '5'], ['=LAMBDA(d,DAY(d))("05/12/2026")', '5'], ['=DAY("05-12-2026")', '5'], ['=DAY("5-12-26")', '5'], ['=DAY("5/12/26")', '5'],
     ]
     for (const [f, want] of read) {
       const a = await open(await source())
@@ -124,6 +124,32 @@ describe('alone', () => {
       expect([f, ...(await values(a, 2))]).toEqual([f, want, want])
       a.destroy()
     }
+  })
+
+  test('where days are counted from 1904 a day before is no date, and holds nothing', async () => {
+    for (const [date1904, want] of [['1', '5'], ['0', '12']]) {
+      const a = await open(await source({ pr: `date1904="${date1904}"` }))
+      await type(a, ['=IFERROR(DAY("05/12/1903"),0)'], 'en-US')
+      await type(a, ['=DAY("05/12/2026")'], 'en-GB', 1)
+      expect([date1904, await value(a, 1)]).toEqual([date1904, want])
+      a.destroy()
+    }
+  })
+
+  test('a formula that went with its sheet holds nothing', async () => {
+    const a = await open(await source())
+    await type(a, ['=DAY("05/12/2026")'], 'en-US', 0, 1)
+    await type(a, ['=DAY("05/12/2026")'], 'en-GB')
+    expect(await value(a, 0)).toBe('12')
+    await type(a, [''])
+    await a.call('xlsx.bookOp', { op: 'delete', index: 1 })
+    await type(a, ['=DAY("05/12/2026")'], 'en-GB')
+    expect(await value(a, 0)).toBe('5')
+    a.destroy()
+  })
+
+  test('what the name of a sheet looks like says nothing', () => {
+    expect(dateOrderOpen(`DAY("05/12/2026")+'"25-12-2026"'!B1`, false)).toBe(true)
   })
 
   test('what does not hold the order (`dateOrderOpen`) has one value in both, whatever the formula and its names', () => {
