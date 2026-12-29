@@ -473,6 +473,7 @@ Comment text is plain (lines kept); formatting inside comments read from a file 
 ## File menu
 
 - **New**: blank document, spreadsheet or presentation (16:9, Office theme, title / content / blank layouts)
+- **What a new file says of itself**: a document is on A4, or on Letter where that is the paper (the US, Canada, Mexico and some others), and its text and a presentation's are marked as in the viewer's `locale`, else the browser's language, for spell checking in Word. The file has who made it (the user of `comments` or `collab`) and when. The host may say otherwise (`newFile`)
 - **Open** (`Ctrl/⌘+O`): `.docx` `.xlsx` `.pptx` open as they are, mail messages (`.eml` `.emlx` `.msg` `.oft`) read-only; `.doc` `.xls` `.ppt` `.rtf` and OpenDocument `.odt` `.ods` `.odp` are converted (editable, saved as `.docx` / `.xlsx` / `.pptx`; an `.odt` as `.odt` with `nativeOdf`); `.csv` / `.tsv` become a workbook (numbers and booleans typed, codes like `007` kept as text); `.txt` / `.md` / `.html` become a document (headings, lists, bold / italic / strike, links, code); `.svg` / `.mmd` / `.puml` / `.dot` become a document with the picture; `.pdf` opens as it is (view only)
 - **Attachments** (a mail message): each attachment, saved as it is
 - **Download as**: the native format, PDF, web page (`.html`, images embedded), plain text / Markdown (DOCX), CSV / TSV of the current sheet (XLSX), slide text with notes (PPTX); a PDF file as itself and its plain text

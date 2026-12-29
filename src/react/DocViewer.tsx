@@ -12,7 +12,8 @@ import { createViewerController, internalController, type ViewerController } fro
 import { DetailsDialog } from './file/DetailsDialog'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
 import { importFile, type Imported } from './file/importFile'
-import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
+import { newFile, type NewFileOptions } from '../core/blank'
+import { parasToDocx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
 import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
@@ -101,6 +102,8 @@ export interface DocViewerProps {
   fileMenu?: boolean
   /** File → New / Open: replace the document with a blank one or a local file (Office, Pages, Keynote, Numbers, Visio, e-mail, CSV, text, Markdown, HTML). Default true. */
   allowOpen?: boolean
+  /** The files of File → New: the paper and the language of their text (default: those of `locale`, else of the browser's language), who made them. */
+  newFile?: NewFileOptions
   /**
    * OpenDocument files are saved in their own format: what was edited is written into the file, the rest of it stays
    * as it is. Text documents (.odt) for now; .ods, .odp, .ott and .fodt files are saved as Office files, as all of
@@ -982,8 +985,8 @@ function Viewer(props: DocViewerProps) {
       : undefined,
     create: (kind: DocKind) =>
       replace(t.bar.replaceNew(t.newWhat[kind]), () => {
-        const blank = kind === 'docx' ? parasToDocx([]) : kind === 'xlsx' ? rowsToXlsx([], 'Sheet1') : blankPptx()
-        blank.then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
+        const author = (props.comments || undefined)?.user?.name ?? props.collab?.user?.name
+        newFile(kind, { author, ...props.newFile }, [t.locale, navigator.language]).then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
       }),
     open: openFile,
     save,
