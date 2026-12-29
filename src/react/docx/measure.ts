@@ -286,6 +286,8 @@ const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-miss
  * The lines of a rendered paragraph (`el`: its box): the top of the first, the boundary between each two, the bottom
  * of the last, from the top of the box (px). The text boxes are read in order: one whose middle is below the bottom of
  * the line so far starts the next line; two lines meet halfway between the bottom of the one and the top of the other.
+ * (Small raised text a line begins with, as the number of a note, ends above the middle of the text after it: what goes
+ * on beside it is on its line all the same.)
  */
 export function paraLines(el: HTMLElement, k = 1): Lines {
   const box = el.getBoundingClientRect()
@@ -293,15 +295,18 @@ export function paraLines(el: HTMLElement, k = 1): Lines {
   const top = parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)
   const bottom = unscaled(box.height, k) - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth)
   const lines: { t: number; b: number }[] = []
+  let last: DOMRect | undefined
+  const beside = (r: DOMRect, x: DOMRect) => (r.left >= x.right - 1 || r.right <= x.left + 1) && (x.top + x.bottom) / 2 >= r.top
   const add = (r: DOMRect) => {
     if (!r.height) return
     const t = unscaled(r.top - box.top, k)
     const b = unscaled(r.bottom - box.top, k)
     const cur = lines[lines.length - 1]
-    if (cur && (t + b) / 2 <= cur.b) {
+    if (cur && ((t + b) / 2 <= cur.b || beside(r, last!))) {
       cur.t = Math.min(cur.t, t)
       cur.b = Math.max(cur.b, b)
     } else lines.push({ t, b })
+    last = r
   }
   const range = theRange()
   const walk = (n: Node) => {
@@ -337,7 +342,7 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   const top = el.getBoundingClientRect().top
   // the paragraph's runs, each one element: an object, a tab laid out to its stop, or a text node
   const runs: { o: number; n: number; el: HTMLElement; text?: Text }[] = []
-  for (const sp of el.querySelectorAll<HTMLElement>(':scope > [data-o], :scope > a > [data-o]')) {
+  for (const sp of el.querySelectorAll<HTMLElement>(':scope > [data-o], :scope > a > [data-o], :scope > button > [data-o]')) {
     if (sp.hasAttribute('data-empty')) continue
     let o = Number(sp.dataset.o)
     if (sp.hasAttribute('data-obj')) {
@@ -384,7 +389,8 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
     let rect: DOMRect
     if (!r.text) rect = r.el.getBoundingClientRect()
     else {
-      let i = Math.min(o - r.o, r.n - 1)
+      // (what comes before the first run is not drawn, as hidden text: it is where that begins)
+      let i = Math.max(0, Math.min(o - r.o, r.n - 1))
       // the second half of a surrogate pair is where the first is
       if (i > 0 && (r.text.data.charCodeAt(i) & 0xfc00) === 0xdc00) i--
       range.setStart(r.text, i)

@@ -106,6 +106,24 @@ test('one note stands at the foot of its page, named and linked with its mark', 
   expect(v.errors).toEqual([])
 })
 
+test('ten notes and more, in text smaller than the document’s: each is one line, with its number, and the document is shown', async () => {
+  const sz = (pt: number) => `<w:sz w:val="${pt * 2}"/>`
+  const small = (n: number, pt: number) =>
+    wordPart('footnotes', Array.from({ length: n }, (_, i) => `<w:footnote w:id="${i + 1}"><w:p><w:r><w:rPr>${sz(pt)}<w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr>${sz(pt)}</w:rPr><w:t xml:space="preserve"> note</w:t></w:r></w:p></w:footnote>`).join(''))
+  for (const [doc, pt] of [[12, 9], [10, 8], [14, 10]]) {
+    const of = { ...parts([]), rPrDefault: sz(doc) }
+    const v = await open(Array.from({ length: 12 }, (_, i) => `<w:p>${t(`Called ${i + 1} `)}${mark(i + 1)}</w:p>`).join(''), { ...of, files: { 'word/footnotes.xml': small(12, pt) }, rels: `<Relationship Id="rFn" Type="${R}/footnotes" Target="footnotes.xml"/>` })
+    expect((await pages(v)).flatMap((x) => x.notes)).toEqual(Array.from({ length: 12 }, (_, i) => `${i + 1} note`))
+    // (the raised number is no line of its own: a page could end between it and the note)
+    const lines = await v.page.evaluate(async (file) => {
+      const { paraLines } = (await import(file)) as { paraLines(el: HTMLElement): { ys: number[] } }
+      return [...document.querySelectorAll<HTMLElement>('.de-page-notes .de-p')].map((el) => paraLines(el).ys.length - 1)
+    }, `/@fs${import.meta.dir}/../src/react/docx/measure.ts`)
+    expect(lines).toEqual(Array.from({ length: 12 }, () => 1))
+    expect(v.errors).toEqual([])
+  }
+}, 90_000)
+
 test('a document with no note asks for none', async () => {
   const v = await open(p('Plain'), {})
   expect(await v.page.locator('.de-page-notes, .de-endnote').count()).toBe(0)
