@@ -3390,12 +3390,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const selectSheet = () => setSel({ ar: 0, ac: 0, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' })
   /**
    * Ctrl/⌘+A, as in Excel: the block of filled cells the active one is in, the whole sheet when that is selected
-   * already, when the active cell is in none, or while the sheet is still read (its blocks are not known to their end).
+   * already, when the active cell is in none, or where the rows are not all at hand to find its blocks in (a sheet that
+   * is still read, or read by pages).
    * The whole sheet is selected at once, and narrowed to the block when that is told: what is pressed next (a copy)
    * never acts on less than was asked for.
    */
   const selectAll = async () => {
-    if (sel.whole || !s.done) return selectSheet()
+    if (sel.whole || !s.done || s.paged) return selectSheet()
     const had = rect
     const all: Selection = { ar: act.r, ac: act.c, from: { r: 0, c: 0 }, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' }
     setSel(all)
