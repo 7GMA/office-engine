@@ -347,7 +347,8 @@ describe('xlsx editing', () => {
     expect(await fxRef()).toBe('J11')
     expect(await v.shown('J10')).toBe('one\ntwo\nthree')
     expect((await cellBox(v, 'J10'))!.style).toContain('pre-wrap')
-    expect(await rowH(10)).toBe(h0 * 3)
+    // no height is written: the row follows the three lines as they are measured (#726)
+    expect(await rowH(10)).toBeGreaterThan(h0 * 2.5)
     // in the formula bar: one line shows at a time, the caret's
     await v.clickCell('J12')
     const bar = v.page.locator('.de-fx-input')
@@ -365,7 +366,7 @@ describe('xlsx editing', () => {
     await v.page.keyboard.press('Enter')
     await v.page.waitForTimeout(200)
     expect(await v.shown('J12')).toBe('a\nb\nc')
-    expect(await rowH(12)).toBe(h0 * 3)
+    expect(await rowH(12)).toBeGreaterThan(h0 * 2.5)
     // the bar of a cell with several lines keeps them, from the first
     expect(await v.formula('J10')).toBe('one\ntwo\nthree')
     expect(await bar.evaluate((el) => el.scrollTop)).toBe(0)
@@ -376,7 +377,7 @@ describe('xlsx editing', () => {
     const s = await saved(v)
     expect(s.cell('J10')).toBe('one\ntwo\nthree')
     expect(s.cell('J12')).toBe('a\nb\nc')
-    // one undo per cell: the text, the wrap and the row height
+    // one undo per cell: the text and the wrap
     await v.clickCell('N20')
     await v.page.keyboard.press('ControlOrMeta+z')
     await v.page.keyboard.press('ControlOrMeta+z')

@@ -139,8 +139,11 @@
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
  * - 59: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
  * - 60: a whole column stays one when rows are inserted or deleted in it meanwhile
+ * - 61: a fill counts the numbered texts of a mixed block on; a change of what a cell asks of its row takes away a
+ *   height the file gave without saying it was set by hand; two lines typed in a cell write no row height; a paint format
+ *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
  */
-export const OPS_REV = 60
+export const OPS_REV = 61
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

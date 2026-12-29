@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
@@ -42,7 +42,7 @@ import { fitCell, fontPx, forgetWidths } from './fit'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
-import { acrossEnd, centersAcross, crossedColumns, firstFrom, mayRunOver, mergedSpans, textRoom, textStart } from '../../core/xlsx/textrun'
+import { acrossEnd, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { lineWidth } from './measure'
@@ -260,7 +260,7 @@ interface Clip extends CopyOnClipboard {
 }
 
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
-const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'gridlines', 'colWidth', 'rowHeight', 'freeze', 'filter', 'filterBy'])
+const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'gridlines', 'colWidth', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
 
 class XlsxStore {
   /** by the sheet's place in the list now (what the worker's calls take): moved along when the list changes */
@@ -791,6 +791,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const state = store.sheet(cur)
   const str = useStrings()
   const n = (v: number) => formatCount(str, v)
+  /** a sum or an average of cells without a number format (15 significant digits: no noise of binary fractions) */
+  const figure = (v: number) => formatNumber(str, Number(v.toPrecision(15)), { useGrouping: true, maximumFractionDigits: 6 })
 
   const status = state.error
     ? str.common.error(state.error)
@@ -929,29 +931,46 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
 
   // ---- the selected range's figures, shown at the right of the sheet tabs ----
   const [selRect, setSelRect] = useState<Range>({ r0: 0, c0: 0, r1: 0, c1: 0 })
+  /** its active cell, in whose number format the figures are shown */
+  const [selAt, setSelAt] = useState({ r: 0, c: 0 })
   /** the selection is of whole columns: it runs to the last row, whichever that turns out to be */
   const [toLastRow, setToLastRow] = useState(false)
-  const onSelection = useCallback((r: Range, open: boolean) => {
+  const onSelection = useCallback((r: Range, at: { r: number; c: number }, open: boolean) => {
     setSelRect(r)
+    setSelAt(at)
     setToLastRow(open)
   }, [])
-  const [stats, setStats] = useState<RangeStats | null>(null)
+  /** the figures of the selection, and the active cell they are written for */
+  const [counted, setCounted] = useState<{ stats: RangeStats; at: { r: number; c: number } } | null>(null)
+  const stats = counted?.stats ?? null
+  const atRef = useRef(selAt)
+  atRef.current = selAt
   useEffect(() => {
     // (nothing shows the figures: no work for them)
     if (viewer.headless) return
     let live = true
-    setStats(null)
+    setCounted(null)
     // (whole columns are not all there while the sheet is read: their figures would be those of a part)
     if (!state.done && toLastRow) return
     // a drag changes the selection many times a second: only the settled one is counted
     const timer = setTimeout(() => {
-      client.call('xlsx.stats', cur, selRect).then((res) => live && setStats(res), () => {})
+      const at = atRef.current
+      client.call('xlsx.stats', cur, selRect, at, store.signs).then((res) => live && setCounted({ stats: res, at }), () => {})
     }, 80)
     return () => {
       live = false
       clearTimeout(timer)
     }
   }, [client, cur, selRect.r0, selRect.c0, selRect.r1, selRect.c1, state.done, toLastRow, store.edits, viewer.headless])
+  // the active cell moved within the selection: the figures stay, only the format they are written in may change
+  useEffect(() => {
+    if (!counted || (counted.at.r === selAt.r && counted.at.c === selAt.c)) return
+    client.call('xlsx.figures', cur, selAt, counted.stats, store.signs).then((texts) => {
+      const { sumText: _, averageText: __, ...rest } = counted.stats
+      // (nothing, when the selection has been counted anew meanwhile)
+      setCounted((now) => (now === counted ? { stats: { ...rest, ...texts }, at: selAt } : now))
+    }, () => {})
+  }, [client, cur, counted, selAt.r, selAt.c, store])
 
   // ---- comments: a thread points at a cell ----
   const cm = useCommentsCtl()
@@ -1135,9 +1154,11 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         </div>
         <div className="de-tab-stats" aria-live="polite">
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
-          <span>{str.xlsx.selectionSum}: {stats ? formatNumber(str, stats.sum, { useGrouping: true, maximumFractionDigits: 6 }) : '…'}</span>
+          {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
+          {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
           <span>{str.xlsx.selectionCount}: {stats ? formatCount(str, stats.count) : '…'}</span>
-          <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? formatNumber(str, stats.sum / stats.numericCount, { useGrouping: true, maximumFractionDigits: 6 }) : '—') : '…'}</span>
+          {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figure(stats.sum / stats.numericCount)) : '—') : '…'}</span>}
+          {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
       </div>
       {viewer.editable && tabMenu && store.indexOf(tabMenu.id) >= 0 && (
@@ -1192,7 +1213,8 @@ interface GridProps {
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
   /** the shown selection (merged cells included), for the status figures beside the tabs */
-  onSelection: (r: Range, toLastRow: boolean) => void
+  /** `at` is the active cell; `toLastRow`: whole columns, down to the last row there will be */
+  onSelection: (r: Range, at: { r: number; c: number }, toLastRow: boolean) => void
   said: string | null
 }
 
@@ -1341,7 +1363,7 @@ const BOXES = new WeakMap<object, CSSProperties>()
 function boxOf(css: Record<string, string | number>): CSSProperties {
   let box = BOXES.get(css)
   if (!box) {
-    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
+    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
     for (const [side, pad] of PADS) {
@@ -1530,8 +1552,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the names a formula of the sheet can use, read when one is begun */
   const [names, setNames] = useState<BookName[]>([])
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
-  /** paint format: style index copied from the active cell, applied to the next selection */
-  const [painter, setPainter] = useState<number | null>(null)
+  /** paint format: the formats of the block that was selected, as they were then, to be given to the next selection */
+  const [painter, setPainter] = useState<Promise<FmtBlock> | null>(null)
+  /** whether the selection is whole columns, rows or the sheet, as of the last render (see `paintOn`) */
+  const wholeRef = useRef<Selection['whole']>(undefined)
   /** the list of the selected cell (its data validation) is open: its values once they are read, the one the keys are on */
   const [listAt, setListAt] = useState<{ r: number; c: number; data?: ListValues; idx: number } | null>(null)
   const list = listAt && listAt.r === act.r && listAt.c === act.c && !edit && !ctx ? listAt : null
@@ -1882,12 +1906,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     store.emit()
   })
   const rect = selectedCells(sel, s.merges)
-  useEffect(() => onSelection(rect, sel.whole === 'col' || sel.whole === 'all'), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1, sel.whole]) // eslint-disable-line react-hooks/exhaustive-deps
+  const toLastRow = sel.whole === 'col' || sel.whole === 'all'
+  useEffect(() => onSelection(rect, { r: act.r, c: act.c }, toLastRow), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1, act.r, act.c, toLastRow]) // eslint-disable-line react-hooks/exhaustive-deps
   const oneCell = isOneCell(rect, s.merges)
   // What a command is used on later (after a wait, at the end of a drag) is kept as what was meant, the selection or its
   // whole range: a rectangle taken now stops at the rows there are now.
   const selRef = useRef(rect)
   selRef.current = meantRange(sel, rect)
+  wholeRef.current = sel.whole
   // collaboration: share the selection, show the collaborators' ones
   useEffect(() => publishLocal(client, { sheet, range: rect, ar: sel.ar, ac: sel.ac }), [client, sheet, rect.r0, rect.c0, rect.r1, rect.c1, sel.ar, sel.ac]) // eslint-disable-line react-hooks/exhaustive-deps
   const peers = useSyncExternalStore(
@@ -2064,7 +2090,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
       const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
-      if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
+      // "Fill": the text again and again, over its cell or the empty ones after it set the same way
+      let times = 1
+      if (text && !look?.hide && fills(css) && !fitted?.squeeze && !(fill && text === raw)) {
+        const x = colAxis.pos(c)
+        const span = room && !taken && mayRunOver(css, kind) && room.right > c ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)], 'fillText') + 1) - x : cw
+        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
+        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const tw = textW()
+        times = fillTimes(tw, span - padL - padR)
+        if (span > cw) {
+          const end = Math.min(x + span, x + padL + tw * times)
+          if ((c < cc0 && end <= colAxis.pos(cc0)) || (c > cc1 && x >= colAxis.pos(cc1 + 1))) return null
+          over = { clipPath: `inset(0 ${cw - span}px 0 0)`, shift: 0 }
+          if (s.gridLines)
+            for (const cc of crossedColumns(c, room!.right, x + padL, end, (i) => colAxis.pos(i))) {
+              let rows = crossed.get(cc - 1)
+              if (!rows) crossed.set(cc - 1, (rows = new Set()))
+              rows.add(r)
+            }
+        }
+      } else if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
         const x = colAxis.pos(c)
         const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
         const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
@@ -2117,6 +2163,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
         if (w > cw - 6 - taken) shrink = scaled(`scale(${Math.max(0.2, (cw - 6 - taken) / w)})`)
       }
+      // vertical Justify and Distributed: wrapped lines over the whole height of the cell (not a text of several sizes,
+      // whose lines differ in height)
+      let spreadLines: CSSProperties | undefined
+      if (text && css.valignSpread && whiteSpace && !look?.hide && !runs?.some((p) => runCss(p)?.fontSize !== undefined)) {
+        const line = fontPx(css.fontSize, basePx) * 1.2
+        const border = (side: Side) => parseBorder(css[side])?.w ?? 0
+        const inner = cw - padding(css, 'borderLeft', 'paddingLeft') - border('borderLeft') - padding(css, 'borderRight', 'paddingRight') - border('borderRight') - taken
+        const [high] = wrapHeights([{ text, css, width: inner, parts: runs?.map((p) => ({ t: p.t, css: runCss(p) })) }], meta.baseFont as Record<string, string>, basePx)
+        const pitch = spreadPitch(ch - padding(css, 'borderTop', 'paddingTop') - border('borderTop') - padding(css, 'borderBottom', 'paddingBottom') - border('borderBottom'), line, Math.round((high - 1) / line))
+        // (a line box puts half of what it has over the text above it, half below: taken off the first and the last)
+        if (pitch !== undefined) spreadLines = { lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }
+      }
+      // "Distributed": each line's words spread to both edges, the last line's too; a lone word in the middle
+      const lone = !!css.distributed && !/\s/.test(text)
+      const block: CSSProperties | undefined =
+        css.distributed || spreadLines ? { flex: 'none', width: '100%', ...spreadLines, ...(css.distributed ? { textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' } : {}) } : undefined
       // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
       // the flex box, it would show its start
       const anchored: CSSProperties | undefined = !whiteSpace && justify !== 'flex-start' ? { flex: 'none' } : undefined
@@ -2156,8 +2218,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               <span>{text.slice(spread[0])}</span>
             </span>
           ) : text && (
-            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
-              {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
+            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (block ?? shrink ?? anchored)}>
+              {times > 1 ? (runs ? Array.from({ length: times }, (_, n) => runs.map((x, i) => <span key={`${n}:${i}`} style={runCss(x)}>{oneLine(x.t)}</span>)) : text.repeat(times)) : runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>
           )}
         </div>
@@ -3420,7 +3482,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * Row heights from what the rows hold: those of wrapped text, wide as its column. `shrink`: rows may get lower
    * (double click on an edge); else they only grow (Wrap text was turned on: a height set by hand is not undone).
    */
-  const fitRows = async (range: Range, shrink: boolean) => {
+  const fitRows = async (range: Range, shrink: boolean, into?: [number, number, number][]) => {
     const live = s
     const sizes: [number, number][] = []
     const last = Math.min(range.r1, range.r0 + 999)
@@ -3455,9 +3517,30 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (let i = 0; i < sizes.length; ) {
       let j = i
       while (j + 1 < sizes.length && sizes[j + 1][0] === sizes[j][0] + 1 && sizes[j + 1][1] === sizes[i][1]) j++
-      await sheetOp({ op: 'rowHeight', r0: sizes[i][0], r1: sizes[j][0], px: sizes[i][1] })
+      if (into) into.push([sizes[i][0], sizes[j][0], sizes[i][1]])
+      else await sheetOp({ op: 'rowHeight', r0: sizes[i][0], r1: sizes[j][0], px: sizes[i][1] })
       i = j + 1
     }
+  }
+
+  /**
+   * The rows of `range` that are not fitted to a wrapped text (`rowfit.ts`) are given its height when Wrap text is
+   * turned on: those of merged cells, and every row of a sheet whose default height was set by hand. All of them in one
+   * operation, a part of the step `joins` that wrapped the text: one Undo takes back both.
+   */
+  const wrapUnfitted = async (range: Range, joins: XlsxEditResult['step']) => {
+    const rows: [number, number, number][] = []
+    if ([...s.blocks.values()].some((b) => b.setRows)) await fitRows(range, false, rows)
+    else {
+      const merged = s.merges.filter((m) => m.r0 >= range.r0 && m.r0 <= range.r1 && m.c0 <= range.c1 && m.c1 >= range.c0)
+      // (rows one after another are read and measured together, as many as `fitRows` takes)
+      const starts = [...new Set(merged.map((m) => m.r0))].sort((a, b) => a - b)
+      for (let i = 0, j = 0; i < starts.length; i = j) {
+        for (j = i + 1; j < starts.length && starts[j] === starts[j - 1] + 1 && j - i < 1000; j++);
+        await fitRows({ ...range, r0: starts[i], r1: starts[j - 1] }, false, rows)
+      }
+    }
+    if (rows.length) await sheetOp({ op: 'rowHeights', rows, joins })
   }
 
   const activeCss = (styles[styleOf(act.r, act.c)] ?? {}) as Record<string, string | number>
@@ -3470,11 +3553,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmtAt = (range: Range, patch: FmtPatch, focus = true) => {
     let step: XlsxEditResult['step']
     const done = run(client.call('xlsx.format', place(), range, patch).then((r) => ((step = r?.step), r)))
-    // Wrap text shows all of the text: the rows grow; a number format shows its numbers: the columns widen
-    if (patch.wrap) void done.then((ok) => (ok ? fitRows(range, false) : undefined))
+    // Wrap text shows all of the text: a row without a height of its own follows by itself (`rowfit.ts`), and none is
+    // written but where no row is fitted so (see `wrapUnfitted`). A number format shows its numbers: the columns widen
+    if (patch.wrap) void done.then((ok) => (ok ? wrapUnfitted(range, step) : undefined))
     if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range, step) : undefined))
     if (focus) focusGrid()
     return done
+  }
+  /**
+   * Gives the painted block's formats to the selection, as a paste of cells goes: repeated where the selection holds it
+   * a whole number of times, else once from its first cell (so a click on a cell puts the whole block there).
+   */
+  const paintOn = (block: FmtBlock) => {
+    const [at, whole] = [selRef.current, wholeRef.current]
+    const [tall, wide] = [!!block.cols, !!block.rows]
+    const h = block.xfs.length
+    const w = block.cols?.length ?? block.xfs[0]?.length ?? 0
+    // (where the block has no end, or the selection none: one row or column of it goes down every one of them)
+    let [r0, r1] = [at.r0, at.r1]
+    if (tall || (!wide && (whole === 'col' || whole === 'all') && h === 1)) [r0, r1] = [0, MAX_ROW]
+    else if (whole === 'col' || whole === 'all') [r0, r1] = [0, h - 1]
+    else if (!wide && shownWithin(r0, r1) % h) r1 = shownRows(r0, h)[h - 1]
+    else if (wide && shownWithin(r0, r1) % block.rows!.length) r1 = shownRows(r0, block.rows!.length)[block.rows!.length - 1]
+    let [c0, c1] = [at.c0, at.c1]
+    if (wide || (!tall && (whole === 'row' || whole === 'all') && w === 1)) [c0, c1] = [0, MAX_COL]
+    else if (whole === 'row' || whole === 'all') [c0, c1] = [0, w - 1]
+    else if ((c1 - c0 + 1) % w) c1 = Math.min(MAX_COL, c0 + w - 1)
+    void fmtAt({ r0, c0, r1, c1 }, { block })
   }
   /** undo or redo, then to the cells it changed, on their sheet: nobody takes back what they do not see (as Excel does) */
   const step = async (kind: 'undo' | 'redo') => {
@@ -3751,7 +3856,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       else setSel({ ar: rect.r0, ac: 0, fr: rect.r1, fc: Math.max(0, s.cols - 1), whole: 'row' })
       return
     }
-    if (e.key === 'Escape' && painter !== null) {
+    if (e.key === 'Escape' && painter) {
       setPainter(null)
       return
     }
@@ -4009,11 +4114,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (edit) commit()
     e.preventDefault()
-    if (painter !== null && r >= 0 && c >= 0) {
-      const xf = painter
+    if (painter) {
       afterDrag.current = () => {
         setPainter(null)
-        fmtAt(selRef.current, { xf })
+        void painter.then((block) => paintOn(block), () => {})
       }
     }
     focusGrid()
@@ -5139,7 +5243,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}
           gridlines={s.gridLines}
-          painter={painter !== null}
+          painter={!!painter}
           onToggle={toggle}
           onFormat={fmt}
           canUndo={store.history.undo > 0}
@@ -5147,7 +5251,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onUndo={undo}
           onRedo={redo}
           onPaint={() => {
-            setPainter((p) => (p === null ? styleOf(act.r, act.c) : null))
+            if (painter) setPainter(null)
+            else {
+              let range = fmtRange()
+              // (one merged cell is one cell: its own format is painted, not those of the cells it covers)
+              const one = s.merges.find((m) => m.r0 === range.r0 && m.c0 === range.c0 && m.r1 === range.r1 && m.c1 === range.c1)
+              if (one) range = { r0: one.r0, c0: one.c0, r1: one.r0, c1: one.c0 }
+              const block = client.call('xlsx.formats', place(), range)
+              // (one that cannot be read, too large say, is told of, and no brush is held)
+              block.catch((e: Error) => {
+                setPainter(null)
+                setToast(e.message)
+              })
+              setPainter(block)
+            }
             focusGrid()
           }}
           onMerge={merge}

@@ -204,6 +204,17 @@ export class XlsxCollab implements Adapter<XOp> {
           const ops = runs.map((op): XOp => ({ t: 'sheet', id: this.id(), sheet, op }))
           return Promise.all(ops.map((op) => this.submit!(op).then((r) => (this.idle.delete(op), r)))).then((all) => all[all.length - 1] ?? null)
         }
+        // (and the heights of rows: one operation, one step of Undo with that edit, see `UndoEntry.with`)
+        if (o.op === 'rowHeights' && o.joins !== undefined) {
+          const { joins, ...op } = o
+          const edit = () => this.undoStack.findIndex((x) => x.kind === 'op' && x.id === joins)
+          if (edit() < 0) return Promise.resolve(null)
+          const sent = this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op }, joins as string)
+          // (next to its edit, whatever was done in between: the two are taken back together)
+          const own = this.undoStack.pop()!
+          this.undoStack.splice(edit() + 1, 0, own)
+          return sent
+        }
         // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
         const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
         // (a cut says the name of its sheet: what it reads there, should others change the block meanwhile)
@@ -593,6 +604,7 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && rec === null && !isStructural(op)) this.idle.add(op)
     // a paint format goes to the room as the format itself (a style index is this workbook's table, which a collaborator's differs from)
     if (kind === 'local' && op.t === 'fmt' && carried?.style && !op.patch.style) op.patch = { ...op.patch, style: carried.style }
+    if (kind === 'local' && op.t === 'fmt' && carried?.block && !op.patch.block?.styles) op.patch = { ...op.patch, block: carried.block }
     // a filter with the range it was put on here (cut to the cells this sheet has: the others' may reach further now)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact && carried && 'filter' in carried) op.op = { op: 'filter', range: carried.filter ?? null, exact: true }
     // the cells of a typed edit with what each was read as here: a number or a date as this machine's data reads it, a
