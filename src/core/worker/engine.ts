@@ -18,6 +18,7 @@ import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
 import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
+import { readSparklines } from '../xlsx/sparkline-read'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
@@ -548,6 +549,8 @@ export class Engine {
         const at = wb.sheets[args[0] as number]
         return at ? noteBoxes(wb.pkg, wb.comments, at.path) : []
       }
+      case 'xlsx.sparklines':
+        return readSparklines(this.need(this.xlsx), args[0] as number)
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.tabColors':

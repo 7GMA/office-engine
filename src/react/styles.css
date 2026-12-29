@@ -677,7 +677,13 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow: hidden;
 }
 /* XLSX: pictures and charts over the cells; clicks go through to the cell below */
+.de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
+.de-xl-spark ~ span { position: relative; }
+/* a link in a shape's text is clicked as it is tabbed to; the rest of the shape lets the pointer through */
+.de-xl-shapes a { pointer-events: auto; cursor: pointer; }
 .de-xl-pic { position: absolute; z-index: 2; object-fit: fill; pointer-events: none; user-select: none; }
+/* shapes and text boxes, drawn as a slide's: nothing of the grid's text rules is theirs */
+.de-xl-shapes { position: absolute; z-index: 2; pointer-events: none; user-select: none; direction: ltr; text-align: left; white-space: normal; line-height: normal; color: #000; }
 .de-xl-drawing {
   position: absolute; z-index: 2; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 3px; padding: 6px; overflow: hidden; border: 1px dashed var(--de-border); border-radius: 4px; background: var(--de-chrome); background: color-mix(in srgb, var(--de-chrome) 94%, transparent);

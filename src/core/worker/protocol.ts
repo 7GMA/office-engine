@@ -18,6 +18,7 @@ import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, F
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
 import type { SheetDrawing } from '../xlsx/drawings'
+import type { SheetSparklines } from '../xlsx/sparkline'
 import type { PortablePages } from '../draw/portable'
 import type { TextSize } from '../pptx/fit'
 import type { ShapeClip, LayoutInfo, PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
@@ -238,6 +239,8 @@ export interface Methods {
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
+  /** the sparklines in the sheet's cells, with their values as they are computed now */
+  'xlsx.sparklines'(sheet: number): SheetSparklines
   /** the tab colors of the sheets and chart sheets at `paths` (`WorkbookMeta.tabColorsLater`): a few at a time */
   'xlsx.tabColors'(paths: string[]): (string | null)[]
   /** the grouped rows and columns of a loaded sheet, null where there are none */

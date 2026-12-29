@@ -730,6 +730,7 @@ export const en = {
     drawings: {
       chart: 'Chart',
       picture: 'Picture',
+      sparkline: 'Sparkline',
       charts: {
         column: 'Column chart',
         bar: 'Bar chart',

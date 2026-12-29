@@ -44,6 +44,7 @@ import type { Fold, SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
 import { CELL_TOO_LONG } from '../../core/xlsx/limits'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
+import { sparklineEl, useSheetSparklines } from './sparklines'
 import { photoTurn } from '../edit/picture'
 import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
 import { fitCell, fontPx, forgetWidths } from './fit'
@@ -1897,7 +1898,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // the sheet reaches as far as its drawings, past its last filled cell
   const boxes = useNoteBoxes(client, sheet, meta.sheets[sheet]?.path, cmState.rev)
   const notes = useMemo(() => (boxes.length ? shownNotes(boxes, cm?.threads() ?? []) : []), [boxes, cm, cmState])
-  const drawn = drawingExtent([...drawings, ...notes], colAxis, rowAxis)
+  const sparks = useSheetSparklines(client, sheet, store.edits)
+  const sparkCells = useMemo(() => sparks.list.map((x) => ({ from: { c: x.c, r: x.r, dx: 0, dy: 0 }, to: { c: x.c + 1, r: x.r + 1, dx: 0, dy: 0 } })), [sparks])
+  const drawn = drawingExtent([...drawings, ...notes, ...sparkCells], colAxis, rowAxis)
   // (a sheet may be saved without headings: nothing of them takes room then)
   const headW = s.headings ? Math.max(40, 12 + 7 * String(Math.max(s.rows, 1000)).length) : 0
   const headH = s.headings ? HEAD_H : 0
@@ -2298,7 +2301,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const panes: Pane[] = []
   function layers(key: string, rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number): ReactNode {
     // (the store counts its changes: cells read, edits, sizes, merges; the rest is what a scroll or a font changes)
-    const from = [s, store.revision, rowAxis, rowAxis.version, colAxis, colAxis.version, s.merges, styles.length, fontsKey, rr0, rr1, cc0, cc1, ox, oy, h, frozen.rows, frozen.cols, scrollX > 0, scrollY > 0]
+    const from = [s, store.revision, sparks, rowAxis, rowAxis.version, colAxis, colAxis.version, s.merges, styles.length, fontsKey, rr0, rr1, cc0, cc1, ox, oy, h, frozen.rows, frozen.cols, scrollX > 0, scrollY > 0]
     const had = drawnLayers.current.get(key)
     let pane = had && had.from.length === from.length && had.from.every((x, i) => x === from[i]) ? had.pane : undefined
     if (!pane) {
@@ -2341,6 +2344,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
       const look = store.look(sheet, r, c)
+      const spark = sparks.rows.get(r)?.get(c)
       const raw = look?.text ?? value
       const runs = look?.text === undefined ? parts : undefined
       const fill = look?.text === undefined ? filled : look.fill
@@ -2483,6 +2487,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           aria-colspan={merged && merged.c1 - c + 1}
         >
           {look && (look.bar || look.icon) && condDecor(look, ch, textAlign as string | undefined, alignItems as string | undefined, str)}
+          {/* (in the cell, so over its fill and under its text; of a merged cell, as large as the whole of it) */}
+          {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: cw - 1, height: ch - 1 }, str)}
           {/* (a value its bar or icon stands for is not seen, and still said) */}
           {text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
             <span className="de-spread">
@@ -2542,6 +2548,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (left !== undefined && left < cc0 - 8) draw(at.get(left)!)
       for (let k = firstFrom(cells, cc0 - 8, (x) => x[0]); k < cells.length && cells[k][0] <= cc1; k++) draw(cells[k])
       if (right !== undefined) draw(at.get(right)!)
+    }
+    // a cell that holds nothing but its sparkline is painted for it, under the texts that run over it
+    for (let r = rr0; sparks.rows.size && r <= rr1; r++) {
+      for (const c of sparks.rows.get(r)?.keys() ?? []) {
+        if (c < cc0 || c > cc1 || covered.has(r * 16384 + c) || painted.get(r)?.includes(c)) continue
+        out.push(cellEl(r, [c, '', store.placeStyle(sheet, r, c), 0]))
+      }
     }
     out.push(...running)
     if (s.gridLines) {

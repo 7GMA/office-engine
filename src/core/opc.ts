@@ -733,8 +733,8 @@ export class OpcPackage {
   }
 
   /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
-  async xmlFor(path: string, understood: ReadonlySet<string>): Promise<XEl | undefined> {
-    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined
+  async xmlFor(path: string, understood: ReadonlySet<string>, undrawn?: (held: XEl[]) => boolean): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood, false, undrawn) : undefined
   }
 
   /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */
