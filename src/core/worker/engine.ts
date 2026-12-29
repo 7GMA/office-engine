@@ -269,8 +269,9 @@ export class Engine {
       }
       case 'mail.attachment': {
         const a = this.mail?.attachments[args[0] as number]
-        if (!a?.data) throw new Error('No such attachment')
-        return new Blob([a.data as BlobPart], { type: a.type || 'application/octet-stream' })
+        const data = a?.data ?? a?.file?.write()
+        if (!a || !data) throw new Error('No such attachment')
+        return new Blob([data as BlobPart], { type: a.type || 'application/octet-stream' })
       }
       case 'docx.start': {
         const doc = this.need(this.docx)

@@ -40,6 +40,8 @@ interface RawEntry {
 export class Cfb {
   private entries = new Map<string, RawEntry & { path: string }>()
   private replaced = new Map<string, Uint8Array>()
+  /** the entries of each storage, by its path: made when first asked for */
+  private kids?: Map<string, CfbEntry[]>
   private sectorSize: number
   private miniSize: number
   private cutoff: number
@@ -222,8 +224,16 @@ export class Cfb {
 
   /** the entries directly inside a storage ("" for the root) */
   children(path: string): CfbEntry[] {
-    const prefix = path ? path.toLowerCase() + '/' : ''
-    return this.list().filter((e) => e.path.toLowerCase().startsWith(prefix) && !e.path.slice(prefix.length).includes('/'))
+    if (!this.kids) {
+      this.kids = new Map()
+      for (const e of this.list()) {
+        const dir = e.path.slice(0, Math.max(0, e.path.lastIndexOf('/'))).toLowerCase()
+        const of = this.kids.get(dir)
+        if (of) of.push(e)
+        else this.kids.set(dir, [e])
+      }
+    }
+    return [...(this.kids.get(path.toLowerCase()) ?? [])]
   }
 
   /** the bytes of a stream, or undefined when there is none at the path */
@@ -234,6 +244,15 @@ export class Cfb {
     if (!e || e.type !== 2) return undefined
     if (!e.size) return new Uint8Array(0)
     return e.size < this.cutoff ? this.miniChain(e.start, e.size) : this.chain(e.start, e.size)
+  }
+
+  /** the length of what `stream` gives, without reading it */
+  streamLength(path: string): number | undefined {
+    const other = this.replaced.get(path.toLowerCase())
+    if (other) return other.length
+    const e = this.entries.get(path.toLowerCase())
+    if (!e || e.type !== 2) return undefined
+    return Math.min(e.size, e.size < this.cutoff ? this.miniStream.length : this.bytes.length)
   }
 
   /** has `stream` give other bytes for a stream (an encrypted one, decrypted); the file's own stay as they are */

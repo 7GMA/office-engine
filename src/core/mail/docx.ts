@@ -7,8 +7,11 @@ import { parasToDocx, parasXml, type ImportCell, type ImportPara, type ImportRun
 import { htmlToParas } from '../html'
 import { importParas } from '../htmlimport'
 import { rtfToDocx } from '../legacy/rtf'
+import { CALENDAR_LIMITS } from '../limits'
+import { readCalendar } from './ics'
+import { isCalendar } from './mime'
 import { pictureExt } from './picture'
-import type { MailAddress, MailAttachment, MailBody, MailMessage, MailTexts } from './types'
+import type { EventTime, MailAddress, MailAttachment, MailBody, MailEvent, MailInfo, MailMessage, MailTexts } from './types'
 
 const GREY = '#595959'
 const LABEL_SHARE = 0.16
@@ -55,6 +58,66 @@ export function formatSize(n: number, locale?: string): string {
   if (n < 1024 * 1024) return `${f(n / 1024, 0)} KB`
   return `${f(n / 1024 / 1024, 1)} MB`
 }
+
+/**
+ * A meeting's time: an instant in the reader's zone, with the zone's name; a time of another zone as its clock shows
+ * it, with the name the calendar gives that zone; whole days as dates, the last one the day before the end.
+ */
+export function formatWhen(start: EventTime, end: EventTime | undefined, locale?: string): string {
+  const instant: Intl.DateTimeFormatOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }
+  const format = (t: EventTime): Intl.DateTimeFormat => {
+    const options: Intl.DateTimeFormatOptions = t.utc ? instant : { dateStyle: 'full', ...(t.day ? {} : { timeStyle: 'short' }), timeZone: 'UTC' }
+    try {
+      return new Intl.DateTimeFormat(locale, options)
+    } catch {
+      return new Intl.DateTimeFormat(undefined, options)
+    }
+  }
+  const zoned = (s: string, t: EventTime) => (t.zone ? `${s} (${t.zone})` : s)
+  const last = end && start.day ? { ...end, ms: end.ms - 86400000 } : end
+  const alone = zoned(format(start).format(start.ms), start)
+  if (!last || !!last.day !== !!start.day) return alone
+  // (two zones, as of a flight: each time with its own; their clocks say nothing of which is later)
+  if (!!last.utc !== !!start.utc || last.zone !== start.zone) return `${alone} – ${zoned(format(last).format(last.ms), last)}`
+  // (an end that is not after the start)
+  if (last.ms <= start.ms) return alone
+  return zoned(format(start).formatRange(start.ms, last.ms), start)
+}
+
+/**
+ * The meetings a message is about: an Outlook item's own, else those of its calendar files, each once. An attached
+ * calendar that invites to nothing (no METHOD, or PUBLISH: an export) is only the file it is.
+ */
+function events(msg: MailMessage): MailEvent[] {
+  if (msg.event) return [msg.event]
+  const found = new Map<string, MailEvent>()
+  for (const a of msg.attachments) {
+    if (!a.data || !isCalendar(a.type, a.name)) continue
+    for (const { key, event, scheduled } of readCalendar(a.data, a.charset)) if (a.invitation || scheduled) found.set(key, event)
+  }
+  return [...found.values()]
+}
+
+/** the rows of the header table that say what, when and where a meeting is */
+function eventRows(msg: MailMessage, ctx: Ctx): ImportCell[][] {
+  const t = ctx.texts
+  const rows: ImportCell[][] = []
+  const all = events(msg)
+  for (const e of all.slice(0, CALENDAR_LIMITS.events)) {
+    const notes = [e.canceled ? t.item.meetingCanceled : undefined, e.repeats ? t.repeats : undefined].filter(Boolean).join(' · ')
+    const noted: ImportRun[] = notes ? [{ text: `  ${notes}`, set: { color: e.canceled ? '#c00000' : GREY } }] : []
+    // (with no title, what is noted stands after the time)
+    if (e.summary) rows.push(row(t.event, [tight([{ text: e.summary }, ...noted])]))
+    if (e.start) rows.push(row(t.when, [tight([{ text: formatWhen(e.start, e.end, ctx.locale) }, ...(e.summary ? [] : noted)])]))
+    if (e.location) rows.push(row(t.where, [tight([{ text: e.location }])]))
+    if (e.organizer) rows.push(row(t.organizer, [tight(addressRuns([e.organizer]))]))
+  }
+  if (all.length > CALENDAR_LIMITS.events) rows.push(row(t.moreEvents, [tight([{ text: String(all.length - CALENDAR_LIMITS.events) }])]))
+  return rows
+}
+
+/** the bytes of an attachment's file */
+export const sizeOf = (a: MailAttachment): number => a.data?.length ?? a.file?.size ?? 0
 
 /** an address as runs: the name, and the address in angle brackets (a mailto: link) */
 function addressRuns(list: MailAddress[]): ImportRun[] {
@@ -205,9 +268,10 @@ function headParas(msg: MailMessage, ctx: Ctx, depth: number, remote: number): I
   if (msg.to.length) rows.push(row(t.to, [tight(addressRuns(msg.to))]))
   if (msg.cc.length) rows.push(row(t.cc, [tight(addressRuns(msg.cc))]))
   if (msg.bcc.length) rows.push(row(t.bcc, [tight(addressRuns(msg.bcc))]))
+  rows.push(...eventRows(msg, ctx))
   const listed = msg.attachments.filter((a) => !a.hidden && !ctx.shown.has(a))
   if (listed.length) {
-    rows.push(row(t.attachments, listed.map((a) => tight([{ text: a.name }, ...(a.data ? [{ text: `  ${formatSize(a.data.length, ctx.locale)}`, set: { color: GREY } }] : [])]))))
+    rows.push(row(t.attachments, listed.map((a) => tight([{ text: a.name }, ...(a.data || a.file ? [{ text: `  ${formatSize(sizeOf(a), ctx.locale)}`, set: { color: GREY } }] : [])]))))
   }
   if (rows.length) out.push({ runs: [], table: { rows, widths: [LABEL_SHARE, 1 - LABEL_SHARE] } })
   if (msg.encrypted) out.push({ runs: [{ text: t.encrypted, set: { i: true, color: GREY } }], after: 4 })
@@ -225,13 +289,31 @@ function messageParas(msg: MailMessage, ctx: Ctx, depth: number): ImportPara[] {
   return out
 }
 
-/** the attachments that can be saved: those listed in the document, with their bytes */
-export function savedAttachments(msg: MailMessage, shown: Set<MailAttachment>): MailAttachment[] {
-  return msg.attachments.filter((a) => a.data && !a.hidden && !shown.has(a))
+/** an attachment that can be saved, and of which attached message it is (the menu's `in`) */
+export interface SavedAttachment {
+  attachment: MailAttachment
+  in?: MailInfo['attachments'][number]['in']
+}
+
+/**
+ * The attachments that can be saved: those the document lists, with their bytes or a way to make them: the message's,
+ * then those of each attached message, in the order the document shows the messages. (The readers bound how deep
+ * messages go.)
+ */
+export function savedAttachments(msg: MailMessage, shown: Set<MailAttachment>, texts: MailTexts): SavedAttachment[] {
+  const out: SavedAttachment[] = []
+  let messages = 0
+  const walk = (m: MailMessage, path: string[]) => {
+    const own = path.length ? { in: { message: messages++, path } } : {}
+    for (const a of m.attachments) if ((a.data || a.file) && !a.hidden && !shown.has(a)) out.push({ attachment: a, ...own })
+    for (const a of m.attachments) if (a.message) walk(a.message, [...path, a.message.subject || texts.noSubject])
+  }
+  walk(msg, [])
+  return out
 }
 
 /** Builds the document a message is shown as; also the attachments listed in it that can be saved. */
-export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: string): Promise<{ docx: Blob; attachments: MailAttachment[] }> {
+export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: string): Promise<{ docx: Blob; attachments: SavedAttachment[] }> {
   const ctx: Ctx = { texts, locale, shown: new Set() }
   const only = msg.body.length === 1 ? msg.body[0] : null
   if (only && 'rtf' in only) {
@@ -241,7 +323,7 @@ export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: st
     const before = parasXml(headParas(msg, ctx, 0, 0))
     try {
       const docx = await rtfToDocx(only.rtf, { before, after: parasXml(rest) })
-      return { docx, attachments: savedAttachments(msg, ctx.shown) }
+      return { docx, attachments: savedAttachments(msg, ctx.shown, texts) }
     } catch {
       // damaged RTF: the plain text
       msg = { ...msg, body: only.text ? [{ text: only.text }] : [] }
@@ -249,5 +331,5 @@ export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: st
     }
   }
   const docx = await parasToDocx(messageParas(msg, ctx, 0))
-  return { docx, attachments: savedAttachments(msg, ctx.shown) }
+  return { docx, attachments: savedAttachments(msg, ctx.shown, texts) }
 }
