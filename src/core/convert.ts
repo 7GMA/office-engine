@@ -12,9 +12,14 @@ import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMaster
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
 
-/** rows as delimited text: a field is quoted when it holds the separator, a quote, a line break or outer spaces */
+/** whether a field of delimited text has to be in quotes: it holds the separator, a quote, a line break or outer spaces */
+export const needsQuotes = (v: string, sep: string): boolean => v.includes(sep) || /["\r\n]/.test(v) || /^\s|\s$/.test(v)
+
+export const inQuotes = (v: string): string => `"${v.replace(/"/g, '""')}"`
+
+/** rows as delimited text: a field is quoted when it has to be */
 export function toCsv(rows: string[][], sep = ','): string {
-  const q = (v: string) => (v.includes(sep) || /["\r\n]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+  const q = (v: string) => (needsQuotes(v, sep) ? inQuotes(v) : v)
   return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n'
 }
 

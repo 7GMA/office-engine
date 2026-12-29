@@ -4953,6 +4953,7 @@ export class XlsxEditor {
     let lacks: NotCopied[] = []
     /** where the copy is of a sheet read from a text file: that sheet's columns */
     let columns: ColInfo[] | undefined
+    let form: SheetData['form']
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
@@ -4989,7 +4990,10 @@ export class XlsxEditor {
         this.denyCopy(op.index)
         // the sheet as it is now: its XML with the edits made here written in (what a save would write)
         const sd = this.wb.sheetsData.get(op.index)
-        if (sd?.fromText) columns = sd.colInfo.map((c) => ({ ...c }))
+        if (sd?.fromText) {
+          columns = sd.colInfo.map((c) => ({ ...c }))
+          form = sd.form
+        }
         // (its dynamic array formulas name a record of the workbook's metadata: there before they are written)
         if (sd?.dynamic.size) await this.linkDynamic(pkg, true)
         const source = sd && needsWrite(sd) ? await new Response(this.rewrite(src.path, sd)).text() : (this.newSheets.get(src.path) ?? (await pkg.text(src.path)))
@@ -5126,6 +5130,7 @@ export class XlsxEditor {
         const made = this.wb.sheetsData.get(op.index + 1)!
         // (its numbers have every digit the text file gave them, in an export of the copy too)
         made.fromText = true
+        made.form = form
         // (with the texts a view measures the columns for, which no file says)
         made.colInfo = columns
       }

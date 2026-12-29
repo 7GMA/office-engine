@@ -674,6 +674,7 @@ const list = await doc.call('xlsx.filterValues', 0, 1) // { values, shown, cappe
 // the filter of a sheet comes with `xlsx:progress` once it is read, and with `layout` of every edit result: `filter: { range, cols } | null`
 await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet after sheet 0 with the rows of a CSV / TSV, streamed in when loaded. `name`: the sheet's, as given; without one, the file's without its extension. The result's `added` is the path of the sheet. In a shared session the others are sent its cells, and the call answers once they are all in the room
 await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), the values as shown
+await doc.call('xlsx.text', 0, 'csv') // the same in the form of the CSV it was opened from (or 'tsv'): separator, decimal mark, quotes, line breaks, encoding (the Blob's type names one that is not UTF-8). A fourth argument `{ decimal: ',', group: '.' }`: the reader's signs, for a sheet that was no CSV
 // open(src, { residentCells: 12_000_000 }): cells of a CSV / TSV kept in memory; the other rows are read from the file as they are shown
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
 // byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
