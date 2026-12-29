@@ -125,6 +125,12 @@ curl -F files=@report.doc http://localhost:3000/convert -o report.docx
 curl -F files=@deck.pptx http://localhost:3000/forms/libreoffice/convert -o deck.pdf   # Gotenberg's route
 ```
 
+## Sponsors
+
+[![Drumee](docs/sponsors/drumee.svg)](https://drumee.com/)
+
+[Drumee](https://drumee.com/) is the main sponsor of office-engine. [Become a sponsor](https://github.com/sponsors/p10node).
+
 ## License
 
 [MIT](LICENSE) © p10node
