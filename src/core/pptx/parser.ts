@@ -3,7 +3,7 @@ import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
-import { fitToText, type TextSize } from './fit'
+import { fitToText, shrinkText, type TextSize } from './fit'
 import { listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
 import { adjValues, geomDef, geomPaths, type GeomDef, type GeomPath } from './geometry'
@@ -28,6 +28,8 @@ import {
   type RChild, type RNode,
 } from '../raw'
 import { dict, own } from '../dict'
+import { safeHref } from '../url'
+import { REL_NS } from '../ooxml'
 
 export const PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
@@ -128,10 +130,12 @@ function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
     rPr.c = rPr.c.filter((c) => !isNode(c) || c === keep || NOT_LOOK_KIDS.has(local(c.q)))
     rPr.self = rPr.c.length === 0
   }
-  if (set.link === null) {
+  if (set.link !== undefined) {
     removeKids(rPr, (l) => l === 'hlinkClick' || l === 'hlinkMouseOver')
     rPr.self = rPr.c.length === 0
   }
+  // (the address goes with the paragraph, and each copy that writes it gives it the relationship: see `linkRels`)
+  if (set.link) setOrdered(rPr, el(A + 'hlinkClick', { 'xmlns:r': REL_NS, 'r:id': '', [LINK_TO]: set.link }), 'hlinkClick', RPR_KIDS)
   if (set.sz !== undefined) setAttr(rPr, 'sz', String(Math.round(set.sz * 100)))
   if (set.b !== undefined) setAttr(rPr, 'b', set.b ? '1' : '0')
   if (set.i !== undefined) setAttr(rPr, 'i', set.i ? '1' : '0')
@@ -147,6 +151,9 @@ function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
   if ('hl' in set) setOrdered(rPr, hl ? el(A + 'highlight', {}, [el(A + 'srgbClr', { val: hl })]) : undefined, 'highlight', RPR_KIDS)
   if ('baseline' in set) setAttr(rPr, 'baseline', set.baseline ? String(Math.round(set.baseline * 1000)) : undefined)
 }
+
+/** where a link that has no relationship yet goes (`PRunSet.link`): in paragraphs on their way to a slide only */
+const LINK_TO = 'oeLink'
 
 const PPR_KIDS = ['lnSpc', 'spcBef', 'spcAft', 'buClrTx', 'buClr', 'buSzTx', 'buSzPct', 'buSzPts', 'buFontTx', 'buFont', 'buNone', 'buAutoNum', 'buChar', 'buBlip', 'tabLst', 'defRPr', 'extLst']
 const BULLETS = new Set(['buNone', 'buAutoNum', 'buChar', 'buBlip'])
@@ -1035,6 +1042,7 @@ export class PptxPresentation {
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     const { nodes, map } = make(key, origShape, shape)
+    await this.linkRels(p, nodes)
     let txBody = kidOf(shape, 'txBody')
     if (!txBody) {
       const P = prefixOf(shape.q)
@@ -1050,7 +1058,8 @@ export class PptxPresentation {
     const keep = txBody.c.filter((c) => !(isNode(c) && local(c.q) === 'p'))
     txBody.c = [...keep, ...nodes]
     txBody.self = false
-    const sized = !!size && !cell && fitToText(curNodes, shape, await this.slide(index), sid, size)
+    const read = size && !cell ? await this.slide(index) : undefined
+    const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
     this.pkg.setPart(p, text)
@@ -1068,6 +1077,31 @@ export class PptxPresentation {
       this.redoStack = []
     }
     return this.slide(index)
+  }
+
+  /**
+   * Gives the links put in paragraphs (`LINK_TO`) their relationships. An id is made from the address, so that every
+   * copy of a room writes the same. An address that would run something is left out.
+   */
+  private async linkRels(path: string, paras: RNode[]) {
+    const found: [rPr: RNode, link: RNode, to: string][] = []
+    const look = (n: RNode) => {
+      for (const c of n.c) {
+        if (!isNode(c)) continue
+        const to = local(c.q) === 'hlinkClick' ? getAttr(c, LINK_TO) : undefined
+        if (to !== undefined) found.push([n, c, to])
+        else look(c)
+      }
+    }
+    paras.forEach(look)
+    if (!found.length) return
+    const ids = await this.pkg.addRels(path, `${REL_NS}/hyperlink`, found.filter((f) => safeHref(f[2])).map((f) => f[2]), true, true)
+    for (const [rPr, link, to] of found) {
+      const id = ids.get(to)
+      if (id === undefined) rPr.c.splice(rPr.c.indexOf(link), 1)
+      else (setAttr(link, LINK_TO, undefined), setAttr(link, 'r:id', id))
+      rPr.self = rPr.c.length === 0
+    }
   }
 
   /** how many steps there are to take back besides those of the text entered last */
@@ -1929,6 +1963,8 @@ class SlideRenderer {
         lnPx: L.lnPts !== undefined ? (L.lnPts * 4) / 3 : undefined,
         spcBef: spc(L.bef),
         spcAft: spc(L.aft),
+        ...(L.bef?.pct ? { befPct: true as const } : {}),
+        ...(L.aft?.pct ? { aftPct: true as const } : {}),
         // (a paragraph with no text shows none; the editor shows it as soon as text is typed)
         ...(hasText ? { bullet: marker } : { bullet: undefined, ...(marker ? { emptyBullet: marker } : {}) }),
         ...(auto ? { auto } : {}),
@@ -1952,6 +1988,7 @@ class SlideRenderer {
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
       ...(fontScale !== 1 ? { fontScale } : {}),
+      ...(lnReduce ? { lnReduce } : {}),
     }
   }
 
@@ -2302,10 +2339,16 @@ class SlideRenderer {
             emuToPx(num(tcPr?.a.marR, 91440)), emuToPx(num(tcPr?.a.marB, 45720)),
           ]
           text.anchor = tcPr?.a.anchor === 'ctr' ? 'ctr' : tcPr?.a.anchor === 'b' ? 'b' : 't'
+          if (tcPr?.a.vert) text.vert = tcPr.a.vert !== 'horz' ? tcPr.a.vert : undefined
         } else text = undefined
+        const diagonal = (tag: string, side: string) => (kid(tcPr, tag) ? this.stroke(kid(tcPr, tag), undefined) : bord[side])
+        const tlbr = diagonal('lnTlToBr', 'tl2br')
+        const bltr = diagonal('lnBlToTr', 'tr2bl')
         return {
           text,
           fill: fill ?? tableFill,
+          ...(tlbr ? { tlbr } : {}),
+          ...(bltr ? { bltr } : {}),
           bl: edge('lnL', 'left', 'insideV', ci === 0),
           br: edge('lnR', 'right', 'insideV', ci === nCols - 1),
           bt: edge('lnT', 'top', 'insideH', ri === 0),

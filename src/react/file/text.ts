@@ -747,10 +747,11 @@ const hEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').repla
  * one run's text with its formatting as elements; a heading's bold and color and a link's color and underline are
  * the look of the heading / link itself, not formatting of the text
  */
-function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link = false): string {
+function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link = false, looks = false, edge = false): string {
   let h = hEsc(text).replace(/\n/g, '<br>')
   // tabs and runs of spaces, which a browser would show as one space
-  if (!file && /\t| {2}/.test(text)) h = `<span style="white-space:pre-wrap">${h}</span>`
+  // (`edge`: a space at an end of the paragraph, which a browser would leave out too)
+  if (!file && (edge || /\t| {2}/.test(text))) h = `<span style="white-space:pre-wrap">${h}</span>`
   if (!text.trim()) return h
   if (s.font && MONO.test(s.font)) h = `<code>${h}</code>`
   if (s.b && !heading) h = `<strong>${h}</strong>`
@@ -766,6 +767,9 @@ function styled(text: string, s: RunStyle, heading: boolean, file: boolean, link
     color && color !== 'auto' && !heading && !link ? `color:${color}` : '',
     hl && hl !== 'none' ? `background:${hl}` : '',
     !file && s.caps ? 'text-transform:uppercase' : !file && s.smallCaps ? 'font-variant:small-caps' : '',
+    looks && s.sz ? `font-size:${Number(s.sz)}pt` : '',
+    // (a name alone: nothing of it is read as more of the style or as markup)
+    looks && s.font ? `font-family:'${s.font.split(',')[0].replace(/[^\p{L}\p{N} _.-]/gu, '')}'` : '',
   ]
     .filter(Boolean)
     .join(';')
@@ -786,10 +790,13 @@ function merged(runs: Inline[]): Inline[] {
 /** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
 const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
 
-function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false): string {
+function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false, looks = false): string {
   let out = ''
   let i = 0
   runs = merged(groupPictures(runs))
+  // (on the clipboard the spaces a paragraph or a line of it begins and ends with are text; a space that is not the
+  // plain one, as a no-break or an ideographic one, is text wherever it stands)
+  const edge = (r: Inline) => clipboard && (r.t === 'text' || r.t === 'ref') && ((r === runs[0] && r.text.startsWith(' ')) || (r === runs[runs.length - 1] && r.text.endsWith(' ')) || / \n|\n |[^\S\t\n\f\r ]/.test(r.text))
   while (i < runs.length) {
     const r = runs[i++]
     if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden && !clipboard)) continue
@@ -825,15 +832,15 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
     if (r.t === 'text' && safeHref(r.href)) {
       // a link spans the consecutive runs with the same target
       const href = r.href!
-      let inner = tagged(styled(r.text, r.s, heading, file, true), r, clipboard)
+      let inner = tagged(styled(r.text, r.s, heading, file, true, looks, edge(r)), r, clipboard)
       while (i < runs.length && runs[i].t === 'text' && (runs[i] as { href?: string }).href === href) {
         const x = runs[i++] as Inline & { t: 'text' }
-        if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true), x, clipboard)
+        if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true, looks, edge(x)), x, clipboard)
       }
       out += `<a href="${hEsc(href)}">${inner}</a>`
       continue
     }
-    out += tagged(styled(r.text, r.s, heading, file), r, clipboard)
+    out += tagged(styled(r.text, r.s, heading, file, false, looks, edge(r)), r, clipboard)
   }
   return out
 }
@@ -887,6 +894,8 @@ interface HtmlCtx {
   as: HtmlForm
   /** bookmarks written so far: an id is once in a page */
   ids: Set<string>
+  /** the size and font a run says are written too: a slide's text has them of its own */
+  looks?: boolean
 }
 
 /** the places of a paragraph that links go to */
@@ -1001,7 +1010,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim() + lastLine(b.runs)
+    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
@@ -1051,8 +1060,8 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
 }
 
 /** the elements of a page's body for the blocks (see docxToHtml), for what `as` says */
-export function docxBodyHtml(blocks: Block[], images?: Pictures, as: HtmlForm = 'page'): string {
-  return htmlBlocks(walk(blocks), { images, as, ids: new Set() })
+export function docxBodyHtml(blocks: Block[], images?: Pictures, as: HtmlForm = 'page', looks = false): string {
+  return htmlBlocks(walk(blocks), { images, as, ids: new Set(), looks })
 }
 
 /** The pictures of a document (paragraphs, table cells and text boxes) as data URLs, by part path; `part` reads a package part. */

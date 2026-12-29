@@ -344,11 +344,11 @@ describe('equations are items of a text', () => {
     expect(e.editor.pasteRich(e.select(1, 1), cut.at)).toBe(true)
     await e.editor.flush()
     expect(await file()).toEqual(['ab', 'z[1]'])
-    // a selection without one is the browser's to copy
-    expect(e.editor.copy({ a: { pa: '0', o: 0 }, f: { pa: '0', o: 2 } }, clipboard().at, false)).toBe(false)
     // another text takes the text of it
     const other = await box(para(run('q'), END))
-    expect(other.e.editor.pasteRich(other.e.select(0, 1), cut.at)).toBe(false)
+    expect(other.e.editor.pasteRich(other.e.select(0, 1), cut.at)).toBe(true)
+    await other.e.editor.flush()
+    expect(await other.file()).toEqual(['qE1'])
   })
 
   test('a paragraph from a collaborator: an equation is taken, other markup is refused', async () => {
