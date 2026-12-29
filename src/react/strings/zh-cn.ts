@@ -446,6 +446,8 @@ export const zhCn: Strings = {
     sheetNameInvalidChars: '工作表名称不能包含 \\ / ? * [ ] : ——已替换为 _。',
     duplicateSheet: '复制工作表',
     notCopied: (what: string) => `工作表副本不包含：${what}。`,
+    copyLarge: '此工作表太大，无法复制：内存不足以再容纳一份它的行。',
+    copyLong: '此工作表的行数超过了 Excel 工作表的上限，因此无法复制。',
     lacked: { controls: '表单控件', objects: '嵌入对象', slicers: '切片器', timelines: '日程表', queries: '数据连接（单元格中保留数值）' },
     lackedSeparator: '、',
     moveLeft: '向左移动',

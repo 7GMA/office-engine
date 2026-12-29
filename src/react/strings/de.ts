@@ -436,6 +436,8 @@ export const de: Strings = {
     sheetNameInvalidChars: 'Blattnamen dürfen \\ / ? * [ ] : nicht enthalten. Diese Zeichen wurden durch _ ersetzt.',
     duplicateSheet: 'Blatt duplizieren',
     notCopied: (what: string) => `Die Kopie des Blatts enthält nicht: ${what}.`,
+    copyLarge: 'Dieses Blatt ist zu groß, um dupliziert zu werden: Für seine Zeilen ist kein zweites Mal Platz im Speicher.',
+    copyLong: 'Dieses Blatt hat mehr Zeilen, als ein Excel-Blatt aufnehmen kann, und kann deshalb nicht dupliziert werden.',
     lacked: { controls: 'Formularsteuerelemente', objects: 'eingebettete Objekte', slicers: 'Datenschnitte', timelines: 'Zeitachsen', queries: 'Datenverbindungen (die Zellen enthalten die Werte)' },
     lackedSeparator: ', ',
     moveLeft: 'Nach links verschieben',

@@ -496,6 +496,8 @@ export class XlsxCollab implements Adapter<XOp> {
 
   async vet(op: XOp): Promise<void> {
     this.stray(op)
+    // (a sheet that cannot be duplicated: said to the one who asked, before it goes to the room)
+    if (op.t === 'book' && op.op.op === 'duplicate') return void (await this.client.direct('collab.xlsx.vet', op))
     if (op.t !== 'sheet') return
     const e = this.steps.get(op)
     if (!e) return void (await this.client.direct('collab.xlsx.vet', op))

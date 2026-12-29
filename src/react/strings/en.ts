@@ -452,6 +452,8 @@ export const en = {
     sheetNameInvalidChars: 'Sheet names cannot contain \\ / ? * [ ] : — they were replaced by _.',
     duplicateSheet: 'Duplicate sheet',
     notCopied: (what: string) => `The copy of the sheet has no ${what}.`,
+    copyLarge: 'This sheet is too large to be duplicated: there is not enough memory for its rows twice.',
+    copyLong: 'This sheet has more rows than an Excel sheet can hold, so it cannot be duplicated.',
     lacked: { controls: 'form controls', objects: 'embedded objects', slicers: 'slicers', timelines: 'timelines', queries: 'data connections (its cells hold the values)' },
     lackedSeparator: ', ',
     moveLeft: 'Move left',
