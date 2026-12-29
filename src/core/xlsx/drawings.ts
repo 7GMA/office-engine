@@ -13,6 +13,7 @@ import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } 
 import { parseFormula, references } from './formula'
 import { isoToSerial } from './formula/dates'
 import { pointBudget, readChart, type ChartModel, type PointBudget, type RangeReader, type RangeValues } from './chart'
+import { chartTheme } from './chart-theme'
 import { T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, type XlsxWorkbook } from './workbook'
 
 /** A cell corner: 0-based column and row, and the offset into that cell in CSS pixels */
@@ -95,14 +96,21 @@ function placement(anchor: XEl): Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size
 
 /** a chart's kind, title and model (null where it is a kind chart.ts does not draw), from its chart part */
 async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: PointBudget): Promise<{ chart: string; title: string; model: ChartModel | null }> {
-  const root = await wb.pkg.xml(part)
+  let root: XEl | undefined
+  try {
+    root = await wb.pkg.xml(part)
+  } catch (e) {
+    // (a broken chart part costs the sheet that chart, not its pictures and other charts)
+    console.warn('[office-engine] chart not read:', (e as Error).message)
+    return { chart: '', title: '', model: null }
+  }
   const plot = desc(root, 'plotArea')
   const type = plot?.c.find((e) => e.n.endsWith('Chart'))
   let chart = type ? (CHART_KINDS[type.n] ?? '') : ''
   // a bar chart is drawn with upright columns unless its direction says bars
   if (type?.n.startsWith('bar') && attr(kid(type, 'barDir'), 'val') !== 'bar') chart = 'column'
   const title = desc(kid(root, 'chart'), 'title')
-  const model = await readChart(root, { theme: wb.theme, date1904: wb.date1904, read: workbookReader(wb, sheet), budget }).catch((e: Error) => {
+  const model = await readChart(root, { theme: await chartTheme(wb.pkg, part, wb.theme), date1904: wb.date1904, read: workbookReader(wb, sheet), budget }).catch((e: Error) => {
     console.warn('[office-engine] chart not read:', e.message)
     return null
   })
@@ -157,6 +165,7 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
           out.hidden.push(rowHidden || hiddenCols.has(c))
         }
       }
+      if (refs.length === 1) out.cols = c1 - c0 + 1
     }
     return out
   }

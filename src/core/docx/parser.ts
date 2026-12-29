@@ -4,6 +4,7 @@ import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '.
 import { diagramElements } from '../pptx/parser'
 import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
+import { chartTheme } from '../xlsx/chart-theme'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
@@ -1644,7 +1645,9 @@ export class DocxDocument {
     const key = chartKeys()
     for (const rel of this.rels.values()) {
       if (rel.external || !rel.type.endsWith('/chart') || !this.pkg.has(rel.target) || this.charts.has(rel.target)) continue
-      const model = await readSavedChart(await this.pkg.xml(rel.target), this.theme, budget).catch((e: Error) => {
+      // (a chart part that is broken itself costs the document that chart, no more)
+      const read = async () => readSavedChart(await this.pkg.xml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), budget })
+      const model = await read().catch((e: Error) => {
         console.warn('[office-engine] chart not read:', e.message)
         return null
       })
@@ -2000,7 +2003,7 @@ export class DocxDocument {
       note: this.noteText,
       chart: (target) => {
         const model = this.charts.get(target)
-        return model && showable(shown, model) ? model : undefined
+        return model && showable(shown, model)
       },
       diagram: this.drawDiagrams(this.mainPath),
     }
