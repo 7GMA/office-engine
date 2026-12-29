@@ -664,7 +664,7 @@ describe('xlsx arrays over several cells', () => {
     await replace.click()
     await v.waitShown('E5', '8')
     await v.waitShown('C4', '7')
-    await says('2 / 2')
+    await says('1 / 2') // (behind the last one the search begins again)
   })
 
   test('a cut that is pasted where it cannot go is still a cut: pasted elsewhere, the references follow', async () => {
