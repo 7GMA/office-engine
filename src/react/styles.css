@@ -414,6 +414,9 @@
 @keyframes de-pulse { 50% { opacity: 0.45; } }
 /* the guide text of a ruby is no text of the page: who copies, searches or walks through it has the base */
 .de-doc rt[data-guide]::before { content: attr(data-guide); }
+/* (a guide found: it is no text a highlight could take in) */
+.de-doc rt[data-found]::before { background: var(--de-find); color: var(--de-find-ink); }
+.de-doc rt[data-found='current']::before { background: var(--de-find-on); }
 /* (the browser puts it down to the top of the letters, by its baseline: what hangs below that would be in them) */
 .de-doc rt[data-guide] { position: relative; inset-block-end: 0.2em; }
 /* raised or lowered text with guide text over it: a line of its own, or the browser puts all guide texts of the line at one height */
