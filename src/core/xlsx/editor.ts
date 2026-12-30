@@ -3938,7 +3938,8 @@ export class XlsxEditor {
       }
       if (across && wholeRows) {
         // (the row's own format, or where it has none that of the columns that have one, then its cells)
-        const st = ownRow(near)
+        // (columns that have one format all, the whole sheet formatted: the row gets it as its own, not a cell in each)
+        const st = ownRow(near) ?? columnsFormat(d.colInfo)
         const a = d.rowAttrs.get(near)
         const to = st === undefined ? undefined : ed.facing(st, side, line)
         for (const ci of st === undefined ? d.colInfo : []) if (ci.x?.style && ci.max - ci.min < 1024 && ed.lineAt(Number(ci.x.style) || 0, side)) for (let c = ci.min; c <= ci.max; c++) if (!getEntry(d, near, c)) meet(c)
@@ -3946,7 +3947,7 @@ export class XlsxEditor {
         for (let k = 0; row && k < row.length; k += 4) meet(row[k] as number)
         for (const m of d.merges) if (m.r0 <= near && near <= m.r1) meet(m.c0)
         if (to !== undefined && to !== st) {
-          d.rowAttrs.set(near, { ...a, x: { ...a!.x, s: String(d.protection ? ed.protectedAs(to, st!) : to), customFormat: '1' } })
+          d.rowAttrs.set(near, { ...a, x: { ...a?.x, s: String(d.protection ? ed.protectedAs(to, st!) : to), customFormat: '1' } })
           d.dirtyRows.add(near)
         }
       } else if (!across && wholeCols) {
@@ -7361,6 +7362,14 @@ function duplicateXml(xml: string): string {
   return xml
     .replace(/(<(?:\w+:)?sheetView\b[^>]*?)\s+tabSelected="[^"]*"/, '$1')
     .replace(/(<(?:\w+:)?(?:worksheet|sheetPr)\b[^>]*?)\s+(?:codeName|xr:uid)="[^"]*"/g, '$1')
+}
+
+/** the format of the columns, where every column of the sheet has the same one of its own */
+function columnsFormat(cols: ColInfo[]): number | undefined {
+  const st = Number(cols[0]?.x?.style) || 0
+  let n = 0
+  for (const ci of cols) if ((Number(ci.x?.style) || 0) === st) n += Math.min(ci.max, MAX_COL - 1) - ci.min + 1
+  return st && n >= MAX_COL ? st : undefined
 }
 
 /** the cells of the filter of a sheet of its own (not of a custom view's) */

@@ -236,6 +236,22 @@ describe('the edge two cells share', () => {
     return { range: R, patch }
   }
 
+  test('the whole sheet has lines, a whole row loses them: so do the rows beside it, without a cell for each column', async () => {
+    const o = await open()
+    await format(o, 'A1:XFD1048576', { border: 'all' })
+    const before = (await (await o.save()).text('xl/worksheets/sheet1.xml')).length
+    await format(o, 'A8:XFD8', { border: 'none' })
+    const saved = await o.save()
+    const [sheet, styles] = [await saved.text('xl/worksheets/sheet1.xml'), await saved.text('xl/styles.xml')]
+    const borders = [...styles.matchAll(/<border\b[^>]*?(?:\/>|>.*?<\/border>)/g)].map((m) => ['left', 'right', 'top', 'bottom'].filter((k) => m[0].includes(`<${k} style`)).join(' '))
+    const xfs = [.../<cellXfs.*<\/cellXfs>/.exec(styles)![0].matchAll(/<xf\b[^>]*?borderId="(\d+)"/g)].map((m) => borders[Number(m[1])])
+    const row = (r: number) => xfs[Number(new RegExp(`<row r="${r}"[^>]*? s="(\\d+)"`).exec(sheet)?.[1] ?? NaN)]
+    expect([7, 8, 9, 10].map(row)).toEqual(['left right top', '', 'left right bottom', undefined as never])
+    expect(sheet.length - before).toBeLessThan(2000)
+    await undo(o)
+    expect(await (await o.save()).text('xl/worksheets/sheet1.xml')).not.toContain('<row r="7"')
+  })
+
   test('random commands: each edge shows the line it was given last, and Undo gives back the one before', async () => {
     let done = 0
     const seen = new Set<string>()
@@ -256,7 +272,6 @@ describe('the edge two cells share', () => {
         const { range, patch } = command(g, edges, merges, full)
         await format(o, range, patch)
         const now = drawn(o)
-        if (JSON.stringify(now) !== JSON.stringify(edges) && process.env.DBG && Object.keys({ ...now, ...edges }).some((k) => now[k] !== edges[k])) console.log(seed, i, JSON.stringify(merges), JSON.stringify(range), JSON.stringify(patch), full, Object.keys({ ...now, ...edges }).filter((k) => now[k] !== edges[k]).map((k) => `${k}: ${now[k]} for ${edges[k]}`).join('; '))
         expect([seed, i, range, patch, now]).toEqual([seed, i, range, patch, { ...edges }])
         states.push(JSON.stringify(now))
         seen.add(JSON.stringify([range, patch]))
