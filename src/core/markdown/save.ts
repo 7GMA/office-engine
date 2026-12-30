@@ -895,6 +895,8 @@ interface Forms {
   flat?: boolean
   /** marks written as tags (see `TAGGED`) */
   tags?: number
+  /** a table in a list item: the column of the item's text */
+  indent?: number
 }
 
 /** the unit's lines, and the item it opens */
@@ -973,6 +975,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
   const marks = marksFor(w, u)
   let { first, rest } = marks
   let item = marks.item
+  if (u.k === 'table' && how.indent) first = rest = ' '.repeat(how.indent)
   // behind the marks the lines had, while they still say what the unit is
   if (o && level < 3 && behind(file, u, o)) {
     first = marksOf(o.from)
@@ -1039,6 +1042,15 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     const joins = i > 0 && together(i - 1)
     // (lines two drawings of one block share are written once)
     const again = !!o?.image && prevK !== undefined && !!file.units[prevK].image && o.from === file.units[prevK].from
+    // (a table between items of a list, which goes on behind it, is one of the item above: at the margin it ended the
+    // list, and what was nested behind it was read as code)
+    if (u.k === 'table') {
+      let next = i + 1
+      while (doc[next]?.k === 'table') next++
+      const level = doc[next] && !doc[next].q ? Math.min(w.items.length - 1, doc[next].depth) : 0
+      const item = level > 0 ? w.items[level] : undefined
+      forms[i].indent = item && !item.q ? item.column : 0
+    }
     let { lines, item, anew } = unitLines(file, w, u, o, levels[i], pictures, from(u), forms[i])
     made.push(anew)
     if (!anew && o && !joins && i > 0 && tie[i - 1] !== undefined && unit(i - 1)!.shares && unit(i - 1)!.from === o.from) {
@@ -1067,6 +1079,12 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     if (u.k === 'text' && u.list) {
       w.items.length = u.depth
       w.items[u.depth] = item
+    } else if (u.k === 'table') {
+      // (the items the table is indented into are still open behind it)
+      const column = /^ */.exec(lines[0])![0].length
+      let open = 1
+      while (open < w.items.length && (w.items[open]?.column ?? Infinity) <= column) open++
+      w.items.length = open
     } else w.items.length = u.depth + 1
     prev = u
     prevK = k

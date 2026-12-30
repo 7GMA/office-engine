@@ -1612,6 +1612,20 @@ describe('marks whose signs run together (#1368)', () => {
     })
 })
 
+describe('a table put into a list item belongs to it (#1357)', () => {
+  const MD = '- Venue\n  - Rooms\n    - Book the *main* hall\n  - Catering\n'
+  const TABLE = (indent: string) => ['| | |', '| --- | --- |', '| | |'].map((l) => indent + l).join('\n')
+  for (const [word, want] of [
+    ['Rooms', `- Venue\n  - Rooms\n\n${TABLE('    ')}\n\n    - Book the *main* hall\n  - Catering\n`],
+    ['Venue', `- Venue\n\n${TABLE('  ')}\n\n  - Rooms\n    - Book the *main* hall\n  - Catering\n`],
+  ])
+    test(`after ${word}: the items below stay the list they were`, async () => {
+      const out = await after(MD, (d) => (part(d, word, word), d.ed.insertTable(2, 2)))
+      expect(out).toEqual({ text: want, lost: [] })
+      expect(shown(out.text).filter((x) => x.startsWith('code'))).toEqual([])
+    })
+})
+
 describe('the lines of a paragraph stay as they were (#1408)', () => {
   const MD = 'Chairs are delivered in two days\nin the city and in three days\nin other towns.\n'
   test('a mark added', async () => {
