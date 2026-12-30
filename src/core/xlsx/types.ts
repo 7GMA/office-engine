@@ -626,6 +626,8 @@ export interface XlsxEditResult {
   styles?: { index: number; css: CellCss; format: string }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
+  /** another sheet a table left, or came to: its filter buttons and the ends Tab adds a row at, as they are now */
+  tablesAlso?: Pick<SheetProgress, 'sheet' | 'tableFilters' | 'tableEnds'>[]
   /** a sheet was duplicated (`bookOp`): what of the original the copy does not have */
   notCopied?: NotCopied[]
   /** sheet list changed */
@@ -823,7 +825,13 @@ export type SheetOp =
   | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
-  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
+  /**
+   * `cut`: of cells cut, the block selected, empty cells at its end too. The header cells of a table that lies whole in
+   * it are left as they are: the paste that moves the table empties them (a table is never over a blank header).
+   * `keeps`: those tables (their parts) as the one who cut had them, whose headers are left wherever a change made
+   * meanwhile has put them: what a header cell says must not turn on the order two copies apply operations in.
+   */
+  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows; cut?: Range; keeps?: string[] }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
@@ -984,6 +992,7 @@ export const ARRAY_PART = 'This would change part of an array formula, which is 
 export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
 export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
 export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const TABLE_OVERLAP = 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.'
 export const TABLE_HEADER = 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'

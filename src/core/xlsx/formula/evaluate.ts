@@ -250,7 +250,8 @@ export class Evaluator implements Ev {
     if (!ref || !this.provider.table) return this.unknown(false)
     const tb = this.provider.table(ref.table, this.sheet, this.r, this.c)
     if (!tb) return ref.table === undefined ? ERR.REF : this.unknown(false)
-    const rg = resolveStructured(ref, tb, sameSheet(tb.sheet, this.sheet) ? this.r : -1)
+    // (`@` is the row of the formula's cell, also where the table is on another sheet, as in Excel)
+    const rg = resolveStructured(ref, tb, this.r)
     if (rg === 'row') return ERR.VALUE
     if (!rg) return ERR.REF
     return new RangeV(tb.sheet, rg.r0, rg.c0, rg.r1, rg.c1)

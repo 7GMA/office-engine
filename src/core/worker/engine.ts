@@ -73,7 +73,7 @@ const WRITES = new Set<string>([
   'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.whole', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -81,7 +81,7 @@ type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
 /** the answers of two edits made one after the other, as one */
 function joined(a: XlsxEditResult, b: XlsxEditResult): XlsxEditResult {
   const both = <T>(x: T[] | undefined, y: T[] | undefined) => (x || y ? [...new Set([...(x ?? []), ...(y ?? [])])] : undefined)
-  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated }
+  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated, ...(a.tablesAlso || b.tablesAlso ? { tablesAlso: b.tablesAlso ?? a.tablesAlso } : {}) }
 }
 
 /**
@@ -506,6 +506,8 @@ export class Engine {
       }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
+      case 'collab.xlsx.whole':
+        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
       case 'collab.xlsx.records':

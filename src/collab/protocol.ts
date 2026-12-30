@@ -295,7 +295,15 @@
  *   colors by name and the look of table rows count.
  *   In a sheet, a negative number that rounds to zero is shown without a sign: `TEXT()` and filters of a copy of before
  *   would give another text. `COUNTIF` counts the empty cells of a whole column, and a bond function without one of its
- *   dates is `#N/A`
+ *   dates is `#N/A`.
+ *   Cells cut that hold a whole end of a range take that end along; a duplicated
+ *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
+ *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
+ *   references to other sheets as they are; `Table[@Column]` reads the row of the
+ *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
+ *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
+ *   paste that moves the table empties them. The
+ *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
  */
 export const OPS_REV = 127
 

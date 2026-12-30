@@ -714,6 +714,7 @@ export const en = {
     arrayMerge: 'These cells hold an array formula: they cannot be merged.',
     tableMerge: 'These cells are part of a table: cells of a table cannot be merged.',
     tableHeader: 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.',
+    tableOverlap: 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.',
     pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
     insertKept: 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.',
     linkPart: 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.',
