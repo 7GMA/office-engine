@@ -823,7 +823,7 @@ export function dateOrderOpen(formula: string, from1904: boolean, named = false)
       const texts = (formula.match(/"(?:[^"]|"")*"/g) ?? []).map((t) => t.slice(1, -1))
       if (!texts.some(hasOrder) || texts.some(writtenOrder)) return false
     }
-    const w = ownTexts(parseFormula(formula))
+    const w = ownTexts(parseFormula(formula, undefined, () => true))
     return !w.day && !w.month && (w.open || (named && w.given))
   } catch {
     return false

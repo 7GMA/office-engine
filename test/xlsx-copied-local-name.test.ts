@@ -71,6 +71,19 @@ test('a name that LET or LAMBDA gives in the formula is no name of the sheet', a
   ]) expect(await carried(o, typed)).toEqual([pasted, shown])
 })
 
+test('only a name of the sheet can be called with the sheet before it', async () => {
+  const o = await openBook(await file('<definedName name="Wide">LAMBDA(x,x*3)</definedName><definedName name="SUM" localSheetId="0">LAMBDA(x,x*2)</definedName>'))
+  // (what Excel cannot read is a text, as typed: a formula it cannot read makes it repair the file)
+  for (const typed of ['=North!B2(3)', '=North!SUM(1,2)', '=North!TRUE()', '=North!Nothing(3)', '=North!Local(3)', '=South!Twice(3)', '=South!Wide(3)', '=1+North!B2(3)', '=IF(1,North!SUM(1),2)']) {
+    await o.set(1, 'D2', typed)
+    expect([typed, await formula(o, 1), await o.shown(1, 1, 3)]).toEqual([typed, undefined, typed])
+  }
+  for (const [typed, shown] of [['=North!Twice(3)', '6'], ['=1+north!TWICE(B2)', '3'], ["=SUM(North!Twice({1,2}))", '6'], ['=North!Twice(North!Twice(3))', '12']]) {
+    await o.set(1, 'D2', typed)
+    expect([await formula(o, 1), await o.shown(1, 1, 3)]).toEqual([typed, shown])
+  }
+})
+
 test('a list that names a name of its sheet goes with cells cut to another sheet', async () => {
   const o = await openBook(await file('', '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="D2"><formula1>Local</formula1></dataValidation></dataValidations>'))
   await carried(o, 'x', { cut: true })

@@ -6,6 +6,9 @@ import { parseFormula, type Ast, type WrittenOut } from './parser'
 import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type CellRef, type RangeRef } from './types'
 
+/** a formula that is one already: what it calls was asked about when it was entered or read */
+const ANY_NAME = () => true
+
 /** Re-emit `text`, replacing tokens for which `map` returns a string. Unlexable text is returned unchanged. */
 function rewrite(text: string, map: (t: Token) => string | undefined): string {
   const lead = text.startsWith('=') ? '=' : ''
@@ -241,7 +244,7 @@ export function nameSheets(text: string, sheet: string, own: LocalName): string 
     if (!is(t)) return undefined
     if (!params) {
       try {
-        params = parameters(parseFormula(text))
+        params = parameters(parseFormula(text, undefined, ANY_NAME))
       } catch {
         params = new Set()
       }
@@ -614,7 +617,7 @@ function withoutAt(text: string): string {
   try {
     // (an @ or # inside the brackets of a structured reference is part of its name, not an operator: not worth reading for)
     if (!tokenize(text.slice(lead)).some((t) => t.t === 'op' && (t.v === '@' || t.v === '#'))) return text
-    parseFormula(text, written)
+    parseFormula(text, written, ANY_NAME)
   } catch {
     return text
   }
@@ -677,7 +680,7 @@ function withParameterPrefixes(text: string): string {
   if (!/\b(?:LET|LAMBDA)\s*\(/i.test(text)) return text
   let params: Set<string>
   try {
-    params = parameters(parseFormula(text))
+    params = parameters(parseFormula(text, undefined, ANY_NAME))
   } catch {
     return text
   }
@@ -707,7 +710,7 @@ function withThisRow(text: string, table: string | undefined): string {
   let params: Set<string> | undefined
   if (/\bLAMBDA\s*\(/i.test(text)) {
     try {
-      params = parameters(parseFormula(text))
+      params = parameters(parseFormula(text, undefined, ANY_NAME))
     } catch {
       return text
     }

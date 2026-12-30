@@ -37,7 +37,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, renameSheetInFormula, shiftFormula, supportedFunctions, translateFormula, withFunctionPrefixes, type Ast, type LocalName, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type LocalName, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -541,7 +541,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   let text = plainSigns(f, book)
   for (let closed = 0; closed <= 64; closed++) {
     try {
-      parseFormula(text)
+      parseFormula(text, undefined, book?.callable)
       return renameCellNames(text)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
@@ -637,7 +637,7 @@ function overExcelLimit(input: string, f: string | undefined): string | undefine
   if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
   const text = f ?? input.slice(1)
   try {
-    const r = excelLimits(parseFormula(text))
+    const r = excelLimits(parseFormula(text, undefined, () => f !== undefined))
     return r.over ?? (r.nest > EXCEL_NEST ? LIMIT_MESSAGE.nest : undefined)
   } catch (e) {
     // (what does not read is no formula yet, but a text; or it is nested deeper than is read, or than is closed for who typed it)
@@ -5691,8 +5691,7 @@ export class XlsxEditor {
     }
     if (!names.size) return undefined
     // (a function of that name comes before it where it is called)
-    const functions = new Set(supportedFunctions())
-    return (name, call) => names.has(name) && !(call && functions.has(name.toUpperCase()))
+    return (name, call) => names.has(name) && !(call && !this.wb.callable(this.wb.sheets[from].name, name))
   }
 
   /** what the links of the cells of `areas` say, by cell */

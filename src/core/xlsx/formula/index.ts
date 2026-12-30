@@ -3,7 +3,7 @@ export { ERROR_CODES, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFor
 export type { CellInfo, CellProvider, CellRef, ErrorCode, EvalContext, PivotInfo, PivotLine, RangeRef, TableInfo, Value } from './types'
 export { FormulaSyntaxError } from './lexer'
 export { movedBy, parseFormula } from './parser'
-export type { Ast, BinOp } from './parser'
+export type { Ast, BinOp, Callable } from './parser'
 export type { RefAddr } from './refs'
 export { colIndex, colName, quoteSheet } from './refs'
 export { dateOrderOpen, evaluate, evaluateArray, evaluateDynamic, evaluateFormula, evaluateRange } from './evaluate'
