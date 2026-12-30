@@ -250,6 +250,24 @@ describe('xlsx: what is done between Tab and the row it adds', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('the date and the time by their keys go into the new row, once though the first is held (#1369)', async () => {
+    const { v } = await room(300)
+    await v.clickCell('B3')
+    await v.page.keyboard.press('Tab')
+    await v.page.keyboard.down('Control')
+    for (let i = 0; i < 3; i++) await v.page.keyboard.down('Semicolon')
+    await v.page.keyboard.up('Semicolon')
+    await v.page.keyboard.up('Control')
+    await v.page.keyboard.type(' ')
+    await v.page.keyboard.press('Control+Shift+Semicolon')
+    await keys(v, '\t40')
+    await v.page.keyboard.press('Enter')
+    await v.waitShown('B5', '45')
+    expect(await column(v, 'B3', 'B4', 'B5')).toEqual(['3', '40', '45'])
+    expect(await v.formula('A4')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d(:00)?$/)
+    expect(v.errors).toEqual([])
+  })
+
   test('two rows typed ahead, and Ctrl+Z among them', async () => {
     const { v } = await room(200)
     await v.clickCell('B3')
