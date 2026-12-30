@@ -3821,7 +3821,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (unentered()) await enterWaiting()
       api.current.commit()
     }
-    await lastRun.current
+    await lastRun.current.catch(() => {})
   }
 
   // ---------------------------------------------------------------- a table's new row (held.ts)
@@ -6576,7 +6576,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // the cell is written, then the document: the browser's own "Save page as" stays closed
       e.preventDefault()
       commit()
-      void lastRun.current.then(() => viewer.save())
+      // (its column could not be measured, the sheet being gone: saved all the same)
+      void lastRun.current.catch(() => {}).then(() => viewer.save())
       return
     }
     // (not a letter at the place of `;`, as M on a French keyboard)
