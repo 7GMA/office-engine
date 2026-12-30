@@ -156,3 +156,26 @@ describe('fills of a slide', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('pictures and signs of a slide', () => {
+  test('a picture that is only there as SVG is shown (#1398), and a square bullet has its color (#1399)', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#000"/></svg>'
+    const rel = '<Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/i.svg"/>'
+    const pic = `<p:pic><p:nvPicPr><p:cNvPr id="2" name="P"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdS"/></a:ext></a:extLst></a:blip><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm(100, 100, 100, 100)}${prst('rect')}</p:spPr></p:pic>`
+    const list = '<p:txBody><a:bodyPr lIns="0" tIns="0"/><a:p><a:pPr marL="457200" indent="-457200"><a:buClr><a:srgbClr val="903163"/></a:buClr><a:buFont typeface="Wingdings 2"/><a:buChar char="&#xF0A1;"/></a:pPr><a:r><a:rPr lang="en-US" sz="7200"/><a:t>item</a:t></a:r></a:p></p:txBody>'
+    const v = await open(pic + sp(3, xfrm(300, 100, 400, 150) + prst('rect'), list), (z, xml) => {
+      z['ppt/media/i.svg'] = strToU8(svg)
+      z['ppt/slides/_rels/slide1.xml.rels'] = strToU8(strFromU8(z['ppt/slides/_rels/slide1.xml.rels']).replace('</Relationships>', `${rel}</Relationships>`))
+      return xml
+    })
+    await v.page.locator('.de-slide-frame img').first().waitFor()
+    await v.page.waitForFunction(() => Array.from(document.querySelectorAll<HTMLImageElement>('.de-slide-frame img')).every((i) => i.complete))
+    const at = await pixels(v)
+    expect(dark(at(150, 150))).toBe(true)
+    // the bullet: no pixel of an emoji's black, some of the theme's plum
+    const bullet = Array.from({ length: 30 * 40 }, (_, i) => at(300 + (i % 30), 120 + Math.floor(i / 30) * 2))
+    expect(bullet.some((p) => Math.abs(p[0] - 0x90) < 8 && Math.abs(p[1] - 0x31) < 8 && Math.abs(p[2] - 0x63) < 8)).toBe(true)
+    expect(bullet.some((p) => p[0] < 40 && p[1] < 40 && p[2] < 40)).toBe(false)
+    expect(v.errors).toEqual([])
+  })
+})

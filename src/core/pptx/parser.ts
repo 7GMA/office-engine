@@ -21,7 +21,7 @@ import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, los
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
-import { attrValue, decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
+import { attrValue, decodeXml, embedOf, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
@@ -1631,7 +1631,7 @@ class SlideRenderer {
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
-          const id = kid(c, 'blip')?.a['r:embed']
+          const id = embedOf(kid(c, 'blip'))
           const rel = id ? rels.get(id) : undefined
           if (!rel || rel.external) return undefined
           const fx = this.effects(kid(c, 'blip'), phClr)
@@ -2001,7 +2001,7 @@ class SlideRenderer {
   private bulletPicture(blip: XEl | undefined, part: Part | undefined): string | undefined {
     if (!blip) return undefined
     const owner = [part ?? this.slide, this.layout, this.master].find((p) => p && bulletBlips(p.root).has(blip))
-    const rel = owner?.rels.get(blip.a['r:embed'] ?? '')
+    const rel = owner?.rels.get(embedOf(blip) ?? '')
     return rel && !rel.external ? rel.target : undefined
   }
 
@@ -2322,7 +2322,7 @@ class SlideRenderer {
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const bf = kid(el, 'blipFill')
-    const id = kid(bf, 'blip')?.a['r:embed']
+    const id = embedOf(kid(bf, 'blip'))
     const rel = id ? part.rels.get(id) : undefined
     const link = !rel ? part.rels.get(kid(bf, 'blip')?.a['r:link'] ?? '') : undefined
     if (link?.external) return void out.push(linkedFrame(box, link.target, path(el, 'nvPicPr', 'cNvPr')?.a.descr))
@@ -2407,7 +2407,7 @@ class SlideRenderer {
     const ole = kid(gd, 'oleObj')
     const olePic = kid(ole, 'pic')
     if (olePic) {
-      const id = path(olePic, 'blipFill', 'blip')?.a['r:embed']
+      const id = embedOf(path(olePic, 'blipFill', 'blip'))
       const rel = id ? part.rels.get(id) : undefined
       return void out.push({ t: 'pic', box, target: rel?.target })
     }

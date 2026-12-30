@@ -5,6 +5,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FontBook } from '../src/core/font/book'
 import { slidePage } from '../src/core/pptx/draw'
+import { symbolShown } from '../src/core/symbol'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { shadowMatrix } from '../src/core/pptx/shadow'
@@ -223,4 +224,45 @@ describe('fills', () => {
     await engine.call('pptx.undo', [false])
     expect(shapes((await engine.call('pptx.slide', [0])) as SlideModel)[0].fill).toMatchObject({ under: true })
   })
+})
+
+describe('pictures and signs', () => {
+  const svg = strToU8('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><path d="M0 0h10v10z"/></svg>')
+  const rel = '<Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/i.svg"/>'
+  const blip = '<a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rIdS"/></a:ext></a:extLst></a:blip>'
+
+  test('a picture that is only there as SVG is drawn: as a picture, a fill and a bullet (#1398)', async () => {
+    const pic = `<p:pic><p:nvPicPr><p:cNvPr id="2" name="P"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${xfrm(0, 0, 50, 50)}${prst('rect')}</p:spPr></p:pic>`
+    const filled = sp(3, xfrm(100, 0, 50, 50) + prst('rect') + `<a:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></a:blipFill>`)
+    const listed = sp(4, xfrm(200, 0, 200, 50) + prst('rect'), `<p:txBody><a:bodyPr/><a:p><a:pPr marL="100" indent="-100"><a:buBlip>${blip}</a:buBlip></a:pPr><a:r><a:t>item</a:t></a:r></a:p></p:txBody>`)
+    const m = await slide(pic + filled + listed, '', { 'ppt/media/i.svg': svg }, rel)
+    expect(m.els.map((e) => (e.t === 'pic' ? e.target : e.t === 'shape' ? ((e.fill as { target?: string })?.target ?? e.text?.paras[0].bullet?.img) : ''))).toEqual(['ppt/media/i.svg', 'ppt/media/i.svg', 'ppt/media/i.svg'])
+  })
+
+  test('the small square of Wingdings 2 is a sign of text, not an emoji (#1399)', async () => {
+    const list = `<p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"><a:buClr><a:srgbClr val="903163"/></a:buClr><a:buFont typeface="Wingdings 2"/><a:buChar char="&#xF0A1;"/></a:pPr><a:r><a:t>item</a:t></a:r></a:p></p:txBody>`
+    const m = await slide(sp(2, xfrm(0, 0, 200, 50) + prst('rect'), list))
+    expect(shapes(m)[0].text!.paras[0].bullet).toMatchObject({ text: '\u25AA', color: '#903163' })
+    expect(html(m)).toContain('font-variant-emoji:text')
+    for (const font of ['Symbol', 'Wingdings', 'Wingdings 2', 'Wingdings 3', 'Webdings'])
+      for (let c = 0x21; c <= 0xff; c++) {
+        const sign = symbolShown(String.fromCharCode(0xf000 + c), font)
+        // (the hourglass and the signs of the zodiac have no other character: they are marked as text where drawn)
+        if (/\p{Emoji_Presentation}/u.test(sign)) expect([font, c.toString(16), /[\u231B\u2648-\u2653]/.test(sign)]).toEqual([font, c.toString(16), true])
+      }
+  })
+})
+
+test('a picture of a Word document that is only there as SVG is drawn too', async () => {
+  const doc = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.docx`)))
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const drawing = `<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="952500" cy="952500"/><wp:docPr id="9" name="P"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" xmlns:r="${R}" r:embed="rIdS"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+  doc['word/document.xml'] = strToU8(strFromU8(doc['word/document.xml']).replace('<w:body>', `<w:body>${drawing}`))
+  doc['word/_rels/document.xml.rels'] = strToU8(strFromU8(doc['word/_rels/document.xml.rels']).replace('</Relationships>', `<Relationship Id="rIdS" Type="${R}/image" Target="media/i.svg"/></Relationships>`))
+  doc['word/media/i.svg'] = strToU8('<svg xmlns="http://www.w3.org/2000/svg"/>')
+  const told: unknown[] = []
+  const engine = new Engine((...m) => void told.push(m))
+  await engine.open(new Blob([zipSync(doc) as BlobPart]), { name: 'a.docx' })
+  await engine.call('docx.start', [])
+  expect(JSON.stringify(told)).toContain('"target":"word/media/i.svg"')
 })

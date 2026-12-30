@@ -8,7 +8,7 @@ import { frameOfText, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
-import { symbolShown, symbolTyped } from '../../core/symbol'
+import { isSymbolFont, symbolShown, symbolTyped } from '../../core/symbol'
 import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import type { Framing } from '../common/copied-pictures'
@@ -158,6 +158,8 @@ function runStyle(r: TRun): CSSProperties {
   if (r.spc) s.letterSpacing = `${r.spc}pt`
   if (r.smallCaps) s.fontVariantCaps = 'small-caps'
   if (r.color) s.color = cssColor(r.color)
+  // (a symbol font's sign is drawn in the color of its text, not as the colored picture of an emoji font)
+  if (r.sym) s.fontVariantEmoji = 'text'
   // (a symbol font after the text's own, for the pictures that have no Unicode character; in the editor and in a
   // picture of the slide alike)
   if (r.font || r.sym) s.fontFamily = [r.font ?? (r.sym && 'Calibri'), r.sym && `"${r.sym}"`].filter(Boolean).join(', ')
@@ -307,7 +309,7 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
 }
 
 /** the look of a list's mark: as wide as the hanging indent at least */
-const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
+const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font, ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}) })
 
 /**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
@@ -321,7 +323,7 @@ function EditPara({ bullet, hang = 0, client, live = false, style, ...rest }: { 
   const vars: Record<string, string | number | undefined> = {}
   if (bullet) {
     const look = bulletStyle(bullet, hang)
-    Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingInlineEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-img': shown && `url("${shown}")` })
+    Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingInlineEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)
