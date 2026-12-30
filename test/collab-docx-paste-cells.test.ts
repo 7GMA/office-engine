@@ -10,6 +10,7 @@ import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../sr
 import { plen, type RRun, type Sel } from '../src/react/edit/rich'
 import type { Block } from '../src/core/docx/types'
 import { Rng } from './collab-fuzz-lib'
+import { bareDocx, para } from './docx-builder'
 import { BLOCKS, cellRoom, clipboard, shown, type Copy } from './docx-cell-paste'
 
 const at = (pa: string, o = 0, to = pa, e = o): Sel => ({ a: { pa, o }, f: { pa: to, o: e } })
@@ -30,6 +31,47 @@ const PLACES: Record<string, Sel> = {
 }
 
 describe('cells pasted into cells in a room', () => {
+  // (what is known of an edit is dropped once no step to undo needs it: while a step is being undone it is on neither
+  // list, and is still needed)
+  test("Undo, Redo, Undo leaves what Undo did, and keeps what somebody else pasted meanwhile", async () => {
+    const cell = (inside: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${inside}</w:tc>`
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="3000"/>'.repeat(2)}</w:tblGrid><w:tr>${cell(para('first') + para('second'))}${cell(para('right'))}</w:tr><w:tr>${cell(para('below'))}${cell(para('other'))}</w:tr></w:tbl>`
+    const r = await cellRoom(['Ann', 'Bob'], bareDocx(`${para('above')}${table}${para('tail')}`))
+    try {
+      const [ann, bob] = r.copies
+      opDelete(ann.ed, at('1.0.1.0', 0, '1.1.0.0', 5))
+      await r.settle()
+      opEnter(ann.ed, at('1.1.0.0'))
+      await r.settle()
+      bob.ed.pasteRich(at('1.1.0.0'), clipboard(BLOCKS['one cell of three paragraphs']))
+      await r.settle()
+      ann.ed.undo()
+      await r.settle()
+      ann.ed.undo()
+      const undone = sure(await r.same())
+      expect(JSON.stringify(undone)).toContain('"right"')
+      expect(JSON.stringify(undone)).toContain('["e",null],["f",null],["g",null]')
+      ann.ed.redo()
+      await r.settle()
+      ann.ed.undo()
+      expect(sure(await r.same())).toEqual(undone)
+    } finally {
+      r.close()
+    }
+  })
+
+  test('an empty cell pasted over a cell of empty paragraphs leaves one', async () => {
+    const cell = (inside: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${inside}</w:tc>`
+    const r = await cellRoom(['Ann', 'Bob'], bareDocx(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(para('') + para('') + para(''))}${cell(para('x'))}</w:tr></w:tbl>${para('tail')}`))
+    try {
+      const [ann] = r.copies
+      ann.ed.pasteRich(at('0.0.0.0', 0, '0.0.1.0', 1), clipboard('<tr><td></td><td>y</td></tr>'))
+      expect(sure(await r.same())[0]).toEqual([[['1×1', ['', undefined]], ['1×1', ['y', undefined]]]])
+    } finally {
+      r.close()
+    }
+  })
+
   const sure = (blocks: Parameters<typeof shown>[0]) => shown(blocks, true)
   Object.entries(PLACES).forEach(([place, sel], i) => {
     test(`into ${place}`, async () => {
