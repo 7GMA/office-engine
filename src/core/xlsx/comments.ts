@@ -62,6 +62,11 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   personsPath?: string
   /** sheet path → its comment parts as the file has them (a save writes into a copy of the package: nothing of it is kept here) */
   readonly parts = new Map<string, { threaded?: string; legacy?: string; vml?: string; vmlRid?: string }>()
+  /**
+   * the sheets with a thread whose copy for older programs is longer than Excel reads (up to 0.24.0 one was saved so):
+   * a save with changes writes them again
+   */
+  readonly longCopies = new Set<string>()
   // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
   protected override ranked = false
 
@@ -216,7 +221,11 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
       const authors = kids(kid(root, 'authors'), 'author').map((a) => a.t)
       for (const c of kids(kid(root, 'commentList'), 'comment')) {
         const ref = c.a.ref
-        if (!ref || refs.has(ref.toUpperCase())) continue
+        if (!ref) continue
+        if (refs.has(ref.toUpperCase())) {
+          if (legacyText(c).length > MAX_COMMENT_TEXT) store.longCopies.add(s.path)
+          continue
+        }
         const name = authors[Number(c.a.authorId)] ?? ''
         // the legacy copy of a threaded comment whose thread part is missing: not a note of its own
         if (name.startsWith('tc=')) continue
@@ -612,8 +621,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     if (!list) bySheet.set(at.sheet, (list = []))
     list.push(t)
   }
-  // the sheets with a comment that was added, changed, moved or deleted (the others have nothing to write)
-  const changed = new Set<string>()
+  // the sheets with a comment that was added, changed, moved or deleted, or with a copy too long (the others have nothing to write)
+  const changed = new Set<string>(store.longCopies)
   for (const id of store.touched) {
     const o = store.orig.get(id)
     if (o) changed.add(o.sheet)

@@ -91,6 +91,28 @@ describe('the copy of a thread for programs that do not read threads', () => {
     expect(told(events)).toEqual([])
   })
 
+  test('that a file has longer already is cut by a save with a change, whatever was changed; untouched the file stays as it is', async () => {
+    const { engine } = await openBook(await plain())
+    for (const c of [root(2, 'b'.repeat(20_000)), reply(3, 2, 'c'.repeat(20_000))]) await engine.call('comments.set', [c.id, c])
+    // (as 0.24.0 saved it: the whole thread in the copy)
+    const now = await saved(engine)
+    const { zipSync, unzipSync, strToU8 } = await import('fflate')
+    const parts = unzipSync(new Uint8Array(await now.blob.arrayBuffer()))
+    const whole = `Comment:\n    ${'b'.repeat(20_000)}\nReply:\n    ${'c'.repeat(20_000)}`
+    parts['xl/comments1.xml'] = strToU8(now.xml.replace(/Comment:[\s\S]*?(?=<\/t>)/, whole))
+    const old = new Blob([zipSync(parts) as Uint8Array<ArrayBuffer>])
+    const file = await openBook(old)
+    const same = await saved(file.engine)
+    expect(same.texts[0].length).toBeGreaterThan(40_000)
+    await file.engine.call('xlsx.load', [0])
+    await file.engine.call('xlsx.set', [0, [{ r: 3, c: 0, input: 'x' }]])
+    const cut = await saved(file.engine)
+    expect(cut.texts.map((t) => t.length)).toEqual([MAX])
+    expect(cut.threads).toBe(now.threads)
+    expect(told(file.events)).toEqual([])
+    expect(await list((await openBook(cut.blob)).engine)).toEqual(await list(engine))
+  })
+
   test('random threads of letters, line breaks and emoji: never longer, no character cut in two, every comment read again', async () => {
     let a = 7
     const rnd = (n: number) => {

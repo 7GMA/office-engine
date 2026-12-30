@@ -330,7 +330,7 @@ export class CommentsCtl {
   }
 
   cancelDraft() {
-    if (this.state.draft) this.set({ draft: null })
+    if (this.state.draft) this.set({ draft: null, ...this.saidOver() })
   }
 
   // ---------------------------------------------------------------- unsent replies and edits
@@ -357,7 +357,7 @@ export class CommentsCtl {
   }
 
   cancelEdit(id: string) {
-    if (this.unsent.delete(`edit:${id}`)) this.set({})
+    if (this.unsent.delete(`edit:${id}`)) this.set(this.saidOver())
   }
 
   /** whether thread `t` holds unsent text anywhere: a reply, or a change to one of its comments */
@@ -409,14 +409,17 @@ export class CommentsCtl {
   /** whether `text` is longer than a comment of a workbook can be, which is said; what was typed stays in its box */
   private tooLong(text: string, was?: string): boolean {
     if (this.host?.kind !== 'xlsx' || text.length <= MAX_COMMENT_TEXT || text === was) {
-      // (shortened: what was said of it is no longer so)
-      if (this.saidLong && this.state.notice === this.saidLong) this.set({ notice: null })
+      this.set(this.saidOver())
       return false
     }
     this.set({ notice: (this.saidLong = this.t.comments.tooLong(MAX_COMMENT_TEXT, text.length)) })
     return true
   }
   private saidLong?: string
+  /** takes away what was said of a text too long, once it is shortened or given up */
+  private saidOver(): { notice?: null } {
+    return this.saidLong && this.state.notice === this.saidLong ? { notice: null } : {}
+  }
 
   private quoteOf(rootId: string): string {
     return this.threads().find((t) => t.root.id === rootId)?.quote ?? ''

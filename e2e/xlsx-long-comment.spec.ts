@@ -42,5 +42,16 @@ test('a new comment, an answer and a change of 33,600 characters are refused; sh
   await box.fill('Shorter')
   await box.press('Enter')
   await cards.first().getByText('Shorter').waitFor()
+  expect(await notice.count()).toBe(0)
+
+  // a change that is given up takes the message along
+  await cards.first().getByRole('button', { name: 'More' }).first().click()
+  await v.page.getByRole('menuitem', { name: 'Edit' }).click()
+  const change = cards.first().locator('textarea').first()
+  await change.fill('z'.repeat(33_600))
+  await change.press('Enter')
+  await notice.getByText(refused).waitFor()
+  await change.press('Escape')
+  await v.page.waitForFunction(() => !document.querySelector('.de-cm-notice'))
   expect(v.errors).toEqual([])
 })

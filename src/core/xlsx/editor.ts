@@ -6601,7 +6601,7 @@ export class XlsxEditor {
       await pkg.setContentType(chain.target, null)
     }
     // after the sheets: a sheet given comments here links its drawing of them
-    if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    if (this.wb.comments.dirty || (this.wb.comments.longCopies.size && this.dirty)) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     const long = longComments(this.wb.comments, this.wb.sheets)
     if (long && long !== this.saidLong) this.onWarning?.(long)
     this.saidLong = long
