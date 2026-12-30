@@ -1080,6 +1080,7 @@ export const de: Strings = {
     deleteThreadTitle: 'Diese Unterhaltung löschen?',
     deleteCommentText: 'Die Antwort wird für alle entfernt.',
     deleteThreadText: 'Der Kommentar und seine Antworten werden für alle entfernt.',
+    tooLong: (most: number, now: number) => `Ein Kommentar fasst höchstens ${most.toLocaleString('de-DE')} Zeichen, dieser hat ${now.toLocaleString('de-DE')}: Er wurde nicht gespeichert.`,
     saveFailed: (message: string) => `Der Kommentar konnte nicht gespeichert werden: ${message}`,
     textGone: 'Der kommentierte Text ist nicht mehr vorhanden',
     openDraft: 'Entwurf öffnen',

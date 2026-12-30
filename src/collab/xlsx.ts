@@ -8,6 +8,7 @@ import type { DocumentClient } from '../core/worker/client'
 import type { CallsOf, Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, MAX_JOINED, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
 import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
+import { refuseLongComment, tooLongComment } from '../core/xlsx/comment-limit'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
@@ -221,6 +222,12 @@ export class XlsxCollab implements Adapter<XOp> {
     return this.nextId!()
   }
 
+  /** `send`, but where comment `c` is longer than a workbook holds: refused here, before it is shared (every copy applies what is sent) */
+  private fits(id: string, c: unknown, send: () => Promise<unknown>): Promise<unknown> {
+    if (!tooLongComment((c as { text?: unknown } | null)?.text)) return send()
+    return this.client.direct('comments.list').then((list) => (refuseLongComment(list, id, c), send()))
+  }
+
   captures(method: keyof Methods): boolean {
     return CAPTURED.has(method)
   }
@@ -232,16 +239,17 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.import':
         return this.importFile(this.path(a[0]), a[1], a[2] ?? {})
       case 'comments.set':
-        return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }).then((r) => (r as XlsxEditResult | null)?.was ?? null)
-      case 'xlsx.comment': {
-        const op: XOp = { t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }
-        // (a reply that opened its thread again is one step with that)
-        const last = this.commented
-        const top = this.undoStack.at(-1)
-        const after = a[2] && last && top?.kind === 'op' && top.id === last.id && op.c?.parent === last.cid ? last.id : undefined
-        this.commented = { id: op.id!, cid: op.cid }
-        return this.local(op, after)
-      }
+        return this.fits(a[0], a[1], () => this.submit!({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }).then((r) => (r as XlsxEditResult | null)?.was ?? null))
+      case 'xlsx.comment':
+        return this.fits(a[0], a[1], () => {
+          const op: XOp = { t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }
+          // (a reply that opened its thread again is one step with that)
+          const last = this.commented
+          const top = this.undoStack.at(-1)
+          const after = a[2] && last && top?.kind === 'op' && top.id === last.id && op.c?.parent === last.cid ? last.id : undefined
+          this.commented = { id: op.id!, cid: op.cid }
+          return this.local(op, after)
+        })
       case 'xlsx.set': {
         const opts = a[2] as SetOptions | undefined
         // (the locale goes with the op: each replica, and a server replaying the log, reads the numbers as typed)

@@ -1116,6 +1116,7 @@ export const en = {
     deleteThreadTitle: 'Delete this thread?',
     deleteCommentText: 'The reply is removed for everyone.',
     deleteThreadText: 'The comment and its replies are removed for everyone.',
+    tooLong: (most: number, now: number) => `A comment holds at most ${most.toLocaleString('en-US')} characters, and this one has ${now.toLocaleString('en-US')}: it was not saved.`,
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
     openDraft: 'Open draft',
