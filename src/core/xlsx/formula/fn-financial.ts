@@ -182,16 +182,17 @@ function db(cost: number, salv: number, life: number, period: number, month: num
 }
 
 /**
- * What a thing worth `bal` loses over [s, e] of the `left` periods it has: `rate` of its worth a period, or the straight
- * line over the periods left where that is larger, never below `salv`
+ * What a thing worth `bal` loses over [s, e] of the `left` periods it has: `f` / `life` of its worth a period, or the
+ * straight line over the periods left where that is larger, never below `salv`
  */
-function declining(bal: number, salv: number, left: number, rate: number, s: number, e: number, noSwitch: boolean): number {
+function declining(bal: number, salv: number, left: number, f: number, life: number, s: number, e: number, noSwitch: boolean): number {
   let total = 0
   for (let i = 0; i < Math.ceil(e); i++) {
     const room = Math.max(bal - salv, 0)
     // (of a last period shorter than one, the straight line is more than there is to lose: the part up to `e` is not)
     const line = noSwitch ? 0 : room / (left - i)
-    const dep = line > bal * rate ? line : Math.min(bal * rate, room)
+    const part = Math.min((bal * f) / life, bal)
+    const dep = line > part ? line : Math.min(part, room)
     const lo = Math.max(i, s)
     const hi = Math.min(i + 1, e)
     if (hi > lo) total += dep * (hi - lo)
@@ -203,13 +204,12 @@ function declining(bal: number, salv: number, left: number, rate: number, s: num
 /** VDB / DDB core: the depreciation over [s, e] */
 function vdb(cost: number, salv: number, life: number, s: number, e: number, f: number, noSwitch: boolean): number {
   need(e <= MAX_PERIODS)
-  const rate = Math.min(f / life, 1)
   const part = s % 1
-  if (noSwitch || !part) return declining(cost, salv, life, rate, s, e, noSwitch)
+  if (noSwitch || !part) return declining(cost, salv, life, f, life, s, e, noSwitch)
   // With the switch, Excel counts the periods anew from a start that is a fraction: the fraction is taken off first,
   // then the whole periods up to the start, then the ones asked for, each with the life that is left by then.
   const lose = (n: number, left: number) => {
-    const dep = declining(cost, salv, left, rate, 0, n, false)
+    const dep = declining(cost, salv, left, f, life, 0, n, false)
     cost -= dep
     return dep
   }
