@@ -77,14 +77,18 @@ function inBase(el: Element, n: number): [Node, number] | undefined {
 export function intoRuby(ranges: Range[], parts: Iterable<Element>, m: TextMatch): Range[] {
   if (!m.ruby || m.ruby.guide || !ranges.length) return ranges
   const list = [...parts]
-  const ends = [
-    [m.ruby.from, m.a, ranges[0], 'setStart'],
-    [m.ruby.to, m.b - 1, ranges[ranges.length - 1], 'setEnd'],
-  ] as const
-  for (const [n, o, range, set] of ends) {
-    const el = n === undefined ? undefined : rubyAt(list, o)
-    const place = el && inBase(el, n!)
-    if (place) range[set](...place)
+  // (a header drawn on several pages has a range and a ruby on each: each is narrowed by its own)
+  for (const range of ranges) {
+    const own = list.filter((p) => range.intersectsNode(p))
+    const ends = [
+      [m.ruby.from, m.a, 'setStart'],
+      [m.ruby.to, m.b - 1, 'setEnd'],
+    ] as const
+    for (const [n, o, set] of ends) {
+      const el = n === undefined ? undefined : rubyAt(own, o)
+      const place = el && inBase(el, n!)
+      if (place) range[set](...place)
+    }
   }
   return ranges
 }

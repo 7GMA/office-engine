@@ -1,6 +1,6 @@
 /** Find over a ruby in the page: what is marked, what is selected, what Replace leaves (#1165) */
 import { expect, test } from 'bun:test'
-import { bareDocx } from '../test/docx-builder'
+import { bareDocx, wordPart } from '../test/docx-builder'
 import { useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -45,5 +45,25 @@ test('the base and the guide of a ruby are found and marked, and Replace leaves 
   expect(await v.page.locator('.de-page .de-p').first().innerText()).toContain('BASE after, BX again')
   await v.page.getByText('1 match was not replaced').waitFor({ timeout: 5000 })
   expect(await v.page.locator('.de-page rt').getAttribute('data-guide')).toBe('guide')
+  expect(v.errors).toEqual([])
+})
+
+test('a ruby in a header that several pages draw is marked by its letters on each (#1165)', async () => {
+  const body = Array.from({ length: 100 }, (_, i) => `<w:p>${run(`filler ${i}`)}</w:p>`).join('')
+  const blob = await bareDocx(body, {
+    sectPr: '<w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="12240" w:h="15840"/>',
+    files: { 'word/h1.xml': wordPart('hdr', `<w:p>${run('head ')}${ruby('HEADER', 'guide')}${run(' end')}</w:p>`) },
+    rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
+    types: '<Override PartName="/word/h1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+  })
+  const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`, name: 'case.docx', editable: true }, { viewport: { width: 1000, height: 2400 } })
+  await v.page.locator('.de-page rt').nth(1).waitFor()
+  await v.page.locator('.de-scroll').focus()
+  await v.page.keyboard.press('ControlOrMeta+f')
+  await v.page.locator('.de-find input[aria-label="Find"]').fill('head')
+  await v.page.waitForTimeout(500)
+  const marked = await v.page.evaluate(() => ['de-find-cur', 'de-find'].flatMap((name) => [...((CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get(name) ?? [])].map((r) => r.toString())))
+  expect(marked.sort()).toEqual(['HEAD', 'HEAD', 'head', 'head'])
   expect(v.errors).toEqual([])
 })

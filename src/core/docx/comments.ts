@@ -131,7 +131,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
   void mainPath
   if (!paths.comments) return store
   const xml = await pkg.text(paths.comments)
-  store.rootTag = /<(\w+:)?comments\b[^>]*>/.exec(xml)?.[0]
+  store.rootTag = /<(\w+:)?comments\b(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(xml)?.[0]
   const raw = rawComments(xml)
   const root = parseXml(xml)
   // paraId → durable id / date (UTC) / parent paraId / done

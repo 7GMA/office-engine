@@ -70,6 +70,7 @@ const roots: [string, string][] = [
   ['single quotes', `<w:comments xmlns:w='${W}' xmlns:w14='${W14}' xmlns:mc='${MC}' mc:Ignorable='w14' ${vml}>`],
   ['the Strict namespaces', `<w:comments xmlns:w="${STRICT}" xmlns:w14="${W14}" ${vml}>`],
   ['another prefix for mc', `<w:comments xmlns:w="${W}" xmlns:ve="${MC}" xmlns:w14="${W14}" ${vml} ve:Ignorable="w14">`],
+  ['a > in a value of the root', `<w:comments xmlns:w="${W}" xmlns:q="urn:a" q:x="1>0" ${vml}>`],
   ['mc for something else', `<w:comments xmlns:w="${W}" xmlns:mc="urn:example:other" ${vml}>`],
 ]
 

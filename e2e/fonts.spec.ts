@@ -280,6 +280,32 @@ describe('fonts the host supplies', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('looking for such fonts fetches no face of the page that no text needs, and adds nothing to its text (#1165)', async () => {
+    const s = serve()
+    const v = await viewer(
+      { src: 'gen/wide.docx' },
+      {
+        setup: async (v) => {
+          await s.setup(v)
+          await v.page.addInitScript(() =>
+            document.addEventListener('DOMContentLoaded', () => {
+              const style = document.createElement('style')
+              style.textContent = ['400;url(/gen/css.ttf)', '700;url(/gen/bold.ttf)', '400;url(/gen/thai.ttf);unicode-range:U+E00-E7F']
+                .map((x) => `@font-face { font-family: "Wide Test"; font-weight: ${x.replace(';url', ';src:url')} }`)
+                .join('')
+              document.head.append(style)
+            }),
+          )
+        },
+      },
+    )
+    await pages(v)
+    await v.page.waitForTimeout(1000)
+    expect(s.fontRequests).toEqual(['/gen/css.ttf'])
+    expect(await v.page.evaluate(() => document.body.textContent!.includes('mmmm'))).toBe(false)
+    expect(v.errors).toEqual([])
+  })
+
   /** a number in a font 2 em a digit, which its column has room for by the file: drawn narrower, to end inside its cell */
   const fitted = async (v: Viewer) => {
     // (in the browser's own font it takes most of its width, or all of it)

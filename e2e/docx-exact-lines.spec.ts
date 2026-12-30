@@ -117,3 +117,9 @@ test('styling a paragraph of letters with marks takes time as its letters are ma
   ).toEqual(['relative', 'relative', 'relative'])
   expect(v.errors).toEqual([])
 })
+
+test('letters a virama joins are one element with one mark, so that they stay joined (#1165)', async () => {
+  const v = await open(exact(20, run('क्षत्रिय ក្ខ', '<w:em w:val="dot"/>')))
+  expect(await v.page.locator('.de-page .de-em').allTextContents()).toEqual(['क्ष', 'त्रि', 'य', 'ក្ខ'])
+  expect(v.errors).toEqual([])
+})

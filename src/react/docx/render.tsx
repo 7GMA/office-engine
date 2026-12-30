@@ -214,8 +214,11 @@ const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'tex
 /** the style of a run with its box, `sides` of which its neighbours go on with */
 const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => (s.bdr ? { ...css, ...runBoxCss(s.bdr, sides.includes('l'), sides.includes('r')) } : css)
 
-/** a letter, a number or a sign, with the marks that belong to it: what has an emphasis mark */
-const MARKED = /([\p{L}\p{N}\p{S}]\p{M}*)/u
+/**
+ * A letter, a number or a sign, with the marks that belong to it: what has an emphasis mark. Letters a virama (or the
+ * Khmer and Myanmar sign like it) joins are one, as they are drawn: apart in two elements they lose their joined form.
+ */
+const MARKED = /([\p{L}\p{N}\p{S}]\p{M}*(?:(?<=[\u094d\u09cd\u0a4d\u0acd\u0b4d\u0c4d\u0ccd\u0d4d\u0dca\u1039\u17d2\u1a60\u1b44\ua9c0]\u200d?)\p{L}\p{M}*)*)/u
 /** the marks of `text-emphasis`, half as large as the text */
 const MARK = { dot: '\u2022', underDot: '\u2022', circle: '\u25e6', comma: '\ufe45' } as const
 

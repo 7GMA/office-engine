@@ -232,6 +232,8 @@ function watchSet(changed: () => void) {
   const box = document.createElement('de-probe')
   box.setAttribute('aria-hidden', 'true')
   box.style.cssText = 'display:block;position:absolute;left:-99999px;top:0;width:0;height:0;overflow:hidden;visibility:hidden;margin:0;padding:0;border:0'
+  // (in a tree of its own: the lines are no part of the page's `textContent`)
+  const tree = box.attachShadow({ mode: 'open' })
   const probed = new Set<string>()
   const sized = sizeObserver(document.body, () => changed())
   return {
@@ -247,11 +249,11 @@ function watchSet(changed: () => void) {
           line.style.fontWeight = weight
           line.style.fontStyle = style
           line.textContent = PROBE_TEXT
-          box.append(line)
+          tree.append(line)
           sized.observe(line)
         }
       }
-      if (box.firstChild && !box.isConnected) document.body.append(box)
+      if (tree.firstChild && !box.isConnected) document.body.append(box)
     },
     stop() {
       sized.disconnect()
@@ -348,10 +350,16 @@ export function useDocFonts(): DocFonts {
     if (!set || !st.probes || st.watch.size === st.known.size) return
     const fresh = [...st.watch].filter((f) => !st.known.has(f))
     for (const f of fresh) st.known.add(f)
+    // (a probe is text in its family: it would fetch every face of it that waits for text to need it, in weights and
+    // scripts the document does not have. Such a family is told of by `loadingdone`)
+    const waiting = new Set<string>()
     set.forEach((face) => {
-      if (face.status === 'loaded' && fresh.includes(familyKey(face.family))) st.loaded.add(face)
+      const family = familyKey(face.family)
+      if (!fresh.includes(family)) return
+      if (face.status === 'loaded') st.loaded.add(face)
+      else waiting.add(family)
     })
-    st.probes.add(fresh)
+    st.probes.add(fresh.filter((f) => !waiting.has(f)))
   })
   return {
     gen,
