@@ -458,7 +458,7 @@ function query(a: Val[], ev: Ev): Val {
   const out: Value[][] = result.map((r) => r.out)
   if (head.some(Boolean)) out.unshift(head)
   if (!out.length) throw ERR.NA
-  return new ArrayV(out)
+  return new ArrayV(out, true)
 }
 
 /** order of two values in a query: nothing first, then by kind and value */
