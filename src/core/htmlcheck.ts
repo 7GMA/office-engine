@@ -5,7 +5,7 @@
  */
 import { headingRun } from './convert'
 import { latinLook } from './docx/scripts'
-import type { Block, Inline, Paragraph, Table } from './docx/types'
+import type { Block, Inline, Paragraph, RunStyle, Table } from './docx/types'
 import { firstWords, mergeSource, type SavedHtml } from './plainmerge'
 import { matchItems } from './textfile'
 
@@ -24,6 +24,12 @@ function plain(o: object, skip: (k: string, v: unknown) => boolean): string {
   return out.sort().join(';')
 }
 
+/** a run's look as a web page has it: one font and size, and one background (highlighting covers shading) */
+function shownLook(s: RunStyle): RunStyle {
+  const { hl, shd, ...look } = latinLook(s)
+  return { ...look, hl: hl ?? shd }
+}
+
 /** what a paragraph says, and its spacing where that is its own: of an item of a list (or one that was), it is the list's */
 function paragraph(p: Paragraph): Omit<Said, 'p'> {
   const h = p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
@@ -39,7 +45,7 @@ function paragraph(p: Paragraph): Omit<Said, 'p'> {
     if (r.t === 'text' || r.t === 'ref') {
       if (r.tc?.k === 'del' || r.s.vanish) continue
       // (a web page has one font and one size for all scripts, and what is set here is set for all of them)
-      const look = plain(latinLook(r.s), usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
+      const look = plain(shownLook(r.s), usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
       // (a link's blue and line are the link's, however they are given)
       const said = r.t === 'text' && r.href ? look.replace(/(?:color=[^;>]*|u=[^;>]*);?/g, '') : look
       for (const c of r.t === 'ref' && r.math ? [`$${r.math.tex}$`] : r.text) {
@@ -50,7 +56,7 @@ function paragraph(p: Paragraph): Omit<Said, 'p'> {
         if (space && !p.code && (!chars.length || atSpace())) continue
         if (c === '\n' && !p.code && atSpace() && chars[chars.length - 1][0] === ' ') chars.pop()
         // (and of a space's look only what is drawn without a letter)
-        chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl|shd)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
+        chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
       }
     } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}${r.href ? `>${r.href}` : ''}]`)
     else chars.push(`[${r.t}]`)

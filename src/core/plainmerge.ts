@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, RunSet, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { element, isBlock, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { backOf, element, isBlock, lookIn, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -85,7 +85,7 @@ function lookSet(d: Ctx | NonNullable<ImportPara['runs'][number]['set']>, href: 
     va: d.va ?? '',
     href: to,
     color: to ? '' : color(d.color ?? base?.color),
-    hl: color(d.hl ?? undefined),
+    hl: color(('box' in d ? backOf(d) : d.hl) ?? undefined),
     sz: d.sz ?? base?.sz ?? 11,
     font: familyOf(font || 'Calibri'),
   }
@@ -219,6 +219,7 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       if (r.s.vanish) continue
       const href = r.t === 'text' ? r.href : undefined
       const s = r.s
+      // (a background that is none of the colors a document can highlight with is shading there)
       const look = lookSet({ b: !!s.b, i: !!s.i, u: s.u, strike: s.strike || s.dstrike, va: s.va, color: color(s.color), hl: s.hl ?? s.shd, sz: s.sz ?? 11, font: s.font ? family(s.font) : undefined }, href, h)
       if (r.t === 'ref' && r.math) chars.push({ t: '\uFFFC', look: NO_LOOK, math: r.math })
       else {
@@ -613,7 +614,7 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
 
 // ---------------------------------------------------------------- writing
 
-const FORMATS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'CODE', 'KBD', 'SPAN', 'FONT', 'A'])
+const FORMATS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'CODE', 'KBD', 'MARK', 'SPAN', 'FONT', 'A'])
 const ATTR_NAME = /([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g
 /** an attribute with the white space before it, which goes with it */
 const SPACED_ATTR = new RegExp(`(\\s*)${ATTR_NAME.source}`, 'g')
@@ -752,6 +753,12 @@ class Writer {
     // an element that gives a look the text is not to have is left
     for (let k = chain.length - 1; k >= 0; k--) {
       const el = chain[k]
+      // (nothing in a `<mark>` can take its background away)
+      if (el.tagName === 'MARK' && !want.hl && this.look(base, chain, h).hl) {
+        const without = chain.filter((x) => x !== el)
+        if (!this.look(base, without, h).hl) chain = without
+        continue
+      }
       if (!(this.pure(el) || (el.tagName === 'A' && !want.href))) continue
       const without = chain.filter((x) => x !== el)
       if (differ(this.look(base, without, h), want) < differ(this.look(base, chain, h), want)) chain = without
@@ -1035,7 +1042,14 @@ function plan(file: File, doc: DocPara[]): Plan {
 function ctxOf(el: LElement): Ctx {
   const up: LElement[] = []
   for (let a: LElement | undefined = el; a?.parent; a = a.parent) up.push(a)
-  return up.reduceRight<Ctx>((c, a) => styleOf(a, c), {})
+  let c: Ctx = {}
+  let inCell = false
+  for (const a of up.reverse()) {
+    // (a table inside a cell is read as lines of text)
+    c = inCell ? styleOf(a, c) : lookIn(a, c)
+    inCell ||= a.tagName === 'TD' || a.tagName === 'TH'
+  }
+  return c
 }
 
 /** a table to be written where text looks as `has` says: what its text has of that is not said again */
@@ -1043,9 +1057,9 @@ function without(t: Table, has: Ctx): Table {
   const [ink, back] = [color(has.color), color(has.hl ?? undefined)]
   if (!ink && !back) return t
   const bare = (r: Inline): Inline => {
-    if (!('s' in r) || !r.s || !((ink && color(r.s.color) === ink) || (back && color(r.s.hl) === back))) return r
-    const { color: c, hl, ...rest } = r.s
-    return { ...r, s: { ...rest, ...(color(c) !== ink && c ? { color: c } : {}), ...(color(hl) !== back && hl ? { hl } : {}) } } as Inline
+    if (!('s' in r) || !r.s || !((ink && color(r.s.color) === ink) || (back && color(r.s.hl ?? r.s.shd) === back))) return r
+    const { color: c, hl, shd, ...rest } = r.s
+    return { ...r, s: { ...rest, ...(color(c) !== ink && c ? { color: c } : {}), ...(color(hl ?? shd) !== back ? { ...(hl ? { hl } : {}), ...(shd ? { shd } : {}) } : {}) } } as Inline
   }
   const block = (b: Block): Block => (b.t === 'p' ? { ...b, runs: b.runs.map(bare) } : b.t === 'tbl' ? without(b, has) : b)
   return { ...t, rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(block) })) })) }

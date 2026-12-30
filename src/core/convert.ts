@@ -748,7 +748,8 @@ export function textToParas(text: string): ImportPara[] {
 
 const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(HIGHLIGHT).map(([k, v]) => [v, k])))
 
-function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string {
+/** `shade`: the background as shading, which a run with a background of its own covers whichever way that one is written */
+function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away'], shade = false): string {
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
   // (said to be off too: in a heading, whose style has them, a run of a web page may be neither)
@@ -760,7 +761,7 @@ function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string
   const color = officeHex(set.color)
   if (color) x += `<w:color w:val="${color}"/>`
   if (set.sz) x += `<w:sz w:val="${Math.round(set.sz * 2)}"/><w:szCs w:val="${Math.round(set.sz * 2)}"/>`
-  const hl = set.hl ? HL_NAME[set.hl.toLowerCase()] : undefined
+  const hl = set.hl && !shade ? HL_NAME[set.hl.toLowerCase()] : undefined
   if (hl) x += `<w:highlight w:val="${hl}"/>`
   if (set.u && set.u !== 'none') x += `<w:u w:val="${set.u}"/>`
   const fill = hl ? undefined : officeHex(set.hl)
@@ -1160,7 +1161,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const styles =
     `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang ${fresh?.lang ?? 'w:val="en-US"'}/></w:rPr></w:rPrDefault>` +
     '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
-    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${rPrXml(opts.page?.look)}</w:style>` +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${rPrXml(opts.page?.look, undefined, undefined, true)}</w:style>` +
     headingStyles() +
     '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="40"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>' +
     '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>' +

@@ -14,7 +14,7 @@ import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
-import { hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
+import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
 const MAX_HTML_DEPTH = 512
@@ -172,27 +172,26 @@ function msoTabs(el: HElement, css: string): number {
   return m && TAB_FILL.test(textOf(el)) ? Number(m[1]) : 0
 }
 
-/** `named`: a name of CSS is a color too (`yellow`: a paste) */
-export function hex(color: string | null | undefined, named = false): string | undefined {
+/** a color of CSS as '#rrggbb', a name too (`yellow`); undefined for what is none (`inherit`) or shows nothing (`transparent`) */
+export function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
   const c = color.trim().toLowerCase()
-  if (/^#[0-9a-f]{6}$/.test(c)) return c
-  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
-  const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(c)
-  if (m) {
-    if (m[4] !== undefined && Number(m[4]) === 0) return undefined
-    return '#' + [m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, '0')).join('')
-  }
-  return named ? namedColor(c) : undefined
+  if (/^#[0-9a-f]{6}(?:ff)?$/.test(c)) return c.slice(0, 7)
+  if (/^#[0-9a-f]{3}f?$/.test(c)) return '#' + [...c.slice(1, 4)].map((x) => x + x).join('')
+  return namedColor(c) ?? functionColor(c)
 }
+
+/** the color in an attribute (`bgcolor`, `color` of a `<font>`), which old pages write without its `#` too */
+const attrHex = (v: string | null): string | undefined => hex(v) ?? (/^\s*[0-9a-f]{6}\s*$/i.test(v ?? '') ? '#' + v!.trim().toLowerCase() : undefined)
 
 /** what a paste's style sheet can say of an element's look */
 const LOOK = ['fontWeight', 'fontStyle', 'textDecoration', 'textDecorationLine', 'color', 'backgroundColor', 'fontSize', 'fontFamily', 'verticalAlign', 'textAlign'] as const
 
 /** the color in a `background`, which can say more; one without a color takes away what was there */
 function backgroundOf(css: string): string {
-  const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(css)
-  return c ? c[0] : (css.replace(/url\([^()]*\)/gi, ' ').split(/\s+/).find((w) => namedColor(w)) ?? 'transparent')
+  const said = css.replace(/url\((?:"[^"]*"|'[^']*'|[^()"']*)\)/gi, ' ')
+  // (a whole word: not the end of `var(--red)`)
+  return said.match(/#[0-9a-f]+\b|(?:rgb|hsl)a?\([^()]*\)|(?<![\w-])[a-z]+(?![\w(-])/gi)?.find((c) => c[0] === '#' || c.includes('(') || namedColor(c)) ?? 'transparent'
 }
 
 /** declarations as an element's look; `background` as the color in it */
@@ -272,6 +271,10 @@ function pastedFont(list: string): string | undefined {
   return /monospace/i.test(kinds) ? 'Courier New' : /(?:^|[ -])serif/i.test(kinds.replace(/sans-serif/gi, '')) ? 'Times New Roman' : 'Arial'
 }
 
+/** elements with a `bgcolor`, and of them those whose cells are filled with it */
+const BACKED = /^(?:BODY|TABLE|THEAD|TBODY|TFOOT|TR|T[DH])$/
+const CELLS = /^T[RDH]$/
+
 export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
@@ -311,13 +314,18 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
       break
     }
     case 'FONT': {
-      const c = hex(el.getAttribute('color'), base.paste)
+      const c = attrHex(el.getAttribute('color'))
       if (c) s.color = c
       const f = el.getAttribute('face')
       if (f && base.paste) s.fontName = pastedFont(f) ?? s.fontName
       else if (f) s.fontName = f.split(',')[0].replace(/['"]/g, '').trim()
       break
     }
+    case 'MARK':
+      // (black on yellow, in a browser)
+      s.hl = '#ffff00'
+      if (s.color) s.color = '#000000'
+      break
     case 'CODE':
     case 'KBD':
       s.fontName = 'Courier New'
@@ -336,6 +344,11 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
       if (base.paste) s.b = true
       break
   }
+  // (a page's or a table's is behind the text, not of it; a cell and a row of cells are filled with theirs, see `tableOf`)
+  if (!base.paste && BACKED.test(el.tagName)) {
+    const back = attrHex(el.getAttribute('bgcolor'))
+    if (back) s.box = CELLS.test(el.tagName) ? undefined : back
+  }
   const st = base.look?.(el) ?? el.style
   if (st.fontWeight) s.b = st.fontWeight === 'bold' || st.fontWeight === 'bolder' || Number(st.fontWeight) >= 600
   if (st.fontStyle) s.i = st.fontStyle === 'italic' || st.fontStyle === 'oblique'
@@ -343,10 +356,13 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (deco.includes('underline')) s.u = 'single'
   if (deco.includes('line-through')) s.strike = true
   if (st.textDecoration === 'none' && el.tagName !== 'A') s.u = undefined
-  const c = hex(st.color, base.paste)
+  const c = hex(st.color)
   if (c) s.color = c
-  const bg = hex(st.backgroundColor, base.paste)
+  const bg = hex(st.backgroundColor)
   if (bg && bg !== '#ffffff') s.hl = bg
+  // (white is the page's own, so none: but over another one, which it covers. A cell is filled with it)
+  else if (bg) s.hl = base.hl && !CELLS.test(el.tagName) ? bg : undefined
+  else if (el.tagName === 'MARK' && st.backgroundColor) s.hl = base.hl
   if (st.fontSize) {
     const pt = sizePt(st.fontSize)
     if (pt && pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
@@ -387,9 +403,12 @@ function light(color: string | undefined): boolean {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.75
 }
 
+/** the background text is given: its own, or, light text in a dark box, that of the box: without it, it would not be seen */
+export const backOf = (c: Ctx): string | undefined => c.hl ?? (c.box && light(c.color) && !light(c.box) ? c.box : undefined)
+
 function toRun(text: string, c0: Ctx): Inline {
-  // (light text on a box's dark background keeps that background, or it would not be seen)
-  const c: Ctx = c0.box && !c0.hl && light(c0.color) && !light(c0.box) ? { ...c0, hl: c0.box } : c0
+  const hl = backOf(c0)
+  const c: Ctx = hl !== c0.hl ? { ...c0, hl } : c0
   const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, pre: _pre, look: _look, ...rest } = c
   const s: RunStyle = { ...rest }
   if (fontName) s.font = cssFont(fontName)
@@ -550,7 +569,7 @@ function styleIn(el: HElement, base: Ctx, layout: boolean): Ctx {
   const s = styleOf(el, base)
   if (layout && BOXES.has(el.tagName)) {
     // (as `background-color`, or the `bgcolor` newsletters still write)
-    const own = s.hl !== base.hl ? s.hl : hex(el.getAttribute('bgcolor'))
+    const own = s.hl !== base.hl ? s.hl : attrHex(el.getAttribute('bgcolor'))
     if (own) s.box = own
     s.hl = base.hl
   }
@@ -991,39 +1010,59 @@ function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
   return Array.from(out, (w) => w ?? {})
 }
 
+const background = (el: HElement, look: HStyle) => hex(look.backgroundColor) ?? attrHex(el.getAttribute('bgcolor'))
+
+/** `styleOf` in a table that is made as one: the background of the table, a part of it, a row or a cell fills the cells, and is not the text's (nor is what is around the table) */
+export function lookIn(el: HElement, base: Ctx): Ctx {
+  const s = styleOf(el, base)
+  if (!/^T(?:ABLE|R|D|H|HEAD|BODY|FOOT)$/.test(el.tagName)) return s
+  if (background(el, base.look?.(el) ?? el.style)) {
+    delete s.hl
+    delete s.box
+  }
+  return s
+}
+
 /** `read`: a file's, whose rows and cells that are not shown are left out and whose empty cells have a paragraph */
 function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: Read): PastedCell[][] {
   const file = !!(read.from || read.special)
   const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
   const own = !!read.cells
-  /** the look text takes from a part of the table; its background is the cell's */
-  const within = (el: HElement, base: Ctx): Ctx => (own ? { ...styleIn(el, base, true), box: base.box } : styleIn(el, base, layout))
-  const back = (el: HElement | undefined) => el && (hex((c.look?.(el) ?? el.style).backgroundColor, c.paste) ?? hex(el.getAttribute('bgcolor'), c.paste))
-  // (asked once: a browser reads a style anew each time)
-  const whole = own ? back(table) : undefined
-  const fills = new Map<HElement, string | undefined>()
-  const partBack = (el: HElement | undefined) => {
-    if (el && !fills.has(el)) fills.set(el, back(el))
-    return el && fills.get(el)
+  /** a paste's cells that come without what fills them (into cells of a document): the text keeps the background its cell or table says as CSS, and any other where it would not be read without */
+  const bare = !!c.paste && !own
+  const back = (el: HElement) => background(el, c.look?.(el) ?? el.style)
+  /** what an element of the table gives the text in it */
+  const within = (el: HElement, base: Ctx): Ctx => {
+    if (layout) return styleIn(el, base, true)
+    return bare && /^T(?:ABLE|D|H)$/.test(el.tagName) ? styleOf(el, back(el) ? { ...base, hl: undefined } : base) : lookIn(el, base)
   }
+  // (a mail's table may be there for the layout: its background is told by `box`, where the text needs it)
   const tc = within(table, c)
+  /** the table, and each part of it: its background, the look its rows take, and where their text stands (asked once: a browser reads a style anew each time) */
+  const said = new Map<HElement | undefined, { fill?: string; look: Ctx; place?: Place }>([[undefined, { fill: layout ? undefined : back(table), look: tc, place: read.place }]])
+  const partOf = (el: HElement | undefined) => {
+    let is = said.get(el)
+    if (!is) said.set(el, (is = { fill: back(el!) ?? said.get(undefined)!.fill, look: within(el!, tc), place: read.place && placeOf(el!, read.place) }))
+    return is
+  }
   // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => !(file || c.paste) || !read.hidden!(el)
   const parts = new Map<HElement, HElement>()
   return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
     const part = parts.get(tr)
-    const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
-    const around = back(tr) ?? (own ? partBack(part) ?? whole : undefined)
+    const of = partOf(part)
+    const rc = within(tr, of.look)
+    const around = back(tr) ?? of.fill
+    const place = of.place && placeOf(tr, of.place)
     return cellsOf(tr).filter(shown).map((el) => {
       const says = (x: HElement | undefined) => x && c.look && alignIn(x, c.look(x))
       // (a header cell is in the middle where nothing says how it is aligned)
       const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (c.look && el.tagName === 'TH' ? 'center' : undefined)
       const fill = back(el) ?? around
       const cc = within(el, rc)
-      // (what is around the table is not behind the text of a cell with a color of its own)
-      if (own && fill) cc.hl = cc.box = undefined
+      if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
+      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
       return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
@@ -1240,8 +1279,7 @@ function parseStyle(css: string | null): HStyle {
     if (!v) continue
     st[prop.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())] = v
     if (prop === 'background') {
-      const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(v)
-      if (c) st.backgroundColor ??= c[0]
+      st.backgroundColor ??= backgroundOf(v)
     }
   }
   return st as HStyle

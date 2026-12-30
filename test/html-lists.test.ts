@@ -238,6 +238,18 @@ test('what a table gives its text is not said at a paragraph or a cell of it (#1
   expect((await edited(src, [type(() => place('1.0.0.0', 6), ' all')])).text).toBe(src.replace('Colors', 'Colors all'))
 })
 
+test('text with a background of its own shows it on a page that has one, and is not said to be lost', async () => {
+  for (const [page, own] of [['black', 'tomato'], ['#000000', '#ffe4b5'], ['#ffe4b5', 'yellow'], ['navy', 'white']]) {
+    const src = `<body style="background:${page}">\n<p>one</p>\n<p><b style="background:${own}">aa </b>bb</p>\n</body>\n`
+    const back = (d: D) => d.st.blocks[1].runs.map((r: any) => r.s.hl ?? r.s.shd)
+    let was: (string | undefined)[] = []
+    const same = await edited(src, [(d) => void (was = back(d))])
+    expect([page, same.text, same.lost]).toEqual([page, src, []])
+    expect(was[0]).toBe({ tomato: '#ff6347', yellow: '#ffff00', white: '#ffffff' }[own] ?? own)
+    expect(await edited(src, [type((d) => at(d, 'aa', 2), 'x')])).toMatchObject({ text: src.replace('aa', 'aax'), lost: [] })
+  }
+})
+
 test('a list that begins with a deeper one still begins at its own number', async () => {
   const { page } = await edited('<ol start="4"><ol><li>x</li></ol><li>y</li><li>z</li></ol>\n<ol start="7"></ol>\n<ol><li>a</li></ol>\n', [])
   expect(page).toEqual(['  1. x', '4. y', '5. z', '1. a'])
