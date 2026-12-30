@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Range, SheetOp, XlsxClip } from '../src/core/xlsx/types'
 import { moveRefsInFormula, type MoveOp } from '../src/core/xlsx/formula'
 import { at, book, openBook, rows, type BookSpec, type Opened } from './xlsx-builder'
+import { sales } from './xlsx-sales'
 
 const range = (ref: string): Range => {
   const [a, b = a] = ref.split(':').map(at)
@@ -103,5 +104,80 @@ describe('a duplicated sheet reads its own cells by the names too (#1225)', () =
     expect(copy).toEqual(['Both', 'Costs', 'Mine', 'TaxRate', 'Twice'])
     const re = await openBook(zip.blob, 1)
     expect(await shown(re, 1, 'B5', 'B6', 'B7')).toEqual(['5900', '1180', '14.8'])
+  })
+})
+
+/** the table's range and the sheet that holds it, in the saved file */
+async function tableIn(o: Opened) {
+  const zip = await o.save()
+  const part = await zip.text('xl/tables/table1.xml')
+  const holds = []
+  for (const n of [1, 2]) {
+    const rp = `xl/worksheets/_rels/sheet${n}.xml.rels`
+    const rels = zip.has(rp) ? await zip.text(rp) : ''
+    const id = /Id="([^"]*)"[^>]*Target="[^"]*table1\.xml"/.exec(rels)?.[1] ?? /Target="[^"]*table1\.xml"[^>]*Id="([^"]*)"/.exec(rels)?.[1]
+    const sheet = await zip.text(`xl/worksheets/sheet${n}.xml`)
+    const parts = (sheet.match(/<tablePart [^>]*>/g) ?? []).map((x) => /r:id="([^"]*)"/.exec(x)![1])
+    expect(parts).toEqual(id ? [id] : [])
+    if (id) holds.push(n)
+  }
+  return { ref: / ref="([^"]*)"/.exec(part)![1], filter: /<autoFilter ref="([^"]*)"/.exec(part)?.[1], holds, zip }
+}
+
+describe('a whole table that is cut goes with its cells (#1233)', () => {
+  const state = async (o: Opened, sheet: number, ...refs: string[]) => [await shown(o, sheet, ...refs), await shown(o, 1, 'A1', 'B1', 'C1'), await formulas(o, 1, 'A1', 'B1', 'C1')]
+  const before = [['=SUM(Sales[Amount])', '=SUM(Data!D2:D6)', '=Data!A2']]
+
+  test('on its sheet: range, filter, names of columns and totals; Undo and Redo', async () => {
+    const o = await open(sales())
+    const res = await cutPaste(o, 'A1:D6', 'H1')
+    expect(await state(o, 0, 'H1', 'K1', 'K2', 'F8', 'A1')).toEqual([['Item', 'Amount', '20', '1000', ''], ['1000', '1000', 'pen'], ['=SUM(Sales[Amount])', '=SUM(Data!K2:K6)', '=Data!H2']])
+    expect(res.layout).toBeDefined()
+    expect(await tableIn(o)).toMatchObject({ ref: 'H1:K6', filter: 'H1:K6', holds: [1] })
+    await undo(o)
+    expect(await state(o, 0, 'A1', 'D1', 'D2', 'F8', 'H1')).toEqual([['Item', 'Amount', '20', '1000', ''], ['1000', '1000', 'pen'], ...before])
+    expect(await tableIn(o)).toMatchObject({ ref: 'A1:D6', holds: [1] })
+    await redo(o)
+    expect(await tableIn(o)).toMatchObject({ ref: 'H1:K6', holds: [1] })
+    const re = await openBook((await o.save()).blob)
+    await re.load(1)
+    expect([await shown(re, 0, 'H1', 'K6', 'F8'), await shown(re, 1, 'A1', 'B1')]).toEqual([['Item', '600', '1000'], ['1000', '1000']])
+  })
+
+  test('a move by one row or column over itself keeps its header', async () => {
+    for (const [to, ref] of [['A2', 'A2:D7'], ['B1', 'B1:E6']]) {
+      const o = await open(sales())
+      await cutPaste(o, 'A1:D6', to)
+      expect([await shown(o, 1, 'A1', 'B1'), (await tableIn(o)).ref]).toEqual([['1000', '1000'], ref])
+      await undo(o)
+      expect([await shown(o, 0, 'A1', 'D1', 'D6'), (await tableIn(o)).ref]).toEqual([['Item', 'Amount', '600'], 'A1:D6'])
+    }
+  })
+
+  test('to another sheet, and back by Undo', async () => {
+    const o = await open(sales({ totals: true }))
+    await o.load(1)
+    await cutPaste(o, 'A1:D7', 'B3', 0, 1)
+    expect([await shown(o, 1, 'B3', 'E3', 'E4', 'E9', 'A1', 'C1'), await shown(o, 0, 'A1')]).toEqual([['Item', 'Amount', '20', '1000', '1000', 'pen'], ['']])
+    expect(await formulas(o, 1, 'A1', 'E9')).toEqual(['=SUM(Sales[Amount])', '=SUBTOTAL(109,Sales[Amount])'])
+    await o.set(1, 'C4', '12')
+    expect(await shown(o, 1, 'A1', 'E9')).toEqual(['1100', '1100'])
+    await undo(o)
+    expect(await tableIn(o)).toMatchObject({ ref: 'B3:E9', filter: 'B3:E8', holds: [2] })
+    const re = await openBook((await o.save()).blob, 1)
+    expect(await shown(re, 1, 'A1', 'E9')).toEqual(['1000', '1000'])
+    await undo(o)
+    expect([await shown(o, 0, 'A1', 'D7'), await shown(o, 1, 'A1', 'B3')]).toEqual([['Item', '1000'], ['1000', '']])
+    expect(await tableIn(o)).toMatchObject({ ref: 'A1:D7', holds: [1] })
+    await redo(o)
+    expect(await tableIn(o)).toMatchObject({ ref: 'B3:E9', holds: [2] })
+  })
+
+  test('not onto merged cells, and nothing changes; a part of a table stays', async () => {
+    const o = await open(sales({ more: '<mergeCells count="1"><mergeCell ref="J8:K8"/></mergeCells>' }))
+    await expect(cutPaste(o, 'A1:D6', 'H5')).rejects.toThrow('cannot be moved onto')
+    expect([await shown(o, 0, 'A1', 'D6', 'H5'), (await tableIn(o)).ref]).toEqual([['Item', '600', ''], 'A1:D6'])
+    await cutPaste(o, 'A5:D6', 'H20')
+    expect((await tableIn(o)).ref).toBe('A1:D6')
   })
 })

@@ -1598,9 +1598,10 @@ export async function renameTableColumns(pkg: OpcPackage, part: string, names: M
  * shapes are linked to (those of `own`, the sheets whose controls follow cells that move; every one of them for a sheet
  * renamed or deleted), and, for rows / columns inserted or deleted, the tables, pictures, charts and pivot tables of
  * the sheet itself, which are on cells (`own`). The formulas of the tables of every sheet of `book` follow as those of
- * cells do, and a table with none of its cells left is taken out of the package.
+ * cells do, and a table with none of its cells left is taken out of the package. `carried`: the tables a cut takes
+ * with it (their range, filter and sort move; which sheet holds one is the caller's).
  */
-export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own, measures?: { was: Measure; now: Measure }): Promise<FollowedParts> {
+export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own, measures?: { was: Measure; now: Measure }, carried?: ReadonlySet<string>): Promise<FollowedParts> {
   const parts: PartEdit[] = []
   const found: FollowedParts = { parts, headers: [], gone: [], removed: [] }
   // (a sort moves cells within a range: nothing outside the sheet refers to their places)
@@ -1625,6 +1626,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
     for (const rel of (await pkg.rels(s.path).catch(() => undefined))?.values() ?? []) {
       if (!rel.type.endsWith('/table') || rel.external) continue
       const table = (xml: string) => {
+        if (t.kind === 'move' && carried?.has(rel.target)) return movedTable(xml, t.move)
         const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found)
         if (next !== null) return next
         dropped.push(rel.target)
@@ -1701,6 +1703,24 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
     return want.get(`${key}\n${n}`) ?? token
   })
   return out.join('')
+}
+
+/** a table that a cut takes along, cells and all: what it says of its cells says where they are now */
+function movedTable(xml: string, m: MoveOp): string {
+  const nodes = parseRaw(xml)
+  const walk = (n: RNode) => {
+    const ref = getAttr(n, 'ref')
+    const g = ref === undefined ? undefined : areasOf(ref.replace(/\$/g, ''))?.[0]
+    if (g) setAttr(n, 'ref', `${colName(g.c0 + m.dc)}${g.r0 + m.dr + 1}:${colName(g.c1 + m.dc)}${g.r1 + m.dr + 1}`)
+    const kind = local(n.q)
+    if (kind === 'calculatedColumnFormula' || kind === 'totalsRowFormula') {
+      const was = textContent(n)
+      const now = moveRefsInFormula(was, m, m.to, m.from)
+      if (now !== was) n.c = [escText(now)]
+    } else for (const k of n.c) if (isNode(k)) walk(k)
+  }
+  walk(rootEl(nodes)!)
+  return serialize(nodes)
 }
 
 /**

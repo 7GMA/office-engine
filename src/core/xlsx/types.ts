@@ -967,6 +967,7 @@ export const ARRAY_PART = 'This would change part of an array formula, which is 
 export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
 export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
 export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const TABLE_OVERLAP = 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.'
 export const TABLE_HEADER = 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
