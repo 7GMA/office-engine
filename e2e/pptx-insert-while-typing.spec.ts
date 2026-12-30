@@ -280,6 +280,20 @@ test('what an input method is composing when a shape is put in stays in its text
   expect(v.errors).toEqual([])
 })
 
+test('a word left mid-composition on a shape that is scrolled away does not hold up the next shape', async () => {
+  const v = await open()
+  await v.pick('Insert', 'Rectangle')
+  await v.page.locator('.de-shape-sel').waitFor()
+  const ime = await v.page.context().newCDPSession(v.page)
+  await ime.send('Input.imeSetComposition', { text: 'ab', selectionStart: 2, selectionEnd: 2 })
+  await v.page.locator('.de-slide-frame').first().hover()
+  for (let i = 0; i < 8; i++) await v.page.mouse.wheel(0, 700)
+  await v.page.locator('.de-shape-type').waitFor({ state: 'detached' })
+  await v.pick('Insert', 'Diamond')
+  await v.page.locator('.de-shape-sel').waitFor({ timeout: 5000 })
+  expect(v.errors).toEqual([])
+})
+
 test('another text clicked meanwhile keeps the keys that follow; what was typed before is in the new shape', async () => {
   for (const name of ['Rectangle', 'Text box']) {
     const v = await open(700)

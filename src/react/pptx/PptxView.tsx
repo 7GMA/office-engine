@@ -266,6 +266,8 @@ interface Coming {
   path: string
   box: Box
   field?: HTMLTextAreaElement | null
+  /** an input method is composing in the field. Its own: a field taken away mid-word says no end of it */
+  composing?: boolean
 }
 
 export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = true }: PptxViewProps) {
@@ -725,7 +727,6 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // the focus is in a field of the view while a shape with a text is selected: what it gets goes into the shape's text
   const typeRef = useRef<HTMLTextAreaElement>(null)
   const [composing, setComposing] = useState(false)
-  const composingNow = useLatest(composing)
   const typed = (field: HTMLTextAreaElement) => {
     const text = field.value
     field.value = ''
@@ -1161,7 +1162,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       const { field } = mine
       const [top, sid] = [el.top, el.t === 'shape' ? el.sid : undefined]
       // (what an input method is composing in the field is taken when it ends; nothing waits for that)
-      if (field && sid !== undefined && composingNow.current && focused() === field) field.addEventListener('compositionend', () => setTimeout(() => void take(top, sid)), { once: true })
+      if (field && sid !== undefined && mine.composing && focused() === field) field.addEventListener('compositionend', () => setTimeout(() => void take(top, sid)), { once: true })
       else await take(top, sid)
     })
   }
@@ -1934,7 +1935,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const own = coming.find((x) => x.field === e.target)?.field
     if (own && e.nativeEvent.isComposing) return
     if (own && !(e.key.startsWith('Page') || newSlideKey(e) || (command && (k === 's' || (k === 'z' && !own.value))))) {
-      if (e.key === 'Tab' || (e.key === 'Enter' && !own.value) || textCommand(e) || (command && /^[bdgiku[\]]$/.test(k))) e.preventDefault()
+      // (Home and End scroll the slides from an empty field, on a Mac from any: they move the caret of its text only)
+      if (((e.key === 'Home' || e.key === 'End') && (!own.value || isApple())) || e.key === 'Tab' || (e.key === 'Enter' && !own.value) || textCommand(e) || (command && /^[bdgiku[\]]$/.test(k))) e.preventDefault()
       return
     }
     if (onShapeKey(e)) return
@@ -2196,7 +2198,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
                 ref={(el) => void (c.field = el)}
                 {...typeField}
                 style={{ left: left + c.box.x * scale, top: PAD + indexOf(c.path) * pitch + (c.box.y + c.box.h) * scale, width: Math.max(120, c.box.w * scale) }}
-                onCompositionEnd={() => setComposing(false)}
+                onCompositionStart={() => ((c.composing = true), setComposing(true))}
+                onCompositionEnd={() => ((c.composing = false), setComposing(false))}
               />
             ))}
             {typable && selected && (
