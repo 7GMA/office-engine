@@ -129,7 +129,7 @@ describe('tables made by chance', () => {
 
   test('each cell looks as the elements around it say, and a letter typed changes nothing else', async () => {
     const seen = new Set<string>()
-    for (let n = 0; n < Number(process.env.N ?? 120); n++) {
+    for (let n = 0; n < 120; n++) {
       const want: string[] = []
       const letters = () => 'c' + want.length
       const around = [said(), said()]
