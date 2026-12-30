@@ -135,3 +135,14 @@ describe('a sort in a room', () => {
     expect(s.join()).toContain('0!5,4:bagpen:=Summary!C1&A6')
   }, 30000)
 })
+
+describe('a row inserted below a range with rules in a room', () => {
+  test('both copies grow them, and Undo takes the row and the growth back', async () => {
+    const r = await two(sales({ more: '<dataValidations count="1"><dataValidation type="list" sqref="H2:H6"><formula1>"a,b"</formula1></dataValidation></dataValidations>' }))
+    const start = await same([r.a, r.b])
+    await r.a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 6, n: 1 })
+    expect((await same([r.a, r.b])).join()).toContain('sqref="H2:H7"')
+    await r.a.client.call('xlsx.undo')
+    expect(await same([r.a, r.b])).toEqual(start)
+  }, 30000)
+})

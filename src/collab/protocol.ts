@@ -269,7 +269,8 @@
  *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
  *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
  *   references to other sheets as they are; `Table[@Column]` reads the row of the
- *   formula's cell from other sheets too
+ *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
+ *   inserted right after them
  */
 export const OPS_REV = 126
 

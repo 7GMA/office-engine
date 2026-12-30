@@ -277,3 +277,39 @@ test('a table that grows by the row a formula on another sheet is in: it reads t
   await undo(o)
   expect(await shown(o, 2, 'A7')).toEqual(['#VALUE!'])
 })
+
+describe('a row inserted right below a range that gives it its format gets its rules too (#1294)', () => {
+  const x14 = '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="expression" priority="3" id="{00000000-0000-0000-0000-000000000001}"><xm:f>$C2="Late"</xm:f><x14:dxf/></x14:cfRule><xm:sqref>C2:C6</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>'
+  const spec = (): BookSpec => ({
+    sheets: [{
+      name: 'S',
+      rows: rows([['Task', 'Who', 'State'], ...Array.from({ length: 5 }, (_, i) => [`t${i}`, 'x', 'Open'])]),
+      tail:
+        '<conditionalFormatting sqref="C2:C6 A2:A3"><cfRule type="expression" priority="1"><formula>$C2="Done"</formula></cfRule></conditionalFormatting>' +
+        '<conditionalFormatting sqref="C7:C8"><cfRule type="expression" priority="2"><formula>$C7="Done"</formula></cfRule></conditionalFormatting>' +
+        '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="C2:C6"><formula1>"Open,Done,Late"</formula1></dataValidation></dataValidations>' + x14,
+    }],
+  })
+  const sqrefs = async (o: Opened) => {
+    const xml = await (await o.save()).text('xl/worksheets/sheet1.xml')
+    return [...xml.matchAll(/sqref="([^"]*)"|<xm:sqref>([^<]*)</g)].map((m) => m[1] ?? m[2])
+  }
+
+  test('a row and a column; a row inside, and the rules of what is below, as before; Undo and Redo', async () => {
+    const o = await open(spec())
+    const before = await sqrefs(o)
+    expect(before).toEqual(['C2:C6 A2:A3', 'C7:C8', 'C2:C6', 'C2:C6'])
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 6, n: 2 }])
+    expect(await sqrefs(o)).toEqual(['C2:C8 A2:A3', 'C9:C10', 'C2:C8', 'C2:C8'])
+    await undo(o)
+    expect(await sqrefs(o)).toEqual(before)
+    await redo(o)
+    expect(await sqrefs(o)).toEqual(['C2:C8 A2:A3', 'C9:C10', 'C2:C8', 'C2:C8'])
+    await undo(o)
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'insertCols', at: 3, n: 1 }])
+    expect(await sqrefs(o)).toEqual(['C2:D6 A2:A3', 'C7:D8', 'C2:D6', 'C2:D6'])
+    await undo(o)
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 3, n: 1 }])
+    expect((await sqrefs(o))[0]).toBe('C2:C7 A2:A4')
+  })
+})

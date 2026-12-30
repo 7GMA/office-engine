@@ -4591,12 +4591,14 @@ export class XlsxEditor {
             if (pos >= at && pos < at - delta) this.wb.calc.release(sheet, key)
           }
         }
-        const edits = shiftSheet(d, name, axis, at, delta, others)
+        // (rows put right under the header row of a table take the format of its data, not its rules)
+        const heads = axis === 'row' && delta > 0 ? this.wb.tables.filter((t) => t.sheet === name && t.headers && t.r0 === at - 1 && t.r1 >= at).map((t): [number, number] => [t.c0, t.c1]) : []
+        const edits = shiftSheet(d, name, axis, at, delta, others, heads)
         if (delta > 0) dressInserted(d, axis, at, delta, this.wb.tables.filter((t) => t.sheet === name))
         // (the sizes the drawing is written for move with the rows: it is fitted to them as they were and are)
         const was = d.measure
         if (was) d.measure = { ...was, [axis]: was[axis].shifted(at, delta, measureOf(d)[axis]) }
-        const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at, delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}) } }
+        const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at, delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}), ...(heads.length ? { heads } : {}) } }
         const ref: RefChange = { kind: 'shift', path: this.wb.sheets[sheet].path, sheet: name, shift: shift.shift }
         this.follow(ref)
         // what else points at the cells follows them: names, tables, pictures, charts (the sheet's own filters, links… when it is written)

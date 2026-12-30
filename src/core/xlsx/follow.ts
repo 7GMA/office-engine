@@ -37,6 +37,8 @@ export interface Shift {
   delta: number
   /** the sheet's `rowLimit`, where it is not Excel's */
   rows?: number
+  /** of rows inserted right under the header row of tables: their columns (what ends there takes no row, see `grown`) */
+  heads?: [number, number][]
 }
 
 /** the last row / column of the sheet of a shift */
@@ -72,24 +74,35 @@ function shiftSpan(a: number, b: number, s: Shift, max: number): [number, number
 
 const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
 
+/**
+ * A rule (validation, conditional format) on cells that end right before rows / columns inserted goes on over them, as
+ * the format they take from there does (Excel). Under the header row of a table that format is the data's, not its.
+ */
+function grown(span: [number, number], s: Shift, cols: [number, number]): [number, number] {
+  if (s.delta <= 0 || span[1] !== s.at - 1 || s.heads?.some(([a, b]) => cols[0] >= a && cols[1] <= b)) return span
+  return [span[0], Math.min(s.at + s.delta - 1, lastOf(s))]
+}
+
 /** One range of a list (`A1`, `B2:C9`) after the shift; null when deleted; the text itself when it is not a range. */
-function shiftRange(text: string, s: Shift): string | null {
+function shiftRange(text: string, s: Shift, rule?: boolean): string | null {
   const m = RANGE.exec(text)
   if (!m) return text
   const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
   const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
-  const rows = s.axis === 'row' ? shiftSpan(r0, r1, s, lastOf(s)) : ([r0, r1] as [number, number])
-  const cols = s.axis === 'col' ? shiftSpan(c0, c1, s, lastOf(s)) : ([c0, c1] as [number, number])
+  let rows = s.axis === 'row' ? shiftSpan(r0, r1, s, lastOf(s)) : ([r0, r1] as [number, number])
+  let cols = s.axis === 'col' ? shiftSpan(c0, c1, s, lastOf(s)) : ([c0, c1] as [number, number])
   if (!rows || !cols) return null
+  if (rule && s.axis === 'row') rows = grown(rows, s, [c0, c1])
+  else if (rule) cols = grown(cols, s, [-1, -1])
   const a = `${colName(cols[0])}${rows[0] + 1}`
   const b = `${colName(cols[1])}${rows[1] + 1}`
   return m[3] || a !== b ? `${a}:${b}` : a
 }
 
 /** A list of ranges (`sqref`, `ref`: space separated) after the shifts; null when none is left. */
-export function shiftSqref(text: string, shifts: Shift[]): string | null {
+export function shiftSqref(text: string, shifts: Shift[], rule?: boolean): string | null {
   let parts = text.trim().split(/\s+/)
-  for (const s of shifts) parts = parts.flatMap((p) => shiftRange(p, s) ?? [])
+  for (const s of shifts) parts = parts.flatMap((p) => shiftRange(p, s, rule) ?? [])
   return parts.length ? parts.join(' ') : null
 }
 
@@ -403,9 +416,9 @@ export function rewriteFor(t: Transform): Rewrite {
       const { sheet, shift } = t
       same.formula = (text, home) => shiftFormula(text, { sheet, formulaSheet: home, ...shift })
       same.name = (text) => shiftName(text, { sheet, ...shift })
-      same.place = (areas, home, _kind, _leaves, _safe, byCorner) => {
+      same.place = (areas, home, kind, _leaves, _safe, byCorner) => {
         const own = sameName(home, sheet)
-        const next = own ? shiftSqref(areas, [shift]) : areas
+        const next = own ? shiftSqref(areas, [shift], kind === 'rule') : areas
         if (next === null) return []
         // A conditional format whose first cell is deleted: its formulas are written for the first cell of those that
         // stay, as it is before the rows move, and then follow them. (No `safe` here: written for other cells than
@@ -534,11 +547,11 @@ function composed(list: { t: Transform; own: boolean }[], name: string): { rw: R
   const rw: Rewrite = {
     formula: (text) => steps.reduce((f, s) => s.rw.formula(f, s.home), text),
     name: (text) => steps.reduce((f, s) => s.rw.name(f), text),
-    place: (areas, _home, _kind, _leaves, _safe, byCorner) => {
+    place: (areas, _home, kind, _leaves, _safe, byCorner) => {
       let a = areas
       const formulas: Piece['formula'][] = []
       for (const s of steps) {
-        const p = s.rw.place(a, s.home, 'block', false, false, byCorner)
+        const p = s.rw.place(a, s.home, kind, false, false, byCorner)
         if (!p.length) return []
         a = p[0].areas
         formulas.push(p[0].formula)
@@ -1093,8 +1106,11 @@ function carried(named: Named, c: Extract<RefChange, { kind: 'shift' | 'rename' 
     return out
   }
   const move = (g: Range): Range | undefined => {
-    const rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, lastOf(c.shift)) : ([g.r0, g.r1] as [number, number])
-    const cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, lastOf(c.shift)) : ([g.c0, g.c1] as [number, number])
+    let rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, lastOf(c.shift)) : ([g.r0, g.r1] as [number, number])
+    let cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, lastOf(c.shift)) : ([g.c0, g.c1] as [number, number])
+    // (a rule may grow over what is inserted after it: more cells named than there are is no harm)
+    if (rows && c.shift.axis === 'row') rows = grown(rows, c.shift, [-1, -1])
+    else if (cols && c.shift.axis === 'col') cols = grown(cols, c.shift, [-1, -1])
     return rows && cols ? { r0: rows[0], c0: cols[0], r1: rows[1], c1: cols[1] } : undefined
   }
   if (own) for (const g of named.on.values()) {
