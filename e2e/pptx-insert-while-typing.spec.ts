@@ -124,6 +124,52 @@ test('what is typed while the new shape is on its way is in that one', async () 
   expect(v.errors).toEqual([])
 }, 90_000)
 
+test('a key for a shape, pressed on the way, does nothing to another one: the new shape is selected and takes the text', async () => {
+  const v = await open(700)
+  await edit(v)
+  const others = () => v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').evaluateAll((els) => JSON.stringify(els.slice(0, 2).map((el) => [el.outerHTML.replace(/\u200B/g, ''), el.getBoundingClientRect().toJSON()])))
+  let old = OLD
+  let was = ''
+  for (const keys of [['Tab'], ['Shift+Tab'], ['ControlOrMeta+a', 'ControlOrMeta+c', 'ControlOrMeta+x', 'Delete', 'Backspace'], ['ControlOrMeta+d', 'ControlOrMeta+g', 'ControlOrMeta+b', 'ControlOrMeta+y', 'F2', 'F4'], ['Home', 'End', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Shift+ArrowRight', 'ControlOrMeta+ArrowDown', 'Escape']]) {
+    for (const typed of ['', 'one']) {
+      await v.pick('Insert', 'Rectangle')
+      if (typed) await v.page.keyboard.type(typed)
+      for (const k of keys) await v.page.keyboard.press(k)
+      const kept = keys.includes('Delete') ? '' : typed
+      await v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').nth(old.length).waitFor()
+      await v.page.locator('.de-shape-sel').waitFor()
+      expect(await v.page.locator('.de-shape-type').count()).toBeLessThan(2)
+      // (with a text open; on a shape that is only selected End goes to the last slide)
+      if (kept) await v.page.keyboard.press('End')
+      await v.page.keyboard.type('Q')
+      old = [...old, `${kept}Q`]
+      await until(v, old)
+      await v.page.keyboard.press('Escape')
+      await v.page.waitForTimeout(800)
+      was ||= await others()
+      expect(await others()).toBe(was)
+    }
+  }
+  expect(await saved(v)).toEqual(old)
+  expect(v.errors).toEqual([])
+}, 120_000)
+
+test('Save clicked while a word is composed in the new shape: the word is in the file, and typing goes on behind it', async () => {
+  const v = await open(700)
+  await edit(v)
+  await v.pick('Insert', 'Rectangle')
+  const ime = await v.page.context().newCDPSession(v.page)
+  await ime.send('Input.imeSetComposition', { text: 'Việt', selectionStart: 4, selectionEnd: 4 })
+  await until(v, [...OLD, ''])
+  const { engine } = await openFile((await v.save()).bytes)
+  const model = (await engine.call('pptx.slide', [0])) as { els: { text?: { paras: { runs: { text: string }[] }[] } }[] }
+  expect(model.els.at(-1)?.text?.paras[0].runs[0]?.text).toBe('Việt')
+  await v.page.keyboard.type(' Nam')
+  await until(v, [...OLD, 'Việt Nam'])
+  expect(await saved(v)).toEqual([...OLD, 'Việt Nam'])
+  expect(v.errors).toEqual([])
+})
+
 test('two shapes put in one after the other each have what was typed after them', async () => {
   const v = await open(700)
   await edit(v)

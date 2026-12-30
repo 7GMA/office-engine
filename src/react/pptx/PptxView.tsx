@@ -1095,9 +1095,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     mine.field?.focus({ preventScroll: true })
     const view = lookedAt.current.path
     const elsewhere = () => editor.active || !!selRef.current || lookedAt.current.path !== view || comingNow.current.at(-1) !== mine
+    /** its field has the keyboard, or nobody has (the Save of the bar takes it out, to end a composition) */
+    const typedHere = () => [mine.field, null, docOf(scrollRef.current).body].includes(focused() as HTMLTextAreaElement | null)
     /** its field goes, `then` is done with it, and the keyboard it had stays with the slides */
     const leave = (then: () => void) => {
-      const had = focused() === mine.field
+      const had = typedHere()
       flushSync(() => {
         setComing((all) => all.filter((x) => x !== mine))
         then()
@@ -1113,7 +1115,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       const body = el?.t === 'shape' && editableNow.current ? el.text : undefined
       const text = (body && field?.value) || ''
       const here = !elsewhere()
-      const typing = here && focused() === field
+      const typing = here && typedHere()
       // (a place in the field is one in its text: a line is a paragraph)
       const place = (o = 0) => {
         const lines = text.slice(0, o).split('\n')
@@ -1906,20 +1908,21 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const onKeyDown = (e: React.KeyboardEvent) => {
     // already handled by the text editor (e.g. Esc that just left text editing)
     if (editor.active || e.defaultPrevented) return
-    if (onShapeKey(e)) return
     // the platform's command key and the letter it is pressed with, on any layout
     const command = cmd(e)
     const k = keyOf(e)
+    // The field of a shape on its way has its own use for the keys. The view's are Save, a new slide, those that turn
+    // the page, and Undo while nothing is typed; those for a shape do nothing (Enter begins a text: no line of it).
+    const own = coming.find((x) => x.field === e.target)?.field
+    if (own && !(e.key.startsWith('Page') || newSlideKey(e) || (command && (k === 's' || (k === 'z' && !own.value))))) {
+      if (e.nativeEvent.isComposing) return
+      if (e.key === 'Tab' || (e.key === 'Enter' && !own.value) || (command && /^[bdgiu[\]]$/.test(k))) e.preventDefault()
+      return
+    }
+    if (onShapeKey(e)) return
     if (command && k === 's') {
       e.preventDefault()
       void viewer.save()
-      return
-    }
-    // (the field of a shape on its way has its own use for the other keys, but those that turn the page)
-    const own = coming.find((x) => x.field === e.target)?.field
-    if (own && !e.key.startsWith('Page') && (!command || (k === 'z' && own.value))) {
-      // (Enter on a selected shape begins its text: no line of it)
-      if (e.key === 'Enter' && !own.value) e.preventDefault()
       return
     }
     if (viewer.editable && command && k === 'z') {
