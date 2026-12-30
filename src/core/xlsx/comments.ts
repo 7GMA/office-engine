@@ -7,7 +7,7 @@
 import { CommentStore, fileText, guidFrom, type CommentUser, type DocComment, asDateTime } from '../comments'
 import { plainStream } from '../xmlform'
 import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '../opc'
-import { escAttr, escText } from '../raw'
+import { escAttr, escText, keptNamespaces, kidOf, parseRaw, rootEl } from '../raw'
 import type { PartData } from '../zipwrite'
 import { decodeEntities, kid, kids, textOf, type XEl } from '../xml'
 import type { SheetInfo } from './types'
@@ -37,7 +37,8 @@ interface XlsxOrig {
   sheet: string
   /** the cell it was on in the file (its note shape, in the sheet's VML, is there) */
   ref?: string
-  note?: { xml: string; author: string; text: string }
+  /** (`root`: the attributes of the elements it stood in, whose namespaces its own names are of) */
+  note?: { xml: string; author: string; text: string; root: string }
   /** of a comment copied with its sheet: the note shape of the original, where that had a look of its own */
   shape?: string
   /** the persons the file named for it (its author, the people it mentions), by who they are (`userKey`) */
@@ -222,7 +223,10 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
       }
     }
     if (legacy) {
-      const raw = rawNotes(await pkg.text(legacy))
+      const source = await pkg.text(legacy)
+      const raw = rawNotes(source)
+      const top = rootEl(parseRaw(source))
+      const around = `${top?.a ?? ''} ${kidOf(top, 'commentList')?.a ?? ''}`
       const root = await pkg.xml(legacy)
       const authors = kids(kid(root, 'authors'), 'author').map((a) => a.t)
       for (const c of kids(kid(root, 'commentList'), 'comment')) {
@@ -240,7 +244,7 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
         if (name && text.startsWith(name + ':')) text = text.slice(name.length + 1).replace(/^\r?\n/, '')
         store.map.set(id, { id, author: { name: name || 'Unknown' }, time: '', text, at: { sheet: s.path, r: row, c: col } })
         const xml = raw.get(ref.toUpperCase())
-        store.orig.set(id, xml ? { sheet: s.path, ref: ref.toUpperCase(), note: { xml, author: name, text } } : { sheet: s.path, ref: ref.toUpperCase() })
+        store.orig.set(id, xml ? { sheet: s.path, ref: ref.toUpperCase(), note: { xml, author: name, text, root: around } } : { sheet: s.path, ref: ref.toUpperCase() })
       }
     }
   }
@@ -671,6 +675,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     }
     let tc = ''
     let legacy = ''
+    /** the roots the notes kept as they were come from: their namespaces go on the root made here */
+    const roots = new Set<string>()
     const authors: string[] = []
     const had = noteShapes(oldVml)
     // The shape of each note: the one the file had for it where it was, when somebody gave it a look of its own (a note
@@ -716,6 +722,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
         const head = note.xml.slice(0, note.xml.indexOf('>') + 1)
         const named = head.replace(/\sguid="[^"]*"/, '').replace(/^(<[^>]*?\sref=")[^"]*"/, (_, pre: string) => `${pre}${ref}"${root.id === noteId(s.path, ref) ? '' : ` guid="${root.id}"`}`).replace(/\sauthorId="\d+"/, ` authorId="${k}"`)
         legacy += named + note.xml.slice(head.length)
+        roots.add(note.root)
         continue
       }
       const rootId = guidOf(root.id)
@@ -737,7 +744,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
       legacy += `<comment ref="${ref}" authorId="${authors.length - 1}" shapeId="0"><text><t xml:space="preserve">${escText(legacyBody(root, replies))}</t></text></comment>`
     }
     const threadedXml = `${XML_HEAD}<ThreadedComments xmlns="${TC_NS}" xmlns:x="${MAIN_NS}">${tc}</ThreadedComments>`
-    const legacyXml = `${XML_HEAD}<comments xmlns="${MAIN_NS}"><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${legacy}</commentList></comments>`
+    const legacyXml = `${XML_HEAD}<comments xmlns="${MAIN_NS}"${keptNamespaces(roots)}><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${legacy}</commentList></comments>`
     if (tc) {
       if (!parts.threaded) {
         parts.threaded = partName(pkg, s.path, 'xl/threadedComments', 'threadedComment', 'xml')

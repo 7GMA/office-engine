@@ -5,10 +5,16 @@ import { FIELD_FORMATS } from '../src/core/convert'
 import { badFormat, problems } from './xlsx-valid'
 import { at, book, openBook, rows, type BookSpec, type Opened } from './xlsx-builder'
 
+const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main'
 const XM = 'http://schemas.microsoft.com/office/excel/2006/main'
 const SHEET = 'xl/worksheets/sheet1.xml'
 
+const rels = (list: [string, string, string][]) =>
+  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, type, target]) => `<Relationship Id="${id}" Type="${type.includes(':') ? type : `${REL}/${type}`}" Target="${target}"/>`).join('')}</Relationships>`
+const override = (path: string, type: string) => `<Override PartName="/${path}" ContentType="${type}"/>`
 
 /** opens a workbook that the check takes as it is */
 async function open(spec: BookSpec): Promise<Opened> {
@@ -98,5 +104,52 @@ describe('a sparkline whose cells are gone (#1208)', () => {
     const o = await make('<xm:f>Data!A3:C3</xm:f>', ' dateAxis="1"')
     await call(o, 'xlsx.bookOp', { op: 'delete', index: 1 })
     await saved(o)
+  })
+})
+
+/** a sheet with two notes, written as Excel writes them, or with the drawing openpyxl writes */
+function notes(drawing: string, part?: string) {
+  const note = (ref: string, n: number) => `<comment ref="${ref}" authorId="0" xr:uid="{00000000-0006-0000-0000-00000000000${n}}"><text><t>note ${n}</t></text></comment>`
+  part ??= `<comments xmlns="${NS}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="xr" xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision"><authors><author>Ann</author></authors><commentList>${note('A3', 1)}${note('D5', 2)}</commentList></comments>`
+  return open({
+    sheets: [{ name: 'S', rows: rows([[1], [2], [3, 4, 5], [6], [7, 8, 9, 10]]), tail: '<legacyDrawing r:id="v"/>' }],
+    types: override('xl/comments1.xml', `${CT}.comments+xml`) + '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>',
+    parts: {
+      'xl/worksheets/_rels/sheet1.xml.rels': rels([['v', 'vmlDrawing', '../drawings/vmlDrawing1.vml'], ['c', 'comments', '../comments1.xml']]),
+      'xl/comments1.xml': part,
+      'xl/drawings/vmlDrawing1.vml': drawing,
+    },
+  })
+}
+const V = 'urn:schemas-microsoft-com:vml'
+const O = 'urn:schemas-microsoft-com:office:office'
+const EX = 'urn:schemas-microsoft-com:office:excel'
+const excelShape = (n: number, r: number, c: number) => `<v:shape id="_x0000_s102${n}" type="#_x0000_t202" style="position:absolute;visibility:hidden"><x:ClientData ObjectType="Note"><x:Row>${r}</x:Row><x:Column>${c}</x:Column></x:ClientData></v:shape>`
+const EXCEL_VML = `<xml xmlns:v="${V}" xmlns:o="${O}" xmlns:x="${EX}">${excelShape(5, 2, 0)}${excelShape(6, 4, 3)}</xml>`
+
+const comment = (o: Opened, cell: string, text: string) => {
+  const id = '{00000000-0000-4000-8000-000000000001}'
+  return call(o, 'xlsx.comment', id, { id, author: { name: 'Bo' }, time: '2026-01-01T00:00:00Z', text, at: { sheet: SHEET, ...at(cell) } })
+}
+
+describe('comments beside notes (#1209)', () => {
+  test.each([
+    ['a comment added', (o: Opened) => comment(o, 'B7', 'new')],
+    ['a row inserted', (o: Opened) => op(o, { op: 'insertRows', at: 0, n: 1 })],
+    ['a column inserted', (o: Opened) => op(o, { op: 'insertCols', at: 0, n: 1 })],
+  ])('%s: the notes keep the namespaces they are written in', async (_, edit) => {
+    const o = await notes(EXCEL_VML)
+    await edit(o)
+    const xml = await (await saved(o)).text('xl/comments1.xml')
+    expect(xml).toContain('xr:uid=')
+    expect(xml).toContain('xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision"')
+    expect(xml).toContain('mc:Ignorable="xr"')
+  })
+
+  test('a part written with a prefix for its own names', async () => {
+    const note = (ref: string) => `<x:comment ref="${ref}" authorId="0"><x:text><x:t>${ref}</x:t></x:text></x:comment>`
+    const o = await notes(EXCEL_VML, `<x:comments xmlns:x="${NS}"><x:authors><x:author>Ann</x:author></x:authors><x:commentList>${note('A3')}${note('D5')}</x:commentList></x:comments>`)
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect(await (await saved(o)).text('xl/comments1.xml')).toContain('<x:comment ref="A4"')
   })
 })

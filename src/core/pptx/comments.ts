@@ -8,7 +8,7 @@
  */
 import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, hasZone, isDateTime, isoOf } from '../comments'
 import { relsOfType, type OpcPackage, type Rels } from '../opc'
-import { escAttr, escText } from '../raw'
+import { escAttr, escText, keptNamespaces, parseRaw, rootEl } from '../raw'
 import { EMU_PER_PX } from '../units'
 import { kid, kids, num, parseXml, textOf, type XEl } from '../xml'
 
@@ -37,6 +37,8 @@ interface PptxOrig {
   slide: string
   anchor?: string
   pos?: string
+  /** the attributes of the root `anchor` and `pos` stood in, whose namespaces their names are of */
+  root?: string
   /** the position read, in slide px (the anchor is written back while the thread stays there) */
   x?: number
   y?: number
@@ -226,7 +228,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         const rel = { x: num(pos?.a.x, 0)! / EMU_PER_PX, y: num(pos?.a.y, 0)! / EMU_PER_PX }
         // (the position is relative to the shape the comment points at, when it points at one)
         if (anchor && !/sldMkLst/.test(anchor.slice(0, 20))) slideXml ??= await pkg.text(s.path)
-        const o: PptxOrig = { slide: s.path, anchor, pos: posRaw, rel }
+        const o: PptxOrig = { slide: s.path, anchor, pos: posRaw, rel, root: rootEl(parseRaw(text))?.a }
         const { x, y } = anchor ? anchored(store, o, slideXml ?? '')! : store.point(rel.x, rel.y)
         const root: DocComment = { id, author: author(cm.a.authorId), time: timeOf(cm.a.created, store.undated), text: bodyText(kid(cm, 'txBody')), at: { slide: s.path, x, y } }
         if (cm.a.status === 'resolved' || cm.a.status === 'closed') root.done = true
@@ -370,6 +372,8 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
     const { sldId, cId } = await slideMonikers(pkg, presPath, s.path)
     const slideXml = await pkg.text(s.path)
     let body = ''
+    // (an anchor kept as it was is in the namespaces of the root it stood in)
+    const roots = new Set<string>()
     for (const t of list) {
       const root = t.root
       const at = root.at as { x: number; y: number }
@@ -380,7 +384,7 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
       const says = o && o.slide === s.path ? anchored(store, o, slideXml) : undefined
       const same = !!says && says.x === at.x && says.y === at.y
       const anchor = same
-        ? o!.anchor! + (o!.pos ?? '')
+        ? (roots.add(o!.root ?? ''), o!.anchor! + (o!.pos ?? ''))
         : `<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`
       const replies = t.replies.length
         ? `<p188:replyLst>${t.replies.map((r) => `<p188:reply id="${r.id}" authorId="${authorOf(r, r.author)}" created="${escAttr(createdOf(r))}">${txBody(r.text)}</p188:reply>`).join('')}</p188:replyLst>`
@@ -388,7 +392,7 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
       for (const c of [root, ...t.replies]) for (const u of c.mentions ?? []) mentioned.push(u)
       body += `<p188:cm id="${root.id}" authorId="${authorOf(root, root.author)}"${root.done ? ' status="resolved"' : ''} created="${escAttr(createdOf(root))}">${anchor}${replies}${txBody(root.text)}</p188:cm>`
     }
-    const xml = `${XML_HEAD}<p188:cmLst xmlns:a="${A}" xmlns:r="${R}" xmlns:p188="${P188}">${body}</p188:cmLst>`
+    const xml = `${XML_HEAD}<p188:cmLst xmlns:a="${A}" xmlns:r="${R}" xmlns:p188="${P188}"${keptNamespaces(roots, ['a', 'r', 'p188'])}>${body}</p188:cmLst>`
     let path = modern[0]?.target
     let rid = modern[0]?.id
     if (!path) {
