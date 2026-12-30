@@ -31,7 +31,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
@@ -465,10 +465,18 @@ function anchorFloat(a: XEl): Float {
     const e = kid(a, tag)
     const off = kid(e, 'posOffset')
     const al = kid(e, 'align')
-    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined }
+    const pct = kid(e, tag === 'positionH' ? 'pctPosHOffset' : 'pctPosVOffset')
+    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined, pct: pct ? (Number(pct.t.trim()) || 0) / 100000 : undefined }
   }
   const h = pos('positionH')
   const v = pos('positionV')
+  // (in thousandths of a percent; 0: none is said, and `wp:extent` is the size)
+  const share = (tag: string, of: string, from: string): Share | undefined => {
+    const e = kid(a, tag)
+    const n = Number(kid(e, of)?.t.trim()) / 100000
+    return n > 0 ? [Math.min(n, 100), e!.a.relativeFrom ?? from] : undefined
+  }
+  const [sw, sh] = [share('sizeRelH', 'pctWidth', 'margin'), share('sizeRelV', 'pctHeight', 'margin')]
   const simple = a.a.simplePos === '1' ? kid(a, 'simplePos') : undefined
   let wrap: Float['wrap'] = 'none'
   let side: string | undefined
@@ -482,6 +490,8 @@ function anchorFloat(a: XEl): Float {
     hRel: simple ? 'page' : h.rel, x: simple ? emu(simple.a.x) : h.off, ...(h.al && !simple ? { hAlign: h.al } : {}),
     vRel: simple ? 'page' : v.rel, y: simple ? emu(simple.a.y) : v.off, ...(v.al && !simple ? { vAlign: v.al } : {}),
     wrap, ...(side ? { side } : {}),
+    ...(h.pct !== undefined && !simple ? { xPct: h.pct } : {}), ...(v.pct !== undefined && !simple ? { yPct: v.pct } : {}),
+    ...(sw || sh ? { size: { ...(sw ? { w: sw } : {}), ...(sh ? { h: sh } : {}) } } : {}),
     ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
     ...(a.a.layoutInCell === '0' || a.a.layoutInCell === 'false' ? { outOfCell: true } : {}),
     dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],

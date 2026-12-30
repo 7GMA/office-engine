@@ -2277,6 +2277,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 }
                 // (the cut of the old picture says nothing of the new one)
                 if (run.rid && l === 'blipFill' && !replaced) removeKids(n, 'srcRect')
+                // (a share of the page would win over the size given here, in Word too)
+                if (cx && cy && l === 'anchor') n.c = n.c.filter((c) => !saysShare(c))
                 if (cx && cy && !several && (l === 'extent' || (!group && l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
@@ -3258,6 +3260,10 @@ export function borderXml(W: string, side: string, css: string): string {
   const color = m[3].startsWith('#') ? m[3].slice(1).toUpperCase() : 'auto'
   return `<${W}${side} ${W}val="${style === 'solid' ? 'single' : style}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
+
+/** whether a child of a `wp:anchor` says its size as a share of the page: `wp14:sizeRelH`, `sizeRelV`, or a choice of them */
+const saysShare = (c: RChild): boolean =>
+  isNode(c) && (/^sizeRel[HV]$/.test(local(c.q)) || (local(c.q) === 'AlternateContent' && kidsOf(c).every((branch) => kidsOf(branch).every(saysShare))))
 
 /** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
