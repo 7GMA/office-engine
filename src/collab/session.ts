@@ -76,7 +76,7 @@ export interface Adapter<Op> {
    * What would take back `ops`, one action just applied, as it would be sent (undefined: that is not asked of these). An
    * action whose undo the hub would not take is not made: it could not be taken back.
    */
-  undoOf?(ops: Op[]): Promise<Op[]> | undefined
+  undoOf?(ops: Op[]): Promise<Op[] | undefined>
   /** exactly undoes a pending local op (given its `undo` token) */
   revert(undo: unknown): Promise<void> | void
   /**

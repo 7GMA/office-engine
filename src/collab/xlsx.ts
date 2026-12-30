@@ -642,16 +642,31 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   /** cells cut and pasted: the undo says all of them twice, where they were and where they went */
-  undoOf(ops: XOp[]): Promise<XOp[]> | undefined {
+  async undoOf(ops: XOp[]): Promise<XOp[] | undefined> {
     if (!this.moves.has(ops[0])) return undefined
     const of = [ops[1], ops[0]]
     // (only measured, so it takes no ids: `aged` counts them)
-    const undo = this.reverts([{ kind: 'op', id: of[0].id, block: true }, { kind: 'op', id: of[1].id }], 'prev', () => ops[0].id)
+    const steps: Own[] = [{ kind: 'op', id: of[0].id, block: true, moved: true, with: of[1].id }, { kind: 'op', id: of[1].id }]
+    const undo = this.withPeers(this.reverts(steps, 'prev', () => ops[0].id), steps, await this.whole(steps, 'prev'))
+    const recs = await this.client.direct('collab.xlsx.records', of.map((op) => op.id))
     // (the columns of a table renamed are named back)
-    return this.client.direct('collab.xlsx.records', of.map((op) => op.id)).then((recs) =>
-      // (each says what stands in the other, see `Peer.move`: as large again)
-      undo.map((op, i) => ({ ...op, rec: recs[i], ...(recs[1 - i] ? { peers: [{ rec: recs[1 - i]! }] } : {}), ...(of[i].renamed ? { renamed: of[i].renamed } : {}) })),
-    )
+    return undo.map((op, i) => ({ ...op, rec: recs[i], ...(of[i].renamed ? { renamed: of[i].renamed } : {}) }))
+  }
+
+  /** whether all of `steps`, which are one, can be taken: null when not, else what each says to the others (see `Peer`) */
+  private whole(steps: Own[], which: 'prev' | 'next'): Promise<(Peer | null)[] | null> {
+    const paste = steps.find((e) => e.moved)
+    return this.client.direct('collab.xlsx.whole', steps.map((e) => e.id), which, paste?.with, paste?.id)
+  }
+
+  private withPeers(ops: Extract<XOp, { t: 'revert' }>[], steps: Own[], whole: (Peer | null)[] | null | undefined): Extract<XOp, { t: 'revert' }>[] {
+    if (!whole) return ops
+    const peers = whole.map((p, i) => p && (steps[i].block ? { ...p, block: true as const } : p))
+    // (of cells cut and pasted, each says which it is and by what name the others are taken back, see `Peer.move`)
+    return ops.map((op, i) => {
+      const move = peers[i]?.move
+      return { ...op, ...(move ? { move } : {}), peers: peers.flatMap((p, j) => (j !== i && p ? [{ ...p, op: ops[j].id }] : [])) }
+    })
   }
 
   /**
@@ -661,24 +676,17 @@ export class XlsxCollab implements Adapter<XOp> {
   private async back(steps: Own[], which: 'prev' | 'next', only = false): Promise<unknown> {
     const done = this.done
     // of a step of several, all or nothing: asked before any is taken
-    let peers: (Peer | null)[] | undefined
+    let whole: (Peer | null)[] | null | undefined
     if (steps.length > 1) {
-      const paste = steps.find((e) => e.moved)
-      const whole = await this.client.direct('collab.xlsx.whole', steps.map((e) => e.id), which, paste?.with, paste?.id)
+      whole = await this.whole(steps, which)
       if (!whole) {
         this.pass(...steps)
         this.client.notify('collab:left', which === 'prev' ? 'undo' : 'redo')
         if (only || this.done !== done) return null
         return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
       }
-      peers = whole.map((p, i) => p && (steps[i].block ? { ...p, block: true as const } : p))
     }
-    const reverts = this.reverts(steps, which)
-    const ops = reverts.map((op, i) => {
-      if (!peers) return op
-      const move = peers[i]?.move
-      return { ...op, ...(move ? { move } : {}), peers: peers.flatMap((p, j) => (j !== i && p ? [{ ...p, op: reverts[j].id }] : [])) }
-    })
+    const ops = this.withPeers(this.reverts(steps, which), steps, whole)
     let all: (XlsxEditResult | null)[]
     try {
       all = (await this.submitAll!(ops)) as (XlsxEditResult | null)[]

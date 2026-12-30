@@ -2,7 +2,7 @@
  * Worker side of XLSX collaboration: runs operations on the XlsxEditor without its undo
  * history, keeping one exact record per applied operation (for rebasing and shared undo).
  */
-import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
+import { standingCells, type Change, type HeaderRename, type XfSpec, type XlsxEditor, type XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
 import type { BookOp, CellInput, ClipCell, FmtBlock, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
 import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
@@ -482,7 +482,7 @@ export class XlsxCollabWorker {
       if (!x) return null
       const move: Move | undefined = cleared && pasted ? (ops[i] === cut ? 'cut' : ops[i] === paste ? 'paste' : undefined) : undefined
       // (of cells cut and pasted, the others are told what stands in them, to see whether the step still does: no formats)
-      const cells = move ? x.cells.map((c) => ({ key: c.key, prev: c.prev, next: c.next, ...(c.prevF !== undefined ? { prevF: c.prevF } : {}), ...(c.nextF !== undefined ? { nextF: c.nextF } : {}) })) : []
+      const cells = move ? standingCells(x.cells) : []
       return { rec: { sheet: x.sheet, range: x.range, cells, styles: {}, tables: x.tables, parts: x.parts, tails: x.tails, sort: x.sort, ...(move ? { columns: x.columns } : {}) }, ...(cut === ops[i] ? { need: true as const } : {}), ...(move ? { move } : {}) }
     })
   }

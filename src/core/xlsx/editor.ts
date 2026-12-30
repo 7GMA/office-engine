@@ -34,6 +34,7 @@ import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from
 import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
+import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
@@ -4224,7 +4225,7 @@ export class XlsxEditor {
     const [from, to] = [at(cut.sheet), at(paste.sheet)]
     if (from < 0 || to < 0) return false
     type Cell = XRec['cells'][number]
-    const text = (e: XEntry | null | undefined, f: string | undefined) => (f !== undefined ? '=' + f : !e || e[0] === T_EMPTY ? '' : e[0] === T_SST ? 'v' + T_STR + String(e[3] ?? '') : 'v' + e[0] + String(e[1]))
+    const text = (e: XEntry | null | undefined, f: string | undefined) => (f !== undefined ? '=' + f : !e || e[0] === T_EMPTY ? '' : e[0] === T_SST ? 'v' + T_STR + brief(String(e[3] ?? '')) : 'v' + e[0] + brief(String(e[1])))
     // (a table that goes keeps its header cells where the cut leaves them: they are not among the cells that move)
     const tables = [...(cut.tables ?? []), ...(paste.tables ?? [])]
     const header = (side: 'was' | 'is', path: string, key: number) =>
@@ -4248,7 +4249,7 @@ export class XlsxEditor {
         const f = d.formulas.get(key)
         if (f !== undefined) return '=' + f
         if (!e || e[0] === T_EMPTY || this.wb.calc.spilledAt(i, key)) return ''
-        return e[0] === T_SST ? 'v' + T_STR + (this.wb.sst[e[1] as number] ?? '') : 'v' + e[0] + String(e[1])
+        return e[0] === T_SST ? 'v' + T_STR + brief(this.wb.sst[e[1] as number] ?? '') : 'v' + e[0] + brief(String(e[1]))
       }
       const held = (e: XEntry | null, f: string | undefined, key: number) => text(e, said(f, key))
       // (where the two places overlap: a cell that holds what the other operation left in it is free once that is taken back)
@@ -7800,6 +7801,18 @@ function needsWrite(d: SheetData): boolean {
   return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.dirtyFilter || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0 || d.dirtyValidations
 }
 
+
+/** a long text as the cells of cut and paste are compared by it, its length and checksum: the other half of a step says it so (see `standingCells`) */
+const brief = (s: string) => (s.length > 32 ? `\u0000${s.length}:${crc32(new TextEncoder().encode(s))}` : s)
+
+/**
+ * The cells of a record as far as `cutStands` reads them: what stands in each, a long text in brief, and no format. An
+ * operation that takes back one half of a cut says those of the other, which would make it half as large again in full.
+ */
+export function standingCells(cells: XRec['cells']): XRec['cells'] {
+  const of = (e: XEntry | null): XEntry | null => (!e || e[0] === T_EMPTY ? null : e[0] === T_SST ? [T_STR, brief(String(e[3] ?? '')), 0] : [e[0], typeof e[1] === 'string' ? brief(e[1]) : e[1], 0])
+  return cells.map((c) => ({ key: c.key, prev: of(c.prev), next: of(c.next), ...(c.prevF !== undefined ? { prevF: c.prevF } : {}), ...(c.nextF !== undefined ? { nextF: c.nextF } : {}) }))
+}
 
 /**
  * The rules after a change that moved some (`left`: as it left them) is taken back or made again (`to`), where the
