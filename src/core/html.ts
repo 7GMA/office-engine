@@ -483,7 +483,7 @@ function kindOf(el: HElement, look: HStyle): string | undefined {
 }
 
 /** the number in a `start` or a `value`; a blank one is none, as in a browser (`Number` would read it as 0) */
-function numberIn(v: string | null): number | undefined {
+export function numberIn(v: string | null): number | undefined {
   const n = v?.trim() ? Number(v) : NaN
   return Number.isInteger(n) && n >= 0 && n <= 32767 ? n : undefined
 }

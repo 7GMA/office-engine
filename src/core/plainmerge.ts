@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { element, isBlock, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { element, isBlock, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -1609,6 +1609,42 @@ class Edits {
     } else this.put(from, to, this.wrap(items, sep).join(sep))
   }
 
+  /**
+   * An item that is gone may have said the number the ones after it went on from (`<li value="4">`): the next one that
+   * stays says it then. So does one that took the place, and the number, of an item of another list (a deletion from one
+   * list into the next). `members`: the paragraphs of the file in each list.
+   */
+  private keepNumbers(members: Map<LElement, number[]>, relisted: Set<number>) {
+    const { doc, plan: p, paras } = this
+    for (const [list, m] of members) {
+      if (list.tagName !== 'OL' || list.from < 0) continue
+      // (and only then: a list no deletion reached is not looked at)
+      if (m.every((i) => p.of[i] >= 0 && doc[p.of[i]].pid === paras[i].pid)) continue
+      let before = -1
+      for (const i of m) {
+        const j = p.of[i]
+        const li = paras[i].item!
+        const num = j >= 0 ? doc[j].num : undefined
+        if (num === undefined || relisted.has(j) || doc[j].unit.list !== 2 || paras[i].el !== li && paras.some((f, k) => k < i && f.item === li)) continue
+        // the number it has by itself: the one after the item before, and after the new ones that go on from that
+        let at = before >= 0 ? doc[before].num! : (numberIn(list.getAttribute('start')) ?? 1) - 1
+        let k = before + 1
+        if (before < 0) for (k = j; k && p.home[k - 1] < 0; ) k--
+        for (; k < j; k++) if (p.home[k] < 0 && doc[k].unit.list === 2 && doc[k].num === at + 1) at++
+        const goes = num === at + 1
+        before = j
+        const said = li.getAttribute('value')
+        if (said === null) {
+          if (!goes) this.put(li.from + 3, li.from + 3, ` value="${num}"`, -0.5)
+        } else if (numberIn(said) !== num) {
+          // (its text went to an item with another number)
+          const at = /\svalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i.exec(this.src.slice(li.from, li.inner))
+          if (at) this.put(li.from + at.index, li.from + at.index + at[0].length, goes ? '' : ` value="${num}"`, -0.5)
+        }
+      }
+    }
+  }
+
   // ------------------------------------------------------------ the whole
 
   run() {
@@ -1714,6 +1750,7 @@ class Edits {
       fresh = []
       before = N
     }
+    this.keepNumbers(members, relisted)
     // what is gone
     paras.forEach((f, i) => {
       if (of[i] >= 0) return

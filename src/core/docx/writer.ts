@@ -824,6 +824,14 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   const W = root ? prefixOf(root.q) : ''
   const abs = kidsOf(root, 'abstractNum').find((a) => getAttr(a, W + 'abstractNumId') === abstractId)
   if (!abs) return
+  fillLevels(abs, W)
+  const out = serialize(nodes)
+  doc.pkg.setPart(path, out)
+  doc.numbering = new Numbering(parseXml(out), doc.theme)
+}
+
+/** gives the definition `abs` the levels it does not have, see `ensureLevel` */
+function fillLevels(abs: RNode, W: string) {
   const levelOf = (n: RChild) => (isNode(n) && local(n.q) === 'lvl' ? Number(getAttr(n, W + 'ilvl') ?? 0) : -1)
   const first = abs.c.find((c) => levelOf(c) === 0) as RNode | undefined
   const bullet = kidOf(first, 'numFmt') ? getAttr(kidOf(first, 'numFmt')!, W + 'val') === 'bullet' : false
@@ -849,9 +857,6 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   abs.self = false
   const type = kidOf(abs, 'multiLevelType')
   if (type && getAttr(type, W + 'val') === 'singleLevel') setAttr(type, W + 'val', 'hybridMultilevel')
-  const out = serialize(nodes)
-  doc.pkg.setPart(path, out)
-  doc.numbering = new Numbering(parseXml(out), doc.theme)
 }
 
 /** the kinds of number a pasted list can have */
@@ -880,8 +885,13 @@ function dressList(doc: DocxDocument, root: RNode, W: string, num: RNode, of: st
       num.c.splice(after < 0 ? num.c.length : after, 0, over)
     }
     const own = clone(level)
+    // (Word writes `001, 002, …` as a choice of two formats, in an `mc:AlternateContent`)
+    own.c = own.c.filter((c) => !(isNode(c) && local(c.q) === 'AlternateContent' && c.c.some((x) => isNode(x) && kidOf(x, 'numFmt'))))
     const kind = kidOf(own, 'numFmt')
-    if (kind) setAttr(kind, val, fmt)
+    if (kind) {
+      setAttr(kind, val, fmt)
+      setAttr(kind, W + 'format', undefined)
+    }
     else own.c.splice(own.c.findIndex((c) => isNode(c) && local(c.q) === 'start') + 1, 0, el(W + 'numFmt', { [val]: fmt }))
     removeKids(own, (x) => x === 'isLgl' || x === 'pStyle')
     removeKids(over, 'lvl')
@@ -899,6 +909,8 @@ function dressList(doc: DocxDocument, root: RNode, W: string, num: RNode, of: st
     // (what names a definition names that one: Word takes a second one with the same `nsid` for it)
     removeKids(own, (x) => x === 'nsid' || x === 'tmpl' || x === 'name' || x === 'styleLink')
     for (const l of kidsOf(own, 'lvl')) removeKids(l, 'pStyle')
+    // (all of them: which ones the definition has by now is another in each copy of a room)
+    fillLevels(own, W)
     root.c.splice(root.c.lastIndexOf(all[all.length - 1]) + 1, 0, own)
     doc.apart.set(key, id)
   }

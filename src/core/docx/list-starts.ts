@@ -48,9 +48,13 @@ export function markerNumber(marker: string, before?: { n: number; fmt?: string 
  * numbered item goes by itself, as those of one list do and of one that goes on (`<ol start="3">` after two items). `joins`: the
  * first one becomes part of an item that is there, whose list it is in; `kinds`: the document can say what kind of
  * number a list has; `id`: gives a new list its id.
+ *
+ * A copy of our own that begins in the middle of a list says which number its first item had: that is where it was cut,
+ * not where a list begins. It goes on in the document's list, and what follows it goes on after it.
  */
 export function listStarts(paras: PastedPara[], joins: boolean, kinds: boolean, id: () => number): Map<PastedPara, Restart | undefined> | undefined {
   const items = paras.filter((p) => p.list === 'number')
+  const cut = items[0]?.own && !items[0].own.first && (items[0].start ?? 1) > 1
   let made = 0
   /** `own`: none of them goes into the document's list, but for those that join it */
   const run = (own: boolean, joined: boolean) => {
@@ -67,11 +71,12 @@ export function listStarts(paras: PastedPara[], joins: boolean, kinds: boolean, 
     const levels = new Map<List, Set<number>>()
     items.forEach((p, i) => {
       const level = Math.min(8, p.level ?? 0)
+      if (cut && !i) counted(counts.docs, level, p.start! - 1)
       let page = pages.get(p.listId)
       if (!page) pages.set(p.listId, (page = { c: [] }))
       const joining = joined && !i
       if (joining) page.joined = level
-      let n = joining ? JOINED : (p.start ?? (page.c[level] ?? 0) + 1)
+      let n = joining && !cut ? JOINED : (p.start ?? (page.c[level] ?? 0) + 1)
       // (the others of its list have the kind of number that item has)
       const fmt = kinds && page.joined !== level && p.fmt !== BY_LEVEL[level % 3] ? p.fmt : undefined
       const next = (list: List) => {
@@ -90,7 +95,7 @@ export function listStarts(paras: PastedPara[], joins: boolean, kinds: boolean, 
       if (!to) {
         if (n > JOINED) n -= JOINED - 1
         const fmts = Object.fromEntries([...Object.entries(above?.at?.fmts ?? {}).filter(([l]) => Number(l) < level), ...(fmt ? [[level, fmt]] : [])])
-        to = { at: { id: made++, lvl: level, ...(n !== 1 ? { start: n } : {}), ...(Object.keys(fmts).length ? { fmts } : {}) } }
+        to = { at: { id: made++, lvl: level, ...(n !== 1 && !(cut && !i) ? { start: n } : {}), ...(Object.keys(fmts).length ? { fmts } : {}) } }
       }
       const c = of(to.at)
       for (let l = 0; l < level; l++) c[l] ??= to.at?.lvl === l ? (to.at.start ?? 1) : 1

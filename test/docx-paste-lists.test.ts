@@ -9,7 +9,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import type { DocState } from '../src/react/docx/DocxEditor'
 import { saveHtml } from '../src/core/htmlcheck'
 import { saveMarkdown } from '../src/core/markdown/save'
-import { opEnter, opInsert } from '../src/react/edit/input'
+import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { docxBodyHtml } from '../src/react/file/text'
 import { bareDocx, item, listParts, para, table } from './docx-builder'
 import { docxRoom } from './docx-room'
@@ -222,6 +222,162 @@ test('a copy that joins later, from a snapshot of the room, has the same lists a
   for (const c of copies) c.collab.close(), c.client.destroy()
   expect(a[0]).toBe('Top I.a II.b III.new t 8.c 9. 10.d End')
   expect(b).toEqual(a)
+})
+
+/** Ann and Bob do things at once: what both show, and that both hold the same file (a room stops a copy that does not) */
+const agree = async (body: string, act: (a: Editor, b: Editor, shows: () => Promise<unknown>) => unknown) => {
+  const { a, b, shows } = await docxRoom(body, shown)
+  await act(a.ed as Editor, b.ed as Editor, shows)
+  const now = await shows()
+  const [x, y] = await Promise.all([a, b].map((c) => c.client.direct('collab.digest')))
+  expect(y).toBe(x)
+  expect([a, b].map((c) => c.collab.status)).toEqual(['live', 'live'])
+  return now
+}
+
+describe('the copies of a room hold the same file', () => {
+  const TWO_LINES = para('Top') + para('') + para('m') + para('') + para('End')
+  test('two lists pasted at once', async () => {
+    expect(await agree(TWO_LINES, (a, b) => (put(a, ol('ab', ' start=8'), '1'), put(b, ol('cd', ' start=5'), '3')))).toBe('Top 8.a 9.b m 5.c 6.d End')
+  })
+  test('a list with deeper levels, and one of another kind', async () => {
+    const deep = '<ol start=8><li>a<ol type=A><li>x<ol><li>y</ol></ol></ol>'
+    expect(await agree(TWO_LINES, (a, b) => (put(a, deep, '1'), put(b, ol('cd', ' type=i start=5'), '3')))).toBe('Top 8.a A.x i.y m v.c vi.d End')
+  })
+  test('pasted, undone and pasted again by one, while the other pastes', async () => {
+    expect(await agree(TWO_LINES, async (a, b, shows) => {
+      put(a, ol('ab', ' start=8'), '3')
+      await shows()
+      a.undo()
+      put(b, ol('ef', ' start=3'), '1')
+      await shows()
+      put(a, ol('cd', ' type=a start=2'), '4')
+    })).toBe('Top 3.e 4.f m b.c c.d End')
+  })
+  test('"Restart at 1" by both at once', async () => {
+    const at = (ed: Editor, pa: string) => ((ed.input as unknown as { sel(): unknown }).sel = () => caret(pa), ed.restartList())
+    const { a, b, shows } = await docxRoom([...'abcdef'].map((x) => item(x)).join(''), shown, listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>'))
+    at(a.ed as Editor, '4')
+    at(b.ed as Editor, '2')
+    expect(await shows()).toBe('1.a 2.b 1.c 2.d 3.e 4.f')
+    const [x, y] = await Promise.all([a, b].map((c) => c.client.direct('collab.digest')))
+    expect(y).toBe(x)
+  })
+  test('lists pasted below and then above: the room’s snapshot is that document', async () => {
+    const src = await bareDocx(TWO_LINES)
+    const hub = new CollabHub()
+    const client = await DocumentClient.open(src, { worker: false })
+    const host = await docxHost(client)
+    const collab = startCollab(client, { transport: new MemoryTransport(hub, () => 0), room: 'd', user: { name: 'Ann' } })
+    const settle = async () => {
+      for (let i = 0; i < 300; i++) {
+        await Bun.sleep(3)
+        if (i > 2 && !collab.pending && !host.editor.busy && collab.status === 'live') return
+      }
+      throw new Error('did not settle')
+    }
+    await settle()
+    put(host.editor, ol('ab', ' start=8') + '<p>t</p>' + ol('cd', ' start=5'), '3')
+    await settle()
+    put(host.editor, ol('ef', ' start=3') + '<p>u</p>' + ol('gh', ' type=I'), '1')
+    await settle()
+    const server = await DocumentClient.open(src, { worker: false })
+    const snap = await compact(server, { batches: hub.rooms.get('d')!.log, fresh: () => DocumentClient.open(src, { worker: false }) })
+    expect(snap.seq).toBeGreaterThan(0)
+    collab.close(), client.destroy(), server.destroy()
+  })
+})
+
+test('the lists of a saved file are numbered by where they stand', async () => {
+  const d = await open(await bareDocx(para('Top') + para('') + para('m') + para('') + para('End')), {}, 'a.docx')
+  await paste(d, ol('ab', ' start=8'), '3')
+  await paste(d, ol('cd', ' start=5'), '1')
+  expect(await both(d)).toBe('Top 5.c 6.d m 8.a 9.b End')
+  const zip = await zipOf((await d.client.call('save')) as Blob)
+  expect(ids(await zip.text('word/document.xml'), 'numId', 'val')).toEqual(['1', '1', '2', '2'])
+  expect([...(await zip.text('word/numbering.xml')).matchAll(/<w:num w:numId="(\d+)".*?<w:startOverride w:val="(\d+)"/g)].map((m) => m.slice(1))).toEqual([['1', '5'], ['2', '8']])
+})
+
+describe('a copy of our own, pasted as HTML', () => {
+  const NUM = listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>')
+  /** what the clipboard has of the paragraphs `from` to `to` */
+  const copied = (d: Doc, from: string, to: string, len = 1) => {
+    const m = new Map<string, string>()
+    d.ed.copy({ a: { pa: from, o: 0 }, f: { pa: to, o: len } }, { setData: (t: string, v: string) => m.set(t, v), getData: (t: string) => m.get(t) ?? '' } as unknown as DataTransfer, false)
+    return m.get('text/html')!
+  }
+  const LIST = [...'abcd'].map((x) => item(x)).join('') + para('t') + para('') + para('End')
+  for (const [name, from, to, want] of [
+    ['from item 2', '1', '2', '1.a 2.b 3.c 4.d t 5.b 6.c End'],
+    ['from item 1', '0', '1', '1.a 2.b 3.c 4.d t 5.a 6.b End'],
+  ]) test(`${name}: it goes on in the list`, async () => {
+    const d = await open(await bareDocx(LIST, NUM), {}, 'a.docx')
+    await paste(d, copied(d, from, to), '5')
+    expect(await both(d)).toBe(want)
+  })
+  test('from item 2, into an empty line inside the list', async () => {
+    const d = await open(await bareDocx(item('a') + item('b') + item('c') + para('') + item('d'), NUM), {}, 'a.docx')
+    await paste(d, copied(d, '1', '2'), '3')
+    expect(await both(d)).toBe('1.a 2.b 3.c 4.b 5.c 6.d')
+  })
+  test('from item 2, with a paragraph between two items: what follows it goes on too', async () => {
+    const d = await open(await bareDocx(item('a') + item('b') + para('t') + item('c') + item('d') + para(''), NUM), {}, 'a.docx')
+    await paste(d, copied(d, '1', '4'), '5')
+    expect(await both(d)).toBe('1.a 2.b t 3.c 4.d 5.b t 6.c 7.d')
+  })
+  test('into another document: a whole list from 8 begins at 8, a part of one at 1', async () => {
+    const from = await open(await bareDocx(EMPTY), {}, 'a.docx')
+    await paste(from, ol('abc', ' start=8'), '1')
+    const [whole, part] = [copied(from, '1', '3'), copied(from, '2', '3')]
+    for (const [html, want] of [[whole, 'Top 8.a 9.b 10.c End'], [part, 'Top 1.b 2.c End']]) {
+      const d = await open(await bareDocx(EMPTY), {}, 'b.docx')
+      await paste(d, html, '1')
+      expect(await both(d)).toBe(want)
+    }
+  })
+})
+
+test('a list whose format is a choice of two (Word’s `001, 002, …`) gets one format, not a second beside it', async () => {
+  const choice = '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w14"><w:numFmt w:val="custom" w:format="001, 002, 003, ..."/></mc:Choice><mc:Fallback><w:numFmt w:val="decimal"/></mc:Fallback></mc:AlternateContent>'
+  const d = await open(await bareDocx(item('x') + para('') + para('End'), listParts(`${choice}<w:lvlText w:val="%1."/>`)), {}, 'a.docx')
+  await paste(d, ol('ab', ' type=A start=3'), '1')
+  expect(shown(d.st.blocks)).toContain('C.a D.b')
+  const xml = await numbering((await d.client.call('save')) as Blob)
+  const made = [...xml.matchAll(/<w:lvlOverride[^]*?<\/w:lvlOverride>/g)].map((m) => m[0])
+  expect(made).toHaveLength(1)
+  expect(made[0].match(/<w:numFmt/g)).toHaveLength(1)
+  expect(made[0]).not.toContain('AlternateContent')
+})
+
+describe('an HTML file, an item with a number of its own deleted: the next one keeps the number shown, in the file too', () => {
+  const file = (body: string) => open(new Blob([body]), {}, 'x.html')
+  type At = [pa: string, o: number]
+  for (const [name, page, from, to, more, want] of [
+    ['in the middle', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['0', 1], ['1', 1], '', '1.a 4.c 5.d'],
+    ['the first', '<ol>\n<li value="4">a</li>\n<li>b</li>\n<li>c</li>\n</ol>\n<p>t</p>\n', ['0', 0], ['1', 0], '', '4.b 5.c t'],
+    ['two of them', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li value="7">c</li>\n<li>d</li>\n</ol>\n', ['0', 1], ['2', 1], '', '1.a 7.d'],
+    ['one, where the next has its own', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li value="9">c</li>\n</ol>\n', ['0', 1], ['1', 1], '', '1.a 9.c'],
+    ['with a list in the item before', '<ol>\n<li>a\n<ol>\n<li>x</li>\n</ol></li>\n<li value="4">b</li>\n<li>c</li>\n</ol>\n', ['1', 1], ['2', 1], '', '1.a 1.x 4.c'],
+    ['and a new item typed after the next one', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['0', 1], ['1', 1], 'new', '1.a 4.c 5.new 6.d'],
+    ['its text put in the place of one with another number', '<ol start="3">\n<li>a</li>\n<li>b</li>\n<li value="8">c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['2', 0], '', '3.a 4.c 8.d'],
+    ['from one list into the next', '<ol>\n<li>a</li>\n<li value="5">b</li>\n</ol>\n<p>t</p>\n<ol>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['3', 0], '', '1.a 5.c 1.d'],
+    ['one without a number of its own', '<ol>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n</ol>\n', ['0', 1], ['1', 1], '', '1.a 2.c'],
+  ] as [string, string, At, At, string, string][]) test(name, async () => {
+    const d = await file(page)
+    opDelete(d.ed, { a: { pa: from[0], o: from[1] }, f: { pa: to[0], o: to[1] } })
+    if (more) {
+      opEnter(d.ed, caret('1', 1))
+      opInsert(d.ed, caret('2'), more)
+    }
+    await d.settle()
+    const plain = (x: Block[]) => shown(x).replace(/a\.x/, '1.x')
+    expect(plain(d.st.blocks)).toBe(want)
+    const { text, lost } = await saveHtml(page, d.st.blocks, (t) => docxBodyHtml([t]), new Map(), async (t) => (await file(t)).st.blocks)
+    expect(lost).toEqual([])
+    expect(plain((await file(text)).st.blocks)).toBe(want)
+    // (nothing is said that need not be)
+    if (!/value/.test(page)) expect(text).not.toContain('value')
+  })
 })
 
 test('files: an HTML file and a mail read the number of an item and Word’s lists too, and one saved as itself has them', async () => {

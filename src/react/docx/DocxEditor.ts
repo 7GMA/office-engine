@@ -3267,8 +3267,23 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { blocks: sliced, closed, whole: blocks.length === 1 && !s.o && e.o === plen((first as Paragraph).runs as RRun[]), cut: false }
   }
 
+  /** the first item of each list of the document, by level, for those that begin at another number than 1 */
+  private listsBegin(): Set<number | undefined> {
+    const seen = new Set<string>()
+    const out = new Set<number | undefined>()
+    for (const pa of this.parasIn(0, this.st.blocks.length - 1)) {
+      const p = this.para(pa)!
+      if (!p.marker?.num) continue
+      const key = `${p.marker.list}:${levelOf(p)}`
+      if (!seen.has(key) && p.marker.num.n !== 1) out.add(p.pid)
+      seen.add(key)
+    }
+    return out
+  }
+
   private write(clip: Clip, data: DataTransfer) {
     const room = { ...MAX_COPIED }
+    let begin: Set<number | undefined> | undefined
     const shown = new Map([...(this.input.root?.querySelectorAll<HTMLImageElement>('img[data-oe-own]') ?? [])].map((x) => [x.dataset.oeOwn!, x]))
     // (a picture for other programs, and the name of the paragraph's style for other documents)
     const dressed = (blocks: Block[]): Block[] =>
@@ -3288,7 +3303,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           const data = pictureAddress(shown.get(own), own, room, framed ? { w: r.w, h: r.h, crop: r.crop, rot: r.look?.rot, flipH: r.look?.flipH, flipV: r.look?.flipV } : undefined)
           return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look?.rot) : {}) } as Inline
         })
-        return { ...b, runs, copied: { style: styleName } } as Paragraph & Copied
+        return { ...b, runs, copied: { style: styleName, first: !!b.marker?.num && b.marker.num.n !== 1 && (begin ??= this.listsBegin()).has(b.pid) } } as Paragraph & Copied
       })
     // (the guide text of a ruby is no text of the page: who pastes it elsewhere gets the base. The clip has it)
     const blocks = (clip.closed ? clip.blocks.slice(0, -1) : clip.blocks).map(withoutGuides)
