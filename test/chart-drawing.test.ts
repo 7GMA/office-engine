@@ -288,10 +288,12 @@ describe('series and legend order', () => {
     expect(parts.length).toBeGreaterThan(1)
     expect(parts.map((t) => t.text).join('')).toBe(word)
     // what is one character to a reader is not taken apart
-    for (const one of ['😀', 'e\u0301', '👩\u200d💻']) {
-      const lines = await legend([one.repeat(60)])
-      expect(lines.length).toBeGreaterThan(1)
-      expect(lines.map((t) => t.text.replaceAll(one, '')).join('')).toBe('')
+    for (const one of ['😀', 'e\u0301', '👩\u200d💻', '👍🏽', '👩🏽\u200d💻', '🇻🇳', '1\ufe0f\u20e3']) {
+      for (const before of ['', 'i', 'ii', 'a', 'aa', 'W']) {
+        const lines = await legend([before + one.repeat(60)])
+        expect(lines.length).toBeGreaterThan(1)
+        expect([one, before, lines.map((t) => t.text.replaceAll(one, '')).join('')]).toEqual([one, before, before])
+      }
     }
     for (const pos of ['r', 'b']) {
       const lines = await legend(['a long name '.repeat(5000), 'Orders'], pos)

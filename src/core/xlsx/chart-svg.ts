@@ -370,8 +370,8 @@ function nameLines(name: string, max: number, size: number, bold?: boolean): str
     const parts: string[] = []
     let part = ''
     let w = 0
-    // (a letter keeps its marks, and an emoji what is joined to it)
-    for (const [ch] of line.matchAll(/\P{M}\p{M}*(?:\u200d\P{M}\p{M}*)*|\p{M}+/gu)) {
+    // (a letter keeps its marks, an emoji its skin tone and what is joined to it, and a flag its two letters)
+    for (const [ch] of line.matchAll(/\p{RI}{2}|\P{M}(?:\p{M}|\p{EMod}|\u200d\P{M})*|\p{M}+/gu)) {
       const cw = textWidth(ch, size, bold)
       if (part && w + cw > max) (parts.push(part), (part = ''), (w = 0))
       part += ch
