@@ -229,6 +229,21 @@ describe('the rows of a table are as high as their text and the line above it (#
     }
   })
 
+  test('the shading of cells one under the other has no gap in it, in columns either', async () => {
+    const shaded = (text: string) => cell(text, { pr: '<w:shd w:val="clear" w:color="auto" w:fill="CCCCCC"/>' })
+    const table = tbl(names(6).map((t) => row([shaded(t), cell(`${t}b`, { b: border('top', 48) })])), 0)
+    const fills = (p: Page) =>
+      p.items
+        .flatMap((i) => (i.t === 'path' && i.fill ? [(i.d as { x: number; y: number }[]).filter((d) => 'y' in d)] : []))
+        .map((d) => [Math.min(...d.map((q) => q.x)), Math.min(...d.map((q) => q.y)), Math.max(...d.map((q) => q.y))].map((v) => Math.round(v * 100) / 100))
+    for (const cols of ['', '<w:cols w:num="2" w:space="300"/>']) {
+      const [p] = await layout(table + para('z'), { sectPr: sect(500, 100, cols) })
+      const got = fills(p)
+      expect(got.length).toBeGreaterThan(3)
+      for (const [i, [x, top]] of got.entries()) if (i && got[i - 1][0] === x) expect(top).toBeCloseTo(got[i - 1][2], 1)
+    }
+  })
+
   test('cells that stand apart are as they were: each has its own lines around it', async () => {
     const [p] = await layout(tbl([row([cell('a'), cell('b')]), row([cell('c'), cell('d')])], 48, '<w:tblCellSpacing w:w="60" w:type="dxa"/>'))
     expect(y(p, 'c') - y(p, 'a')).toBeCloseTo(16 + 8, 1)
@@ -280,6 +295,17 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     expect(got[0].text.replace(/\t/g, '')).toBe('x yaa bb cc dd')
     expect([got[0].end, ...got[0].spaces.slice(0, 4)]).toEqual([198, 8, 6.67, 6.67, 6.67])
     expect((await lines(tab, 197))[0].text).not.toContain('dd')
+  })
+
+  test('text that needs its spaces narrower for its place ends the line before a tab whose stop is past the margin', async () => {
+    const TAB = '</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>'
+    const line = (tabs: string, text: string) => `<w:p><w:pPr>${tabs}${both}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
+    const stop = (val: string) => `<w:tabs><w:tab w:val="${val}" w:pos="3000"/></w:tabs>`
+    const ptab = '</w:t></w:r><w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r><w:r><w:t>'
+    for (const body of [line(stop('right'), `aa bb cc dd${TAB}123456`), line(stop('center'), `aa bb cc dd${TAB}123456`), line(stop('decimal'), `aa bb cc dd${TAB}123456.5`), line(stop('center'), `aa bb cc dd${TAB}`), line('', `aa bb cc dd${ptab}(1)`)]) {
+      const [first] = await lines(body, 148)
+      expect([first.text.trimEnd(), first.end]).toEqual(['aa bb cc', 148])
+    }
   })
 
   test('a line with no spaces, ideographs and a word cut by the width are as they were', async () => {

@@ -964,7 +964,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       for (const { c, s, e, shown } of cells) {
         const a = Math.max(s, i0)
         const b = Math.min(e, i1)
-        if (a < b) drawCell(c, x0 + x + c.x, y0 + top[a] - top[i0], top[b] - top[a], sink, over, at.ri + a, at.ri + b, a === i0, b === n && !!next, s >= i0 ? shown : undefined)
+        if (a < b) drawCell(c, x0 + x + c.x, y0 + top[a] - top[i0], top[b] - top[a], sink, over, at.ri + a, at.ri + b, a === 0, b === n && !!next, s >= i0 ? shown : undefined)
       }
       for (const line of over) sink.items.push(line)
       drawFrame(x0, y0, top[i1] - top[i0], sink, !i0, i1 === n)

@@ -1253,6 +1253,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       if (c === '\t') {
         const ptab = !ptabUsed && s.ptab ? s.ptab : undefined
         ptabUsed = true
+        // (only spaces after the last tab give way: text that is past the end for them ends the line before a tab)
+        if (brk && slack && end === avail && inked > avail + 0.01) return { to: brk.pos, next: brk.pos, inked: brk.inked, ...tight(brk.inked), tabs: new Map(tabs.slice(0, brk.tabs)), last: false, hyphen: brk.hyphen }
         const pen = left + x
         const stop = tabStop(m, pen, first, avail, left, ptab)
         // (more than the spaces a full line ends with is past its end)
