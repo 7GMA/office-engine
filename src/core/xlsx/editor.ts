@@ -130,6 +130,8 @@ export interface Change {
   full?: { before: Snapshot; after: Snapshot }
   /** comments the change moved or took away (inserted / deleted rows and columns): their values before / after */
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
+  /** the change is one comment set by itself (`setComment`): in a room its Undo leaves what others did to it since */
+  comment?: true
   /** formulas of the other sheets the change rewrote (they read rows / columns that moved): their text before / after */
   others?: { sheet: number; key: number; prev: string; next: string }[]
   /** parts rewritten with it (defined names, tables, drawings, charts following rows / columns that moved) */
@@ -216,6 +218,7 @@ export interface XRec {
   restyle?: { keys: number[]; before: number[]; after: number[] }
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
+  comment?: true
   filtered?: boolean
   byColumn?: boolean
   dayFirst?: boolean
@@ -1917,6 +1920,30 @@ export class XlsxEditor {
     for (const [name, cells] of Object.entries(found) as ['circular' | 'uncomputed', { sheet: number; key: number }[] | undefined][]) {
       if (cells) res[name] = cells.map(({ sheet, key }) => ({ sheet, r: Math.floor(key / MAX_COL), c: key % MAX_COL }))
     }
+  }
+
+  /**
+   * Sets (null: deletes) comment `id`, as a step of Undo (see `CommentStore.put`). `join`: a reply to a resolved thread,
+   * made after the step that opened it again, and one step with it. Null when nothing changed.
+   */
+  setComment(id: string, c: DocComment | null, kept?: boolean, join?: boolean): XlsxEditResult | null {
+    const store = this.wb.comments
+    const key = store.key(id)
+    const before = store.get(key) ?? null
+    // (the replies a deleted thread takes with it are part of the step: they come back with it)
+    const replies = c === null && before && !before.parent ? store.list().filter((x) => x.parent === key) : []
+    store.put(id, c, kept)
+    const after = store.get(key) ?? null
+    if (before === after) return null
+    const one = (after ?? before)!
+    const at = (one.parent ? store.get(one.parent) : one)?.at
+    const on = at && 'sheet' in at ? at : undefined
+    const sheet = Math.max(0, on ? this.wb.sheets.findIndex((s) => s.path === on.sheet) : 0)
+    const range = { r0: on?.r ?? 0, c0: on?.c ?? 0, r1: on?.r ?? 0, c1: on?.c ?? 0 }
+    const top = this.undoStack.at(-1)
+    const joins = join && top?.comment && top.cm!.after[0][0] === one.parent ? top.step : undefined
+    this.newStep({ sheet, cells: [], range, cm: { before: [[key, before], ...replies.map((r): [string, DocComment] => [r.id, r])], after: [[key, after], ...replies.map((r): [string, null] => [r.id, null])] }, comment: true, ...(joins !== undefined ? { joins } : {}) })
+    return { sheet, range, step: this.steps, recalc: [] }
   }
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
@@ -3793,6 +3820,11 @@ export class XlsxEditor {
 
   private step(ch: Change, which: 'prev' | 'next'): XlsxEditResult {
     this.wb.calc.forgetCircles()
+    // (a step of comments writes no cells: it does not ask for the sheet of its thread, which may never have been shown)
+    if (ch.comment) {
+      this.stepComments(ch, which)
+      return { sheet: ch.sheet, range: ch.range, recalc: this.later?.owed && !this.later.more ? this.recalcAll() : [] }
+    }
     const d = this.sheet(ch.sheet)
     this.lastRecalc = []
     this.lastGrown = undefined
@@ -3803,7 +3835,7 @@ export class XlsxEditor {
     if (ch.follow && which === 'prev') this.rewritten(ch.follow, which)
     this.rewritten(ch, which)
     if (ch.follow && which === 'next') this.rewritten(ch.follow, which)
-    if (ch.cm) for (const [id, c] of which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) this.wb.comments.set(id, c)
+    this.stepComments(ch, which)
     if (ch.sort) {
       // (the record says from now on the formulas as they were moved: taking it back again moves those)
       if (which === 'next') {
@@ -3837,6 +3869,41 @@ export class XlsxEditor {
     return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
+  private stepComments(ch: Change, which: 'prev' | 'next') {
+    for (const [id, c] of this.commentsSet(ch, which)) this.wb.comments.set(id, c)
+  }
+
+  /**
+   * What a step sets of the comments. A step of comments leaves out what would change nothing, a reply whose thread is
+   * not there any more, and the whole of it where it would take a thread answered since (by `comments.set`, which makes
+   * no step).
+   */
+  private commentsSet(ch: Change, which: 'prev' | 'next'): [string, DocComment | null][] {
+    if (!ch.cm) return []
+    const list = which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after
+    if (!ch.comment) return list
+    const store = this.wb.comments
+    const ids = new Set(list.map(([id]) => id))
+    if (list.some(([id, c]) => !c && store.get(id) && !store.get(id)!.parent && store.list().some((x) => x.parent === id && !ids.has(x.id)))) return []
+    return this.withThreads(list).filter(([id, c]) => JSON.stringify(store.get(id) ?? null) !== JSON.stringify(c))
+  }
+
+  /** `list`, each reply under its thread as it is once the list is set; without those that have none then */
+  private withThreads(list: [string, DocComment | null][]): [string, DocComment | null][] {
+    const to = new Map(list)
+    const at = (id: string) => (to.has(id) ? to.get(id) : this.wb.comments.get(id))
+    return list.flatMap(([id, c]): [string, DocComment | null][] => {
+      if (!c?.parent) return [[id, c]]
+      const under = this.wb.comments.threaded(c, at)
+      return under ? [[id, under]] : []
+    })
+  }
+
+  /** (the steps of comments on top of `stack` with nothing left to take back, or make again, are passed by) */
+  private passStale(stack: Change[], which: 'prev' | 'next') {
+    while (stack.at(-1)?.comment && !this.commentsSet(stack.at(-1)!, which).length) stack.pop()
+  }
+
   /**
    * Takes back (makes again) the step on top of `from`, and the ones it is one with (`Change.joins`): each result, the
    * last with those before it. All formulas are computed again once, after the last.
@@ -3856,8 +3923,11 @@ export class XlsxEditor {
     return last ? { ...last, ...(results.length ? { earlier: results } : {}) } : null
   }
 
-  undo(): XlsxEditResult | null {
+  /** `only`: that step (`XlsxEditResult.step`) or nothing, so that nothing made after it is taken in its place */
+  undo(only?: number | string): XlsxEditResult | null {
     const stack = this.undoStack
+    if (only !== undefined && stack.at(-1)?.step !== only) return null
+    this.passStale(stack, 'prev')
     return this.whole(stack, () => this.undoOne(), () => {
       // (cells cut were cleared by the operation before their paste, which has the link)
       const at = stack.length - (stack.at(-1)?.with !== undefined && stack.at(-2)?.step === stack.at(-1)!.with ? 2 : 1)
@@ -3867,6 +3937,7 @@ export class XlsxEditor {
 
   redo(): XlsxEditResult | null {
     const stack = this.redoStack
+    this.passStale(stack, 'next')
     return this.whole(stack, () => this.redoOne(), () => {
       const at = stack.length - (stack.at(-2)?.with !== undefined && stack.at(-2)!.with === stack.at(-1)?.step ? 2 : 1)
       return stack[at - 1]?.joins !== undefined && stack[at - 1].joins === stack[at]?.step
@@ -3874,18 +3945,20 @@ export class XlsxEditor {
   }
 
   private undoOne(): XlsxEditResult | null {
-    const ch = this.undoStack.pop()
+    const ch = this.undoStack.at(-1)
     if (!ch) return null
-    this.redoStack.push(ch)
-    const res: XlsxEditResult = { ...this.step(ch, 'prev'), undone: true }
+    // (the step moves over once it is done: one that fails is still there to take back)
+    const done = this.step(ch, 'prev')
+    this.redoStack.push(this.undoStack.pop()!)
+    const res: XlsxEditResult = { ...done, undone: true }
     return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undoOne()) : res
   }
 
   private redoOne(): XlsxEditResult | null {
-    const ch = this.redoStack.pop()
+    const ch = this.redoStack.at(-1)
     if (!ch) return null
-    this.undoStack.push(ch)
     const res = this.step(ch, 'next')
+    this.undoStack.push(this.redoStack.pop()!)
     return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redoOne()!, res) : res
   }
 
@@ -3930,6 +4003,14 @@ export class XlsxEditor {
   }
 
   private async restored(ch: Change, which: 'prev' | 'next'): Promise<XlsxEditResult> {
+    if (ch.comment) {
+      const cm = ch.cm && this.placeable(this.ownComment(ch.cm, which))
+      const counter: Change = { sheet: ch.sheet, cells: [], range: ch.range, comment: true, cm: cm?.length ? { before: cm.map(([id]) => [id, this.wb.comments.get(id) ?? null]), after: cm } : undefined }
+      const res = this.step(counter, 'next')
+      this.undoStack.push(counter)
+      // (nothing left of it: the Undo goes on to the step before)
+      return counter.cm ? res : { ...res, stale: true }
+    }
     const d = this.sheet(ch.sheet)
     // (a sheet read by pages: the rows the change wrote are in memory, not all those its range runs over, which of a
     // whole column are more than fit. A sort moves every one.)
@@ -4046,6 +4127,64 @@ export class XlsxEditor {
     return res
   }
 
+  /**
+   * The same for the deletion of a thread. Taken back, what it took comes back, where the thread does. Made again, it
+   * takes what it took the first time: a thread that was answered or rewritten since stays, whole.
+   */
+  private ownThread(cm: NonNullable<Change['cm']>, which: 'prev' | 'next'): [string, DocComment | null][] {
+    const store = this.wb.comments
+    const took = new Map(cm.before)
+    const [id] = cm.before[0]
+    if (which === 'prev') return cm.before.filter(([i]) => !store.get(i))
+    const here = store.list().filter((c) => c.id === id || c.parent === id)
+    const same = (c: DocComment) => {
+      const was = took.get(c.id)
+      return !!was && this.words(was) === this.words(c) && (!!c.parent || !!was.done === !!c.done)
+    }
+    if (!store.get(id) || !here.every(same)) return []
+    return here.map((c): [string, null] => [c.id, null])
+  }
+
+  private words(c: DocComment): string {
+    return JSON.stringify([c.text, (c.mentions ?? []).map((m) => [m.name, m.id ?? ''])])
+  }
+
+  /**
+   * What taking a comment step back (making it again) sets in a room: only what the step did to the comment, and only
+   * where that is still so. What others wrote, resolved or answered since is theirs.
+   */
+  private ownComment(cm: NonNullable<Change['cm']>, which: 'prev' | 'next'): [string, DocComment | null][] {
+    // (rows gone meanwhile took all the step said: see `followRecord`)
+    if (!cm.before.length || !cm.after.length) return []
+    // a thread deleted, its replies with it
+    if (cm.before[0][1] && !cm.before[0][1].parent && !cm.after[0][1]) return this.ownThread(cm, which)
+    const [from, into] = which === 'prev' ? [cm.after, cm.before] : [cm.before, cm.after]
+    const words = (c: DocComment) => this.words(c)
+    const [[id, left], [, to]] = [from[0], into[0]]
+    const now = this.wb.comments.get(id) ?? null
+    if (!left || !to) {
+      // added or deleted by the step
+      if (!left) return now || !to || (to.parent && !this.wb.comments.get(to.parent)) ? [] : [[id, to]]
+      if (!now || words(now) !== words(left) || !!now.done !== !!left.done) return []
+      // (a thread answered since it was started stays: the answers would go with it. A deletion made again deletes the
+      // thread as it did the first time)
+      if (which === 'prev' && !now.parent && this.wb.comments.list().some((c) => c.parent === id)) return []
+      return [[id, null]]
+    }
+    if (!now) return []
+    const next: DocComment = { ...now }
+    if (words(left) !== words(to) && words(now) === words(left)) {
+      next.text = to.text
+      if (to.mentions) next.mentions = to.mentions
+      else delete next.mentions
+    }
+    if (!!left.done !== !!to.done && !!now.done === !!left.done) {
+      if (to.done) next.done = true
+      else delete next.done
+    }
+    return words(next) === words(now) && !!next.done === !!now.done ? [] : [[id, next]]
+  }
+
   /** of the comments `list` sets, those whose cell is free once they are set: no thread that stays holds it, no other of them takes it */
   private placeable(list: [string, DocComment | null][]): [string, DocComment | null][] {
     const cellOf = (c: DocComment | null | undefined) => {
@@ -4070,7 +4209,9 @@ export class XlsxEditor {
         } else held.add(k)
       }
     }
-    return list.filter(([id]) => moving.has(id))
+    // (a thread comes back to a sheet there is; a reply with its thread)
+    for (const [id, c] of moving) if (c && !c.parent && c.at && 'sheet' in c.at && !this.wb.sheets.some((x) => x.path === (c.at as { sheet: string }).sheet)) moving.delete(id)
+    return this.withThreads(list.filter(([id]) => moving.has(id)))
   }
 
   /**
@@ -4133,6 +4274,7 @@ export class XlsxEditor {
     if (ch.sort) out.sort = ch.sort
     if (ch.moved) out.moved = ch.moved
     if (ch.cm) out.cm = ch.cm
+    if (ch.comment) out.comment = true
     if (ch.filtered) out.filtered = true
     if (ch.byColumn !== undefined) out.byColumn = ch.byColumn
     if (ch.dayFirst !== undefined) out.dayFirst = ch.dayFirst
@@ -4352,6 +4494,7 @@ export class XlsxEditor {
       const [was, now] = [list(x.cm.before), list(x.cm.after)]
       if (!was || !now) return undefined
       ch.cm = { before: was, after: now }
+      if (x.comment === true) ch.comment = true
     }
     if (x.filtered) ch.filtered = true
     if (typeof x.byColumn === 'boolean') ch.byColumn = x.byColumn

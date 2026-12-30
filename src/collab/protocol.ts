@@ -269,7 +269,9 @@
  *   counted from 1904), and what is computed of totals among totals and of dates past the year 9999, is as Excel has it: a
  *   copy of before would hide other rows
  * - 126: deleting a slide takes its entry out of the outline view (`viewProps.xml`), and text written to a slide takes
- *   no link whose relationship went with a deleted slide: a copy of before would keep both
+ *   no link whose relationship went with a deleted slide: a copy of before would keep both. In a workbook, deleting a
+ *   thread of comments deletes its replies, and a reply to a thread that is not there is not kept (a copy of before keeps
+ *   them aside); an Undo or Redo of a comment with nothing left to take back goes on to the step before
  */
 export const OPS_REV = 126
 
