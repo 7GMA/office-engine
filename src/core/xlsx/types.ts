@@ -598,6 +598,8 @@ export interface XlsxEditResult {
   chartSheets?: ChartSheetInfo[]
   /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
   replaced?: { cells: number; left: number; long?: string[] }
+  /** cells were merged: how many values went, as a merged cell keeps one */
+  dropped?: number
   /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */

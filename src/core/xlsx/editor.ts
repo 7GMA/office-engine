@@ -1127,6 +1127,18 @@ class StyleEditor {
     return to.locked === has.locked && to.hidden === has.hidden ? xfIndex : this.derive(xfIndex, to)
   }
 
+  /** the format `xfIndex` with the borders of the format `from` */
+  borderedAs(xfIndex: number, from: number): number {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const borders = (xf: RNode | undefined) => (xf && Number(getAttr(xf, 'borderId'))) || 0
+    const [has, to] = [xfs[xfIndex] ?? xfs[0], borders(xfs[from] ?? xfs[0])]
+    if (!has || borders(has) === to) return xfIndex
+    const xf = clone(has)
+    setAttr(xf, 'borderId', String(to))
+    setAttr(xf, 'applyBorder', '1')
+    return this.intern('cellXfs', xf)
+  }
+
   derive(xfIndex: number, patch: FmtPatch): number {
     if (patch.numFmt !== undefined) this.onNumFmt?.()
     const key = xfIndex + JSON.stringify(patch)
@@ -2726,7 +2738,8 @@ export class XlsxEditor {
 
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>): Promise<XlsxEditResult> {
+  /** `moved`: the cells among `inputs` that take, instead of an input, what another cell holds (both by their keys): see `take` */
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2735,10 +2748,17 @@ export class XlsxEditor {
     if (!this.asked.has(inputs)) this.denyCut(sheet, d, { kind: 'cells', cells: inputs })
     await this.prepare(sheet, d, inputs)
     // (first: a link that may not be parted refuses the whole edit)
-    const links = await this.typedLinks(sheet, inputs, unlink?.areas)
+    const links = await this.typedLinks(sheet, moved ? inputs.filter(({ r, c }) => !moved.has(r * MAX_COL + c)) : inputs, unlink?.areas)
     const fresh = new Set(links.flatMap((l) => (l.next && !l.prev ? [l.key] : [])))
+    if (moved) links.push(...(await this.takenLinks(sheet, moved)))
     const changes: CellChange[] = []
     const range = { r0: Infinity, c0: Infinity, r1: -1, c1: -1 }
+    const around = (r: number, c: number) => {
+      range.r0 = Math.min(range.r0, r)
+      range.c0 = Math.min(range.c0, c)
+      range.r1 = Math.max(range.r1, r)
+      range.c1 = Math.max(range.c1, c)
+    }
     // text with line breaks: the cell wraps and its row grows to show every line (as Excel does)
     const xfs = this.wb.styles.xfs
     let ed: StyleEditor | undefined
@@ -2755,6 +2775,12 @@ export class XlsxEditor {
       const prev = getEntry(d, r, c)
       // (a cell typed into an empty place takes the format of its row, else of its column)
       const st = prev?.[2] ?? this.lockStyleAt(d, r, c)
+      const from = moved?.get(key)
+      if (from !== undefined) {
+        changes.push(this.take(d, key, from, (ed ??= await this.styles()).borderedAs(getEntry(d, Math.floor(from / MAX_COL), from % MAX_COL)?.[2] ?? 0, st)))
+        around(r, c)
+        continue
+      }
       // a shared edit says what its inputs were read as; one that does not is read as before there were more forms
       const carried = !!opts.given && x.read !== undefined
       let p: Parsed
@@ -2806,10 +2832,7 @@ export class XlsxEditor {
       const rich = runs?.get(key)
       const made = rich && !f && e?.[0] === T_STR && e[1] === rich.text ? { t: T_STR, v: e[1], is: rich.is } : undefined
       changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark || made ? { x: { prev: had, ...(made ? { next: made } : {}) } } : {}) })
-      range.r0 = Math.min(range.r0, r)
-      range.c0 = Math.min(range.c0, c)
-      range.r1 = Math.max(range.r1, r)
-      range.c1 = Math.max(range.c1, c)
+      around(r, c)
     }
     // The first formula with such a date says how the workbook reads them. Where another is there, it is computed by the
     // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
@@ -2823,6 +2846,28 @@ export class XlsxEditor {
     await this.relink(sheet, ch, links, fresh.size > 0)
     if (styles?.length) res.styles = styles
     return res
+  }
+
+  /** cell `key` takes all that cell `from` holds, in the format `st`; its formula reads the cells it read */
+  private take(d: SheetData, key: number, from: number, st: number): CellChange {
+    const at = (k: number) => getEntry(d, Math.floor(k / MAX_COL), k % MAX_COL)
+    const e = at(from)
+    const f = d.formulas.get(from)
+    const next: Entry | null = f !== undefined ? [T_STR, '=' + f, st] : e && [e[0], e[1], st]
+    const ch: CellChange = { key, prev: at(key), prevF: d.formulas.get(key), next, nextF: f, ...(f !== undefined ? { nextD: d.dynamic.has(from) } : {}) }
+    putCell(this.wb, d, ch, takeCell(this.wb, d, from, e, f))
+    return ch
+  }
+
+  /** the links that go with what cells take from others (see `enter`): one whose value has none keeps its own */
+  private async takenLinks(sheet: number, moved: Map<number, number>): Promise<LinkChange[]> {
+    const links = await this.sheetLinks(sheet)
+    if (!links) return []
+    const read = await this.linkReader(sheet)
+    return [...moved].flatMap(([key, from]) => {
+      const [prev, next] = [read(links.at(key)), read(links.at(from))]
+      return !next || sameLink(prev, next) ? [] : [{ key, prev, next }]
+    })
   }
 
   /** which of `inputs` makes a link of its own: an address typed by hand, not after an apostrophe, where links may be put in */
@@ -4867,15 +4912,34 @@ export class XlsxEditor {
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
-        // like Excel: only the top-left value of each merged block survives
+        // like Excel: only the first value of each merged block survives, row by row, and goes into the block's first cell
         const clear: CellInput[] = []
+        const moved = new Map<number, number>()
+        let dropped = 0
         if (op.op === 'merge') {
           const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
           await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
+          // (what a merged cell covers already is not seen: it is no value to keep)
+          const over = mergeAt(d.merges)
+          const covered = (r: number, c: number) => [over(r, c)].some((m) => m && (m.r0 !== r || m.c0 !== c))
+          /** the blocks that have their value, by their row or column (rows come in order: of those merged each by itself, only the one at hand) */
+          const have = new Set<number>()
           // (read off the file where the rows are not in memory: those that lose nothing need no room there)
           await this.cellsIn(d, R, [], (r, row, k) => {
             const c = row[k] as number
-            if (row[k + 2] !== '' && !stays(r, c)) clear.push({ r, c, input: '' })
+            const block = op.mode === 'across' ? r : op.mode === 'down' ? c : 0
+            const holds = (row[k + 1] !== T_EMPTY && row[k + 2] !== '') || d.formulas.has(r * MAX_COL + c)
+            if (holds && !have.has(block) && (stays(r, c) || !covered(r, c))) {
+              if (op.mode === 'across') have.clear()
+              have.add(block)
+              if (stays(r, c)) return
+              const to = { r: op.mode === 'across' ? r : R.r0, c: op.mode === 'down' ? c : R.c0 }
+              moved.set(to.r * MAX_COL + to.c, r * MAX_COL + c)
+              clear.push({ ...to, input: '' }, { r, c, input: '' })
+            } else if (row[k + 2] !== '' && !stays(r, c)) {
+              clear.push({ r, c, input: '' })
+              dropped++
+            }
           })
         }
         const redo = this.redoStack
@@ -4886,7 +4950,9 @@ export class XlsxEditor {
         if (clear.length) {
           this.asked.add(clear)
           try {
-            await this.enter(sheet, clear, {})
+            const { styles, recalc, grown } = await this.enter(sheet, clear, {}, undefined, undefined, undefined, moved)
+            // (the format a value brought, and the formulas that read the cells: for the view)
+            Object.assign(res, { ...(styles && { styles }), ...(recalc && { recalc }), ...(grown && { grown }), ...(dropped && { dropped }) })
           } catch (e) {
             // (refused, for a formula that reads them reads more rows than fit, say: nothing is merged either)
             this.undoOne()
