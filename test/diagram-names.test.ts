@@ -52,3 +52,86 @@ describe('a label in << >> (#1365)', () => {
     expect(performance.now() - began).toBeLessThan(1500)
   })
 })
+
+describe('names that were left out (#1367)', () => {
+  test('PlantUML: a box around participants, with its name and colour', () => {
+    const r = uml('participant User\nbox "Back office" #LightBlue\nparticipant Orders\ndatabase Stock\nend box\nUser -> Orders : buy')
+    expect(r.words).toContain('Back office')
+    expect(r.svg).toContain('fill="lightblue"')
+    expect(r.note).toBeUndefined()
+    // a box without a name, and participants of its names
+    expect(uml('box\nparticipant A\nend box\nA -> B : x').note).toBeUndefined()
+    expect(uml('participant box\nbox -> A : in\nA -> box : out').words).toEqual(expect.arrayContaining(['in', 'out', 'box']))
+  })
+
+  test('PlantUML: a box that is not closed, closes nothing or stands in another is named', () => {
+    expect(uml('box X\nparticipant A\nA -> B : x').note).toBe('Never closed: line 2 “box X”')
+    expect(uml('participant A\nend box\nA -> B : x').note).toBe('Not drawn: line 3 “end box”')
+    const r = uml('box X\nparticipant A\nbox Y\nparticipant B\nend box\nparticipant C\nend box\nA -> D : x')
+    expect(r.note).toBe('Not drawn: line 4 “box Y”')
+    expect(r.words).toContain('X')
+  })
+
+  test('a name longer than its box does not run into the participants beside it', () => {
+    for (const r of [uml(`participant A\nbox "${'long '.repeat(12)}"\nparticipant B\nend box\nparticipant C\nA -> C : x`), mermaid(`sequenceDiagram\n  participant A\n  box ${'long '.repeat(12)}\n  participant B\n  end\n  participant C\n  A->>C: x`)]) {
+      const rects = [...r.svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="([\d.]+)"/g)].map((m) => ({ x: Number(m[1]), w: Number(m[2]), h: Number(m[3]) }))
+      const box = rects.filter((q) => q.x > 0 && q.h > 100)
+      const heads = rects.filter((q) => q.h < 60)
+      expect(box.length).toBe(1)
+      expect(heads.length).toBe(6)
+      const beside = heads.filter((q) => q.x + q.w <= box[0].x || q.x >= box[0].x + box[0].w)
+      expect(beside.length).toBe(4)
+    }
+  })
+
+  test('PlantUML: the order and the stereotypes of participants', () => {
+    const { words } = uml('participant C order 30\nparticipant A <<(C,#ADD1B2) Testable>> order 10\nparticipant "The B" as B <<service>> order 20\nA -> C : x')
+    expect(words.slice(0, 8)).toEqual(['x', '«Testable»', 'A', '«Testable»', 'A', '«service»', 'The B', '«service»'])
+    expect(uml('participant A\nparticipant B order -1\nparticipant C\nA -> C : x').words).toEqual(['x', 'B', 'B', 'A', 'A', 'C', 'C'])
+  })
+
+  test('the name of a composite state given before it, after it, or with its brace on the next line', () => {
+    for (const body of ['state "Waiting for approval" as W\n[*] --> W\nstate W {\nA --> B\n}', 'state W {\nA --> B\n}\nstate "Waiting for approval" as W\n[*] --> W', 'state "Waiting for approval" as W {\nA --> B\n}']) {
+      for (const r of [mermaid(`stateDiagram-v2\n${body}`), uml(body)]) {
+        expect(r.words.sort()).toEqual(['A', 'B', 'Waiting for approval'])
+        expect(r.note).toBeUndefined()
+      }
+    }
+    expect(mermaid('stateDiagram-v2\nstate "Waiting for approval" as W\nstate W\n{\nA --> B\n}').words).toContain('Waiting for approval')
+    // no name of its own: its id
+    expect(mermaid('stateDiagram-v2\n[*] --> W\nstate W {\nA --> B\n}').words.sort()).toEqual(['A', 'B', 'W'])
+    // the colour said with the name
+    expect(uml('state "Waiting" as W #pink\nstate W {\nA --> B\n}').svg).toContain('fill="pink"')
+  })
+
+  test('a composite state with a name and a description shows both', () => {
+    for (const r of [mermaid('stateDiagram-v2\nstate "Long name" as W\nW : what it is\nstate W {\nA --> B\n}'), uml('state "Long name" as W\nW : what it is\nstate W {\nA --> B\n}')])
+      expect(r.words).toEqual(expect.arrayContaining(['Long name', 'what it is']))
+  })
+
+  test('PlantUML: the name of an element that becomes a container, and the stereotype of a container', () => {
+    const { words } = uml('component "Long name" as C\ncomponent C {\n[x]\n}\npackage P <<core>> {\n[y]\n}\npackage Q <<Cloud>> {\n[z]\n}')
+    expect(words).toEqual(expect.arrayContaining(['Long name', '«core»', 'P', 'Q']))
+    expect(words).not.toContain('«Cloud»')
+    expect(uml('class K <<(S,#FF7700) Singleton>>\nclass L <<(S,#FF7700)>>').words).toEqual(['«Singleton»', 'K', 'L'])
+  })
+
+  test('PlantUML: the titles between the members of a class', () => {
+    const r = uml('class Account {\n.. Getters ..\ngetName()\n== Setters ==\nsetName()\n--\n-hidden\n__ private data __\nint x\n}')
+    expect(r.words).toEqual(['Account', 'Getters', 'getName()', 'Setters', 'setName()', '-hidden', 'private data', 'int x'])
+    expect(r.note).toBeUndefined()
+    // wide enough for the title, and higher by the room of it
+    const plain = uml('class A {\na\n--\nb\n}')
+    const titled = uml(`class A {\na\n-- ${'title '.repeat(8)}--\nb\n}`)
+    expect(titled.h).toBeGreaterThan(plain.h)
+    expect(titled.w).toBeGreaterThan(plain.w)
+  })
+
+  test('PlantUML: a member that begins as such a line does is a member', () => {
+    expect(uml('class A {\n__init__()\n--x : int\n..\ny\n}').words).toEqual(['A', 'init()', '--x : int', 'y'])
+  })
+
+  test('Mermaid: regions of nothing are named', () => {
+    expect(mermaid('stateDiagram-v2\nA --> B\n--\nC --> D').note).toBe('Not drawn: line 3 “--”')
+  })
+})
