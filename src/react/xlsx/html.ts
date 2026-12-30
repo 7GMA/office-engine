@@ -254,9 +254,9 @@ const NAMED: Record<string, string> = {
   fuchsia: '#ff00ff', lime: '#00ff00', aqua: '#00ffff', orange: '#ffa500', windowtext: '#000000', window: '#ffffff',
 }
 
-/** the color a value names (`background` may say more beside it) */
+/** the color a value names (`background` may say more beside it: the name of a picture is no color) */
 function colorIn(value: string | undefined): string | undefined {
-  for (const [word] of value?.matchAll(/#[0-9a-f]+|rgba?\([^)]*\)|[a-z-]+/gi) ?? []) {
+  for (const [word] of value?.replace(/url\((?:"[^"]*"|'[^']*'|[^()]*)\)/gi, ' ').matchAll(/#[0-9a-f]+|rgba?\([^)]*\)|[a-z-]+/gi) ?? []) {
     const c = hex(word) ?? NAMED[word.toLowerCase()]
     if (c) return c
   }

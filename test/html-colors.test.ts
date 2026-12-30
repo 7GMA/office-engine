@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { hex } from '../src/core/html'
 import { saveHtml } from '../src/core/htmlcheck'
 import { Engine } from '../src/core/worker/engine'
-import { docxBodyHtml } from '../src/react/file/text'
+import { docxBodyHtml, docxToHtml } from '../src/react/file/text'
 
 async function blocksOf(text: string, name = 'a.html'): Promise<any[]> {
   const events: { event: string; data: any }[] = []
@@ -104,6 +104,31 @@ describe('light text on a dark ground', () => {
     // what is typed there gets no color of its own in the file
     for (const src of ['<table bgcolor="navy"><tr><td><font color="white">Edit me</font></td></tr></table>', '<table bgcolor=navy><tr><td bgcolor=green><font color=white>Edit me</font></td></tr></table>'])
       expect(await saved(src, (bs) => void (bs[0].rows[0].cells[0].blocks[0].runs[0].text += ', please'))).toBe(src.replace('me', 'me, please'))
+  })
+
+  test('has it in the web page a message is downloaded as, where white text is not read without', async () => {
+    const page = docxToHtml(await blocksOf(mail('<p style="background:teal;color:white">line</p><table><tr><td style="background:navy;color:white">cell</td><td>plain</td></tr></table>'), 'a.eml'))
+    expect(page).toMatch(/background:#008080[^>]*>(?:<[^>]+>)*line/)
+    expect(page).toMatch(/<td[^>]*background:#000080[^>]*>(?:<[^>]+>)*cell/)
+    expect(page).toContain('<td>plain')
+  })
+
+  test('a link and code on it can be read in that page; on a light one, and without one, they are as they were', async () => {
+    const page = async (body: string) => docxToHtml(await blocksOf(mail(body), 'a.eml'))
+    const rules = (h: string) => h.slice(h.indexOf('<style>'), h.indexOf('</style>'))
+    const plain = rules(await page('<p>see <a href="https://e.org/">this</a>, run <code>ls</code></p>'))
+    const text = 'see <a href="https://e.org/">this</a>, run <code>ls</code>'
+    const cell = (css: string) => page(`<table><tr><td style="${css}">${text}</td></tr></table>`)
+    const over = (fill: string) => `${plain}:is([style*="background:${fill};color"]) a{color:inherit}[style*=";color:#ffffff"] :is(code,pre){color:#222}`
+    expect(rules(await cell('background:navy'))).toBe(over('#000080'))
+    // (black is the text on this green, and a link's blue is not read on it either)
+    expect(rules(await cell('background:#1b6e4f'))).toBe(over('#1b6e4f'))
+    for (const light of ['background:yellow', 'background:#eee']) expect(rules(await cell(light))).toBe(plain)
+    expect(rules(await page(`<p style="background:yellow">${text}</p>`))).toBe(plain)
+    // light text of its own in a paragraph: a link has its fill around it, and code its box without the light color
+    const own = await page('<p style="background:navy;color:white">run <a href="https://e.org/" style="color:white">this</a> <code>ls</code></p>')
+    expect(own).toMatch(/<span style="background:#000080;color:#ffffff"><a href/)
+    expect(own).not.toMatch(/color:#ffffff[^>]*><code>/)
   })
 })
 

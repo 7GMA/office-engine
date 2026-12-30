@@ -96,6 +96,17 @@ test('a pasted table keeps its look, its merged cells and its links, as one step
   expect(v.errors).toEqual([])
 })
 
+test('a color of a pasted cell is read by its name, not from the name of a picture behind it (#1364)', async () => {
+  const v = await open()
+  await v.clickCell('A1')
+  await paste(v, '<table><tr><td style="background:tomato;color:rebeccapurple">a</td><td style="background:url(tan.png)">b</td><td style="background:url(&quot;red.png&quot;) #ffff00">c</td></tr></table>', 'a\tb\tc')
+  await v.waitShown('C1', 'c')
+  const sheet = await reread(await v.save())
+  expect(sheet.css('A1')).toMatchObject({ color: '#663399', background: '#ff6347' })
+  expect(sheet.css('B1').background).toBeUndefined()
+  expect(sheet.css('C1')).toMatchObject({ background: '#ffff00' })
+})
+
 test('a paste from Excel reads its number formats, its values and its rules', async () => {
   const v = await open('de-DE')
   await v.clickCell('A3')
