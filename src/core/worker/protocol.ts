@@ -236,10 +236,9 @@ export interface Methods {
   /**
    * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
    * `kept`: the text and mentions of the comment stay as they are (`keptText`). In a workbook a text longer than Excel
-   * reads (32,767 characters) is refused, but where the comment has it already, or with `given`: an operation of a room
-   * is applied as it was sent
+   * reads (32,767 characters) is refused, here and by `xlsx.comment`, but where the comment has it already
    */
-  'comments.set'(id: string, c: DocComment | null, kept?: boolean, given?: boolean): DocComment | null
+  'comments.set'(id: string, c: DocComment | null, kept?: boolean): DocComment | null
   /**
    * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
    * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by

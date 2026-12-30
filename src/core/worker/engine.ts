@@ -417,7 +417,7 @@ export class Engine {
       case 'comments.set':
       case 'xlsx.comment': {
         const id = args[0] as string
-        if (this.xlsx && args[3] !== true) refuseLongComment(this.xlsx.comments.list(), id, args[1])
+        if (this.xlsx) refuseLongComment(this.xlsx.comments.list(), id, args[1])
         const c = args[1] === null ? null : checkedComment(args[1])
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')

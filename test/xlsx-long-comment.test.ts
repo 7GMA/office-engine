@@ -34,10 +34,13 @@ const noted = (n: number) =>
     },
   })
 
+/** both ways to set one: by a host, and as a step of Undo, as the panel does */
+const WAYS = ['comments.set', 'xlsx.comment'] as const
+
 describe('a comment longer than Excel reads', () => {
-  test('is refused, new or changed, and a reply too; 32,767 characters are taken', async () => {
+  for (const by of WAYS) test(`is refused, new or changed, and a reply too; 32,767 characters are taken (${by})`, async () => {
     const { engine, events } = await openBook(await plain())
-    const set = (c: DocComment) => engine.call('comments.set', [c.id, c])
+    const set = (c: DocComment) => engine.call(by, [c.id, c])
     await set(root(1, 'x'.repeat(MAX)))
     await expect(set(root(2, 'x'.repeat(MAX + 1)))).rejects.toThrow(REFUSED)
     await expect(set(root(1, 'y'.repeat(33_600)))).rejects.toThrow(REFUSED)
@@ -144,7 +147,7 @@ describe('the copy of a thread for programs that do not read threads', () => {
   })
 })
 
-test('in a room it is refused before it is shared; one that another version sends is taken by every copy, and undone', async () => {
+for (const by of WAYS) test(`in a room it is refused before it is shared; one that another version sends is taken by every copy, and Undo brings it back (${by})`, async () => {
   const hub = new CollabHub()
   const src = await plain()
   const join = async (name: string) => {
@@ -162,19 +165,25 @@ test('in a room it is refused before it is shared; one that another version send
     throw new Error('did not settle')
   }
   const sizes = async (x: typeof a) => (await x.client.call('comments.list')).map((c) => c.text.length)
-  await expect(a.client.call('comments.set', id(1), root(1, 'x'.repeat(MAX + 1)))).rejects.toThrow(REFUSED)
-  // (as the panel writes one: a step of Undo)
-  await expect(a.client.call('xlsx.comment', id(1), root(1, 'x'.repeat(MAX + 1)))).rejects.toThrow(REFUSED)
-  await a.client.call('comments.set', id(1), root(1, 'x'.repeat(MAX)))
+  await expect(a.client.call(by, id(1), root(1, 'x'.repeat(MAX + 1)))).rejects.toThrow(REFUSED)
+  await a.client.call(by, id(1), root(1, 'x'.repeat(MAX)))
   await settle()
   expect([await sizes(a), await sizes(b)]).toEqual([[MAX], [MAX]])
   // (as a version without the limit sends it)
   await (a.collab.session as unknown as { submit(op: unknown): Promise<unknown> }).submit({ t: 'comment', id: 'old-1', cid: id(1), c: root(1, 'x'.repeat(33_600)) })
   await settle()
   expect([await sizes(a), await sizes(b)]).toEqual([[33_600], [33_600]])
-  await b.client.call('comments.set', id(1), { ...root(1, 'x'.repeat(33_600)), done: true })
+  await b.client.call(by, id(1), { ...root(1, 'x'.repeat(33_600)), done: true })
   await settle()
   expect((await a.client.call('comments.list'))[0].done).toBe(true)
+  if (by === 'xlsx.comment') {
+    await b.client.call(by, id(1), null)
+    await settle()
+    expect([await sizes(a), await sizes(b)]).toEqual([[], []])
+    await b.client.call('xlsx.undo')
+    await settle()
+    expect([await sizes(a), await sizes(b)]).toEqual([[33_600], [33_600]])
+  }
   expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
   for (const x of [a, b]) {
     x.collab.close()

@@ -224,10 +224,10 @@ export class XlsxCollab implements Adapter<XOp> {
     return this.nextId!()
   }
 
-  /** `send`, but where comment `c` is longer than a workbook holds: refused here, before it is shared (every copy applies what is sent) */
-  private fits(id: string, c: unknown, send: () => Promise<unknown>): Promise<unknown> {
-    if (!tooLongComment((c as { text?: unknown } | null)?.text)) return send()
-    return this.client.direct('comments.list').then((list) => (refuseLongComment(list, id, c), send()))
+  /** a comment is shared by `set`, unless its text is longer than Excel reads: refused here, as every copy applies what is sent */
+  private ifFits<T>(id: string, c: unknown, set: () => Promise<T>): Promise<T> {
+    if (!tooLongComment((c as { text?: unknown } | null)?.text)) return set()
+    return this.client.direct('comments.list').then((list) => (refuseLongComment(list, id, c), set()))
   }
 
   captures(method: keyof Methods): boolean {
@@ -241,9 +241,9 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.import':
         return this.importFile(this.path(a[0]), a[1], a[2] ?? {})
       case 'comments.set':
-        return this.fits(a[0], a[1], () => this.submit!({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }).then((r) => (r as XlsxEditResult | null)?.was ?? null))
-      case 'xlsx.comment':
-        return this.fits(a[0], a[1], () => {
+        return this.ifFits(a[0], a[1], () => this.submit!({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })).then((r) => (r as XlsxEditResult | null)?.was ?? null)
+      case 'xlsx.comment': {
+        const set = () => {
           const op: XOp = { t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }
           // (a reply that opened its thread again is one step with that)
           const last = this.commented
@@ -251,7 +251,9 @@ export class XlsxCollab implements Adapter<XOp> {
           const after = a[2] && last && top?.kind === 'op' && top.id === last.id && op.c?.parent === last.cid ? last.id : undefined
           this.commented = { id: op.id!, cid: op.cid }
           return this.local(op, after)
-        })
+        }
+        return this.ifFits(a[0], a[1], set)
+      }
       case 'xlsx.set': {
         const opts = a[2] as SetOptions | undefined
         // (the locale goes with the op: each replica, and a server replaying the log, reads the numbers as typed)
