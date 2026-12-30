@@ -56,6 +56,8 @@ export interface RunStyle extends RunLangs {
   cs?: boolean
   /** signs that fonts of both kinds have are East Asian text (w:hint) */
   hintEa?: boolean
+  /** the marks its character style says something of (see marks.ts), when it does */
+  cst?: string
 }
 
 export interface Border {
@@ -823,6 +825,8 @@ export interface HFSetResult {
 
 export interface StyleSetResult {
   styles: StyleInfo[]
+  /** see `DocxMeta.marks` */
+  marks?: Record<string, string>
   /** paragraph styles that look different now (the style and those based on it); empty when nothing changed */
   changed: string[]
   /** the look that puts the style back as it was */
@@ -868,6 +872,8 @@ export interface TableLook {
   own: Pick<TableRegion, 'borders' | 'mar'>
   /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
   gap?: number
+  /** the marks (see marks.ts) its style gives the text of some part of it, when it does */
+  marks?: string
 }
 
 /** what a cell says itself (w:tcPr), over its table's look */
@@ -1034,6 +1040,8 @@ export interface DocxMeta {
   moveTexts?: string[]
   /** quick paragraph styles for the style picker */
   styles?: StyleInfo[]
+  /** the marks (see marks.ts) text has from its paragraph style alone, by the style's id; '': without one */
+  marks?: Record<string, string>
   header?: Block[]
   footer?: Block[]
   firstHeader?: Block[]

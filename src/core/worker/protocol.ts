@@ -213,7 +213,7 @@ export interface Methods {
   'docx.image'(bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): { rid: string; path: string }
   'docx.link'(url: string): string
   /** id of a built-in paragraph style, created in styles.xml when missing */
-  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[] }
+  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[]; marks?: Record<string, string> }
   /** gives paragraph style `id` a look ("update style to match"); only the document's own styles part is written */
   'docx.styleSet'(id: string, look: StyleLook): StyleSetResult
   /** changes the page setup of every section (size, orientation, margins, columns) */

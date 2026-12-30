@@ -1,0 +1,30 @@
+/**
+ * The marks a person switches on and off on text (bold, italic, underline, strikethrough, super- and subscript), and what
+ * the styles of a document say of them. Switched off where no style has it, a mark leaves nothing on the text: "not bold"
+ * would go along to the next line and win over the style chosen there (#1330).
+ */
+import type { RunSet, RunStyle } from './types'
+
+const MARKS = ['b', 'i', 'u', 'strike', 'va'] as const
+
+const has: Record<(typeof MARKS)[number], (s: RunStyle) => boolean> = {
+  // (the bold of complex scripts is a property of its own, which goes with the other)
+  b: (s) => !!s.b || !!s.bCs,
+  i: (s) => !!s.i || !!s.iCs,
+  u: (s) => !!s.u && s.u !== 'none',
+  strike: (s) => !!s.strike,
+  va: (s) => !!s.va,
+}
+
+/** the marks text of the look `s` has, their names with a space between */
+export const marksOn = (s: RunStyle): string => MARKS.filter((k) => has[k](s)).join(' ')
+
+/** those `s` says something of, on or off */
+export const marksSaid = (s: RunStyle): string => MARKS.filter((k) => s[k] !== undefined || (k === 'b' && s.bCs !== undefined) || (k === 'i' && s.iCs !== undefined)).join(' ')
+
+/** `d` with the marks it takes off not written as "off" but taken off the text itself, but for those the styles have (`styled`) */
+export function unsaid(d: RunSet, styled: string): RunSet {
+  const kept = styled.split(' ')
+  const off = MARKS.filter((k) => (d[k] === false || (k === 'u' && d.u === 'none') || (k === 'va' && d.va === 'baseline')) && !kept.includes(k))
+  return off.length ? { ...d, ...Object.fromEntries(off.map((k) => [k, null])) } : d
+}

@@ -4,6 +4,8 @@ import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict, own } from '../dict'
+import { marksOn, marksSaid } from './marks'
+import { overStyles } from './toggle'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -558,6 +560,14 @@ export class StyleSheet {
       })
   }
 
+  /** see `DocxMeta.marks` */
+  marks(): Record<string, string> {
+    const of = (id: string | undefined) => marksOn(overStyles(this.docRs, this.para(id).rs, this.docRs))
+    const out: Record<string, string> = dict({ '': of(undefined) })
+    for (const d of this.defs.values()) if (d.type === 'paragraph') out[d.id] = of(d.id)
+    return out
+  }
+
   private chain(id: string | undefined): StyleDef[] {
     const out: StyleDef[] = []
     const seen = new Set<string>()
@@ -591,6 +601,8 @@ export class StyleSheet {
     if (r) return r
     r = {}
     for (const d of this.chain(id)) r = merge(r, readRPr(kid(d.el, 'rPr'), this.theme))
+    const cst = marksSaid(r)
+    if (cst) r = { ...r, cst }
     this.charCache.set(id, r)
     return r
   }
@@ -638,12 +650,14 @@ export class StyleSheet {
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
     const gap = cellGap(tblPr) ?? ts.gap
+    const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksOn(rs).split(' ')))].filter(Boolean)
     return {
       style,
       band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
+      ...(marks.length ? { marks: marks.join(' ') } : {}),
     }
   }
 
