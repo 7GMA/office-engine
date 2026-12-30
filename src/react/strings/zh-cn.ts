@@ -1086,6 +1086,7 @@ export const zhCn: Strings = {
     deleteThreadTitle: '删除此对话？',
     deleteCommentText: '该回复将对所有人删除。',
     deleteThreadText: '该批注及其回复将对所有人删除。',
+    tooLong: (most: number, now: number) => `一条批注最多容纳 ${most.toLocaleString('zh-CN')} 个字符，此批注有 ${now.toLocaleString('zh-CN')} 个：未保存。`,
     saveFailed: (message: string) => `无法保存批注：${message}`,
     textGone: '被批注的文本已不存在',
     openDraft: '打开草稿',

@@ -10,6 +10,9 @@ import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '
 import { escAttr, escText } from '../raw'
 import type { PartData } from '../zipwrite'
 import { decodeEntities, kid, kids, textOf, type XEl } from '../xml'
+import { guidOf, guidRe, tooLongComment } from './comment-limit'
+import { MAX_COMMENT_TEXT } from './limits'
+import { quoteSheet } from './formula/refs'
 import type { SheetInfo } from './types'
 import { colName, parseRef } from './workbook'
 
@@ -109,6 +112,22 @@ function rawNotes(xml: string): Map<string, string> {
     if (ref) out.set(ref[1].toUpperCase(), m[0])
   }
   return out
+}
+
+/** what a save says of comments longer than that (of a file that came with them, or of a version that took them); undefined: there is none */
+export function longComments(store: XlsxComments, sheets: SheetInfo[]): string | undefined {
+  const long = store.list().filter((c) => tooLongComment(c.text))
+  if (!long.length) return undefined
+  const at = new Set<string>()
+  for (const c of long) {
+    const p = ((c.parent && store.get(c.parent)) || c).at
+    const name = p && 'sheet' in p && sheets.find((s) => s.path === p.sheet)?.name
+    if (name) at.add(`${quoteSheet(name)}!${colName((p as { c: number }).c)}${(p as { r: number }).r + 1}`)
+  }
+  if (!at.size) return undefined
+  const [cells, n] = [[...at], MAX_COMMENT_TEXT.toLocaleString('en-US')]
+  const where = cells.length > 4 ? `${cells.slice(0, 3).join(', ')} and ${cells.length - 3} more cells` : cells.join(', ')
+  return `The comments at ${where} are longer than the ${n} characters Excel reads in one: it may report the saved file as damaged. Shorten them, and save again.`
 }
 
 /** a GUID for a note at `ref` of `sheet`: the same every time the file is read */
@@ -268,11 +287,6 @@ export async function copyComments(pkg: OpcPackage, store: XlsxComments, from: s
   }
 }
 
-const guidRe = /^\{[0-9A-F-]{36}\}$/i
-
-/** the GUID a comment is written with: its own, or one made from it (the same at every save; its replies name it) */
-const guidOf = (id: string) => (guidRe.test(id) ? id : guidFrom('xlsx comment\n' + id))
-
 /** the number in the name of a sheet's part (`xl/worksheets/sheet3.xml`: 3) */
 const sheetNo = (path: string) => /(\d+)\.[^./]+$/.exec(path)?.[1]
 
@@ -290,10 +304,19 @@ function partName(pkg: OpcPackage, sheet: string, dir: string, base: string, ext
 const LEGACY_NOTE =
   'Your version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924'
 
+const LEGACY_CUT = '…\n\n[This copy of the comments ends here: the threaded comment has the rest]'
+
+/** the thread in one text, for programs that do not read threads: no longer than Excel reads (the thread itself is written whole) */
 function legacyBody(root: DocComment, replies: DocComment[]): string {
   let t = `[Threaded comment]\n\n${LEGACY_NOTE}\n\nComment:\n    ${root.text}`
-  for (const r of replies) t += `\nReply:\n    ${r.text}`
-  return t
+  for (const r of replies) {
+    if (t.length > MAX_COMMENT_TEXT) break
+    t += `\nReply:\n    ${r.text}`
+  }
+  if (t.length <= MAX_COMMENT_TEXT) return t
+  // (not between the two halves of a character)
+  const end = MAX_COMMENT_TEXT - LEGACY_CUT.length
+  return t.slice(0, /[\ud800-\udbff]/.test(t[end - 1]) ? end - 1 : end) + LEGACY_CUT
 }
 
 /**

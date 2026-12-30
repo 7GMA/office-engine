@@ -6,6 +6,7 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { initialsOf, nowIso, newCommentId, threadsOf, type CommentAnchor, type CommentThread, type CommentUser, type DocComment } from '../../core/comments'
 import type { DocKind } from '../../core/opc'
+import { MAX_COMMENT_TEXT } from '../../core/xlsx/limits'
 import type { DocumentClient } from '../../core/worker/client'
 import { en, type Strings } from '../strings/en'
 
@@ -405,6 +406,18 @@ export class CommentsCtl {
     }
   }
 
+  /** whether `text` is longer than a comment of a workbook can be, which is said; what was typed stays in its box */
+  private tooLong(text: string, was?: string): boolean {
+    if (this.host?.kind !== 'xlsx' || text.length <= MAX_COMMENT_TEXT || text === was) {
+      // (shortened: what was said of it is no longer so)
+      if (this.saidLong && this.state.notice === this.saidLong) this.set({ notice: null })
+      return false
+    }
+    this.set({ notice: (this.saidLong = this.t.comments.tooLong(MAX_COMMENT_TEXT, text.length)) })
+    return true
+  }
+  private saidLong?: string
+
   private quoteOf(rootId: string): string {
     return this.threads().find((t) => t.root.id === rootId)?.quote ?? ''
   }
@@ -443,6 +456,7 @@ export class CommentsCtl {
       this.set({ notice: this.t.comments.unplaced })
       return false
     }
+    if (this.tooLong(text.trim())) return false
     const id = newCommentId(host.kind)
     const c: DocComment = { id, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
     if (!(await this.write(id, c))) return false
@@ -470,7 +484,7 @@ export class CommentsCtl {
 
   async reply(rootId: string, text: string, mentions: CommentUser[]): Promise<boolean> {
     const root = this.list.get(rootId)
-    if (!this.canComment || !root || !text.trim() || this.refused(rootId)) return false
+    if (!this.canComment || !root || !text.trim() || this.refused(rootId) || this.tooLong(text.trim())) return false
     const id = newCommentId(this.host?.kind ?? 'docx')
     const c: DocComment = { id, parent: rootId, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
     // answering a resolved thread opens it again, as in Word
@@ -484,7 +498,7 @@ export class CommentsCtl {
 
   async edit(id: string, text: string, mentions: CommentUser[]): Promise<boolean> {
     const c = this.list.get(id)
-    if (!this.canComment || !c || !text.trim()) return false
+    if (!this.canComment || !c || !text.trim() || this.tooLong(text.trim(), c.text)) return false
     const next: DocComment = { ...c, text: text.trim() }
     if (mentions.length) next.mentions = mentions
     else delete next.mentions

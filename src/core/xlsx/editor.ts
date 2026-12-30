@@ -9,7 +9,7 @@ import { sheetName } from '../names'
 import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
-import { copyComments, writeXlsxComments } from './comments'
+import { copyComments, longComments, writeXlsxComments } from './comments'
 import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
   type RChild, type RNode,
@@ -1907,6 +1907,9 @@ export class XlsxEditor {
       if (ch.prevF || ch.nextF) this.formulaTouched = true
     }
   }
+
+  /** what the last save said of comments too long for Excel (a host may save after every change: said once) */
+  private saidLong?: string
 
   /** says on an action's result what circular references it left without a value (see `XlsxEditResult.circular`) */
   tellCircles(res: XlsxEditResult | null) {
@@ -6599,6 +6602,9 @@ export class XlsxEditor {
     }
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    const long = longComments(this.wb.comments, this.wb.sheets)
+    if (long && long !== this.saidLong) this.onWarning?.(long)
+    this.saidLong = long
     await this.linkStyles(pkg)
     await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)
