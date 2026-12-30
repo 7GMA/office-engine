@@ -29,7 +29,7 @@ import { readsAs, sameBlock, type Place } from './place'
 import { movedBy, placeAt, scrolledFrom, TRIES, type ZoomPlace } from './zoom-place'
 import type { DocxEditor, FormatState } from './DocxEditor'
 import type { CommentRange } from './held'
-import { takesTrackedOnly, useOpenDocx, type DocxWatch, type OpenDocx } from './open'
+import { forgetWraps, takesTrackedOnly, useOpenDocx, type DocxWatch, type OpenDocx } from './open'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
@@ -55,7 +55,8 @@ import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type Render
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
-import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas } from './paginate'
+import { columnAt, columnsOf, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
+import { partStrips } from './beside'
 import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { live } from './rows'
@@ -226,7 +227,7 @@ function onlyPicture(p: PageSlice, blocks: Block[], lines: WeakMap<Block, Lines>
 const editable = (b: Block | undefined): b is Paragraph => !!b && b.t === 'p' && b.pid !== undefined && !b.ro
 
 /** what a block waiting to be measured is drawn and found by (`w`: in that width; `from`: from that character on) */
-const measureKey = (i: number, w: number | undefined, from: number | undefined) => (w === undefined ? `${i}` : `${i}:${w}:${from ?? ''}`)
+const measureKey = (i: number, w: number | undefined, from: number | undefined, sig?: string) => (sig !== undefined ? `${i}:${sig}` : w === undefined ? `${i}` : `${i}:${w}:${from ?? ''}`)
 
 export interface DocxViewProps {
   client: DocumentClient
@@ -383,7 +384,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const shownMeta = useMemo(() => meta && fitParts(meta, secs), [meta, secs])
   const areasRef = useRef<PageAreas>(undefined)
   const metaRef = useRef(meta)
-  const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[]; wants: { b: Block; i: number; o: number; w: number }[] } | null>(null)
+  const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[]; wants: { b: Block; i: number; o: number; w: number }[]; round: { b: Block; i: number; sig: string }[] } | null>(null)
   metaRef.current = meta
   useEffect(() => {
     editor.widthAt = (bi) => {
@@ -418,13 +419,15 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     st.heights = new WeakMap()
     st.lines = new WeakMap()
     sized.current = new WeakMap()
+    forgetWraps(st)
     st.dirty.clear()
     st.frontier = 0
   }
   const total = st.blocks.length
   // measured first: edited blocks
   // (`w`: in this width, one of columns that are not equal; `from`: a paragraph from that character on)
-  const queue: { b: Block; i: number; at: ViewSection; starts?: boolean; w?: number; from?: number }[] = []
+  // (`sig`: beside floats, with their strips)
+  const queue: { b: Block; i: number; at: ViewSection; starts?: boolean; w?: number; from?: number; sig?: string }[] = []
   const queued = new Set<Block>()
   /** of each table block, the rows the pages cut as they are: where their lines start is read with them */
   const cutRows = useRef(new Map<number, Set<number>>()).current
@@ -553,6 +556,14 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const wants: { b: Block; i: number; o: number; w: number }[] = []
     // (a page is cut more than once over: a rest is asked for once)
     const asked = new Set<string>()
+    const round = new Map<Block, { b: Block; i: number; sig: string }>()
+    const wraps: PageWraps = {
+      addSpace: meta?.addSpace,
+      plain: (b) => st.plain.get(b),
+      sized: (b, sig) => st.banded.get(b)?.get(sig),
+      want: (b, i, sig) => void round.set(b, { b, i, sig }),
+      beside: st.beside,
+    }
     const uneven: Uneven | undefined = secs.some((s) => s.widths)
       ? {
           whole: (b, w) => sized.current.get(b)?.get(`${w}`),
@@ -565,11 +576,13 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           },
         }
       : undefined
-    laid = paginate(allBlocks, st.heights, pageNotes.ends.length ? allBlocks.length : Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas, pageNotes.footnotes)
-    cut.current = { version, key: cutKey, total, pages: laid, wants }
+    laid = paginate(allBlocks, st.heights, pageNotes.ends.length ? allBlocks.length : Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas, pageNotes.footnotes, wraps)
+    cut.current = { version, key: cutKey, total, pages: laid, wants, round: [...round.values()] }
   }
   const wants = cut.current!.wants.filter((x) => st.blocks[x.i] === x.b && !queued.has(x.b) && !sized.current.get(x.b)?.has(`${x.w}:${x.o}`))
   for (const { b, i, o, w } of wants) queue.push({ b, i, at: secs[sectionOf(secs, i)], starts: true, w, from: o })
+  const round = cut.current!.round.filter((x) => st.blocks[x.i] === x.b && !queued.has(x.b) && !st.banded.get(x.b)?.has(x.sig))
+  for (const { b, i, sig } of round) queue.push({ b, i, at: secs[sectionOf(secs, i)], starts: true, sig })
   // while an input method composes, the pages stay as they are: a paragraph cut elsewhere would be rebuilt under it
   const frozen = useRef<{ pages: PageSlice[]; total: number } | null>(null)
   const composing = isEditing && editor.input.isComposing
@@ -606,7 +619,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / pageW)) : fitted.current
   fitted.current = fit
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
-  const complete = !!done && st.frontier >= total && !stale.current.left && !wants.length
+  const complete = !!done && st.frontier >= total && !stale.current.left && !wants.length && !round.length
   /** a page's height at zoom 1: its paper's, or what a row taller than it needs */
   const heightOf = (p: PageSlice, box: PageSetup) => Math.max(box.h * PX, ((p.area?.mt ?? box.mt) + (p.area?.mb ?? box.mb)) * PX + p.used + (p.notesH ?? 0))
   const pageHeights = pages.map((p, i) => heightOf(p, boxes[i]) * z)
@@ -1025,7 +1038,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     // (each block's by its key, never by its place: one read for another would be a wrong height)
     const drawn = new Map(([...el.children] as HTMLElement[]).map((c) => [c.dataset.measure, c]))
     const res = queue.map((q, n) => {
-      const c = drawn.get(measureKey(q.i, q.w, q.from))?.firstElementChild as HTMLElement | undefined
+      const c = drawn.get(measureKey(q.i, q.w, q.from, q.sig))?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
       const part = parts[n]
       if (part) {
@@ -1045,6 +1058,11 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
       }
+      // (how high the text boxes that text goes round have grown)
+      if (l && c && q.b.t === 'p' && floatsOf(q.b).length) {
+        const grown = Object.fromEntries(Array.from(c.querySelectorAll<HTMLElement>('[data-grown]'), (x) => [x.dataset.grown, unscaled(x.getBoundingClientRect().height, k)]))
+        l = { ...l, grown }
+      }
       // (where the marks of footnotes are, for the notes to go with their lines)
       if (l && c && q.b.t === 'tbl') l = { ...l, notes: tableNotes(c, l, k) }
       else if (l && c) l = { ...l, notes: paraNotes(c, l.ys, k) }
@@ -1056,6 +1074,17 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       if (stale.current.left) holdPlace()
       const begun = new Set<Block>()
       queue.forEach((q, k) => {
+        if (q.sig !== undefined) {
+          // (a few of each block: typing above it moves it past floats, one set of strips after the other)
+          const known = st.banded.get(q.b) ?? new Map<string, Sized>()
+          if (known.size >= 8) known.delete(known.keys().next().value!)
+          st.banded.set(q.b, known.set(q.sig, res[k]))
+          return
+        }
+        if (q.w === undefined) {
+          st.plain.set(q.b, res[k])
+          st.banded.delete(q.b)
+        }
         if (q.w !== undefined) {
           // (measured again: what is known of the rests was of the block as it was)
           if (q.from === undefined && !begun.has(q.b)) sized.current.set(q.b, new Map())
@@ -1082,8 +1111,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     // a page shown waits for these, and a few edited blocks (typing) are laid out again before anything is painted: no
     // page shows them where they were (the caret is put back once, after that)
     // (a paragraph cut between columns of different widths too, but not for as long as a document has many of them)
-    settling.current = wants.length ? settling.current + 1 : 0
-    if (shownUnread.size || soon || (wants.length && settling.current < 20)) {
+    const waiting = wants.length + round.length
+    settling.current = waiting ? settling.current + 1 : 0
+    if (shownUnread.size || soon || (waiting && settling.current < 20)) {
       relayout.current = true
       return void save()
     }
@@ -1091,7 +1121,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     return () => clearTimeout(id)
   })
   useEffect(() => {
-    if (!printWait.current || allUnread.size || wants.length) return
+    if (!printWait.current || allUnread.size || wants.length || round.length) return
     const done = printWait.current
     printWait.current = null
     done()
@@ -2392,7 +2422,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
               const rows = parts[k]?.rows
               return (
                 // each in the width of its section (of a table, the rows to measure and one on each side of them)
-                <div key={measureKey(i, w, from)} data-measure={measureKey(i, w, from)} style={{ width: `${w ?? at.width}pt`, ...pastCss(at) }}>
+                <div key={measureKey(i, w, from, queue[k].sig)} data-measure={measureKey(i, w, from, queue[k].sig)} style={{ display: 'flow-root', width: `${w ?? at.width}pt`, ...pastCss(at) }}>
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
@@ -2400,6 +2430,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
                       {...spaceIn(i)}
                       gone={gone(st.blocks, i)}
                       frame={frameOf(st.blocks, i)}
+                      strips={queue[k].sig}
                       from={from ?? (rows && Math.max(0, rows[0] - 1))}
                       to={rows && rows[1] + 1}
                     />
@@ -2768,6 +2799,9 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
       let head: number | undefined
       let height: number | undefined
       const cutAt = fromRow || toRow ? `:${fromRow ? JSON.stringify(fromRow.cur) : ''}:${toRow ? JSON.stringify(toRow.cur) : ''}` : ''
+      // (what of its strips is beside the lines shown here, before `from` and `to` are told as characters)
+      const linesAt = slice.wraps?.[i] === undefined ? undefined : lines.get(b)
+      const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : 0, linesAt.ys[to ?? linesAt.ys.length - 1] - 0.5)
       if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail) : undefined
       else if (b.t === 'p' && (from || to !== undefined)) {
         // lines [from, to): the characters they hold, the height they take
@@ -2809,6 +2843,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           units={fromRow || toRow ? lines.get(b)?.rows : undefined}
           height={height}
           place={placeOf(places, b)}
+          strips={strips}
         />,
       )
     }

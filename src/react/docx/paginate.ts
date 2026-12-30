@@ -1,10 +1,14 @@
 import { gone } from '../../core/docx/hidden'
+import { floatSize, placeObject, wrapsText } from '../../core/docx/layout/place'
+import { beside, spaceOf } from '../../core/docx/spacing'
+import { bandsOf, type Placed } from '../../core/docx/wrap'
+import { encodeStrips } from './beside'
 import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../../core/docx/keep-rows'
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
 import { withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
 import { columnsIn, countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind } from '../../core/docx/sections'
-import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
+import { DEFAULT_PAGE, type Float, type Inline, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
 export interface ViewSection extends Section {
@@ -165,6 +169,8 @@ export interface Lines {
   ys: number[]
   /** paragraph: the offset each line starts at, read once a page ends inside the paragraph (undefined: not read yet) */
   at?: (number | undefined)[]
+  /** paragraph: how high each of its text boxes with text going round it is where higher than it says, by its character */
+  grown?: Record<number, number>
   /** table: how many leading rows repeat at the top of each following page (w:tblHeader) */
   head?: number
   /** table: row boundaries it does not break at (a merged cell going on below them would not fit above) */
@@ -227,6 +233,8 @@ export interface PageSlice {
   toRow?: RowBreak
   /** text columns: where each column after the first starts, as [block, line / row, the break of a row cut there] */
   cols?: [number, number, RowBreak?][]
+  /** the paragraphs beside floats, by their block: the room the floats take of them (`beside.tsx`) */
+  wraps?: Record<number, string>
   /** the section the page begins in, when pages are cut by sections */
   sec?: number
   /** the paper, margins and columns the page was cut with */
@@ -266,7 +274,50 @@ export interface Uneven {
   want(b: Block, i: number, o: number, w: number): void
 }
 
+/**
+ * What pagination needs where text goes round floats. A block beside floats is measured with their strips (`sig`, see
+ * `beside.tsx`): until it is, it is noted by `want` and taken as it is with nothing beside it.
+ */
+export interface PageWraps {
+  addSpace?: boolean
+  /** a block as measured with nothing beside it */
+  plain(b: Block): Sized | undefined
+  sized(b: Block, sig: string): Sized | undefined
+  want(b: Block, i: number, sig: string): void
+  /** the blocks whose height and lines are now those beside floats */
+  beside: WeakSet<Block>
+}
+
+/** the floats of the page a float over lines set before its paragraph begins on (see `Early` in flow.ts) */
+interface Early {
+  at: Map<string, { page: number; box: Placed }>
+  dropped: Set<string>
+  changed: boolean
+}
+
+/** what a float's height on the page is counted from when it goes with its paragraph */
+const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+
+/** the floats of each paragraph that text goes round, with the offsets of their characters */
+const wrapping = new WeakMap<Block, { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; o: number }[]>()
+
+export function floatsOf(b: Block): { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; o: number }[] {
+  let out = wrapping.get(b)
+  if (out) return out
+  out = []
+  if (b.t === 'p') {
+    let o = 0
+    for (const x of b.runs) {
+      if (wrapsText(x)) out.push({ x, o })
+      o += x.t === 'text' ? x.text.length : 1
+    }
+  }
+  wrapping.set(b, out)
+  return out
+}
+
 const EPS = 0.01
+const PX = 96 / 72
 
 /** the rest of a paragraph from offset `o` on, as its lines are where it was set in that width from its start */
 function guess(all: Sized | undefined, o: number): Sized {
@@ -361,6 +412,34 @@ export function paginate(
   uneven?: Uneven,
   areas?: PageAreas,
   footnotes?: PageFootnotes,
+  wraps?: PageWraps,
+): PageSlice[] {
+  const early: Early = { at: new Map(), dropped: new Set(), changed: false }
+  let pages: PageSlice[]
+  // (a float placed by the page over text set before it: cut again with it there from the start of its page)
+  let pass = 0
+  do {
+    early.changed = false
+    pages = cutPages(blocks, heights, count, avail, cols, lastKind, lines, secs, measuredIn, uneven, areas, footnotes, wraps, early)
+  } while (early.changed && ++pass < 3)
+  return pages
+}
+
+function cutPages(
+  blocks: Block[],
+  heights: WeakMap<Block, number>,
+  count: number,
+  avail: number,
+  cols: number,
+  lastKind: string,
+  lines: WeakMap<Block, Lines> | undefined,
+  secs: ViewSection[] | undefined,
+  measuredIn: WeakMap<Block, ViewSection> | undefined,
+  uneven: Uneven | undefined,
+  areas: PageAreas | undefined,
+  footnotes: PageFootnotes | undefined,
+  wraps: PageWraps | undefined,
+  early: Early,
 ): PageSlice[] {
   /** the section of the block being placed */
   let sec = 0
@@ -424,6 +503,88 @@ export function paginate(
   const atTop = () => y <= lead + EPS && !fp.carried && !fp.full
   /** how high the page's columns reach, each with its notes */
   let reach = 0
+  /** the floats of the page being filled, in its px */
+  let floats: Placed[] = []
+  const startFloats = () => {
+    floats = []
+    for (const e of early.at.values()) if (e.page === pages.length) floats.push(e.box)
+    mark = floats.length
+  }
+  /** the strips of the block being placed ('': none beside it) */
+  let sig = ''
+  /** how many floats the page has but for those of the block being placed */
+  let mark = 0
+  /** where the floats of that block stand, by their characters */
+  const stands = new Map<number, Placed>()
+  /**
+   * The floats of block `i`, its top `y` down the column, and the room they and those before them take of it: its
+   * height and lines are then those beside them
+   */
+  const around = (i: number, b: Block) => {
+    sig = ''
+    if (!wraps || !setup || (uneven && setup.widths)) return
+    floats.length = mark
+    stands.clear()
+    const mine = floatsOf(b)
+    if (!floats.length && !mine.length && !wraps.beside.has(b)) return
+    const plain = wraps.plain(b)
+    if (!plain) return
+    const box = (number?.number ?? pages.length + 1) % 2 === 0 && setup.evenBox ? setup.evenBox : setup.box
+    const columns = columnsIn(box)
+    const c = columns[Math.min(col, columns.length - 1)]
+    const [left, width] = [(box.ml + c.x) * PX, c.w * PX]
+    const top = (cur.area?.mt ?? box.mt) * PX + y
+    if (b.t === 'p' && mine.length) {
+      const paraTop = top + spaceOf(b, beside(blocks, i, -1), beside(blocks, i, 1), wraps.addSpace).before * PX
+      for (const { x, o } of mine) {
+        if (early.at.has(`${i}:${o}`)) continue
+        const size = floatSize(x)
+        // (a text box is as high as its text where that is more, as measured)
+        const h = Math.max(size.h, plain.l?.grown?.[o] ?? 0)
+        const at = placeObject(x.fl, size.w, h, left, width, paraTop, box, !!box.mirror && (number?.number ?? pages.length + 1) % 2 === 0, size.lean)
+        const stand = { ...at, w: size.w, h, fl: x.fl }
+        floats.push(stand)
+        stands.set(o, stand)
+      }
+    }
+    let s = plain
+    if (b.t === 'p' && floats.length) {
+      const past = b.ps.bidi ? 0 : Math.max(0, -(b.ps.indR ?? 0)) * PX
+      const n = plain.l && plain.l.ys.length >= 2 ? plain.l.ys.length - 1 : 1
+      const first = plain.l?.ys[0] ?? 0
+      const lh = ((plain.l?.ys[n] ?? plain.h) - first) / n
+      const bands = bandsOf(floats, left, width + past, top + first, lh, width).map((b) => ({ ...b, y: b.y + first }))
+      // (strips that begin below it leave it as it is)
+      if (bands.length && bands[0].y < plain.h - 0.5) {
+        sig = encodeStrips(width, bands)
+        const sized = wraps.sized(b, sig)
+        if (sized) s = sized
+        else wraps.want(b, i, sig)
+      }
+    }
+    if (sig) wraps.beside.add(b)
+    if (sig || wraps.beside.has(b)) note(b, s.h, s.l)
+  }
+  /** block `i` begins on this page: its floats that stand over text set before it are placed when the page starts */
+  const anchored = (i: number, b: Block, before: number) => {
+    if (!wraps || !setup || before <= EPS) return
+    for (const { x, o } of floatsOf(b)) {
+      const key = `${i}:${o}`
+      if (BY_PARAGRAPH.has(x.fl.vRel) || early.dropped.has(key)) continue
+      const was = early.at.get(key)
+      if (was) {
+        if (was.page === pages.length) continue
+        early.at.delete(key)
+        early.dropped.add(key)
+      } else {
+        const box = stands.get(o)
+        const top = (cur.area?.mt ?? setup.box.mt) * PX + before
+        if (!box || box.y - box.fl.dist[0] * PX >= top - 0.5) continue
+        early.at.set(key, { page: pages.length, box })
+      }
+      early.changed = true
+    }
+  }
   /** ends the column: what it holds, and its notes, are the page's */
   const colEnd = () => {
     const end = avail - fp.notesH
@@ -452,6 +613,7 @@ export function paginate(
     footed()
     cur = { start, end: start, used: 0, from, ...(row ? { fromRow: row } : {}), ...begin(start) }
     col = own = 0
+    startFloats()
     fp = footOf()
     foot?.open(fp)
   }
@@ -633,6 +795,7 @@ export function paginate(
   }
   /** blocks before this one belong to a chain let go */
   let loose = 0
+  startFloats()
   for (let i = 0; i < count; i++) {
     const b = blocks[i]
     if (b.t === 'sect') {
@@ -658,6 +821,8 @@ export function paginate(
       y += lead
       ink = y
     }
+    mark = floats.length
+    around(i, b)
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)
     const free = !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
@@ -667,6 +832,8 @@ export function paginate(
     if (free && bInk <= bottom() - y + EPS && !(footnotes && marksOf(i, bl ?? lines?.get(b)))) {
       cur.end = i + 1
       cur.to = cur.toRow = undefined
+      if (sig) (cur.wraps ??= {})[i] = sig
+      anchored(i, b, y)
       y += bh
       ink = y - (bh - bInk)
       if (colW() !== undefined) note(b, bh, bl)
@@ -688,6 +855,15 @@ export function paginate(
       advance(i, k)
       if (!k) (y += lead), (ink = y)
       else lead = 0
+      // (a block moved on whole takes its floats along; what goes on of one keeps its lines, as in the PDF)
+      if (!k) {
+        around(i, b)
+        if (wraps && (sig || wraps.beside.has(b))) {
+          s = shape(b)
+          ;({ h, ys, n, headH, inkEnd } = s)
+          marks = marksOf(i, s.l)
+        }
+      } else if (sig) (cur.wraps ??= {})[i] = sig
       const w = colW()
       if (w === was) return
       if (!k || w === undefined) s = shape(b)
@@ -715,6 +891,8 @@ export function paginate(
     const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : ys[j]))
     /** rows [k, j) on the page; `part`: the last of them only down to the break */
     const place = (k: number, j: number, part?: RowBreak) => {
+      if (sig) (cur.wraps ??= {})[i] = sig
+      if (!k) anchored(i, b, y)
       cur.end = i + 1
       cur.to = part ? j : j < n ? j : undefined
       cur.toRow = part

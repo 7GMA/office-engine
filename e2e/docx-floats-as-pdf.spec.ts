@@ -296,3 +296,225 @@ describe('a float over or behind the text stands where the PDF has it', () => {
     await same({ body: text(4), header, footer }, 4)
   })
 })
+
+const SQUARE = '<wp:wrapSquare wrapText="bothSides"/>'
+const TOP_BOTTOM = '<wp:wrapTopAndBottom/>'
+const wrapped = (a: Omit<Anchor, 'w' | 'h'> & Partial<Anchor>) => floatPicture({ ...size, wrap: SQUARE, ...a })
+
+describe('text goes round what floats as in the PDF', () => {
+  beforeEach(() => void (seed = 12))
+
+  const cases: [string, Omit<Anchor, 'w' | 'h'> & Partial<Anchor>][] = [
+    ['at the left of the column', { hRel: 'column', x: 0, y: 0.2 }],
+    ['at the right of the margins', { hRel: 'margin', hAlign: 'right', y: 0 }],
+    ['in the middle, text on the wider side', { hRel: 'column', x: 4, y: 0.6 }],
+    ['text above and below only', { hRel: 'column', x: 4, y: 0.6, wrap: TOP_BOTTOM }],
+    ['text on the left side only', { hRel: 'column', x: 6, y: 0.3, wrap: '<wp:wrapSquare wrapText="left"/>' }],
+    ['tight', { hRel: 'column', x: 0.4, y: 0.4, wrap: '<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="21600" y="0"/></wp:wrapPolygon></wp:wrapTight>' }],
+    ['wider than the text, so that none is beside it', { w: 16, h: 2, hRel: 'column', x: 0.2, y: 0.4 }],
+    ['higher than its paragraph, beside the ones after it', { h: 7, hRel: 'column', x: 0, y: 0.5 }],
+    ['placed by the page, over lines before its paragraph', { hRel: 'page', x: 9, vRel: 'page', y: 2.8 }],
+    ['placed by the margins below its paragraph', { hRel: 'margin', hAlign: 'left', vRel: 'margin', y: 8 }],
+  ]
+  for (const [name, a] of cases)
+    test(`a picture ${name}`, async () => {
+      await same({ body: text(3) + holding(wrapped(a)) + text(9) }, 1)
+    })
+
+  test('two floats side by side, a justified text and a list beside them', async () => {
+    const justified = (n: number) => Array.from({ length: n }, () => para(run(sentence(30)), '<w:jc w:val="both"/>')).join('')
+    const indented = Array.from({ length: 3 }, () => para(run(sentence(30)), '<w:ind w:left="720" w:firstLine="360"/>')).join('') + Array.from({ length: 3 }, () => para(run(sentence(24)), '<w:ind w:left="1440" w:hanging="360"/>')).join('')
+    await same({ body: justified(1) + holding(wrapped({ h: 4, x: 0 }) + wrapped({ h: 3, x: 11, y: 1 }), '<w:jc w:val="both"/>') + justified(3) + text(2) + holding(wrapped({ h: 6, x: 0 })) + indented }, 3)
+  })
+
+  test('paragraphs with borders and shading beside a float', async () => {
+    const boxed = '<w:pBdr><w:top w:val="single" w:sz="12" w:space="6"/><w:bottom w:val="single" w:sz="12" w:space="6"/></w:pBdr><w:shd w:val="clear" w:fill="EEEEEE"/>'
+    await same({ body: text(2) + holding(wrapped({ h: 4, hAlign: 'right' }), boxed) + para(run(sentence(40)), boxed) + text(3) }, 1)
+  })
+
+  test('a paragraph cut by a page end, and one pushed on with its float', async () => {
+    const long = holding(wrapped({ h: 4, x: 0 })) + para(run(sentence(200))) + holding(wrapped({ h: 5, x: 9 }), '<w:keepLines/>') + text(12)
+    const { got } = await same({ body: text(22) + long }, 2)
+    expect(got.length).toBe(2)
+  })
+
+  test('in two columns', async () => {
+    const body = text(10) + holding(wrapped({ w: 2, h: 3, x: 0 })) + text(30) + holding(wrapped({ w: 2, h: 3, hAlign: 'right' })) + text(8)
+    await same({ body, sectPr: A4('<w:cols w:num="2" w:space="567"/>') }, 2)
+  })
+
+  test('in a table cell, and a table after a float', async () => {
+    const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="4535" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+    const table = (a: string, b: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4535"/><w:gridCol w:w="4535"/></w:tblGrid><w:tr>${cell(a)}${cell(b)}</w:tr></w:tbl>`
+    await same({ body: text(2) + table(holding(wrapped({ w: 2, h: 2, x: 0.2, y: 0.2 })) + text(1), text(2)) + table(holding(wrapped({ w: 2, h: 5, hAlign: 'right' })), text(1)) + text(3) }, 2)
+  })
+
+  test('a text box that grows, a drawn shape and a chart with text round them', async () => {
+    const words = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
+    await same({ body: text(2) + holding(floatBox({ w: 4, h: 1, x: 0, wrap: SQUARE }, words, true)) + text(5) + holding(floatShape({ w: 4, h: 2, x: 10, wrap: SQUARE })) + text(2) + holding(floatChart({ w: 5, h: 3, x: 0, wrap: TOP_BOTTOM })) + text(2) }, 3)
+  })
+
+  test('zoomed to 150 %', async () => {
+    await same({ body: text(2) + holding(wrapped({ h: 4, x: 3, y: 0.3 })) + text(5) }, 1, { zoom: true })
+  })
+})
+
+/** documents of random floats with text round them, widths, places and spacing */
+function randomDoc() {
+  const pick = <T>(all: T[]) => all[random(all.length)]
+  const one = () =>
+    floatPicture({
+      w: 1 + random(9), h: 0.5 + random(50) / 10, hRel: pick(['column', 'margin', 'column']), vRel: pick(['paragraph', 'paragraph', 'paragraph', 'margin', 'page']),
+      ...(random(3) ? { x: random(120) / 10 } : { hAlign: pick(['left', 'right', 'center']) }), y: random(20) / 10,
+      wrap: pick([SQUARE, SQUARE, TOP_BOTTOM, '<wp:wrapSquare wrapText="largest"/>', '<wp:wrapSquare wrapText="right"/>']),
+    })
+  let floats = 0
+  const paragraph = () => {
+    const pPr = pick(['', '', '<w:jc w:val="both"/>', '<w:ind w:left="567"/>', '<w:ind w:left="567" w:hanging="283"/>', '<w:spacing w:before="240" w:after="0"/>', '<w:keepNext/>'])
+    const props = pPr.startsWith('<w:spacing') ? pPr : `<w:spacing w:before="120" w:after="80"/>${pPr}`
+    if (floats < 4 && !random(4)) {
+      floats++
+      return `<w:p><w:pPr>${props}</w:pPr>${run(`${sentence(1 + random(10))} `)}${one()}${run(sentence(1 + random(40)))}</w:p>`
+    }
+    return `<w:p><w:pPr>${props}</w:pPr>${run(sentence(1 + random(40)))}</w:p>`
+  }
+  const body = Array.from({ length: 30 }, paragraph).join('')
+  return { body, floats }
+}
+
+describe('random documents with text round floats', () => {
+  for (const start of [1, 2, 3, 4, 5, 6, 7, 8])
+    test(`document ${start} has the lines and boxes of its PDF`, async () => {
+      seed = 100 + start * 977
+      const { body, floats } = randomDoc()
+      await same({ body }, floats)
+    })
+
+  for (const start of [1, 3, 5])
+    test(`document ${start}, typed in, stands as its saved file opened anew`, async () => {
+      seed = 100 + start * 977
+      const { body } = randomDoc()
+      const { v } = await open({ body }, { onSave: true })
+      for (let i = 0; i < 12; i++) {
+        const n = await v.page.locator('.de-page-body [data-pa]').count()
+        await v.page.locator('.de-page-body [data-pa]').nth(random(n)).click({ position: { x: 5 + random(20), y: 8 } })
+        await v.page.keyboard.press('End')
+        if (random(3) === 0) await v.page.keyboard.press('Enter')
+        if (random(3) === 0) for (let k = random(12); k >= 0; k--) await v.page.keyboard.press('Backspace')
+        else await v.page.keyboard.type(` ${sentence(1 + random(12))}`)
+      }
+      await v.page.waitForTimeout(500)
+      const look = async (w: Viewer) => ({ lines: await shown(w), boxes: (await boxes(w)).map((b) => [b.page, Math.round(b.x), Math.round(b.y)]) })
+      const got = await look(v)
+      const saved = Buffer.from((await v.save()).bytes)
+      const fresh = await viewer(
+        { src: 'gen/floats.docx', editable: true, fonts: JSON.stringify([{ family: 'Line Test', src: 'gen/line.ttf' }]) },
+        {
+          viewport: { width: 1600, height: 6000 },
+          setup: (w) => w.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : saved, contentType: 'application/octet-stream' })),
+        },
+      )
+      await fresh.page.waitForTimeout(800)
+      expect(got).toEqual(await look(fresh))
+      expect(v.errors).toEqual([])
+    })
+})
+
+describe('editing beside a float with text round it', () => {
+  beforeEach(() => void (seed = 12))
+  const doc = () => ({ body: text(1) + para(run('beside it: ') + wrapped({ h: 4, x: 0 }) + run(sentence(60))) + text(2) })
+
+  test('the caret goes about the lines, and typing there is set beside it', async () => {
+    const { v } = await open(doc(), { onSave: true })
+    const p = v.page.locator('.de-page-body [data-pa="1"]')
+    const before = (await boxes(v))[0]
+    await p.locator('[data-o]').first().click({ position: { x: 3, y: 5 } })
+    await v.page.keyboard.press('Home')
+    await v.page.keyboard.type('X')
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type('Y')
+    await v.page.keyboard.press('ArrowDown')
+    await v.page.keyboard.type('Z')
+    await v.page.waitForTimeout(400)
+    const typed = await p.innerText()
+    expect(typed.startsWith('Xbeside it')).toBe(true)
+    expect(typed).toContain('Y')
+    expect(typed).toContain('Z')
+    expect((await boxes(v))[0]).toEqual(before)
+    // no character stands where the picture is
+    const over = await p.evaluate((el) => {
+      const img = el.querySelector('img')!.getBoundingClientRect()
+      const range = document.createRange()
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      let n = 0
+      for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null)
+        for (let i = 0; i < t.length; i++) {
+          range.setStart(t, i)
+          range.setEnd(t, i + 1)
+          const r = range.getClientRects()[0]
+          if (r && r.left + 1 < img.right && r.right - 1 > img.left && r.top + r.height / 2 > img.top && r.top + r.height / 2 < img.bottom) n++
+        }
+      return n
+    })
+    expect(over).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Backspace against its character leaves the picture; selected and deleted, the lines close up', async () => {
+    const { v } = await open(doc(), { onSave: true })
+    const p = v.page.locator('.de-page-body [data-pa="1"]')
+    await p.locator('[data-o]').first().click({ position: { x: 3, y: 5 } })
+    await v.page.keyboard.press('Home')
+    for (let i = 0; i < 'beside it: '.length + 1; i++) await v.page.keyboard.press('ArrowRight')
+    await v.page.keyboard.press('Backspace')
+    await v.page.waitForTimeout(300)
+    expect(await p.locator('img').count()).toBe(1)
+    await p.locator('img').click()
+    await v.page.locator('.de-img-sel').waitFor()
+    await v.page.keyboard.press('Delete')
+    await v.page.waitForTimeout(400)
+    expect(await p.locator('img').count()).toBe(0)
+    expect(await p.locator('.de-wrap').count()).toBe(0)
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForTimeout(400)
+    expect(await p.locator('img').count()).toBe(1)
+    expect(await p.locator('.de-wrap').count()).toBeGreaterThan(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('the web page has the text round it too', async () => {
+    const { v } = await open(doc())
+    const { text: html } = await v.downloadAs('Web page')
+    expect(html).toContain('class="de-wrap"')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a key press costs no more in a long document than in a short one', async () => {
+    const press = async (n: number) => {
+      const body = text(2) + para(run('start ') + wrapped({ h: 4, x: 0 }) + run(sentence(40))) + text(n)
+      const bytes = Buffer.from(await (await docx({ body })).arrayBuffer())
+      const v = await viewer(
+        { src: 'gen/floats.docx', editable: true, fonts: JSON.stringify([{ family: 'Line Test', src: 'gen/line.ttf' }]) },
+        { setup: (w) => w.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : bytes, contentType: 'application/octet-stream' })) },
+      )
+      await v.page.locator('.de-page-body .de-float').first().waitFor()
+      await v.page.locator('.de-page-body [data-pa="2"] [data-o]').first().click({ position: { x: 3, y: 5 } })
+      await v.page.keyboard.press('End')
+      // (the whole document measured first)
+      await v.page.waitForTimeout(n > 500 ? 4000 : 500)
+      const times: number[] = []
+      for (let i = 0; i < 15; i++) {
+        const t = performance.now()
+        await v.page.keyboard.type('a')
+        await v.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))))
+        times.push(performance.now() - t)
+      }
+      await v.ctx.close()
+      return times.sort((a, b) => a - b)[7]
+    }
+    const short = await press(200)
+    const long = await press(2000)
+    console.log('key press, ms: 200 paragraphs', short.toFixed(1), '2000', long.toFixed(1))
+    expect(long).toBeLessThan(short * 3 + 20)
+  }, 120000)
+})

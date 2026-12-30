@@ -1,6 +1,6 @@
 /**
  * Where a line of text can stand beside the floating objects that text goes around. One rule for the pages of a PDF, the
- * cells of its tables, and (to come) the pages on screen. All lengths are px but the distances of a float (pt).
+ * cells of its tables, and the pages on screen. All lengths are px but the distances of a float (pt).
  */
 import type { Float } from './types'
 
@@ -15,45 +15,94 @@ export interface Placed {
   fl: Float
 }
 
+/** the widest stretch the floats leave of [x, x + w) for a line from `y`, h high; `below`: where the lowest of them ends */
+function stretch(floats: readonly Placed[], x: number, w: number, y: number, h: number): { best?: [number, number]; below: number } {
+  const end = x + w
+  let below = -Infinity
+  const blocked: [number, number][] = []
+  for (const f of floats) {
+    const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
+    if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
+    const from = f.x - dl
+    const to = f.x + f.w + dr
+    if (to <= x || from >= end) continue
+    below = Math.max(below, f.y + f.h + db)
+    if (f.fl.wrap === 'topAndBottom') {
+      blocked.push([x, end])
+      continue
+    }
+    // (text on one side only: the other one is taken as well. 'largest': on the side with more room)
+    const side = f.fl.side === 'largest' ? (from - x >= end - to ? 'left' : 'right') : f.fl.side
+    blocked.push([side === 'right' ? x : from, side === 'left' ? end : to])
+  }
+  if (!blocked.length) return { below }
+  blocked.sort((a, b) => a[0] - b[0])
+  let best: [number, number] = [0, 0]
+  let at = x
+  for (const [a, b] of blocked) {
+    if (a > at && a - at > best[1] - best[0]) best = [at, Math.min(a, end)]
+    at = Math.max(at, b)
+  }
+  if (end - at > best[1] - best[0]) best = [at, end]
+  return { best, below }
+}
+
+/** (a stretch narrower than an inch, or a third of a narrow column, is skipped: the line goes below the floats) */
+const enough = (best: [number, number], column: number) => best[1] - best[0] >= Math.min(96, column / 3)
+
 /**
  * Where a line from `top` (h high) can go in the column or cell that is `w` wide from `x`: the widest stretch the floats
  * leave of it, or below them. A float takes its frame and the distances around it, and the side of it that text does not
  * go on (w:wrapText): `x` of the result is measured from the column's.
  */
 export function lineRoom(floats: readonly Placed[], x: number, w: number, top: number, h: number, column = w): { x: number; w: number; top: number } {
-  const end = x + w
   let y = top
   for (let guard = 0; guard < 50; guard++) {
-    let below = -Infinity
-    const blocked: [number, number][] = []
-    for (const f of floats) {
-      const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
-      if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
-      const from = f.x - dl
-      const to = f.x + f.w + dr
-      if (to <= x || from >= end) continue
-      below = Math.max(below, f.y + f.h + db)
-      if (f.fl.wrap === 'topAndBottom') {
-        blocked.push([x, end])
-        continue
-      }
-      // (text on one side only: the other one is taken as well. 'largest': on the side with more room)
-      const side = f.fl.side === 'largest' ? (from - x >= end - to ? 'left' : 'right') : f.fl.side
-      blocked.push([side === 'right' ? x : from, side === 'left' ? end : to])
-    }
-    if (!blocked.length) return { x: 0, w, top: y }
-    blocked.sort((a, b) => a[0] - b[0])
-    let best: [number, number] = [0, 0]
-    let at = x
-    for (const [a, b] of blocked) {
-      if (a > at && a - at > best[1] - best[0]) best = [at, Math.min(a, end)]
-      at = Math.max(at, b)
-    }
-    if (end - at > best[1] - best[0]) best = [at, end]
-    // (a stretch narrower than an inch, or a third of a narrow column, is skipped: the line goes below the floats)
-    if (best[1] - best[0] >= Math.min(96, column / 3)) return { x: best[0] - x, w: best[1] - best[0], top: y }
+    const { best, below } = stretch(floats, x, w, y, h)
+    if (!best) return { x: 0, w, top: y }
+    if (enough(best, column)) return { x: best[0] - x, w: best[1] - best[0], top: y }
     if (!(below > y)) return { x: 0, w, top: y }
     y = below
   }
   return { x: 0, w, top: y }
+}
+
+/**
+ * A strip of a column beside floats, `h` high from `y` below the top of a block: how much of it they take at the left
+ * and at the right (the whole width: no line stands there). What the pages on screen keep free, as `lineRoom` does.
+ */
+export interface Band {
+  y: number
+  h: number
+  left: number
+  right: number
+}
+
+/**
+ * The strips beside the floats of the column or cell `w` wide from `x`, from `top` down, for lines `lh` high: each line
+ * is asked for as the PDF asks (`lineRoom`), so two floats that leave different sides of one line leave it what they
+ * leave it there. Empty where no float reaches.
+ */
+export function bandsOf(floats: readonly Placed[], x: number, w: number, top: number, lh: number, column = w): Band[] {
+  const end = floats.reduce((y, f) => Math.max(y, f.y + f.h + f.fl.dist[2] * PX), top)
+  const out: Band[] = []
+  const add = (y: number, h: number, left: number, right: number) => {
+    const last = out.at(-1)
+    if (last && last.left === left && last.right === right && Math.abs(last.y + last.h - y) < 0.01) last.h += h
+    else out.push({ y, h, left, right })
+  }
+  let y = top
+  for (let guard = 0; y < end && lh > 0 && guard < 10_000; guard++) {
+    const r = lineRoom(floats, x, w, y, lh, column)
+    if (r.top > y + 0.01) {
+      // (no room here: the line goes below)
+      add(y - top, r.top - y, w, 0)
+      y = r.top
+      continue
+    }
+    const right = w - r.x - r.w
+    if (r.x > 0.01 || right > 0.01) add(y - top, lh, r.x, right)
+    y += lh
+  }
+  return out
 }

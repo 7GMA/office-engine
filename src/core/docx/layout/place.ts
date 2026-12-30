@@ -3,6 +3,7 @@
  * aligned in that frame. One rule for the pages of a PDF and for the pages on screen. All lengths are px. `even`: an even
  * one of facing pages, whose inside is on its right.
  */
+import { turnedSize } from '../shapes'
 import type { Float, Inline, PageSetup } from '../types'
 
 const PX = 96 / 72
@@ -62,14 +63,40 @@ export function holdOnPage(box: Box, fl: Float, s: Pick<PageSetup, 'w' | 'h'>): 
   if (box.x + box.w > W && fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
 }
 
+type Floating = Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }
+
 /**
- * Whether a floating object takes no room in the text of the page on screen, and is drawn where the file puts it: one
- * over or behind the text, and in a header or footer (`edge`) every one. What the PDF draws in the line or not at all
+ * Whether a floating object takes no room in the line of its character on the page on screen, and is drawn where the
+ * file puts it: every one in the body, its cells, a header or a footer. What the PDF draws in the line or not at all
  * stays as it is: a picture that is not in the file, hidden text, a rule.
  */
-export function takesNoRoom(x: Inline, edge = false): x is Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float } {
-  if ((x.t !== 'img' && x.t !== 'box' && x.t !== 'shape') || !x.fl || (!edge && x.fl.wrap !== 'none')) return false
+export function takesNoRoom(x: Inline): x is Floating {
+  if ((x.t !== 'img' && x.t !== 'box' && x.t !== 'shape') || !x.fl) return false
   if (x.t === 'img') return x.away === undefined && (!x.hidden || !!x.beside)
   if (x.t === 'box') return !x.hidden
   return !x.rule && !!(x.w || x.h) && !!(x.diagram || x.wm || x.chart || x.label)
+}
+
+/** whether text goes round one that takes no room (not in a header or footer, where the PDF has it over the text) */
+export const wrapsText = (x: Inline): x is Floating => takesNoRoom(x) && x.fl.wrap !== 'none'
+
+/**
+ * Whether a shape wider than the text of its table cell is cut there, as the PDF cuts it (`paraSegs`): one with text
+ * round it that is placed across by the text
+ */
+export const cutByCell = (x: Floating): boolean => x.t === 'shape' && !x.label && x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)
+
+/**
+ * The size a float is drawn in (px), as the PDF has it: of a turned picture its turned frame, with `lean` past it.
+ * `cell`: how wide the text of the table cell is that it is in.
+ */
+export function floatSize(x: Floating, cell?: number): { w: number; h: number; lean?: [number, number] } {
+  const w = x.w * PX
+  const h = x.h * PX
+  if (x.t !== 'img') return { w: cell !== undefined && cutByCell(x) ? Math.min(w, Math.max(1, cell)) : w, h }
+  const room = turnedSize(w, h, x.group ? undefined : x.look?.rot)
+  const lean: [number, number] | undefined = room.w !== w || room.h !== h ? [(room.w - w) / 2, (room.h - h) / 2] : undefined
+  if (!x.beside) return { ...room, lean }
+  const all = [x.beside.before?.box, x.hidden ? undefined : room, x.beside.after?.box].filter((b) => !!b)
+  return { w: all.reduce((n, b) => n + b.w, 0), h: Math.max(0, ...all.map((b) => b.h)), lean }
 }

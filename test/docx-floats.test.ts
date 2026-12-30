@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { BlobSource } from '../src/core/source'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
-import { lineRoom } from '../src/core/docx/wrap'
+import { bandsOf, lineRoom } from '../src/core/docx/wrap'
 import type { DrawItem, Page } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
@@ -71,6 +71,27 @@ describe('the side text goes on (wp:wrapSquare wrapText)', () => {
     const fl = { hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square' as const, side: 'largest', dist: [0, 0, 0, 0] as [number, number, number, number] }
     expect(lineRoom([{ x: 100, y: 0, w: 100, h: 50, fl }], 0, 600, 0, 16)).toEqual({ x: 200, w: 400, top: 0 })
     expect(lineRoom([{ x: 400, y: 0, w: 100, h: 50, fl }], 0, 600, 0, 16)).toEqual({ x: 0, w: 400, top: 0 })
+  })
+})
+
+describe('the strips the screen keeps free beside floats', () => {
+  const fl = (side: string, wrap: 'square' | 'topAndBottom' = 'square') => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap, side, dist: [0, 0, 0, 0] as [number, number, number, number] })
+
+  test('a line at a time, as a line of the PDF asks for its room', () => {
+    // (two on one line leave it the middle, then only the lower one is left)
+    const two = [
+      { x: 0, y: 0, w: 100, h: 20, fl: fl('bothSides') },
+      { x: 500, y: 0, w: 100, h: 40, fl: fl('bothSides') },
+    ]
+    expect(bandsOf(two, 0, 600, 0, 16)).toEqual([
+      { y: 0, h: 32, left: 100, right: 100 },
+      { y: 32, h: 16, left: 0, right: 100 },
+    ])
+  })
+
+  test('the whole width where no line stands, from the top of the block', () => {
+    expect(bandsOf([{ x: 100, y: 200, w: 100, h: 30, fl: fl('bothSides', 'topAndBottom') }], 96, 600, 184, 16)).toEqual([{ y: 16, h: 30, left: 600, right: 0 }])
+    expect(bandsOf([{ x: 0, y: 0, w: 100, h: 30, fl: fl('bothSides') }], 0, 600, 100, 16)).toEqual([])
   })
 })
 
