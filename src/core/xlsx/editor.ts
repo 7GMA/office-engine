@@ -2,7 +2,6 @@
  * XLSX editing: cell values/formats live in the worker's SheetData; on save each
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
-import { FIELD_FORMATS } from '../convert'
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
 import { sheetName } from '../names'
@@ -18,10 +17,11 @@ import { comparable, searcher } from '../find'
 import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
-import { monthSeries, nameIndex, textSeries } from './series'
+import { monthSeries, nameIndex, seriesAmong, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
-import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns } from './typed-date'
+import { ofDateColumn, withTime } from '../date-columns'
+import { countsOn, dateSyntax, DURATION, readDateTime, serialFrom1904, shownSigns, timeOnly } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
@@ -34,6 +34,7 @@ import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from
 import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
+import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
@@ -524,6 +525,8 @@ interface InputContext {
   year: number
   /** what a formula typed here is read with */
   book?: Book
+  /** the format is one of a column of dates of a text file, or a time typed there gave it: what is typed and is no such date is not shown as one */
+  column?: boolean
 }
 
 /** `SetOptions` of a shared edit: `given`, its inputs say what they were read as where they were typed */
@@ -819,6 +822,10 @@ function writes(text: string, v: number): boolean {
 /** a duration of a day or more (`want`: the format it is typed as) in a cell of format `fmt`, which would show it as a time of day or a date */
 const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFormat(fmt) && !countsOn(fmt)
 
+/** the format of a date or a time typed (as `typed`) into a column of dates of the format `fmt`, where that one does not show it */
+const besideColumn = (typed: string, fmt: string): string | undefined =>
+  !/[yd]/.test(typed) || !/[yd]/.test(fmt) ? typed : /h/.test(typed) ? withTime(fmt, typed.includes('s')) : undefined
+
 /**
  * The cell for what was typed. `want`: the number format to give a cell that has none, so that what was typed as a
  * date or a percentage shows as one (as Excel does). `quote`: it was typed after an apostrophe (`quotePrefix`).
@@ -835,7 +842,8 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
     return f === undefined ? { e: [T_STR, input, style] } : { e: [T_STR, '=' + f, style], f }
   }
   const t = input.trim()
-  const general = !ctx.fmt || /^general$/i.test(ctx.fmt)
+  const general = !ctx.fmt || /^general$/i.test(ctx.fmt) || ctx.column
+  const plain = ctx.column ? 'General' : undefined
   // "+A1+B1", "-A1", "@SUM(A1:A3)": a formula as a numeric keypad (or Lotus) starts one. Only what reads a cell or
   // calls a function: "-5" is a number, "- item" and "+84 912 345 678" are text.
   // ("-5:00" is an offset from a time, not the rows 5 to 0)
@@ -852,22 +860,22 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style] }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style], want: plain }
   if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (n && unsure(n, ctx)) return { e: [T_STR, input, style] }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
-  if (n) return { e: [T_NUM, n.value, style], want: general ? amountFormat(n) : undefined }
+  if (n) return { e: [T_NUM, n.value, style], want: general ? (amountFormat(n) ?? plain) : undefined }
   if (ctx.year !== 0) {
     const other = cellNumber(t, ctx)
-    if (other) return { e: [T_NUM, other.value, style], want: general ? other.fmt : undefined }
+    if (other) return { e: [T_NUM, other.value, style], want: general ? (other.fmt ?? plain) : undefined }
   }
   // A date typed is a date whatever number format the cell has, and the cell then shows it as one (Excel stores the
   // date there too). A file's field is one only where the cell already takes it. Two numbers without a year are no
   // day in such a cell ("1/2" there is a half: `cellNumber`): a day is written with its year or its month's name.
-  const dated = !general && isDateFormat(ctx.fmt)
+  const dated = isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
+    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }
@@ -1170,6 +1178,18 @@ class StyleEditor {
     const to = this.protectionOf(from)
     const has = this.protectionOf(xfIndex)
     return to.locked === has.locked && to.hidden === has.hidden ? xfIndex : this.derive(xfIndex, to)
+  }
+
+  /** the format `xfIndex` with the borders of the format `from` */
+  borderedAs(xfIndex: number, from: number): number {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const borders = (xf: RNode | undefined) => (xf && Number(getAttr(xf, 'borderId'))) || 0
+    const [has, to] = [xfs[xfIndex] ?? xfs[0], borders(xfs[from] ?? xfs[0])]
+    if (!has || borders(has) === to) return xfIndex
+    const xf = clone(has)
+    setAttr(xf, 'borderId', String(to))
+    setAttr(xf, 'applyBorder', '1')
+    return this.intern('cellXfs', xf)
   }
 
   derive(xfIndex: number, patch: FmtPatch): number {
@@ -1547,9 +1567,21 @@ export class XlsxEditor {
     return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
-  /** a protected sheet refuses to change a locked cell of `range` (no cell in it is locked: the cell formats say so) */
+  /** a protected sheet refuses to change a locked cell of `range`, but for those in a range that everyone may edit */
   private denyLocked(d: SheetData, range: Range | undefined, what = 'changing it') {
     if (!d.protection || !range) return
+    const ranges = this.wb.editRanges(this.indexOf(d), d)
+    for (const g of ranges ? ranges.rest(range) : [range]) this.denyLockedIn(d, g, what)
+  }
+
+  /** whether the protected sheet `d` refuses to change the cell (r, c) */
+  private lockedAt(d: SheetData, r: number, c: number): boolean {
+    const at = { r0: r, c0: c, r1: r, c1: c }
+    return (this.wb.styles.xfs[this.lockStyleAt(d, r, c)]?.locked ?? true) && (this.wb.editRanges(this.indexOf(d), d)?.rest(at).length ?? 1) > 0
+  }
+
+  /** the same of cells in no such range: their formats say it (none of them is locked) */
+  private denyLockedIn(d: SheetData, range: Range, what: string) {
     const xfs = this.wb.styles.xfs
     const locked = (st: number) => xfs[st]?.locked ?? true
     const fail = () => {
@@ -2467,7 +2499,7 @@ export class XlsxEditor {
         continue
       }
       const st = getEntry(d, x.r, x.c)?.[2] ?? this.lockStyleAt(d, x.r, x.c)
-      const ctx = this.inputContext(st, opts)
+      const ctx = this.inputContext(st, opts, d)
       const p = written(x, st, ctx.fmt) ?? (await this.typedInput(sheet, d, x.r, x.c, x.input, st, ctx, lists))
       const { value, ...cell } = x
       // (a format is of a formula, or of the number that came with it: not of a text that reads as one)
@@ -2478,6 +2510,8 @@ export class XlsxEditor {
         ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
         // (a formula's format is that of the cells it reads here)
         ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f, opts.locale) ?? '' } : {}),
+        // (and that of what is no date of its column takes the place of the column's)
+        ...(ctx.column && value === undefined && p.f === undefined && p.want ? { fmt: p.want } : {}),
       })
     }
     return out
@@ -2594,8 +2628,10 @@ export class XlsxEditor {
     return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
-  private inputContext(st: number, opts: SetOptions): InputContext {
-    return { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
+  /** `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`) */
+  private inputContext(st: number, opts: SetOptions, d?: SheetData): InputContext {
+    const fmt = this.wb.styles.xfs[st]?.numFmt ?? ''
+    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -2790,7 +2826,8 @@ export class XlsxEditor {
 
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>): Promise<XlsxEditResult> {
+  /** `moved`: the cells among `inputs` that take, instead of an input, what another cell holds (both by their keys): see `take` */
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2799,10 +2836,17 @@ export class XlsxEditor {
     if (!this.asked.has(inputs)) this.denyCut(sheet, d, { kind: 'cells', cells: inputs })
     await this.prepare(sheet, d, inputs)
     // (first: a link that may not be parted refuses the whole edit)
-    const links = await this.typedLinks(sheet, inputs, unlink?.areas)
+    const links = await this.typedLinks(sheet, moved ? inputs.filter(({ r, c }) => !moved.has(r * MAX_COL + c)) : inputs, unlink?.areas)
     const fresh = new Set(links.flatMap((l) => (l.next && !l.prev ? [l.key] : [])))
+    if (moved) links.push(...(await this.takenLinks(sheet, moved)))
     const changes: CellChange[] = []
     const range = { r0: Infinity, c0: Infinity, r1: -1, c1: -1 }
+    const around = (r: number, c: number) => {
+      range.r0 = Math.min(range.r0, r)
+      range.c0 = Math.min(range.c0, c)
+      range.r1 = Math.max(range.r1, r)
+      range.c1 = Math.max(range.c1, c)
+    }
     // text with line breaks: the cell wraps and its row grows to show every line (as Excel does)
     const xfs = this.wb.styles.xfs
     let ed: StyleEditor | undefined
@@ -2819,6 +2863,12 @@ export class XlsxEditor {
       const prev = getEntry(d, r, c)
       // (a cell typed into an empty place takes the format of its row, else of its column)
       const st = prev?.[2] ?? this.lockStyleAt(d, r, c)
+      const from = moved?.get(key)
+      if (from !== undefined) {
+        changes.push(this.take(d, key, from, (ed ??= await this.styles()).borderedAs(getEntry(d, Math.floor(from / MAX_COL), from % MAX_COL)?.[2] ?? 0, st)))
+        around(r, c)
+        continue
+      }
       // a shared edit says what its inputs were read as; one that does not is read as before there were more forms
       const carried = !!opts.given && x.read !== undefined
       let p: Parsed
@@ -2832,7 +2882,7 @@ export class XlsxEditor {
       }
       else if (!opts.given && written(x, st, xfs[st]?.numFmt ?? '')) p = written(x, st, xfs[st]?.numFmt ?? '')!
       else {
-        const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts)
+        const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts, opts.given ? undefined : d)
         // (a replacement and an older version's edit are read as before: no list is asked)
         p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
       }
@@ -2870,10 +2920,7 @@ export class XlsxEditor {
       const rich = runs?.get(key)
       const made = rich && !f && e?.[0] === T_STR && e[1] === rich.text ? { t: T_STR, v: e[1], is: rich.is } : undefined
       changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark || made ? { x: { prev: had, ...(made ? { next: made } : {}) } } : {}) })
-      range.r0 = Math.min(range.r0, r)
-      range.c0 = Math.min(range.c0, c)
-      range.r1 = Math.max(range.r1, r)
-      range.c1 = Math.max(range.c1, c)
+      around(r, c)
     }
     // The first formula with such a date says how the workbook reads them. Where another is there, it is computed by the
     // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
@@ -2887,6 +2934,28 @@ export class XlsxEditor {
     await this.relink(sheet, ch, links, fresh.size > 0)
     if (styles?.length) res.styles = styles
     return res
+  }
+
+  /** cell `key` takes all that cell `from` holds, in the format `st`; its formula reads the cells it read */
+  private take(d: SheetData, key: number, from: number, st: number): CellChange {
+    const at = (k: number) => getEntry(d, Math.floor(k / MAX_COL), k % MAX_COL)
+    const e = at(from)
+    const f = d.formulas.get(from)
+    const next: Entry | null = f !== undefined ? [T_STR, '=' + f, st] : e && [e[0], e[1], st]
+    const ch: CellChange = { key, prev: at(key), prevF: d.formulas.get(key), next, nextF: f, ...(f !== undefined ? { nextD: d.dynamic.has(from) } : {}) }
+    putCell(this.wb, d, ch, takeCell(this.wb, d, from, e, f))
+    return ch
+  }
+
+  /** the links that go with what cells take from others (see `enter`): one whose value has none keeps its own */
+  private async takenLinks(sheet: number, moved: Map<number, number>): Promise<LinkChange[]> {
+    const links = await this.sheetLinks(sheet)
+    if (!links) return []
+    const read = await this.linkReader(sheet)
+    return [...moved].flatMap(([key, from]) => {
+      const [prev, next] = [read(links.at(key)), read(links.at(from))]
+      return !next || sameLink(prev, next) ? [] : [{ key, prev, next }]
+    })
   }
 
   /** which of `inputs` makes a link of its own: an address typed by hand, not after an apostrophe, where links may be put in */
@@ -3087,7 +3156,8 @@ export class XlsxEditor {
         } else if (typeof x.v === 'boolean') e = [T_BOOL, x.v ? 1 : 0, st]
         // (a value nothing says how to show, whose text is not that number, would show as a bare one: a date of another
         // program's signs as `46027`. Its text is typed then.)
-        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
+        // (so is that of a day before 1904 in a workbook that counts from there)
+        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(ctx.date1904 && serialFrom1904(x.v, ctx.fmt) === undefined) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
           let v = x.v
           // the format its text suggests, where the clipboard names none: what typing that text would give it, else by
           // the signs in it (the sender's numbers may be written another way than the reader's)
@@ -3097,7 +3167,7 @@ export class XlsxEditor {
             const want = same ? typed.want : shownAs(x.text, v)
             if (want) st = styles.derive(st, { numFmt: want })
             if (same && want && isDateFormat(want)) v = typed.e![1] as number
-          } else if (ctx.date1904 && isDateFormat(ctx.fmt) && v >= 1462) v -= 1462
+          } else if (ctx.date1904) v = serialFrom1904(v, ctx.fmt)!
           e = [T_NUM, v, st]
         } else {
           const p = x.text === '' ? { e: null } : await this.typedInput(sheet, d, r, c, x.text, st, ctx, lists)
@@ -4211,6 +4281,67 @@ export class XlsxEditor {
     return res
   }
 
+  /**
+   * Whether the cells that `paste` moved, after `cut` cleared them where they were, can all be moved back (`which`
+   * 'prev') or moved again: each is still where that left it, or deleted there, and the place it goes to is there and free
+   * for it (nobody wrote there since, no sort and no row or column put something else there). Else the whole step is left
+   * as it is: a part of it would leave a cell twice, or nowhere. Told by the cells alone, so every copy
+   * that holds them answers alike.
+   */
+  async cutStands(cut: XRec, paste: XRec, which: 'prev' | 'next'): Promise<boolean> {
+    await this.ready()
+    const at = (path: string) => this.wb.sheets.findIndex((s) => s.path === path)
+    const [from, to] = [at(cut.sheet), at(paste.sheet)]
+    if (from < 0 || to < 0) return false
+    type Cell = XRec['cells'][number]
+    const text = (e: XEntry | null | undefined, f: string | undefined) => (f !== undefined ? '=' + f : !e || e[0] === T_EMPTY ? '' : e[0] === T_SST ? 'v' + T_STR + brief(String(e[3] ?? '')) : 'v' + e[0] + brief(String(e[1])))
+    // (a table that goes keeps its header cells where the cut leaves them: they are not among the cells that move)
+    const tables = [...(cut.tables ?? []), ...(paste.tables ?? [])]
+    const header = (side: 'was' | 'is', path: string, key: number) =>
+      tables.some((m) => {
+        const g = m[side]
+        return !!g && (side === 'was' ? m.from : m.to) === path && Math.floor(key / MAX_COL) === g.r0 && key % MAX_COL >= g.c0 && key % MAX_COL <= g.c1
+      })
+    const moved = (list: Cell[], side: 'prev' | 'next', of: 'was' | 'is', path: string, too?: (key: number) => boolean) =>
+      list.filter((c) => (text(c[side], side === 'prev' ? c.prevF : c.nextF) !== '' || too?.(c.key)) && !header(of, path, c.key)).sort((a, b) => a.key - b.key)
+    const sources = moved(cut.cells, 'prev', 'was', cut.sheet)
+    const goals = moved(paste.cells, 'next', 'is', paste.sheet)
+    const said = await this.renamedSince([...(cut.columns ?? []), ...(paste.columns ?? [])])
+    return this.holding(async () => {
+      const rows = (i: number, list: Cell[]) => list.map((c) => ({ sheet: i, r0: Math.floor(c.key / MAX_COL), r1: Math.floor(c.key / MAX_COL) }))
+      await this.hold([...rows(from, cut.cells), ...rows(to, goals)])
+      // (each has a place to go to. One deleted since where it is comes back there: it is nowhere else. What a formula beside
+      // it had put in a cell was never taken from there: it stands there now)
+      const alike = (s: Cell, g: Cell) => s.prevF !== undefined || g.nextF !== undefined || !s.prev || text(s.prev, undefined) === text(g.next, undefined)
+      const [here, there] = which === 'prev' ? [goals, moved(cut.cells, 'prev', 'was', cut.sheet, (key) => this.wb.calc.spilledAt(from, key))] : [sources, goals]
+      let k = 0
+      for (const c of here) {
+        while (k < there.length && !(which === 'prev' ? alike(there[k], c) : alike(c, there[k]))) k++
+        if (k++ >= there.length) return false
+      }
+      const now = (i: number, key: number) => {
+        const d = this.sheet(i)
+        const e = getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)
+        const f = d.formulas.get(key)
+        if (f !== undefined) return '=' + f
+        if (!e || e[0] === T_EMPTY) return ''
+        return e[0] === T_SST ? 'v' + T_STR + brief(this.wb.sst[e[1] as number] ?? '') : 'v' + e[0] + brief(String(e[1]))
+      }
+      const held = (e: XEntry | null, f: string | undefined, key: number) => text(e, said(f, key))
+      // (where the two places overlap: a cell that holds what the other operation left in it is free once that is taken back)
+      const other = new Map(
+        from !== to ? [] : (which === 'prev' ? paste.cells.map((c): [number, string] => [c.key, held(c.next, c.nextF, c.key)]) : cut.cells.map((c): [number, string] => [c.key, held(c.prev, c.prevF, c.key)])),
+      )
+      const free = (i: number, key: number, empty: string) => {
+        const there = now(i, key)
+        // (what a formula beside it puts there is nobody's: it goes on round what comes back)
+        return there === empty || there === other.get(key) || this.wb.calc.spilledAt(i, key)
+      }
+      if (which === 'prev') return goals.every((c) => now(to, c.key) === held(c.next, c.nextF, c.key)) && sources.every((c) => free(from, c.key, held(c.next, c.nextF, c.key)))
+      return sources.every((c) => now(from, c.key) === held(c.prev, c.prevF, c.key)) && goals.every((c) => free(to, c.key, held(c.prev, c.prevF, c.key)))
+    })
+  }
+
   /** sets the cells / layout touched by `ch` to its `which` state, recorded as a new change */
   async restoreRecord(ch: Change, which: 'prev' | 'next'): Promise<XlsxEditResult> {
     return this.recompute(await this.holding(() => this.restored(ch, which)))
@@ -4286,13 +4417,21 @@ export class XlsxEditor {
     // (a sort whose rows stay: nothing that went with them goes back either)
     const stays = !!ch.sort && !sort
     const cm = stays ? undefined : !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
+    const lay = ch.lay && restoreDelta(d, ch.lay, which)
+    // (merged cells brought back where a table, an array or a PivotTable is by now stay apart: see the merge above)
+    if (this.unchecked && lay?.merges) {
+      const goes = new Set(ch.tables?.map((m) => m.part))
+      const tables = [...this.wb.tables.filter((t) => !goes.has(t.part ?? '')), ...(ch.tables ?? []).flatMap((m) => this.wb.tables.filter((t) => t.part === m.part && (which === 'prev' ? m.was : m.is)).map((t) => ({ ...t, ...(which === 'prev' ? m.was! : m.is!), sheet: this.wb.sheets.find((x) => x.path === (which === 'prev' ? m.from : m.to))?.name ?? t.sheet })))]
+      const sheet = this.wb.sheets[ch.sheet].name
+      lay.merges.made = lay.merges.made.filter((g) => !cutBy(d, sheet, { kind: 'merge', range: g }, tables, this.wb.pivots))
+    }
     const counter: Change = {
       sheet: ch.sheet,
       cells,
       range: ch.range,
       sheetwide: ch.sheetwide,
       // (only the keys the change touched, and only those that still hold what it left there: see `restoreDelta`)
-      lay: ch.lay && restoreDelta(d, ch.lay, which),
+      lay,
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
       // (the cells of the change as they were; what others set on other cells since is theirs, and so are the cells whose
       // rules somebody else changed since: as for a cell somebody typed over, they are left as they left them)
@@ -4994,22 +5133,54 @@ export class XlsxEditor {
       case 'merge':
       case 'unmerge': {
         const R = op.range
-        const blocks: Range[] =
+        let blocks: Range[] =
           op.op === 'unmerge' || !op.mode || op.mode === 'all'
             ? [R]
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
-        // like Excel: only the top-left value of each merged block survives
+        // what was refused where it was asked for (`denyCut`) arrives after a change that made it so: the blocks that
+        // would cut through a table, an array or a PivotTable are dropped, the same in every copy
+        const asked = blocks.length
+        if (op.op === 'merge' && this.unchecked) blocks = blocks.filter((b) => !cutBy(d, name, { kind: 'merge', range: b }, this.wb.tables, this.wb.pivots))
+        const kept = (r: number, c: number) => asked === blocks.length || blocks.some((b) => r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1)
+        // like Excel: only the first value of each merged block survives, row by row, and goes into the block's first cell
         const clear: CellInput[] = []
+        const moved = new Map<number, number>()
+        let dropped = 0
         if (op.op === 'merge') {
           const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
           await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
+          // (what a merged cell covers already is not seen: it gives way to the first value that is, and is not counted)
+          const over = mergeAt(d.merges)
+          const covered = (r: number, c: number) => [over(r, c)].some((m) => m && (m.r0 !== r || m.c0 !== c))
+          /** the blocks that have their value, by their row or column (rows come in order: of those merged each by itself, only the one at hand) */
+          const have = new Set<number>()
+          /** the first formula that shows nothing (`=""`) of a block without a value so far: it goes along where none comes */
+          const blank = new Map<number, [to: number, from: number]>()
           // (read off the file where the rows are not in memory: those that lose nothing need no room there)
           await this.cellsIn(d, R, [], (r, row, k) => {
             const c = row[k] as number
-            if (row[k + 2] !== '' && !stays(r, c)) clear.push({ r, c, input: '' })
+            if (!kept(r, c)) return
+            const block = op.mode === 'across' ? r : op.mode === 'down' ? c : 0
+            const formula = d.formulas.has(r * MAX_COL + c)
+            const shows = row[k + 1] !== T_EMPTY && row[k + 2] !== ''
+            const to = (op.mode === 'across' ? r : R.r0) * MAX_COL + (op.mode === 'down' ? c : R.c0)
+            const free = !have.has(block) && !covered(r, c)
+            // (a value a formula spilled here is not the cell's own: it stays the formula's, and is not moved as a constant.
+            // Nor may the outcome hang on it: in a room, a copy whose merge was taken back may not have spilled again yet)
+            const spilled = !formula && d.dynamic.size > 0 && this.wb.calc.spilledAt(sheet, r * MAX_COL + c)
+            if (free && !spilled && (shows || (formula && stays(r, c)))) {
+              if (op.mode === 'across') have.clear()
+              have.add(block)
+              blank.delete(block)
+              if (!stays(r, c)) moved.set(to, r * MAX_COL + c)
+            } else if (shows && !stays(r, c) && !covered(r, c)) dropped++
+            else if (free && formula && !blank.has(block)) blank.set(block, [to, r * MAX_COL + c])
+            if ((shows || formula || row[k + 2] !== '') && !stays(r, c)) clear.push({ r, c, input: '' })
           })
+          for (const [to, from] of blank.values()) moved.set(to, from)
+          for (const to of moved.keys()) clear.push({ r: Math.floor(to / MAX_COL), c: to % MAX_COL, input: '' })
         }
         const redo = this.redoStack
         const res = lay(() => {
@@ -5019,7 +5190,9 @@ export class XlsxEditor {
         if (clear.length) {
           this.asked.add(clear)
           try {
-            await this.enter(sheet, clear, {})
+            const { styles, recalc, grown } = await this.enter(sheet, clear, {}, undefined, undefined, undefined, moved)
+            // (the format a value brought, and the formulas that read the cells: for the view)
+            Object.assign(res, { ...(styles && { styles }), ...(recalc && { recalc }), ...(grown && { grown }), ...(dropped && { dropped }) })
           } catch (e) {
             // (refused, for a formula that reads them reads more rows than fit, say: nothing is merged either)
             this.undoOne()
@@ -5358,7 +5531,8 @@ export class XlsxEditor {
     // (nor are the values listed of rows a criterion that is not set here hides)
     const out = await this.keptOut(d, f, d.filterCols)
     const zeros = new Set<string>()
-    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1, zeros)
+    const before = new Map<string, Set<string>>()
+    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1, zeros, before)
     const seen = new Map<string, { text: string; label: string; num: number }>()
     let capped = false
     for (let i = 0; i < text.length; i++) {
@@ -5381,7 +5555,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text, zeros) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text, zeros, before) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */
@@ -5661,7 +5835,7 @@ export class XlsxEditor {
           const from = formula !== undefined ? key : owner
           if (!whole && from !== undefined && this.wb.hides(d, from)) {
             line.push(taken(undefined, entry))
-            if (hidden && this.wb.styles.xfs[getEntry(d, Math.floor(from / MAX_COL), from % MAX_COL)![2]]?.locked === false) secret.push([cells.length, c - R.c0, taken(formula)])
+            if (hidden && !this.lockedAt(d, Math.floor(from / MAX_COL), from % MAX_COL)) secret.push([cells.length, c - R.c0, taken(formula)])
           } else line.push(taken(formula))
           if (entry || formula !== undefined) filled++
           text.push(tsvCell(shown.get(r)?.get(c) ?? ''))
@@ -5699,9 +5873,11 @@ export class XlsxEditor {
 
   /** whether a table that goes with a cut cannot be where it goes: on another table, the sheet's filter or merged cells */
   private noRoom(sheet: number, d: SheetData, moving: { t: TableInfo; to: Range }[], to: Range): boolean {
+    // (in a room, merged cells made meanwhile give way to the table: see `clearAndPaste`)
+    const merges = this.unchecked ? [] : d.merges
     const on = this.wb.sheets[sheet].name
     const stays = this.wb.tables.filter((t) => t.sheet === on && !moving.some((m) => m.t.part === t.part))
-    return [...stays, ...d.merges, ...(d.filter ? [d.filter] : [])].some((g) => g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0)
+    return [...stays, ...merges, ...(d.filter ? [d.filter] : [])].some((g) => g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0)
   }
 
   /**
@@ -5907,6 +6083,12 @@ export class XlsxEditor {
     // the tables that go with the cut: their headers are where they go
     const cut = this.tablesCut(sheet, op)
     const moving = cut.filter((m) => !this.noRoom(sheet, d, cut, m.to))
+    // (no cells of a table are merged: what was merged where one lands, which only another's change in a room can have
+    // done since the paste was asked for, is merged no more)
+    const meetsTable = (g: Range) => moving.some((m) => g.r0 <= m.to.r1 && g.r1 >= m.to.r0 && g.c0 <= m.to.c1 && g.c1 >= m.to.c0)
+    const landed = this.unchecked ? d.merges.filter(meetsTable) : []
+    const unmerged = landed.length ? layoutState(d) : undefined
+    for (const g of landed) setMerge(d, g, false)
     const isHeader = this.headerCells(sheet, moving)
     // (a formula the sheet it is cut from hides would be read on one that is not protected: its value goes there)
     const told = !!move && !!this.wb.sheetsData.get(this.wb.sheets.indexOf(src!))?.protection && !d.protection
@@ -5998,6 +6180,7 @@ export class XlsxEditor {
     if (brought) res.styles = brought
     const ch = this.undoStack[this.undoStack.length - 1]
     const { rules, parts, book, ref, cm, tables, hosted } = followed
+    if (unmerged) ch.lay = { ...ch.lay, ...layoutDelta(unmerged, layoutState(d)) }
     Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }), ...(tables && { tables }), ...(hosted && { hosted }) })
     await this.relink(sheet, ch, links)
     if (move && h && w && (move.dr || move.dc || move.from !== move.to)) {
@@ -6106,8 +6289,9 @@ export class XlsxEditor {
         const now = read(next) ?? (all ? [...(await this.wb.cellTexts(sheet, r, c, signs))].map((x) => x.read(next)).find((x) => x) : null)
         if (now && 'value' in now) inputs.push({ r, c, input: next, value: now.value })
         // (a date replaced as a whole gives what is typed for it, unless that is digits its format does not read: they
-        // would be another date, or a text no sum counts; one of which a part is no date any more stays)
-        else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
+        // would be another date, or a text no sum counts, but for a text file, where they get the format they need; one
+        // of which a part is no date any more stays)
+        else if (now || (all && (!digitsOnly(next) || this.inputContext(getEntry(d, r, c)?.[2] ?? 0, {}, d).column))) inputs.push({ r, c, input: now?.input ?? next })
         if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
         if (!f) changedAt.set(r * MAX_COL + c, { text, places, by, next })
         break
@@ -6284,7 +6468,7 @@ export class XlsxEditor {
     let continued = false
     for (const a of len ? lanes : []) {
       const at = (i: number): [number, number] => dir === 'down' ? [along[i], a] : [a, along[i]]
-      const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; t: RegExpExecArray | null; held?: ClipHeld; link?: LinkHeld | null }[] = []
+      const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; text: string | null; t: RegExpExecArray | null; held?: ClipHeld; link?: LinkHeld | null }[] = []
       const texts: string[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
@@ -6296,7 +6480,7 @@ export class XlsxEditor {
         // (text that ends in a whole number: what comes before it, and the digits; more than 15 of them are no number)
         const held = takeCell(this.wb, d, r * MAX_COL + c, e, f)
         const link = read && read(links.at(r * MAX_COL + c))
-        samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t), held, link })
+        samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, text: t, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t), held, link })
       }
       const last = samples[len - 1]
       const isNum = samples.every((s) => s.n !== null)
@@ -6320,23 +6504,57 @@ export class XlsxEditor {
       }
       // a lone number is copied by the drag, counted up by Fill Series; a lone date goes on in both, by a day, a lone
       // time of day by an hour, as in Excel, and so does a duration in a format that counts the hours on (40:00:00)
-      const hourly = len === 1 && last.date && last.n! >= 0 && (last.n! < 1 || countsOn(xfs[last.e![2]]?.numFmt ?? ''))
-      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly ? 1 / 24 : 1) : null
+      const hourly = (s: (typeof samples)[number]) => s.date && s.n! >= 0 && (s.n! < 1 || countsOn(xfs[s.e![2]]?.numFmt ?? ''))
+      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly(last) ? 1 / 24 : 1) : null
       const named = listed === 'repeat' ? null : listed
-      // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
-      // Note 1, Task 2, Note 2"), a lone one too. By place in the source: what it holds `block` repeats of it on.
-      const texted: (((block: number) => Entry | null) | undefined)[] = []
-      const groups = new Map<string, number[]>()
+      // Cells of several kinds, or empty ones among them: those of a kind go on together, over the places they have
+      // (1, nothing, 2, nothing: 3, nothing, 4). By place in the source: what it holds `block` repeats of it on.
+      const own: (((block: number) => Entry | null) | undefined)[] = []
+      /** `at` goes on as one series: `value(x)` is what its `x`-th cell holds, counted on past the last */
+      const goOn = (at: number[], value: (x: number, i: number) => Entry | null) => at.forEach((i, k) => (own[i] = (block) => value(block * at.length + k, i)))
+      const kinds = new Map<string, number[]>()
+      /** by the format, not by the value: 0:00 the next day is a time as 23:00 is */
+      const kindOf = (s: (typeof samples)[number]) => (s.n === null ? null : !s.date ? 'number' : timeOnly(xfs[s.e![2]]?.numFmt ?? '') ? 'time' : 'date')
+      const add = (kind: string, i: number) => void (kinds.get(kind)?.push(i) ?? kinds.set(kind, [i]))
+      // (one value and nothing but empty cells beside it goes on: 1, nothing: 2, nothing, 3)
+      const held = samples.filter((s) => s.f !== undefined || (!!s.e && s.e[0] !== T_EMPTY)).length
+      // (one in a merged cell is copied: the empty cells beside it are its own)
+      const [[r0, c0], [r1, c1]] = [at(0), at(len - 1)]
+      const lone = held === 1 && !d.merges.some((m) => m.r0 <= r1 && r0 <= m.r1 && m.c0 <= c1 && c0 <= m.c1)
       if (!isNum && !listed) {
+        const of = seriesAmong(samples.map((s) => s.text), names, lone)
+        for (const { at, next } of of) goOn(at, (x) => [T_STR, next(x - at.length + 1), 0])
+        const taken = new Set(of.flatMap((x) => x.at))
         samples.forEach((s, i) => {
-          if (!s.t) return
-          const stem = s.t[1] ?? ''
-          const group = groups.get(stem)
-          if (group) group.push(i)
-          else groups.set(stem, [i])
+          const kind = kindOf(s)
+          if (kind) add(kind, i)
+          // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
+          // Note 1, Task 2, Note 2"), a lone one too.
+          else if (s.t && !taken.has(i)) add('t' + (s.t[1] ?? ''), i)
         })
       }
-      for (const [stem, at] of groups) {
+      for (const [kind, at] of kinds) {
+        if (samples[at[0]].n !== null) {
+          // (a lone number or date among other values is repeated)
+          if (at.length < 2 && !lone) continue
+          const nums = at.map((i) => samples[i].n!)
+          const steps = nums.slice(1).map((n, i) => n - nums[i])
+          const tiny = 1e-9 * nums.reduce((m, n) => Math.max(m, Math.abs(n)), 1)
+          const even = steps.every((x) => Math.abs(x - steps[0]) <= tiny)
+          // At uneven steps the line through them goes on where they are side by side, or each between empty cells. Else
+          // they may be several lists in one (3, 15, nothing, 4, 20; Price, 100, Tax, 20, Total, 120), and are repeated.
+          const runs = 1 + at.filter((i, k) => k > 0 && i !== at[k - 1] + 1).length
+          if (!even && runs > 1 && (runs < at.length || held > at.length)) continue
+          const byMonth = kind === 'date' ? dated(() => monthSeries(nums)) : null
+          const value = byMonth ?? line(nums, hourly(samples[at[0]]) ? 1 / 24 : 1)
+          if (!value) continue
+          const iso1 = samples[at[at.length - 1]].e![0] === T_DATE
+          goOn(at, (x, i) => {
+            const n = Number((byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!).toPrecision(15))
+            return !Number.isFinite(n) ? null : iso1 && samples[i].e![0] === T_DATE ? [T_DATE, iso(n), 0] : [T_NUM, n, 0]
+          })
+          continue
+        }
         // (quarters and ordinals among other texts go round as they do alone)
         const list = textSeries(at.map((i) => String(samples[i].t![0])), names)
         const value = list ? null : line(at.map((i) => Number(samples[i].t![2])))
@@ -6344,17 +6562,14 @@ export class XlsxEditor {
         const digits = samples[at[at.length - 1]].t![2]
         // ("week 09": the zero padding is kept)
         const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0
-        at.forEach((i, k) => {
-          texted[i] = (block) => {
-            const x = block * at.length + k
-            if (list) return [T_STR, list(x - at.length + 1), 0]
-            // (below zero it is the number without its sign, as Excel writes it)
-            const n = Math.abs(Math.round(value!(x)))
-            return n <= Number.MAX_SAFE_INTEGER ? [T_STR, stem + String(n).padStart(width, '0'), 0] : null
-          }
+        goOn(at, (x) => {
+          if (list) return [T_STR, list(x - at.length + 1), 0]
+          // (below zero it is the number without its sign, as Excel writes it)
+          const n = Math.abs(Math.round(value!(x)))
+          return n <= Number.MAX_SAFE_INTEGER ? [T_STR, kind.slice(1) + String(n).padStart(width, '0'), 0] : null
         })
       }
-      if (counted || months || named || texted.length) continued = true
+      if (counted || months || named || own.length) continued = true
       for (let j = len; j < along.length; j++) {
         const [r, c] = at(j)
         if (d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1 && (m.r0 !== r || m.c0 !== c))) continue
@@ -6381,7 +6596,7 @@ export class XlsxEditor {
             const n = Number((months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k)).toPrecision(15))
             if (Number.isFinite(n)) next = pick.e?.[0] === T_DATE && last.e[0] === T_DATE ? [T_DATE, iso(n), st] : [T_NUM, n, st]
           } else {
-            const v = texted[pickIndex]?.(Math.floor(j / len))
+            const v = own[pickIndex]?.(Math.floor(j / len))
             if (v) next = [v[0], v[1], st]
           }
         }
@@ -6415,6 +6630,8 @@ export class XlsxEditor {
     expandShared(d)
     // (Excel refuses too: "all the merged cells need to be the same size")
     if (d.merges.some((m) => m.r1 >= range.r0 && m.r0 <= range.r1 && m.c1 >= range.c0 && m.c0 <= range.c1)) {
+      // (merged in a room since the sort was asked for: it does nothing, in every copy)
+      if (this.unchecked) return { sheet, range }
       throw new Error('This range has merged cells: unmerge them to sort it.')
     }
     // (Excel refuses too: the cells a formula fills are not cells to move, and the formula moved would fill others. Asked
@@ -7147,16 +7364,17 @@ export class XlsxEditor {
     // shared session makes them). A file that may hold more cells than stay in memory is read once before, for its
     // formats alone: the rows left in the file are read only later.
     const lazy = imp.source.size < (imp.budget ?? RESIDENT_CELLS)
-    const used = new Set<number>()
+    const used = new Map<number, string>()
+    imp = { ...imp, date1904: this.wb.date1904 }
     if (!lazy) await loadDelimited(new SheetData(), { ...imp, formats: used, onWarning: undefined }, { chunk: async () => {}, reset: () => used.clear() })
     await this.ready()
     let ed: StyleEditor | undefined
     if (lazy || used.size) ed = await this.styles()
     const before = this.wb.styles.xfs.length
     let made = false
-    const styleOf = (f: number) => ((made = true), ed!.derive(0, { numFmt: FIELD_FORMATS[f - 1] }))
+    const styleOf = (numFmt: string) => ((made = true), ed!.derive(0, { numFmt }))
     const styles: number[] = []
-    for (const f of used) styles[f - 1] = styleOf(f)
+    for (const [f, code] of used) styles[f - 1] = styleOf(code)
     let added: NonNullable<XlsxEditResult['styles']> = []
     const restyle = () => {
       if (made) added = this.restyled(ed!, before)
@@ -7753,18 +7971,73 @@ function needsWrite(d: SheetData): boolean {
   return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.dirtyFilter || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0 || d.dirtyValidations
 }
 
-const ruleKey = (v: DataValidation) => JSON.stringify([v.a, v.f1, v.f2, v.ranges.map((g) => [g.r0, g.c0, g.r1, g.c1])])
+
+/** a long text as the cells of cut and paste are compared by it, its length and checksum: the other half of a step says it so (see `standingCells`) */
+const brief = (s: string) => (s.length > 32 ? `\u0000${s.length}:${crc32(new TextEncoder().encode(s))}` : s)
+
+/**
+ * The cells of a record as far as `cutStands` reads them: what stands in each, a long text in brief, and no format. An
+ * operation that takes back one half of a cut says those of the other, which would make it half as large again in full.
+ */
+export function standingCells(cells: XRec['cells']): XRec['cells'] {
+  const of = (e: XEntry | null): XEntry | null => (!e || e[0] === T_EMPTY ? null : e[0] === T_SST ? [T_STR, brief(String(e[3] ?? '')), 0] : [e[0], typeof e[1] === 'string' ? brief(e[1]) : e[1], 0])
+  return cells.map((c) => ({ key: c.key, prev: of(c.prev), next: of(c.next), ...(c.prevF !== undefined ? { prevF: c.prevF } : {}), ...(c.nextF !== undefined ? { nextF: c.nextF } : {}) }))
+}
 
 /**
  * The rules after a change that moved some (`left`: as it left them) is taken back or made again (`to`), where the
- * rules are `now`: as they were when nobody changed them since, else the rules the change made go and those it took
- * away come back, beside what others have set.
+ * rules are `now`: as they were when nobody changed them since. Else, cell by cell: the cells whose rules the change
+ * changed get theirs back where they are still as it left them, the rest stays as it is. A rule somebody has taken off
+ * cells since (removed, replaced, moved by a sort) is given to no cell again: it could not be told from one they took
+ * off the cells it is to come back to, which had none by then.
  */
 function restoreRules(now: DataValidation[], left: DataValidation[], to: DataValidation[]): DataValidation[] {
-  const [is, was, will] = [now, left, to].map((list) => list.map(ruleKey))
-  if (now === left || (is.length === was.length && is.every((k, i) => k === was[i]))) return to
-  const [made, kept] = [new Set(was), new Set(will)]
-  return [...now.filter((_, i) => !made.has(is[i]) || kept.has(is[i])), ...to.filter((_, i) => !made.has(will[i]))]
+  const what = (v: DataValidation) => JSON.stringify(Object.entries(v.a).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  // (a relative formula is read from its rule's first cell: the same text on other cells is another rule unless it
+  // says the same from there)
+  const rules: DataValidation[] = []
+  // (looked for among those with the same attributes only)
+  const alike = new Map<string, number[]>()
+  const same = (a: DataValidation, b: DataValidation) => {
+    const [dr, dc] = [b.ranges[0].r0 - a.ranges[0].r0, b.ranges[0].c0 - a.ranges[0].c0]
+    const at = (f: string | undefined) => f && translateFormula(f, dr, dc)
+    return at(a.f1) === b.f1 && at(a.f2) === b.f2
+  }
+  const byRule = (list: DataValidation[]) => {
+    const out = new Map<number, DataValidation>()
+    for (const v of list) {
+      const attrs = what(v)
+      const found = alike.get(attrs) ?? []
+      let k = found.find((i) => same(rules[i], v))
+      if (k === undefined) {
+        k = rules.push(v) - 1
+        alike.set(attrs, [...found, k])
+      }
+      const had = out.get(k)
+      out.set(k, had ? { ...had, ranges: [...had.ranges, ...v.ranges] } : v)
+    }
+    return out
+  }
+  const [is, was, will] = [now, left, to].map(byRule)
+  /** the rectangles of `a` outside those of `b` */
+  const beyond = (a: DataValidation | undefined, b: DataValidation | undefined): Range[] => (!a ? [] : (b?.ranges ?? []).reduce((rest, g) => withoutRange(rest, g), [a]).flatMap((v) => v.ranges))
+  const differ = (a: Map<number, DataValidation>, b: Map<number, DataValidation>) => [...new Set([...a.keys(), ...b.keys()])].flatMap((k) => [...beyond(a.get(k), b.get(k)), ...beyond(b.get(k), a.get(k))])
+  const changed = differ(is, was)
+  if (!changed.length) return to
+  // (what is taken off cells by others comes back to none)
+  for (const [k, v] of will) {
+    if (!beyond(was.get(k), is.get(k)).length) continue
+    const had = was.get(k)!
+    const ranges = had.ranges.flatMap((g) => withinRange([v], g).flatMap((x) => x.ranges))
+    if (ranges.length) will.set(k, { ...v, ranges })
+    else will.delete(k)
+  }
+  const kept = [...will.values()]
+  let regions = differ(was, will)
+  for (const g of changed) regions = withoutRange([{ ranges: regions, a: {} }], g).flatMap((v) => v.ranges)
+  let out = now
+  for (const g of regions) out = [...withoutRange(out, g), ...withinRange(kept, g)]
+  return out === now ? now : [...byRule(out).values()]
 }
 
 /** the rules of the cells of `range` as a string, whatever their order (to tell whether somebody changed them) */

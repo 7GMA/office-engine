@@ -3244,8 +3244,9 @@ function store(d: SheetData, key: number, v: Value): boolean {
     t = T_BOOL
     val = v ? 1 : 0
   } else if (v === null) {
-    t = T_NUM
-    val = 0
+    // (what a query found empty: see `Ev.blanks`)
+    t = T_EMPTY
+    val = ''
   } else if (v.length > MAX_CELL_TEXT) {
     // as Excel has it: a formula that gives more than a cell holds (`&`, SUBSTITUTE…) is #VALUE!
     t = T_ERR

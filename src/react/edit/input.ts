@@ -1688,6 +1688,8 @@ export class RichInput {
     const base = press.base ?? (a ? posFromDom(root, s.anchorNode, s.anchorOffset) : null)
     const end = f ? { pos: posFromDom(root, s.focusNode, s.focusOffset)! } : placeBeside(root, ...press.to, this.takes)
     if (!end) return
+    // (from a caret put here the browser begins the selection anew at the pointer: where it began is kept for the rest of the drag)
+    if (this.held && !press.off) press.base ??= base ?? undefined
     this.put(press.off ? end.pos : (base ?? end.pos), end)
   }
 

@@ -3,7 +3,13 @@ import type { ChartModel } from '../xlsx/chart'
 import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
-export type Fill =
+/**
+ * `under`: the fill is the slide's background and spans the slide, not the shape: what of it lies under the shape shows
+ * (a shape of *Slide background fill*, `useBgFill`)
+ */
+export type Fill = FillPaint & { under?: true }
+
+type FillPaint =
   /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
   | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
   /**
@@ -50,7 +56,14 @@ export type EndSize = 'sm' | 'med' | 'lg'
 export interface Stroke {
   c: string
   w: number
+  /** dash and gap lengths, px, one after the other, as the file says them (with the caps in the dashes: `dashArray`) */
   dash?: string
+  /** how its ends and those of its dashes look; absent: flat */
+  cap?: 'round' | 'square'
+  /** its corners; absent: round */
+  join?: 'miter' | 'bevel'
+  /** how far a pointed corner reaches, in widths of the line */
+  miter?: number
   /** a compound line: dbl, thickThin, thinThick, tri (absent: one line) */
   cmpd?: string
   /** line ends: triangle, stealth, diamond, oval, arrow */
@@ -70,7 +83,15 @@ export interface Shadow {
   dy: number
   sx?: number
   sy?: number
-  /** the point the shadow is scaled about: tl, t, tr, l, ctr, r, bl, b (default), br */
+  /** slanted: how many degrees its upright lines lean (`kx`), and its level ones (`ky`) */
+  kx?: number
+  ky?: number
+  /**
+   * of a shadow scaled or slanted: it does not turn with its shape (`rotWithShape="0"`), and is laid out as the slide is,
+   * about the point `algn` names of the box around the turned shape
+   */
+  still?: true
+  /** the point the shadow is scaled and slanted about: tl, t, tr, l, ctr, r, bl, b (default), br */
   algn?: string
 }
 

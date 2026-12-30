@@ -903,6 +903,8 @@ async function setLook(pres: PptxPresentation, index: number, nodes: RChild[], s
   }
   if (op.op === 'fill') {
     removeKids(pr, (k) => FILLS.has(k))
+    // (a fill of its own takes the place of the slide background's, which PowerPoint would else still show)
+    setAttr(shape, 'useBgFill', undefined)
     setOrdered(pr, fillXml(A, op.color), op.color ? 'solidFill' : 'noFill', SPPR_ORDER)
   } else {
     const ln = clone(kidOf(pr, 'ln') ?? el(A + 'ln'))
