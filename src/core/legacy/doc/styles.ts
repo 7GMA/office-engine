@@ -2,6 +2,7 @@
 import { Bytes } from './bin'
 import { applyChp, applyPap, DEFAULT_CHP, DEFAULT_PAP, type Chp, type Pap } from './props'
 import { dict } from '../../dict'
+import { fontOfSet } from '../rtf/codepage'
 
 /** English names of the built-in styles by sti (Word writes these names in OOXML whatever the UI language) */
 const STI_NAMES = [
@@ -78,7 +79,7 @@ export function readFonts(tbl: Bytes, fc: number, lcb: number): Font[] {
       if (!ch) break
       alt += String.fromCharCode(ch)
     }
-    out.push({ name: name || 'Times New Roman', ...(alt ? { alt } : {}), charset: tbl.u8(f + 3), family: (ffid >> 4) & 7, pitch: ffid & 3 })
+    out.push({ name: fontOfSet(name, tbl.u8(f + 3)) || 'Times New Roman', ...(alt ? { alt } : {}), charset: tbl.u8(f + 3), family: (ffid >> 4) & 7, pitch: ffid & 3 })
     p += 1 + cb
   }
   return out

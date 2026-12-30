@@ -12,6 +12,7 @@ import { addDocProps, type DocProps } from '../props'
 import { escAttr } from '../../raw'
 import { colName } from '../../xlsx/workbook'
 import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
+import { fontOfSet } from '../rtf/codepage'
 import { codepageDecoder, Parts, R, str8At } from './biff'
 import { chartSheetSize, chartXml, emptyChartXml, type ChartEnv } from './chart'
 import { chartSheetDrawingXml, drawingXml, type Anchor } from './drawing'
@@ -148,7 +149,7 @@ class XlsBook {
           this.date1904 = n >= 2 && dv.getUint16(o, true) === 1
           break
         case R.FONT:
-          if (n >= 15) this.fonts.push(readFont(rec, this.str(rec, 15, rec[14])))
+          if (n >= 15) this.fonts.push(readFont(rec, fontOfSet(this.str(rec, 15, rec[14]), rec[12])))
           break
         case R.FORMAT: {
           let code: string | undefined

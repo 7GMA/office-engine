@@ -5,7 +5,7 @@
 import type { DocProps } from '../props'
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { charsetCp, CP_SYMBOL, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
+import { charsetCp, CP_SYMBOL, fontOfSet, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
@@ -566,7 +566,9 @@ export class RtfReader {
     this.font = undefined
     f.f.name = f.acc.text().split(';')[0].trim()
     if (this.cocoa) f.f.name = psFamily(f.f.name)
+    // (without a character set the ending says the alphabet of the font's bytes; with one it repeats it)
     if (f.f.charset === undefined && f.f.cpg === undefined) Object.assign(f.f, namedAlphabet(f.f.name))
+    else f.f.name = fontOfSet(f.f.name, f.f.charset, f.f.cpg)
     if (!this.tables.fonts.has(f.idx)) this.tables.fonts.set(f.idx, f.f)
     this.cpCache.clear()
     this.invalidate()
