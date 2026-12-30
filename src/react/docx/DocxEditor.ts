@@ -1185,8 +1185,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
     const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1] + (opts.after ?? 0)
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
+    let trackedCuts: Splice[] | undefined
     if (this.tracking && opts.history !== false && !opts.marked && !UNTRACKED.has(opts.label ?? '')) {
       const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.tracksOnly || this.cutting)
+      trackedCuts = r.cuts
       next = r.next
       sel = r.sel
       // (what the edit takes out is still there)
@@ -1246,7 +1248,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // rebase, puts them back as they were, not with the id they took)
     const over = overAlike(before, next, opts.keep)
     const keep = opts.keep && opts.keep[0] >= 0 ? ([opts.keep[0], moved.reduce((n, [p]) => n + plen(p.runs as RRun[]) + 1, opts.keep[1])] as [number, number]) : undefined
-    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts })
+    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts ?? trackedCuts })
     // a collaborator's paragraphs may come with the look a style had before it changed
     if (opts.label === 'collab') this.catchUp()
     this.pendingSel = sel
