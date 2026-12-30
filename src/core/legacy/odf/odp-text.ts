@@ -399,12 +399,16 @@ const ALGN: Record<string, string> = dict({ start: 'l', left: 'l', center: 'ctr'
 /** paragraph properties; `color` is the color of the text a label without its own takes */
 const TAB_ALGN = { left: 'l', center: 'ctr', right: 'r', decimal: 'dec', clear: 'l' }
 
+/** (a style is read once: every paragraph of it asks, and it can say a great many stops) */
+const STOPS = new WeakMap<ONode, ReturnType<typeof tabStops>>()
+
 /** `a:tabLst`. DrawingML counts the stops from the text box's edge, Impress from the paragraph's indent. */
 function tabLstXml(tabs: ONode, indent: number): string {
-  const stops = tabStops(tabs)
+  let read = STOPS.get(tabs)
+  // (DrawingML holds 32)
+  if (!read) STOPS.set(tabs, (read = tabStops(tabs).sort((a, b) => a.pos - b.pos).slice(0, 32)))
+  const stops = read
     .map((t) => ({ pos: Math.min(51206400, Math.max(0, emu(indent + t.pos))), algn: TAB_ALGN[t.val] }))
-    .sort((a, b) => a.pos - b.pos)
-    .slice(0, 32)
   return `<a:tabLst>${stops.map((t) => `<a:tab pos="${t.pos}" algn="${t.algn}"/>`).join('')}</a:tabLst>`
 }
 

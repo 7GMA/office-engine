@@ -122,9 +122,9 @@ function hfText(st: OdfStyles, n: ONode, base: Look, start: string, out: { text:
   const add = (look: Look, token: string) => {
     let code = codes(now, look)
     const before = lines + code
-    // (digits would be read as part of a size, "+1" as part of a page number)
-    const prev = out.text + head
-    if (!code && !lines && ((/&\d+$/.test(prev) && /^\d/.test(token)) || (/&P$/.test(prev) && /^[+-]/.test(token)))) code = '&B&B'
+    // (digits would be read as part of a size, "+1" as part of a page number: the size may be one of these very codes)
+    const prev = out.text + head + lines + code
+    if ((/&\d+$/.test(prev) && /^\d/.test(token)) || (/&P$/.test(prev) && /^[+-]/.test(token))) code += '&B&B'
     const piece = head + before.slice(0, lines.length) + code + token
     if (out.text.length + piece.length > MAX_HF) return false
     out.text += piece

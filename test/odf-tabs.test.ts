@@ -52,3 +52,12 @@ describe('odp: tab stops (#1342)', () => {
     expect(got.file.size).toBeLessThan(200_000)
   })
 })
+
+test('a style of very many stops, used very often, is read once', async () => {
+  const ns = ['office:office', 'style:style', 'text:text', 'draw:drawing', 'svg:svg-compatible'].map((n) => `xmlns:${n.split(':')[0]}="urn:oasis:names:tc:opendocument:xmlns:${n.split(':')[1]}:1.0"`).join(' ')
+  const src =
+    `<?xml version="1.0"?><office:document ${ns} office:mimetype="application/vnd.oasis.opendocument.presentation"><office:automatic-styles><style:style style:name="P" style:family="paragraph"><style:paragraph-properties><style:tab-stops>${'<style:tab-stop style:position="1cm"/>'.repeat(20000)}</style:tab-stops></style:paragraph-properties></style:style></office:automatic-styles>` +
+    `<office:body><office:presentation><draw:page><draw:frame svg:width="10cm" svg:height="10cm"><draw:text-box>${'<text:p text:style-name="P">a</text:p>'.repeat(1000)}</draw:text-box></draw:frame></draw:page></office:presentation></office:body></office:document>`
+  const { convertFlatOdf } = await import('../src/core/legacy')
+  await convertFlatOdf(new TextEncoder().encode(src))
+}, 3000)

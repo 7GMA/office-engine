@@ -129,3 +129,11 @@ describe('ods: the first page and the looks (#1377)', () => {
     expect(element(xml, 'oddFooter')!.length).toBeLessThan(60)
   })
 })
+
+describe('ods: a digit after a size code', () => {
+  test('is not read as part of the size', async () => {
+    const master = `<style:header>${p(span('s12', '2024 report'))}</style:header>`
+    const xml = await sheet(master, { auto: textStyle('s12', 'fo:font-size="12pt"') })
+    expect(parseHeaderFooter(element(xml, 'oddHeader')!).center).toMatchObject([{ text: '2024 report', size: 12 }])
+  })
+})
