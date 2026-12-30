@@ -6,7 +6,7 @@ import { awayWords, cleanAlt, outsidePicture, webAddress } from './docx/away'
 import { readOwnPara, type OwnPara } from './docx/own-para'
 import type { ImportPara } from './convert'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
-import { namedColor } from './color'
+import { hslToRgb, namedColor, rgbToHex } from './color'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
@@ -166,27 +166,49 @@ function msoTabs(el: HElement, css: string): number {
   return m && TAB_FILL.test(textOf(el)) ? Number(m[1]) : 0
 }
 
-/** `named`: a name of CSS is a color too (`yellow`: a paste) */
-export function hex(color: string | null | undefined, named = false): string | undefined {
+/** a number of `rgb()` or `hsl()`: a percentage is so many hundredths of `whole`, a bare one counts in steps of `one` */
+function amount(v: string, whole: number, one = 1): number {
+  const m = /^([-+]?(?:\d+\.?\d*|\.\d+))(%|deg)?$/.exec(v)
+  return !m ? NaN : m[2] === '%' ? (Number(m[1]) / 100) * whole : Number(m[1]) * one
+}
+
+/** `rgb()` and `hsl()` as CSS lets them be written (`rgb(100% 0% 0%)`, `hsl(0, 100%, 50%)`), when nothing shows through */
+function functionColor(css: string): string | undefined {
+  const m = /^(rgb|hsl)a?\(([^()]*)\)$/.exec(css)
+  const v = m?.[2].trim().split(/\s*[,/]\s*|\s+/)
+  // (one that is partly see-through is not said: what is behind it would count)
+  if (!v || (v.length !== 3 && !(v.length === 4 && amount(v[3], 1) >= 1))) return undefined
+  const [x, y, z] = m![1] === 'rgb' ? v.slice(0, 3).map((n) => amount(n, 255)) : [amount(v[0], NaN), amount(v[1], 1, 0.01), amount(v[2], 1, 0.01)]
+  if (![x, y, z].every(Number.isFinite)) return undefined
+  const part = (n: number) => Math.max(0, Math.min(1, n))
+  return rgbToHex(m![1] === 'rgb' ? [x, y, z] : hslToRgb([(((x % 360) + 360) % 360) / 360, part(y), part(z)]))
+}
+
+/** a color of CSS as '#rrggbb', a name too (`yellow`); undefined for what is none (`inherit`) or shows nothing (`transparent`) */
+export function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
   const c = color.trim().toLowerCase()
-  if (/^#[0-9a-f]{6}$/.test(c)) return c
-  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
+  if (/^#[0-9a-f]{6}(?:ff)?$/.test(c)) return c.slice(0, 7)
+  if (/^#[0-9a-f]{3}f?$/.test(c)) return '#' + [...c.slice(1, 4)].map((x) => x + x).join('')
   const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(c)
   if (m) {
     if (m[4] !== undefined && Number(m[4]) === 0) return undefined
-    return '#' + [m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, '0')).join('')
+    return rgbToHex([Number(m[1]), Number(m[2]), Number(m[3])])
   }
-  return named ? namedColor(c) : undefined
+  return namedColor(c) ?? functionColor(c)
 }
+
+/** the color in an attribute (`bgcolor`, `color` of a `<font>`), which old pages write without its `#` too */
+const attrHex = (v: string | null): string | undefined => hex(v) ?? (/^\s*[0-9a-f]{6}\s*$/i.test(v ?? '') ? '#' + v!.trim().toLowerCase() : undefined)
 
 /** what a paste's style sheet can say of an element's look */
 const LOOK = ['fontWeight', 'fontStyle', 'textDecoration', 'textDecorationLine', 'color', 'backgroundColor', 'fontSize', 'fontFamily', 'verticalAlign', 'textAlign'] as const
 
 /** the color in a `background`, which can say more; one without a color takes away what was there */
 function backgroundOf(css: string): string {
-  const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(css)
-  return c ? c[0] : (css.replace(/url\([^()]*\)/gi, ' ').split(/\s+/).find((w) => namedColor(w)) ?? 'transparent')
+  const said = css.replace(/url\((?:"[^"]*"|'[^']*'|[^()"']*)\)/gi, ' ')
+  // (a whole word: not the end of `var(--red)`)
+  return said.match(/#[0-9a-f]+\b|(?:rgb|hsl)a?\([^()]*\)|(?<![\w-])[a-z]+(?![\w(-])/gi)?.find((c) => c[0] === '#' || c.includes('(') || namedColor(c)) ?? 'transparent'
 }
 
 /** declarations as an element's look; `background` as the color in it */
@@ -264,6 +286,10 @@ function pastedFont(list: string): string | undefined {
   return /monospace/i.test(kinds) ? 'Courier New' : /(?:^|[ -])serif/i.test(kinds.replace(/sans-serif/gi, '')) ? 'Times New Roman' : 'Arial'
 }
 
+/** elements with a `bgcolor`, and of them those whose cells are filled with it */
+const BACKED = /^(?:BODY|TABLE|THEAD|TBODY|TFOOT|TR|T[DH])$/
+const CELLS = /^T[RDH]$/
+
 export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
@@ -303,17 +329,27 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
       break
     }
     case 'FONT': {
-      const c = hex(el.getAttribute('color'), base.paste)
+      const c = attrHex(el.getAttribute('color'))
       if (c) s.color = c
       const f = el.getAttribute('face')
       if (f && base.paste) s.fontName = pastedFont(f) ?? s.fontName
       else if (f) s.fontName = f.split(',')[0].replace(/['"]/g, '').trim()
       break
     }
+    case 'MARK':
+      // (black on yellow, in a browser)
+      s.hl = '#ffff00'
+      if (s.color) s.color = '#000000'
+      break
     case 'CODE':
     case 'KBD':
       s.fontName = 'Courier New'
       break
+  }
+  // (a page's or a table's is behind the text, not of it; a cell and a row of cells are filled with theirs, see `tableOf`)
+  if (!base.paste && BACKED.test(el.tagName)) {
+    const back = attrHex(el.getAttribute('bgcolor'))
+    if (back) s.box = CELLS.test(el.tagName) ? undefined : back
   }
   const st = base.look?.(el) ?? el.style
   if (st.fontWeight) s.b = st.fontWeight === 'bold' || st.fontWeight === 'bolder' || Number(st.fontWeight) >= 600
@@ -322,10 +358,13 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (deco.includes('underline')) s.u = 'single'
   if (deco.includes('line-through')) s.strike = true
   if (st.textDecoration === 'none' && el.tagName !== 'A') s.u = undefined
-  const c = hex(st.color, base.paste)
+  const c = hex(st.color)
   if (c) s.color = c
-  const bg = hex(st.backgroundColor, base.paste)
+  const bg = hex(st.backgroundColor)
   if (bg && bg !== '#ffffff') s.hl = bg
+  // (white is the page's own, so none: but over another one, which it covers. A cell is filled with it)
+  else if (bg) s.hl = base.hl && !CELLS.test(el.tagName) ? bg : undefined
+  else if (el.tagName === 'MARK' && st.backgroundColor) s.hl = base.hl
   if (st.fontSize) {
     const pt = sizePt(st.fontSize)
     if (pt && pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
@@ -366,9 +405,12 @@ function light(color: string | undefined): boolean {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.75
 }
 
+/** the background text is given: its own, or, light text in a dark box, that of the box: without it, it would not be seen */
+export const backOf = (c: Ctx): string | undefined => c.hl ?? (c.box && light(c.color) && !light(c.box) ? c.box : undefined)
+
 function toRun(text: string, c0: Ctx): Inline {
-  // (light text on a box's dark background keeps that background, or it would not be seen)
-  const c: Ctx = c0.box && !c0.hl && light(c0.color) && !light(c0.box) ? { ...c0, hl: c0.box } : c0
+  const hl = backOf(c0)
+  const c: Ctx = hl !== c0.hl ? { ...c0, hl } : c0
   const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, pre: _pre, look: _look, ...rest } = c
   const s: RunStyle = { ...rest }
   if (fontName) s.font = cssFont(fontName)
@@ -508,7 +550,7 @@ function styleIn(el: HElement, base: Ctx, layout: boolean): Ctx {
   const s = styleOf(el, base)
   if (layout && BOXES.has(el.tagName)) {
     // (as `background-color`, or the `bgcolor` newsletters still write)
-    const own = s.hl !== base.hl ? s.hl : hex(el.getAttribute('bgcolor'))
+    const own = s.hl !== base.hl ? s.hl : attrHex(el.getAttribute('bgcolor'))
     if (own) s.box = own
     s.hl = base.hl
   }
@@ -927,7 +969,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
   const own = !!read.cells
   /** the look text takes from a part of the table; its background is the cell's */
   const within = (el: HElement, base: Ctx): Ctx => (own ? { ...styleIn(el, base, true), box: base.box } : styleIn(el, base, layout))
-  const back = (el: HElement | undefined) => el && (hex((c.look?.(el) ?? el.style).backgroundColor, c.paste) ?? hex(el.getAttribute('bgcolor'), c.paste))
+  const back = (el: HElement | undefined) => el && (hex((c.look?.(el) ?? el.style).backgroundColor) ?? attrHex(el.getAttribute('bgcolor')))
   // (asked once: a browser reads a style anew each time)
   const whole = own ? back(table) : undefined
   const fills = new Map<HElement, string | undefined>()
@@ -950,6 +992,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
       const cc = within(el, rc)
       // (what is around the table is not behind the text of a cell with a color of its own)
       if (own && fill) cc.hl = cc.box = undefined
+      else if (!layout && fill) cc.box = undefined
       // a table inside a cell comes out as lines of text
       const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
@@ -1168,8 +1211,7 @@ function parseStyle(css: string | null): HStyle {
     if (!v) continue
     st[prop.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())] = v
     if (prop === 'background') {
-      const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(v)
-      if (c) st.backgroundColor ??= c[0]
+      st.backgroundColor ??= backgroundOf(v)
     }
   }
   return st as HStyle
