@@ -35,7 +35,7 @@ import { shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
 import { seriesNames } from '../../core/xlsx/series'
-import { dateEditText } from '../../core/xlsx/typed-date'
+import { dateEditText, readDateTime } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
 import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
@@ -1800,6 +1800,8 @@ interface EditState {
   point?: { s: number; e: number; sheet: string; ar: number; ac: number; fr: number; fc: number }
   /** autocomplete dismissed (Escape) for the word starting here (0, where no word starts: the functions offered as the formula begins) */
   noSuggest?: number
+  /** the date or time put in by a key: entered as it is, the cell gets that number in that format, whatever its own is */
+  stamp?: { text: string; value: number; fmt: string; time?: boolean }
   /** the name taken from the list, and where: nothing more is offered for it as it stands */
   chosen?: { s: number; text: string }
 }
@@ -3619,7 +3621,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = closeFormula(e.value)
     if (value !== e.initial) {
       noteFunctions(value)
-      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value, link: true }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
+      lastRun.current = write(e, [{ r: e.r, c: e.c, ...typedInput(e, value) }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
     } else if (row) lastRun.current = addRowFor(row)
     // (a save enters it while a field of the page is typed in: `to` is not told, so where the keyboard is counts)
     const now = to === undefined ? ((scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? docOf(scrollRef.current).activeElement) : to
@@ -3882,7 +3884,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 input = value
               }
             }
-            cells.push({ r, c, input, link: true })
+            cells.push({ r, c, ...typedInput(e, input) })
           }
       }
     // (nothing was typed, and what the cell holds is not said: the empty text shown for it is not written in its place)
@@ -4041,10 +4043,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return () => win.removeEventListener('mouseup', up, true)
   }, [edit?.sync, inCell, edit !== null]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // (told during the key that set another caret, F2 after the keyboard came from elsewhere: that one is not in the field
+  // yet, and what is read there is the caret of before)
   const readCaret = (el: HTMLTextAreaElement) => {
     const a = el.selectionStart ?? el.value.length
     const b = el.selectionEnd ?? a
-    setEdit((p) => (p && (p.caret !== a || p.caretEnd !== b) ? { ...p, caret: a, caretEnd: b } : p))
+    setEdit((p) => (p && p.sync === edit?.sync && (p.caret !== a || p.caretEnd !== b) ? { ...p, caret: a, caretEnd: b } : p))
   }
 
   const onInput = (el: HTMLTextAreaElement) => {
@@ -5054,7 +5058,6 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return
     }
     if (ctrl && !e.altKey && e.code === 'Semicolon') {
-      // today's date (with Shift: the time), as a value in a date format
       e.preventDefault()
       stamp(e.shiftKey)
       return
@@ -5076,18 +5079,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // what an IME or a virtual keyboard composes there is not cut in two)
   }
 
-  /** the date (time) of now in the active cell */
+  /**
+   * The date (time) of now at the caret of the cell being typed in; none is: the active cell is opened with it, in place
+   * of what it holds. So the date, a space and the time go into one cell, as in Excel.
+   */
   const stamp = (time: boolean) => {
     const d = new Date()
     // (a workbook that counts its days from 1904 is 1462 days behind one that counts from 1900: today, not a day four years on)
     const serial = time ? (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400 : Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569 - (meta.date1904 ? 1462 : 0)
-    const at = { r0: act.r, c0: act.c, r1: act.r, c1: act.c }
     // (in a locale the short date of whoever reads the file, the built-in format 14)
-    const numFmt = time ? 'hh:mm' : locale ? 'm/d/yyyy' : 'yyyy-mm-dd'
-    // the value goes in as it is; a cell formatted as Text takes it as the text shown here, and stays one
-    const input = formatValue(serial, (!time && store.signs?.date) || numFmt, !!meta.date1904).text
-    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input, value: serial, fmt: numFmt }], typed), at)
+    const fmt = time ? 'hh:mm' : locale ? 'm/d/yyyy' : 'yyyy-mm-dd'
+    const text = formatValue(serial, (!time && store.signs?.date) || fmt, !!meta.date1904).text
+    // (F2 whose value is not there yet: after that value, as what is typed meanwhile)
+    const opened = !edit && pendingEdit()
+    if (opened) return void (opened.typed += text)
+    if (!edit) void startEdit('')
+    setEdit((p) => {
+      if (!p) return p
+      const [before, after] = [p.value.slice(0, p.caret), p.value.slice(p.caretEnd)]
+      const value = before + text + after
+      const both = time && !after && p.stamp && !p.stamp.time && before === `${p.stamp.text} ` ? readDateTime(value, { date1904: !!meta.date1904, locale, year: d.getFullYear() }) : undefined
+      const alone = before || after ? undefined : { text, value: serial, fmt, time }
+      const caret = p.caret + text.length
+      return { ...p, value, caret, caretEnd: caret, sync: p.sync + 1, point: undefined, stamp: both ? { text: value, value: both.serial, fmt: both.fmt, time } : alone }
+    })
   }
+  /** what a cell is given: the number itself where a key put it in and nothing else was typed */
+  const typedInput = (e: EditState, input: string): Omit<CellInput, 'r' | 'c'> => (e.stamp?.text === input ? { input, value: e.stamp.value, fmt: e.stamp.fmt } : { input, link: true })
 
   /** the cells the handle would fill if let go over `to`: down or right of the selection, whichever it is further along */
   const fillExtent = (to: { r: number; c: number }, from?: Range): Range | null => {
@@ -6173,6 +6191,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       e.preventDefault()
       commit()
       void lastRun.current.then(() => viewer.save())
+      return
+    }
+    // (not a letter at the place of `;`, as M on a French keyboard)
+    if (mod && !e.altKey && e.code === 'Semicolon' && !/^[a-z]$/i.test(e.key)) {
+      e.preventDefault()
+      stamp(e.shiftKey)
       return
     }
     if (sugg.length) {
