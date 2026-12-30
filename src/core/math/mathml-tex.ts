@@ -69,7 +69,17 @@ const stacked = (e: MathElement) => /^0([a-z%]*)$/.test(attr(e, 'linethickness')
 const textOf = (e: MathElement) => raw(e).replace(UNSEEN, '').replace(/[ \t\r\n\f]+/g, ' ').trim()
 
 /** pieces of TeX in a row: a space where a command would run into a letter */
-const join = (parts: string[]) => parts.reduce((out, p) => out + (p && /\\[a-zA-Z]+$/.test(out) && /^[a-zA-Z]/.test(p) ? ' ' : '') + p, '')
+const join = (parts: string[]) => {
+  let out = ''
+  // (the last piece alone is looked at: a test of all of the output at every piece takes the square of its length)
+  let last = ''
+  for (const p of parts) {
+    if (!p) continue
+    out += (/\\[a-zA-Z]+$/.test(last) && /^[a-zA-Z]/.test(p) ? ' ' : '') + p
+    last = p
+  }
+  return out
+}
 const chars = (s: string) => join(Array.from(s, (c) => PLAIN[c] ?? NAMES[c] ?? c))
 const textArg = (s: string) => s.replace(/[\\{}$%&#_]/g, (c) => (c === '\\' ? '\\textbackslash ' : '\\' + c))
 /** one letter, digit or command needs no braces to be a base or a script */
@@ -81,6 +91,7 @@ const isBig = (tex: string) => /^\\(sum|prod|coprod|[io]*int|oiint|oiiint|big[a-
 
 class Reader {
   private count = 0
+  private length = 0
   constructor(private display: boolean) {}
 
   node(e: MathElement, depth: number, font: string | null): string {
@@ -97,7 +108,7 @@ class Reader {
         return this.token(tag, textOf(e), variant)
       case 'mtext':
       case 'ms': {
-        const words = raw(e).replace(UNSEEN, '').replace(/[ \t\r\n\f]+/g, ' ')
+        const words = this.spend(raw(e).replace(UNSEEN, '').replace(/[ \t\r\n\f]+/g, ' '))
         if (!words.trim()) return words ? '~' : ''
         const text = textArg(tag === 'ms' ? `"${words.trim()}"` : words)
         return variant === 'bold' ? `\\textbf{${text}}` : variant === 'italic' ? `\\textit{${text}}` : `\\text{${text}}`
@@ -176,8 +187,15 @@ class Reader {
     }
   }
 
+  /** text that is more than a formula may be long is not worked on */
+  private spend(text: string): string {
+    if ((this.length += text.length) > MAX_TEX) throw new TooLarge()
+    return text
+  }
+
   private token(tag: 'mi' | 'mn' | 'mo', x: string, variant: string | null): string {
     if (!x) return ''
+    this.spend(x)
     if (tag === 'mo') {
       if (x.length > 1 && /^[a-zA-Z]+$/.test(x)) return FUNC.has(x) || FUNC_LIMITS.has(x) ? `\\${x}` : `\\operatorname{${x}}`
       return chars(x)

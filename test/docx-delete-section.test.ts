@@ -126,6 +126,23 @@ describe('a section break in what is deleted', () => {
   })
 })
 
+// (sections of the same paper without headers of their own have the same XML: which break is left is not told by it)
+test('a header of a deleted section stays where the section left looks like one that went', async () => {
+  const hdr = '<w:headerReference w:type="default" r:id="rIdH1"/>'
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const d = await load(
+    await bareDocx(ends('cover', TALL) + ends('report', hdr + TALL) + para('annex'), {
+      sectPr: TALL,
+      files: { 'word/header1.xml': wordPart('hdr', para('the header')) },
+      rels: `<Relationship Id="rIdH1" Type="${R}/header" Target="header1.xml"/>`,
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+    }),
+  )
+  opDelete(d.ed, range(0, 0, 4, 0))
+  expect(line(d)).toBe('annex')
+  expect(await bodyOf((await d.client.call('save')) as Blob)).toContain('r:id="rIdH1"')
+})
+
 describe('suggesting', () => {
   const suggest = async (src: Blob) => {
     const d = await load(src)

@@ -133,3 +133,10 @@ describe('elsewhere', () => {
     expect(out).not.toContain('πr2')
   })
 })
+
+test('an element with a very long text is left as text at once', () => {
+  const started = performance.now()
+  const [p] = htmlToParas(`<p><math><mn>${'1'.repeat(300_000)}</mn></math></p>`, false)
+  expect(p.runs.map((r) => r.t)).toEqual(['text'])
+  expect(performance.now() - started).toBeLessThan(1000)
+})

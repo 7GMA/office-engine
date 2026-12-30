@@ -26,7 +26,7 @@ test('lines of paragraphs, cells, a run and the page', async () => {
   // (thin-thick of 3 pt is 4.5 pt, a triple of 1 pt 5 pt, doubles of 1.5 and 3 pt 4.5 and 9 pt; the browser snaps them)
   const wide = box.slice(0, 5).map(([, w]) => parseFloat(w as string))
   ;[4.5, 4.5, 5, 4.5, 9].forEach((pt, i) => expect(Math.abs(wide[i] / wide[4] - pt / 9)).toBeLessThan(0.08))
-  const cell = v.page.locator('.de-page td[data-drawn]').first()
+  const cell = v.page.locator('.de-page td[data-lines]').first()
   expect(await cell.evaluate((td) => [getComputedStyle(td).borderTopColor, getComputedStyle(td, '::after').backgroundImage.startsWith('url('), getComputedStyle(td, '::after').position])).toEqual(['rgba(0, 0, 0, 0)', true, 'absolute'])
   expect(v.errors).toEqual([])
 })

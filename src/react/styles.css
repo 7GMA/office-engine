@@ -535,8 +535,8 @@
 }
 /* border lines that CSS has no style for, in a table: the cell's own are transparent, these lie over them (a collapsed
    table takes no `border-image`, and the background of a cell is painted under its neighbors') */
-.de-tbl td[data-drawn] { position: relative; }
-.de-tbl td[data-drawn]::after { content: ''; position: absolute; inset: var(--docx-lines-at); background: var(--docx-lines); pointer-events: none; }
+.de-tbl td[data-lines] { position: relative; }
+.de-tbl td[data-lines]::after { content: ''; position: absolute; inset: var(--docx-lines-at); background: var(--docx-lines); pointer-events: none; }
 [data-obj][data-tc] { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-obj][data-tc='del'] { opacity: 0.45; }
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }

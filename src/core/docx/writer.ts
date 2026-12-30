@@ -2445,6 +2445,8 @@ const SLOT_RE = /\u0001(\d+)\u0001/g
 function keepPara(doc: DocxDocument, pid: number, x: { xml: string; read: boolean; sect: number | undefined }) {
   if (x.read) doc.genXml.delete(pid)
   else doc.genXml.set(pid, x.xml)
+  if (!x.read && x.sect !== undefined) doc.genSect.set(pid, x.sect)
+  else doc.genSect.delete(pid)
   if (x.read && x.sect !== ownSect(doc, pid)) doc.sectFrom.set(pid, x.sect)
   else doc.sectFrom.delete(pid)
 }
@@ -2894,6 +2896,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     if (listPids.includes(pid)) continue
     doc.genXml.delete(pid)
     doc.sectFrom.delete(pid)
+    doc.genSect.delete(pid)
   }
 
   const { item, ord } = at
@@ -5144,28 +5147,24 @@ function addRef(sect: RNode, tag: string, type: string, node: RNode) {
 
 /**
  * A section without a header or footer of a kind has the one of the section before it. Where the breaks at the start of
- * the file (`was`) were deleted, the section that is first now gets the ones it had from them.
+ * the file were deleted, the section that is first now gets the ones it had from them.
  */
-function keptHeaders(body: string, was: string): string {
-  const sects = (xml: string) => {
-    const out: RNode[] = []
-    rewriteSects(xml, (s) => void out.push(s))
-    return out
+function keptHeaders(body: string, doc: DocxDocument): string {
+  // the first break left, by the paragraph of the file it is from, as `sectionsOf` tells it
+  let left: number | undefined
+  for (const id of doc.order()) {
+    left = doc.genXml.has(id) ? doc.genSect.get(id) : doc.sectFrom.has(id) ? doc.sectFrom.get(id) : ownSect(doc, id)
+    if (left !== undefined) break
   }
-  const orig = sects(was)
-  const now = sects(body)
-  if (now.length >= orig.length || !now.length) return body
-  const same = serialize(now[0])
-  let first = orig.findIndex((s) => serialize(s) === same)
-  if (first < 0) first = orig.length - now.length
-  if (!first) return body
   const refs = new Map<string, [tag: string, type: string, node: RNode]>()
-  for (const sect of orig.slice(0, first))
-    for (const c of sect.c)
+  for (const pid of doc.sectPids) {
+    if (pid === left) break
+    for (const c of sectOf(doc, pid)?.c ?? [])
       if (isNode(c) && /^(header|footer)Reference$/.test(local(c.q))) {
         const type = getAttr(c, prefixOf(c.q) + 'type') ?? 'default'
         refs.set(`${local(c.q)} ${type}`, [local(c.q), type, c])
       }
+  }
   if (!refs.size) return body
   let done = false
   return rewriteSects(body, (sect) => {
@@ -5634,7 +5633,7 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
     const lost = [...comments.inBody].some((id) => !fixed.found.has(id))
     if (comments.dirty || lost) files = docxCommentFiles(comments, num, fixed.found)
   }
-  if (body !== undefined && doc.sectPids.size) body = keptHeaders(body, doc.prefix + doc.items.join('') + doc.suffix)
+  if (body !== undefined && doc.sectPids.size) body = keptHeaders(body, doc)
   // section properties are rebuilt from the file as opened on every save: the package's main part may hold a
   // previous save's, and a change undone since must not stay in it
   if (doc.sectTouched || doc.settled) body ??= doc.prefix + doc.items.join('') + doc.suffix

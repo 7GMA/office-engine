@@ -2036,6 +2036,8 @@ export class DocxDocument {
   readonly pointed = new Set<number>()
   /** the paragraphs written as read but for the section break they end with → the paragraph of the file that has it there (undefined: none) */
   sectFrom = new Map<number, number | undefined>()
+  /** the paragraphs written otherwise than as read that end with a section break → the paragraph of the file it is from */
+  genSect = new Map<number, number>()
   /** the comment threads of each paragraph of the file, as read (those that have to do with none are left out) */
   cmFile = new Map<number, ParaCm>()
   /** the paragraphs of the file each thread has to do with (text or marks), in the file's order */

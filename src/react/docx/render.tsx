@@ -1231,8 +1231,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
       contentEditable={(rest || (goesOn && !shown.length)) && ctx.editable ? false : undefined}
-      // (lines CSS cannot draw in a table: see `td[data-drawn]`)
-      data-drawn={drawn.length ? '' : undefined}
+      // (lines CSS cannot draw in a table: see `td[data-lines]`)
+      data-lines={drawn.length ? '' : undefined}
       style={{
         ...(drawn.length ? ({ '--docx-lines': drawn.map((d) => d.layer).join(', '), '--docx-lines-at': `${half('top')} ${half('right')} ${half('bottom')} ${half('left')}` } as CSSProperties) : {}),
         // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
