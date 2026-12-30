@@ -21,7 +21,7 @@ import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type 
 import { monthSeries, nameIndex, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
-import { dateSyntax, readDateTime, shownSigns } from './typed-date'
+import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
@@ -738,6 +738,9 @@ function writes(text: string, v: number): boolean {
   })
 }
 
+/** a duration of a day or more (`want`: the format it is typed as) in a cell of format `fmt`, which would show it as a time of day or a date */
+const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFormat(fmt) && !countsOn(fmt)
+
 /**
  * The cell for what was typed. `want`: the number format to give a cell that has none, so that what was typed as a
  * date or a percentage shows as one (as Excel does). `quote`: it was typed after an apostrophe (`quotePrefix`).
@@ -784,7 +787,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   const dated = !general && isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: dated ? undefined : date.fmt }
+    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }
@@ -830,8 +833,8 @@ function readInput(input: string, read: unknown, style: number, fmt: string): Pa
   switch (kind) {
     case 'n':
       if (typeof v !== 'number' || !Number.isFinite(v) || typeof want !== 'string' || want.length > 255) return text
-      // (a format given to the cell meanwhile stays; but a date stays a date in a cell with a number format)
-      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt))) ? want : undefined }
+      // (a format given to the cell meanwhile stays; but a date stays a date in a cell with a number format, and a duration one)
+      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt)) || hidesHours(want, fmt)) ? want : undefined }
     case 'b':
       return typeof v === 'boolean' ? { e: [T_BOOL, v ? 1 : 0, style] } : text
     case 'e':
@@ -2913,7 +2916,7 @@ export class XlsxEditor {
           e = p.e
           f = p.f
           quote = !!p.quote
-          if (p.want && general && !x.numFmt) st = styles.derive(st, { numFmt: p.want })
+          if (p.want && !x.numFmt && (general || hidesHours(p.want, ctx.fmt))) st = styles.derive(st, { numFmt: p.want })
         }
         if (e && e[0] !== T_EMPTY && quote !== !!xfs[base]?.quote) st = styles.quoted(st, quote)
         if (x.look || x.text.includes('\n')) st = styles.derive(st, { ...x.look, ...(x.text.includes('\n') ? { wrap: true } : {}) })
@@ -5687,8 +5690,9 @@ export class XlsxEditor {
         return slope === 0 ? null : (x) => my + slope * (x - mx)
       }
       // a lone number is copied by the drag, counted up by Fill Series; a lone date goes on in both, by a day, a lone
-      // time of day by an hour, as in Excel
-      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), len === 1 && last.date && samples[0].n! >= 0 && samples[0].n! < 1 ? 1 / 24 : 1) : null
+      // time of day by an hour, as in Excel, and so does a duration in a format that counts the hours on (40:00:00)
+      const hourly = len === 1 && last.date && last.n! >= 0 && (last.n! < 1 || countsOn(xfs[last.e![2]]?.numFmt ?? ''))
+      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly ? 1 / 24 : 1) : null
       const named = listed === 'repeat' ? null : listed
       // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
       // Note 1, Task 2, Note 2"), a lone one too. By place in the source: what it holds `block` repeats of it on.
