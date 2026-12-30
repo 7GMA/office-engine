@@ -60,8 +60,12 @@ function branches(n: RNode): RNode[] {
 
 export function idOf(n: RNode): number | undefined {
   if (local(n.q) === 'AlternateContent') {
-    const first = branches(n)[0]
-    return first && idOf(first)
+    // (the first branch's that has one: what the view calls it too, see TreeBuilder)
+    for (const b of branches(n)) {
+      const id = idOf(b)
+      if (id !== undefined) return id
+    }
+    return undefined
   }
   const nv = kidsOf(n).find((c) => /^nv.*Pr$/.test(local(c.q)))
   const id = nv ? getAttr(kidOf(nv, 'cNvPr') ?? nv, 'id') : undefined
