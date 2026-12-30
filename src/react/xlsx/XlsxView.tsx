@@ -577,7 +577,7 @@ class XlsxStore {
     if (p.tableEnds) s.tableEnds = p.tableEnds
     if (p.unlocked) [s.unlocked, s.unlockedAt] = [p.unlocked, s.edits]
     if (p.error) s.error = p.error
-    if (p.paged) s.paged = true
+    s.paged = !!p.paged
     s.done = p.done
     this.emit()
   }

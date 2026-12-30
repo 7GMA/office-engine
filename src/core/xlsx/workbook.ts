@@ -241,6 +241,22 @@ export function wrote(d: SheetData, c?: number) {
  * the column's format alone, whatever its length. `rows`: those to bring from the columns `before` to `after`.
  */
 export function followColumns(rows: (unknown[] | undefined)[], before: ColInfo[], after: ColInfo[]): void {
+  eachFollowing(rows, before, after, (row, k, to) => (row[k + 3] = to))
+}
+
+/** the same cells, by key, each with its format before and after: nothing is changed */
+export function followingCells(rows: (unknown[] | undefined)[], before: ColInfo[], after: ColInfo[]): { keys: Float64Array; before: Int32Array; after: Int32Array } {
+  const [keys, was, is]: number[][] = [[], [], []]
+  eachFollowing(rows, before, after, (row, k, to, r) => {
+    if (row[k + 3] === to) return
+    keys.push(r * MAX_COL + (row[k] as number))
+    was.push(row[k + 3] as number)
+    is.push(to)
+  })
+  return { keys: Float64Array.from(keys), before: Int32Array.from(was), after: Int32Array.from(is) }
+}
+
+function eachFollowing(rows: (unknown[] | undefined)[], before: ColInfo[], after: ColInfo[], each: (row: unknown[], k: number, to: number, r: number) => void): void {
   if (![...before, ...after].some((ci) => ci.x?.style)) return
   const styles = (cols: ColInfo[]) => {
     const memo = new Map<number, number>()
@@ -252,8 +268,8 @@ export function followColumns(rows: (unknown[] | undefined)[], before: ColInfo[]
   }
   const was = styles(before)
   const is = styles(after)
-  rows.forEach((row) => {
-    if (row) for (let k = 0; k < row.length; k += 4) if (row[k + 3] === was(row[k] as number)) row[k + 3] = is(row[k] as number)
+  rows.forEach((row, r) => {
+    if (row) for (let k = 0; k < row.length; k += 4) if (row[k + 3] === was(row[k] as number)) each(row, k, is(row[k] as number), r)
   })
 }
 
@@ -2160,7 +2176,9 @@ export class XlsxWorkbook {
       }
     }
     for (const { r0, r1, cols } of bands) {
-      if (!d.pages) {
+      // (the same one throughout: a sheet can be made whole meanwhile, and its pages, all in memory then, still say what it has)
+      const { pages } = d
+      if (!pages) {
         const last = Math.min(r1, d.rows.length - 1)
         for (let r = r0; r <= last; r++) {
           const row = d.rows[r]
@@ -2168,9 +2186,9 @@ export class XlsxWorkbook {
         }
       } else {
         // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
-        const size = d.pages.size
+        const { size } = pages
         for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
-          const rows = await d.pages.peek(p)
+          const rows = await pages.peek(p)
           const base = p * size
           for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
             const row = rows[i]
@@ -2464,13 +2482,15 @@ export class XlsxWorkbook {
       }
     }
     // block by block (a page, of a sheet read by pages), each read for the look only: a look for some time stops after one
-    const size = d.pages?.size ?? 1024
+    // (the pages of now: a sheet made whole meanwhile still answers by them)
+    const { pages } = d
+    const size = pages?.size ?? 1024
     const until = part.ms === undefined ? Infinity : performance.now() + part.ms
     let next = r0
     while (next < end && !(part.first && out.length >= limit)) {
       const p = Math.floor(next / size)
-      const rows = d.pages ? await d.pages.peek(p) : d.rows
-      const base = d.pages ? p * size : 0
+      const rows = pages ? await pages.peek(p) : d.rows
+      const base = pages ? p * size : 0
       const stop = Math.min(end, (p + 1) * size)
       for (; next < stop; next++) {
         const row = rows[next - base]
