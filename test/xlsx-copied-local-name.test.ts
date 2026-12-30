@@ -260,7 +260,7 @@ test('a list, a conditional format and the Name box read a name that is called w
   }
 })
 
-test("a table's column filled with a formula that calls a name of another sheet, and a link such a name makes", async () => {
+test("a table's column filled with a formula that calls a name of another sheet, a link and a date such a name makes", async () => {
   const o = await openBook(await book({ ...sales(), names: '<definedName name="Twice" localSheetId="1">LAMBDA(x,x*2)</definedName>' }))
   const other = sales().sheets[1].name
   await o.engine.call('xlsx.set', [0, [{ r: 0, c: 4, input: 'New' }], { grow: true }])
@@ -268,4 +268,8 @@ test("a table's column filled with a formula that calls a name of another sheet,
   expect([await o.shown(0, 1, 4), await o.shown(0, 3, 4)]).toEqual(['4', '8'])
   await o.set(0, 'G1', `=HYPERLINK("#A"&${other}!Twice(2),"go")`)
   expect(await o.engine.call('xlsx.cell', [0, 0, 6])).toMatchObject({ links: [{ from: 'formula', location: 'A4' }] })
+  // (a date and some days is shown as a date)
+  await o.set(0, 'H1', '12/25/2026')
+  await o.set(0, 'H2', `=H1+${other}!Twice(3)`)
+  expect(await o.shown(0, 1, 7)).toBe('12/31/2026')
 })
