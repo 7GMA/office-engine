@@ -24,7 +24,7 @@ export interface Pick {
   add: boolean
 }
 
-export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' }
+export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement }
 
 /** what became of the row: there; none (`Tab` goes on as in any cell); or refused or lost on the way */
 export type RowOutcome = { added: number } | 'plain' | 'refused'
@@ -79,7 +79,7 @@ export type Enter = (cells: CellInput[], addRow?: string) => Promise<number | un
  * yet (and Redo gives it again), so entries are written once nothing can take them back: before a row is added, and at
  * the end. Where there is none to take back, `notUndone` is called. Other commands need the grid and are left out.
  * `table`: the one whose new row `at` is in, so that `Tab` in its last cell adds the next. A copy takes the cell the
- * entries have come to (`copy`); presses and steps of the history are of a grid that is not there.
+ * entries have come to (`copy`); presses, of cells and buttons, and steps of the history are of a grid that is not there.
  */
 export async function enterGathered(queue: Gathered[], at: { r: number; c: number }, table: { name: string; c0: number; c1: number } | undefined, enter: Enter, notUndone: () => void = () => {}, copy: (g: { copy: boolean; later: LaterCopy }, r: number, c: number) => void | Promise<void> = (g) => g.later.drop()) {
   let { r, c } = at

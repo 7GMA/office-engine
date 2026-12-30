@@ -363,6 +363,10 @@ interface SheetNow {
  * Something under way that says where the selection goes only when its answer is here: a key that reads the cells
  * before it moves (Ctrl+Arrow, End), an Undo or a Redo. What is typed, pressed, copied or clicked meanwhile is kept,
  * and done after it, in order: each on what the ones before it left.
+ *
+ * It waits for what this machine answers by itself, never for the network: a change the room has to order first is not
+ * waited for (`localAnswer`). And what is kept always has somebody to do it: the grid, or, the grid gone, the workbook
+ * (`handOver`).
  */
 interface Walk {
   queue: Gathered[]
@@ -370,8 +374,10 @@ interface Walk {
   busy: number
   /** those that are Undos and Redos, which are not to be given up */
   steps: number
-  /** the grid of a key was left with something typed for where it was going: entered there from here (`held.ts`) */
+  /** the grid was left with something typed for where this was going: entered there from here (`held.ts`) */
   gone?: Held
+  /** an Undo is showing another sheet: the grid of that one goes on with what is kept */
+  moving?: boolean
 }
 
 class XlsxStore {
@@ -1957,7 +1963,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const way = s.rtl ? -1 : 1
   const unzoomed = (style: CSSProperties): CSSProperties => (zoom === 1 ? style : { ...style, transform: `scale(${1 / zoom})`, transformOrigin: `${start} ${style.bottom === undefined ? 'top' : 'bottom'}` })
   const scroll = useLongScroll(scrollRef)
-  const [picked, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  const [picked, setPicked] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  /** the selection as last set, drawn or not: until it is drawn, nothing kept is played into the grid */
+  const wanted = useRef(picked)
+  const setSelState = (next: Selection | ((was: Selection) => Selection)) => {
+    wanted.current = typeof next === 'function' ? next(wanted.current) : next
+    setPicked(wanted.current)
+  }
   const sel = toSheetEnd(picked, s.rows, s.cols)
   // (the sheet starts further down or to the right: the cell selected as it opens is the first one in view)
   const { skip: top } = s.rowAxis
@@ -2051,8 +2063,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
   const lastRun = useRef<Promise<unknown>>(Promise.resolve())
-  /** settles with the last edit sent, undo and redo too; null once that is answered */
-  const unanswered = useRef<Promise<void> | null>(null)
+  /** settles with the last edit sent, undo and redo too, as far as this machine answers it; null once it is answered */
+  const unanswered = useRef<Promise<unknown> | null>(null)
   /** an emptied cell whose write waits to hear whether it held something: Undo and Redo come after it */
   const asking = useRef<EditState['held'] | null>(null)
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
@@ -3474,13 +3486,28 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const sent = store.resuming ? p.then((res) => (res && store.ofPaste.add(res), res)) : p
     const done = () => ran(sent, kind, clip, refused, follows)
     const result = clip === 'carries' ? store.carry(done()) : done()
-    const mine: Promise<void> = Promise.resolve(result).then(answered, answered)
+    const local: Promise<unknown> = localAnswer(Promise.resolve(result).then(answered, answered))
     function answered() {
-      if (unanswered.current === mine) unanswered.current = null
+      if (unanswered.current === local) unanswered.current = null
     }
-    unanswered.current = mine
+    unanswered.current = local
     return result
   }
+  /**
+   * Resolves once `p`, just asked for, is answered (false), or once the room holds what it asked for (true): that is
+   * answered when the hub has ordered it, and nothing typed here waits for the network
+   */
+  const localAnswer = (p: Promise<unknown>) =>
+    new Promise<boolean>((done) => {
+      const link = client.link
+      const before = link?.ordering() ?? 0
+      const off = link?.pending(() => link.ordering() > before && end(true))
+      const end = (held: boolean) => {
+        off?.()
+        done(held)
+      }
+      void p.then(() => end(false), () => end(false))
+    })
   const ran = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo', clip: 'forgets' | 'keeps' | 'carries', refused?: () => void, follows = false) => {
     try {
       const res = await (clip === 'forgets' ? store.forgets(p) : p)
@@ -3710,8 +3737,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   flush.current = async (keepTyped) => {
     // (kept: what is typed, or waits for a row, since the save was called is no part of it)
     if (!keepTyped) {
-      // (what waits for a Ctrl+Arrow is played once it has moved, which does not take for ever: see `EDIT_WAIT`)
-      while (store.walk) await new Promise((r) => setTimeout(r, 20))
+      // (what waits for a Ctrl+Arrow or an Undo is played once that is done, which waits for nobody else; where the
+      // grid cannot play it, a composition that does not end or a grid that is not drawn, it is entered from here)
+      for (let tries = 0, w = store.walk; w; w = store.walk) {
+        if (!w.busy) {
+          api.current.drain()
+          if (store.walk !== w) continue
+          if (++tries > 50) {
+            handOver(w)
+            break
+          }
+        }
+        await new Promise((r) => setTimeout(r, 20))
+      }
       if (unentered()) await enterWaiting()
       api.current.commit()
     }
@@ -3798,9 +3836,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (the grid that is there now draws, an Undo's may be of another sheet)
     if (w.queue.length || store.held) store.emit()
   }
+  /** a key that moves about and writes nothing */
+  const moves = (g: Gathered) => 'key' in g && (/^(Arrow|Home|End|Page)/.test(g.key.key) || (!g.key.ctrlKey && !g.key.metaKey && /^(Tab|Enter|Escape)$/.test(g.key.key)))
   /** whether all that waits for a key only moves about: nothing typed, pasted, copied or written would be lost with it */
-  const onlyMoves = (w: Walk) =>
-    !w.steps && !composing.current && w.queue.every((g) => 'key' in g && (/^(Arrow|Home|End|Page)/.test(g.key.key) || (!g.key.ctrlKey && !g.key.metaKey && /^(Tab|Enter|Escape)$/.test(g.key.key))))
+  const onlyMoves = (w: Walk) => !w.steps && !composing.current && w.queue.every(moves)
   /** Escape, or a press of the mouse, where the keys only move about: they do not any more */
   const endWalk = () => {
     if (!store.walk || !onlyMoves(store.walk)) return false
@@ -3813,25 +3852,38 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     window.addEventListener('pointerdown', press, true)
     return () => window.removeEventListener('pointerdown', press, true)
   }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
-  // (another sheet shown while a key is on its way: it has no grid to move in any more. What was typed meanwhile is
-  // for the cell it is going to, and is entered there)
-  useLayoutEffect(() => () => {
-    const w = store.walk
-    if (!w?.busy || w.steps) return
+  /**
+   * The grid cannot do what is kept: it is going (another sheet, a chart sheet, the view itself), or cannot be drawn.
+   * What was typed is for where the key or the Undo under way goes, and is entered there once that says; with nothing
+   * under way, in the selected cell.
+   */
+  const handOver = (w: Walk) => {
     store.walk = null
-    if (onlyMoves(w)) return
-    const h = new Held(sid, { r: 0, c: 0 }, { name: '', c0: 0, c1: 0 })
+    if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g)) return
+    const h = new Held(sid, { r: s.sel?.ar ?? 0, c: s.sel?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
     h.queue = w.queue.splice(0)
     h.options = typed
-    w.gone = h
     store.leave(h)
+    if (w.busy) w.gone = h
+    else enterAt(h, h.from)
+  }
+  const enterAt = (h: Held, at: { r: number; c: number }) => {
+    if (h.resume) return
+    h.resume = at
+    store.away(h)
+  }
+  useLayoutEffect(() => {
+    // (a grid that is new draws the sheet's selection: nothing asked of the one before is waited for)
+    if (store.walk) store.walk.moving = false
+    return () => {
+      const w = store.walk
+      if (w && !w.moving) handOver(w)
+    }
   }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
   /** a key has found where it goes: there, or, its grid gone, what was typed for it is entered there */
   const arrive = (w: Walk, r: number, c: number, extend: boolean) => {
-    if (w.gone) {
-      w.gone.resume = { r, c }
-      store.away(w.gone)
-    } else if (store.walk === w) gotoCell(r, c, extend)
+    if (w.gone) enterAt(w.gone, { r, c })
+    else if (store.walk === w) gotoCell(r, c, extend)
   }
   /** a key that found no way (its rows could not be read) */
   const lostWay = (w: Walk) => {
@@ -3846,7 +3898,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!w || w.busy || draining.current) return
     draining.current = true
     try {
-      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current) {
+      // (drawn with the selection where the jump or the Undo put it: a slow machine draws it a while after the walk is
+      // over, and a key played before that went on from the cell before)
+      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && wanted.current === api.current.picked) {
         const g = w.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -3917,6 +3971,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if ('copy' in g) return oneRange() ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
+    if ('press' in g) return void (g.press.isConnected && g.press.click())
     let taken = false
     const el = editRef.current
     const e = { ...g.key, keyCode: 0, nativeEvent: { isComposing: false }, target: el, currentTarget: el, preventDefault: () => (taken = true), stopPropagation: () => {} } as unknown as React.KeyboardEvent<HTMLTextAreaElement>
@@ -4757,21 +4812,37 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (what is done before the grid shows where this went waits for it)
     const w = startWalk()
     w.steps++
-    try {
-      await stepBack(kind, grid)
-    } finally {
+    const on = s.sel
+    let released = false
+    /** `at`: where this went, for what was typed with the grid gone */
+    const release = (at?: { r: number; c: number }) => {
+      if (w.gone) enterAt(w.gone, at ?? w.gone.from)
+      if (released) return
+      released = true
       // (a turn later: the grid has drawn its selection)
       setTimeout(() => {
         w.steps--
         walkOver(w)
       })
     }
+    // (the selection moved on meanwhile, where the room made this wait: it stays where it is by then)
+    const done = stepBack(kind, grid, w, () => released && s.sel !== on)
+    // (rows or columns in a room: taken back when the hub has ordered it, however long that is)
+    void localAnswer(done).then((held) => held && release())
+    let at: { r: number; c: number } | undefined
+    try {
+      at = await done
+    } finally {
+      release(at)
+    }
   }
-  const stepBack = async (kind: 'undo' | 'redo', grid: Element | null | undefined) => {
+  const stepBack = async (kind: 'undo' | 'redo', grid: Element | null | undefined, w: Walk, stays: () => boolean) => {
     if (asking.current) await asking.current
     if (!(await run(client.call(`xlsx.${kind}`), kind))) return
     const res = lastEdit.current
     if (!res || meta.sheets[res.sheet]?.hidden) return
+    const changed = res.sheet === store.indexOf(sid) ? { r: res.range.r0, c: res.range.c0 } : undefined
+    if (w.gone || stays()) return changed
     const { r0, c0, r1, c1 } = res.range
     const t = store.sheet(res.sheet)
     // (several ranges that hold all it changed stay: the command on them is taken back where they are)
@@ -4779,10 +4850,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const kept = [...(res.earlier ?? []), res].every((x) => x.sheet === res.sheet && holds(x.range))
     // (rows, columns or their sizes: the sheet is shown, the selection stays)
     if (!res.sheetwide && !kept) t.goto = { r: r0, c: c0, to: { r: r1, c: c1 } }
-    if (res.sheet === store.indexOf(store.shown)) return store.emit()
-    // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
-    store.focusGrid = !!grid?.contains(document.activeElement)
-    onSheet(res.sheet)
+    if (res.sheet === store.indexOf(store.shown)) store.emit()
+    else {
+      // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
+      store.focusGrid = !!grid?.contains(document.activeElement)
+      // (what is kept goes on in the grid of that sheet)
+      if (store.walk) store.walk.moving = true
+      onSheet(res.sheet)
+    }
+    return changed
   }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
@@ -4993,6 +5069,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         setToast(err.message)
       },
     )
+  }
+
+  const keepPress = (e: React.MouseEvent) => {
+    const press = (e.target as Element).closest('button')
+    if (!press || draining.current || !store.walk || store.held) return
+    e.preventDefault()
+    e.stopPropagation()
+    gather({ press })
   }
 
   /** a copy made while something is under way: of what is selected when its turn comes. The clipboard is its at once */
@@ -5376,9 +5460,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       e.preventDefault()
       // (a drag of the fill handle or of a size cannot wait its turn: not begun)
       if ((e.target as HTMLElement).closest('[data-fill],[data-grip-col],[data-grip-row]')) return
-      const at = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
+      const el = e.currentTarget as HTMLElement
+      const at = cellAt(e.clientX, e.clientY, el)
       gather({ pick: { ...at, shift: e.shiftKey, add: addsRange(e, isApple()) } })
       focusGrid()
+      // (dragged: the range reaches to where the button is let go, taken in its turn or, nothing waiting by then, now)
+      window.addEventListener('mouseup', (up) => {
+        const to = cellAt(up.clientX, up.clientY, el)
+        if (to.r === at.r && to.c === at.c) return
+        const g: Gathered = { pick: { ...to, shift: true, add: false } }
+        if (gathering()) gather(g)
+        else flushSync(() => api.current.play(g))
+      }, { once: true, capture: true })
       return
     }
     if (listAt) setListAt(null)
@@ -6422,7 +6515,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** what outlives the render it was made in calls the grid as it is now */
-  const latest = { play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd }
+  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd }
   const api = useRef(latest)
   api.current = latest
 
@@ -6973,6 +7066,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       </div>
       </div>
       {editable && (
+        // (a button pressed while something typed waits for its turn takes its own after it)
+        <div style={{ display: 'contents' }} onClickCapture={keepPress}>
         <XlsxToolbar
           css={activeCss}
           base={meta.baseFont as { fontFamily?: string; fontSize?: string | number }}
@@ -7031,6 +7126,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onValidation={() => void openRules()}
           onLink={() => void askLink()}
         />
+        </div>
       )}
       {find.open && (
         <FindBar

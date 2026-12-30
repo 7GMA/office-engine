@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { book, unzip } from '../test/xlsx-builder'
+import { chartBook } from '../test/xlsx-chartsheet'
 import { useBrowser, viewer } from './harness'
 
 const MODK = process.platform === 'darwin' ? 'Meta' : 'Control'
@@ -31,8 +32,8 @@ describe('the view and its history (#1157)', () => {
     await v.page.keyboard.press(`${MODK}+z`)
     await v.page.waitForFunction(() => !document.querySelector('.de-cm-mark'))
     expect(await cards.count()).toBe(0)
-    // (the cell of the comment is selected, as for a cell an Undo changed)
-    expect(await v.page.locator('.de-fx-ref').innerText()).toBe('B2')
+    // (the cell of the comment is selected, as for a cell an Undo changed; a turn after its mark is gone)
+    await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')!.textContent === 'B2')
     await v.page.keyboard.press(`${MODK}+y`)
     await cards.first().waitFor()
     expect(await v.page.locator('.de-cm-mark').count()).toBe(1)
@@ -98,7 +99,8 @@ describe('the view and its history (#1157)', () => {
     for (const [pressed, ref] of [
       [['ArrowRight'], 'B6'],
       [[`${MODK}+ArrowRight`], 'C6'],
-      [['ArrowRight', 'ArrowDown', `${MODK}+ArrowUp`, 'ArrowLeft'], 'A1'],
+      // (not where it starts from: it is waited for)
+      [['ArrowRight', 'ArrowDown', `${MODK}+ArrowUp`, 'ArrowLeft', 'ArrowRight'], 'B1'],
     ] as const) {
       const { v, keys, ends } = await entering()
       await keys(`${MODK}+ArrowDown`, ...pressed)
@@ -227,6 +229,60 @@ describe('the view and its history (#1157)', () => {
     await v.page.getByRole('tab', { name: 'S' }).click()
     await v.waitShown('A6', '77')
     expect(v.errors).toEqual([])
+  })
+
+  test('a drag begun while Undo is under way selects all it goes over', async () => {
+    const { v, keys } = await entering()
+    await v.waitShown('C1', String(1 + 2 + 3 + 4 + 5 + 6 + 1))
+    const [from, to] = [await v.cellPoint('A1'), await v.cellPoint('A3')]
+    await keys(`${MODK}+z`)
+    await v.page.mouse.move(from.x, from.y)
+    await v.page.mouse.down()
+    await v.page.mouse.move(to.x, to.y, { steps: 3 })
+    await v.page.mouse.up()
+    await keys('Delete')
+    for (const ref of ['A1', 'A2', 'A3']) await v.waitShown(ref, '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a button of the toolbar pressed after something typed takes its turn after it', async () => {
+    const { v, keys } = await entering()
+    await keys(`${MODK}+ArrowDown`)
+    await v.page.keyboard.type('77')
+    await keys('Enter')
+    await v.btn('Bold').click()
+    await v.waitShown('A6', '77')
+    await v.page.waitForTimeout(1000)
+    const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+    const style = (ref: string) => new RegExp(`<c r="${ref}"[^>]*? s="([1-9]\\d*)"`).test(xml)
+    expect([style('A1'), style('A7')]).toEqual([false, true])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a save ends where a chart sheet is shown while something waits, and what was typed is saved', async () => {
+    for (const typed of [false, true]) {
+      const rows = Array.from({ length: 30_000 }, (_, i) => `<row r="${i + 1}">${i < 3 ? num(`A${i + 1}`, i + 1) : ''}<c r="C${i + 1}"><f>SUM($A$1:$A$6)+${i + 1}</f><v>0</v></c></row>`).join('')
+      const blob = await chartBook('activeTab="3"', [{ name: 'S', rows }])
+      const body = Buffer.from(await blob.arrayBuffer())
+      const v = await viewer({ src: 'gen/chart.xlsx', name: 'chart.xlsx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body })) })
+      await v.page.locator('.de-cell').first().waitFor()
+      await v.clickCell('A4')
+      await v.page.keyboard.type('4')
+      await v.page.keyboard.press('Enter')
+      await v.waitShown('C1', '11')
+      await v.clickCell('B2')
+      await v.page.keyboard.press(`${MODK}+z`)
+      if (typed) {
+        await v.page.keyboard.type('987654')
+        await v.page.keyboard.press('Enter')
+      } else await v.page.keyboard.press('ArrowRight')
+      await v.page.getByRole('tab', { name: 'Graph' }).click()
+      await v.page.waitForTimeout(1500)
+      const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet4.xml')
+      expect(xml.includes('<v>987654</v>')).toBe(typed)
+      expect(v.errors).toEqual([])
+      await v.ctx.close()
+    }
   })
 
   test('Escape, or a press of the mouse, ends the wait', async () => {
