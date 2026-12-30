@@ -29,10 +29,13 @@ export interface Pick {
 
 export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement } | Turn
 
-/** anything else that goes by what is selected, done when its turn comes. `own`: it chooses by itself what it is for */
+/**
+ * anything else that goes by what is selected, done when its turn comes. `from`: where it was given from, once the cell
+ * being typed in was left: a field of the toolbar, or a press or a name that chooses by itself which cells it is for
+ */
 export interface Turn {
   run: (grid: GridNow) => unknown
-  own?: boolean
+  from?: 'field' | 'place'
 }
 
 /** the grid as it is when a turn comes: it may be that of another sheet than the one it was asked on */

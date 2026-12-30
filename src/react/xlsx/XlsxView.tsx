@@ -3470,7 +3470,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     new Promise<boolean | null>((told) => {
       // (at once, also where this place waits for one before it: the next key is for the cells)
       focusGrid()
-      inOrder((grid) => grid.goTo(text).then(told), true)
+      inOrder((grid) => grid.goTo(text).then(told), 'place')
     })
   const goTo = (text: string) => {
     const grid = scrollRef.current?.closest('.de-xlsx')
@@ -3968,7 +3968,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
   /** it chooses by itself which cells it is for */
-  const ownPlace = (g: Gathered) => ('run' in g && !!g.own) || ('pick' in g && !g.pick.shift && !g.pick.add)
+  const ownPlace = (g: Gathered) => ('run' in g && g.from === 'place') || ('pick' in g && !g.pick.shift && !g.pick.add)
   /** a key that moves about and writes nothing */
   const moves = (g: Gathered) => 'key' in g && (/^(Arrow|Home|End|Page)/.test(g.key.key) || (!g.key.ctrlKey && !g.key.metaKey && /^(Tab|Enter|Escape)$/.test(g.key.key)))
   /** whether all that waits for a key only moves about: nothing typed, pasted, copied or written would be lost with it */
@@ -4143,8 +4143,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
-    // (a text not ended with Enter is of the cell before)
-    if ('run' in g && g.own) commit()
+    // (text not ended with Enter is of the cell it was typed for)
+    if ('run' in g && g.from) commit()
     if ('run' in g) return void g.run(api.current)
     if ('press' in g) {
       // (a button of the bar of another sheet is gone with it: the same one of this sheet's)
@@ -5272,7 +5272,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** whether what is done to the cells selected, or chooses others, waits behind something under way */
   const waits = () => !draining.current && !!store.walk && !store.held
-  const inOrder = (run: Turn['run'], own = false) => void (waits() ? gather({ run, own }) : run(api.current))
+  const inOrder = (run: Turn['run'], from?: Turn['from']) => void (waits() ? gather({ run, from }) : run(api.current))
   const keepPress = (e: React.MouseEvent) => {
     const press = (e.target as Element).closest('button')
     if (!press || !waits()) return
@@ -7249,7 +7249,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               e.preventDefault()
               // the Menu key, Shift+F10: the field that has the keyboard is parked in a corner. The menu is the active cell's
               const at = byKeyboard() ? undefined : { ...cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement), x: e.clientX, y: e.clientY }
-              inOrder((grid) => grid.openMenu(at), !!at)
+              inOrder((grid) => grid.openMenu(at), at && 'place')
             }}
             onDoubleClick={(e) => {
               if (edit) return
@@ -7388,7 +7388,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           gridlines={s.gridLines}
           painter={!!painter}
           onToggle={toggle}
-          onFormat={(p) => inOrder((grid) => grid.fmt(p))}
+          onFormat={(p) => inOrder((grid) => grid.fmt(p), 'field')}
           canUndo={store.history.undo > 0}
           canRedo={store.history.redo > 0}
           onUndo={undo}
