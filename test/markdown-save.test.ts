@@ -1645,6 +1645,12 @@ describe('a formula on lines of its own keeps them (#1409)', () => {
     const out = await after(MD, (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
     expect(out).toEqual({ text: '$$\nE = mc^2\n$$\nAfter the formula.\n', lost: [] })
   })
+  test('HTML joined to it stays behind it: on a line of its own it would be a block', async () => {
+    for (const html of ['<div align="center">', '<p>word</p>', '<!-- c --> text']) {
+      const md = `$$\nE\n$$\n\n${html}\n\nlast\n`
+      expect(await after(md, (d) => opBackspace(d.ed, at(find(d, html)[0], 0)))).toEqual({ text: `$$\nE\n$$${html}\n\nlast\n`, lost: [] })
+    }
+  })
   test('with a CRLF file', async () => {
     const out = await after(MD.replace(/\n/g, '\r\n'), (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
     expect(out.text).toBe('$$\r\nE = mc^2\r\n$$\r\nAfter the formula.\r\n')
@@ -1719,6 +1725,15 @@ describe('HTML edited that reads as the page shows it is no loss (#1411)', () =>
       })
       expect(out).toEqual({ text: md.replace(from, to), lost: [] })
     })
+  // (a comment or a `<pre>` without its end takes in all that is below it)
+  for (const [md, word, from, to] of [
+    ['<!-- todo -->\n\nSecond paragraph.\n\nThird paragraph.\n', '<!-- todo', '-->', '->'],
+    ['<pre>\na\n</pre>\n\nSecond paragraph.\n', '<pre>', '</pre>', '</prxe>'],
+  ])
+    test(`named: ${from} made ${to}, which ends nothing`, async () => {
+      const out = await after(md, (d) => opInsert(d.ed, part(d, word, from), to))
+      expect(out).toEqual({ text: md.replace(from, to), lost: ['html'] })
+    })
 })
 
 describe('beside what was changed', () => {
@@ -1728,5 +1743,13 @@ describe('beside what was changed', () => {
       opDelete(d.ed, { a: { pa, o: 0 }, f: { pa, o: 3 } })
     })
     expect(out).toEqual({ text: '- one\n\n  - \n', lost: [] })
+  })
+  test('under an item that is empty too it stays in it: a blank line would end that one', async () => {
+    const empty = (d: Doc, word: string) => {
+      const [pa] = find(d, word)
+      opDelete(d.ed, { a: { pa, o: 0 }, f: { pa, o: word.length } })
+    }
+    expect(await after('- xx\n  - yy\n- zz\n', (d) => (empty(d, 'xx'), empty(d, 'yy')))).toEqual({ text: '- \n  - \n- zz\n', lost: [] })
+    expect(await after('1. xx\n\n   2. bb\n   3. cc\n', (d) => empty(d, 'xx'))).toEqual({ text: '1.\n   2. bb\n   3. cc\n', lost: [] })
   })
 })

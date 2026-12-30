@@ -71,6 +71,17 @@ function lead(line: string): string {
   )
 }
 
+/** HTML that only its own end closes (a comment, `<pre>`…) and has not got it: all below it would be in it */
+const unclosed = (lit: string) =>
+  [[/^<!--/, /-->/], [/^<\?/, /\?>/], [/^<!\[CDATA\[/, /\]\]>/], [/^<(?:script|pre|style|textarea)(?=[\s>]|$)/i, /<\/(?:script|pre|style|textarea)>/i]].some(([open, end]) => open.test(lit) && !end.test(lit))
+
+/** `s` without the spaces at its end (a pattern would look for them in all of it) */
+function unspaced(s: string): string {
+  let n = s.length
+  while (n && (s[n - 1] === ' ' || s[n - 1] === '\t')) n--
+  return s.slice(0, n)
+}
+
 function codeSpan(text: string, cell: boolean): string {
   let n = 0
   for (const m of text.matchAll(/`+/g)) n = Math.max(n, m[0].length)
@@ -208,10 +219,12 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       }
       else if (r.math) {
         // (a `$$` on a line of its own stays one, whatever now stands before or behind the formula)
-        if (!cell && out && ownLine(r, false) && !out.endsWith('\n')) out = out.replace(/[ \t]+$/, '') + '\n'
+        if (!cell && out && ownLine(r, false) && !out.endsWith('\n')) out = `${unspaced(out)}\n`
         const tex = r.math.tex.replace(/\n/g, TEX)
         out = `${out.replace(/(?<!\\)\$$/, '\\$')}${r.math.delim}${tex}${r.math.delim}`
-        if (!cell && ownLine(r, true) && runs[i + 1] && runs[i + 1].t !== '\n') out += '\n'
+        // (a tag on a line of its own would begin a block of HTML, which ends the paragraph: it stays behind the `$$`)
+        const next = runs.slice(i + 1, i + 3).find((x) => x.math || x.pic !== undefined || x.t.trim())
+        if (!cell && ownLine(r, true) && runs[i + 1] && runs[i + 1].t !== '\n' && !/^\s*<[A-Za-z!?/]/.test(next?.raw ?? next?.t ?? '')) out += '\n'
       }
       else if (r.pic !== undefined) {
         const p = pictures.get(r.pic)
@@ -1097,7 +1110,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     const inItem = i > 0 && tie[i - 1] !== undefined && k === tie[i - 1]! + 1 && !!unit(i - 1)!.shares
     // right under the text of the item above, a nested item that is empty would make a heading of that text, and one
     // numbered other than 1 would be more of it: a line between
-    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && u.depth > prev.depth && (!u.runs.length || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
+    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && !!prev.runs.length && u.depth > prev.depth && (!u.runs.length || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
     // the lines between it and the one before: as the file has them when they were neighbours there
     if (joins || inItem) {
       // nothing: it is on the line the item above would have had
@@ -1351,7 +1364,7 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
       const [g] = gone.splice(n, 1)
       // (another alt text is all there is to say of a picture; HTML edited, a tag or a comment, and written as the page
       // now shows it, lost nothing)
-      const shown = (c.kind === 'html' || c.kind === 'tag') && /^<[\s\S]*>$/.test(c.lit) && textOf(u).includes(c.lit.replace(/\n/g, ' '))
+      const shown = (c.kind === 'html' || c.kind === 'tag') && /^<[\s\S]*>$/.test(c.lit) && textOf(u).includes(c.lit.replace(/\n/g, ' ')) && !unclosed(c.lit) && [/-->/, /\]\]>/, /<\/(?:script|pre|style|textarea)>/i].every((end) => !end.test(g.lit) || end.test(c.lit))
       if ((c.kind !== 'picture' || g.target !== c.target) && !shown) out.changed.push(c)
     } else out.added.push(c)
   }
