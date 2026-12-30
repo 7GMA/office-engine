@@ -24,6 +24,7 @@ import { writeText } from '../core/textfile'
 import type { TextFile } from '../core/worker/protocol'
 import { injectStyles } from './injectStyles'
 import { isTextEntry, useIsoLayoutEffect, useLatest, useSize } from './common/hooks'
+import { useCopiedPictures } from './common/copied-pictures'
 import { useThemeRoot, type Theme } from './theme'
 import { SourceEditor } from './source/SourceEditor'
 import { CodeView } from './source/CodeView'
@@ -930,6 +931,7 @@ function Viewer(props: DocViewerProps) {
     handle.addEventListener('pointercancel', up)
   }
   const rootRef = useRef<HTMLDivElement>(null)
+  useCopiedPictures(rootRef, allowDownload)
   /**
    * A click on Save leaves the focus in the field it is in. What that field writes as it loses the focus is written
    * first, as when the button took the focus: a cell or a sheet's name being typed, a font size, the word an IME is

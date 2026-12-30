@@ -2020,7 +2020,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           tabIndex={0}
           onKeyDown={onKeyDown}
           // (the box being edited has put its own on the clipboard already)
-          onCopy={(e) => !copyShapes(e, false) && !e.defaultPrevented && copyText(e.currentTarget, e.clipboardData) && e.preventDefault()}
+          onCopy={(e) => !copyShapes(e, false) && !e.defaultPrevented && copyText(e.currentTarget, e.clipboardData, viewer.canDownload) && e.preventDefault()}
           onCut={(e) => void copyShapes(e, true)}
           onPaste={pasteShapes}
           style={{ outline: 'none' }}
