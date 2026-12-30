@@ -89,6 +89,23 @@ describe('what a row says of the text of its cells', () => {
   })
 })
 
+describe('a save that changes nothing', () => {
+  test('keeps a background no highlight has the color of, in a row, a part or a table with one', async () => {
+    const mark = '<span style="background:#1b6e4f">b</span>'
+    for (const src of [
+      `<table><thead><tr style="background-color:#ffe4b5"><td>a ${mark}</td></tr></thead></table>`,
+      `<table><tbody style="background-color:#ffe4b5"><tr><td>a ${mark}</td></tr></tbody></table>`,
+      `<table style="background-color:#ffe4b5"><tr><td>a ${mark}</td></tr></table>`,
+    ])
+      expect(await saved(src, () => {})).toBe(src)
+  })
+
+  test('keeps the tags of a table in a cell', async () => {
+    const src = '<table><tr style="background-color:#ffe4b5"><td>a<table><tr><th style="background-color:rgb(1, 2, 3)">b</th></tr></table></td></tr></table>'
+    expect(await saved(src, () => {})).toBe(src)
+  })
+})
+
 describe('tables made by chance', () => {
   let seed = 1362
   const rnd = () => {
