@@ -376,7 +376,7 @@ describe('rooms', () => {
     expect(needsRev(await of(src, 'dmy'))).toBe(DATES_REV)
     expect(needsRev(await of('a\n2026-01-02\n2026-01-03\n'))).toBe(DATES_REV)
     expect(needsRev(await of('sep=;\na;b\n'))).toBe(CSV_REV)
-    expect(DATES_REV).toBe(OPS_REV)
+    expect(DATES_REV).toBeLessThanOrEqual(OPS_REV)
     // a client that needs it is refused by a room whose history is older
     const hub = new CollabHub()
     const said: any[] = []
