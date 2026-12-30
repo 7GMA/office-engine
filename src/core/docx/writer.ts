@@ -1267,8 +1267,10 @@ function allowed(chain: Around[]): Around[] {
   return out
 }
 
-/** whether text written in `chain` is deleted text to the file: it is in a deletion, or where moved text was */
-const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
+/** whether text written in `chain` is deleted text to the file (`w:delText`): it is in a `w:del`. Where moved text was, it is `w:t` */
+const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && elementOf(a) === 'del')
+/** whether text written in `chain` is no more in the document: deleted, or where moved text was. It looks as it did */
+const gone = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
 
 /** the changes all of a simple field's content is in, one inside the other: as if they stood around it */
 function changesInside(fld: RNode): RNode[] {
@@ -1960,7 +1962,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const from = pieces.length
       if (!('obj' in run)) {
         const out = piece(run, (around) => {
-          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined, around)
+          let rPr = baseRPr(run.src, gone(around) ? 'gone' : undefined, around)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
           // (nor is the prompt said to be cleared then: what is typed into it later has the look the page shows)
           const set = run.set?.clear && isPrompt(run) ? besideClear(run.set) : run.set
