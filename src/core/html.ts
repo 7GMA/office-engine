@@ -45,7 +45,7 @@ export interface PastedPara {
   el?: LElement
   /** a file only: where the paragraph stands */
   place?: Place
-  /** of a paste: how its lines are aligned, where the page says it */
+  /** of a paste, a mail or HTML in a document: how its lines are aligned, where the page says it (a file's: `place`) */
   align?: Align
   /** a paragraph that is not read from text: a diagram's drawing (see `htmlParas`) */
   atom?: ImportPara
@@ -71,8 +71,10 @@ export interface Read {
   outside?: Pictures
   /** a paste's, whose tables are made as tables: a cell has its background itself, not its text, and the columns their widths */
   cells?: boolean
-  /** a paste's: how the page aligns the text of the table cell being read */
+  /** how the page aligns the text of the table cell being read (a file's: `place`) */
   align?: Align
+  /** a mail's or that of HTML in a document, which has a doctype: a table goes on as the text around it is aligned */
+  standard?: boolean
 }
 
 /** pictures of a paste that are only an address: nothing is fetched */
@@ -236,15 +238,15 @@ function pastedLook(page: HNode): (el: HElement) => HStyle {
   }
 }
 
-/** how an element of a paste aligns the text in it: '' as it comes, undefined when it does not say */
-function alignIn(el: HElement, look: HStyle): Align | '' | undefined {
+/** how an element of a paste or a mail aligns the text in it: '' as it comes, undefined when it does not say */
+function alignIn(el: HElement, look: HStyle, standard?: boolean): Align | '' | undefined {
   const attr = el.tagName === 'CENTER' ? 'center' : el.tagName === 'TABLE' ? '' : el.getAttribute('align')
   const said = (/^(?:-\w+-)?(?:left|center|right|justify|start|end|initial)$/i.test(look.textAlign ?? '') ? look.textAlign! : (attr ?? '')).toLowerCase().replace(/^-\w+-/, '')
   if (said === 'left' || said === 'center' || said === 'right' || said === 'justify') return said
   if (said === 'middle') return 'center'
   if (said === 'end') return 'right'
-  // (a table starts anew, as in a page of no doctype, which what the clipboard holds is)
-  return said === 'start' || said === 'initial' || el.tagName === 'TABLE' ? '' : undefined
+  // (a table starts anew in a page of no doctype, which what the clipboard holds is)
+  return said === 'start' || said === 'initial' || (el.tagName === 'TABLE' && !standard) ? '' : undefined
 }
 
 function sizePt(v: string): number | undefined {
@@ -543,7 +545,12 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   const page = dom && typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html') : null
   const body: HNode = page ? page.body : parseHtml(html)
   // (Excel and Word write their style sheet in the head)
-  return convert(body, rich?.paste ? { paste: true, look: pastedLook(page?.documentElement ?? body) } : {}, !!rich, !!rich?.tables, !!rich?.layout, { picture: rich?.picture, outside: rich?.pictures, cells: rich?.cells })
+  return convert(body, rich?.paste ? { paste: true, look: pastedLook(page?.documentElement ?? body) } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
+    picture: rich?.picture,
+    outside: rich?.pictures,
+    cells: rich?.cells,
+    standard: !rich?.paste && /^\s*(?:<!--(?:[^-]|-(?!->))*-->\s*)*<!doctype\s/i.test(html),
+  })
 }
 
 /**
@@ -597,8 +604,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   let place: Place = read.place ?? NOWHERE
   /** of a paste: the list item being read, once its own paragraph is there */
   let host: PastedPara | null = null
-  /** of a paste: how the text being read is aligned */
+  /** how the text being read is aligned (a file's: `place`) */
   let align: Align | '' = read.align ?? ''
+  const says = (el: HElement, c: Ctx) => (rich && !file ? alignIn(el, c.look?.(el) ?? el.style, read.standard) : undefined)
   const para = (props: Partial<PastedPara> = {}) => {
     cur = { runs: [], ...(file && place !== NOWHERE ? { place } : {}), ...(align ? { align } : {}), ...(host && !props.list && !props.heading ? { under: host } : {}), ...props }
     out.push(cur)
@@ -739,14 +747,17 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           for (const tr of tableRows(el, within)) {
             const part = within.get(tr)
             for (const cell of cellsOf(tr)) {
+              const outerAlign = align
+              align = says(cell, c) ?? says(tr, c) ?? (part && says(part, c)) ?? says(el, c) ?? align
               walk(cell, styleIn(cell, styleIn(tr, part ? styleIn(part, tc, true) : tc, true), true), list, depth, pre, listId)
+              align = outerAlign
               cur = null
             }
           }
           continue
         }
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
-        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, align: (c.look && alignIn(el, c.look(el))) || undefined })
+        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, standard: read.standard, align: (says(el, c) ?? align) || undefined })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
         if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table, c.paste ? hidden : undefined) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
@@ -762,7 +773,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         if (file) place = placeOf(el, place)
         const outerAlign = align
         // (a row read as a line of text is of no cell's alignment)
-        if (c.look && el.tagName !== 'TR') align = alignIn(el, c.look(el)) ?? align
+        if (el.tagName !== 'TR') align = says(el, c) ?? align
         const isList = el.tagName === 'UL' || el.tagName === 'OL'
         const nextList = el.tagName === 'UL' ? 'bullet' : el.tagName === 'OL' ? 'number' : list
         const nextDepth = isList ? depth + 1 : depth
@@ -841,7 +852,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       const outerAlign = align
       if (part) {
         endText()
-        if (c.look) align = alignIn(el, c.look(el)) ?? align
+        align = says(el, c) ?? align
       }
       walk(el, st, list, depth, pre, listId)
       if (part) endText()
@@ -1135,14 +1146,14 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     const around = back(tr) ?? of.fill
     const place = of.place && placeOf(tr, of.place)
     return cells.map(({ el, colSpan, rowSpan }) => {
-      const says = (x: HElement | undefined) => x && c.look && alignIn(x, c.look(x))
+      const says = (x: HElement | undefined) => x && !file && rich ? alignIn(x, c.look?.(x) ?? x.style, read.standard) : undefined
       // (a header cell is in the middle where nothing says how it is aligned)
-      const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (c.look && el.tagName === 'TH' ? 'center' : undefined)
+      const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (!file && rich && el.tagName === 'TH' ? 'center' : undefined)
       const fill = back(el) ?? around
       const cc = within(el, rc)
       if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
+      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, standard: read.standard, ...(align ? { align } : {}) })
       if (file) {
         if (!paras.length) paras.push({ runs: [], el: el as LElement })
         // (what is typed in it, or in a cell made like it, has the look the cell gives its text)

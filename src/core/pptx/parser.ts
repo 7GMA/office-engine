@@ -21,7 +21,7 @@ import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, los
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
-import { attrValue, decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
+import { attrValue, decodeXml, embedOf, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
@@ -312,7 +312,7 @@ interface Layout extends Part {
 
 const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify', justLow: 'justify' })
 const DASH: Record<string, string> = dict({
-  dash: '4 3', sysDash: '3 1', dot: '1 1', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
+  dash: '4 3', sysDash: '3 1', dot: '1 3', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',
 })
 
@@ -555,7 +555,7 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.placeholders(slide)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
@@ -783,7 +783,7 @@ export class PptxPresentation {
     if (!c) {
       c = (async () => {
         const model = this.pkg.has(target)
-          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, budget: this.chartPoints })
+          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, budget: this.chartPoints })
           : null
         return model && { ...model, key: this.chartKey(as) }
       })().catch((e: Error) => {
@@ -860,16 +860,32 @@ export class PptxPresentation {
     }
   }
 
+  private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
   /**
-   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
-   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
+   * slide is another, or has another layout: the comments ask at every save.
    */
+  async placeholders(path: string): Promise<Map<number, Box>> {
+    const xml = await this.pkg.text(path)
+    const layout = relOfType(await this.pkg.rels(path), 'slideLayout')?.target
+    const had = this.places.get(path)
+    if (had?.xml === xml && had.layout === layout) return had.of
+    const read = async () => (await this.renderer(this.meta.slides.findIndex((s) => s.path === path), await this.part(path), new Date())).placeholders()
+    const of = read().catch(() => new Map<number, Box>())
+    this.places.set(path, { xml, layout, of })
+    return of
+  }
+
   /** see `SlideRenderer.placeOf` */
   async placeOf(index: number, id: number): Promise<Box | undefined> {
     const info = this.meta.slides[index]
     return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
   }
 
+  /**
+   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
+   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   */
   async dropFallback(path: string, nodes: RChild[], shape: RNode): Promise<void> {
     const gone = takeFallbacks(rootEl(nodes)!, shape)
     if (!gone.length) return
@@ -1429,6 +1445,32 @@ function sigOfProps(rPr: XEl | undefined): { rp?: string } {
 /** of the elements of a line, those of which one takes the place of another: its fill, its dash, its joins */
 const lineKind = (n: string) => (FILLS.has(n) ? 'fill' : /Dash$/.test(n) ? 'dash' : /^(round|bevel|miter)$/.test(n) ? 'join' : n)
 
+const isJoin = (x: XEl) => x.n === 'round' || x.n === 'bevel' || x.n === 'miter'
+
+/** an `ST_PositivePercentage`, in hundred-thousandths or with a `%`, as a fraction */
+const share = (v: string | undefined, not: number) => {
+  const n = v === undefined ? NaN : parseFloat(v) / (v.endsWith('%') ? 100 : 100000)
+  return Number.isFinite(n) && n >= 0 ? n : not
+}
+
+/** as many dashes and gaps as a custom dash is read for */
+const MAX_DASHES = 64
+
+/**
+ * The dashes a line `ln` of width `w` says (`a:prstDash`, or `a:custDash` with lengths as shares of the width), as
+ * px: undefined where it says none, '' for a solid line
+ */
+function dashOf(ln: XEl | undefined, w: number): string | undefined {
+  const custom = kid(ln, 'custDash')
+  const preset = kid(ln, 'prstDash')?.a.val
+  const lengths = custom
+    ? kids(custom, 'ds').slice(0, MAX_DASHES).flatMap((d) => [share(d.a.d, 0), share(d.a.sp, 0)])
+    : preset !== undefined
+      ? (DASH[preset]?.split(' ').map(Number) ?? [])
+      : undefined
+  return lengths?.map((n) => +(Math.min(n, 1000) * w).toFixed(2)).join(' ')
+}
+
 /** a shape's line: what each of its chain says of it, the shape's own over what it inherits */
 function lineOf(chain: XEl[]): XEl | undefined {
   let out: XEl | undefined
@@ -1605,7 +1647,7 @@ class SlideRenderer {
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
-          const id = kid(c, 'blip')?.a['r:embed']
+          const id = embedOf(kid(c, 'blip'))
           const rel = id ? rels.get(id) : undefined
           if (!rel || rel.external) return undefined
           const fx = this.effects(kid(c, 'blip'), phClr)
@@ -1695,6 +1737,8 @@ class SlideRenderer {
     const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
     const sx = num(sh.a.sx, 100000)! / 100000
     const sy = num(sh.a.sy, 100000)! / 100000
+    // (a slant of a quarter turn would be a line without end)
+    const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89))
     return {
       c,
       blur: Math.max(0, emuToPx(num(sh.a.blurRad, 0))),
@@ -1702,6 +1746,9 @@ class SlideRenderer {
       dy: +(dist * Math.sin(dir)).toFixed(3),
       ...(sx !== 1 ? { sx } : {}),
       ...(sy !== 1 ? { sy } : {}),
+      ...(kx ? { kx } : {}),
+      ...(ky ? { ky } : {}),
+      ...(!turns && rot && (sx !== 1 || sy !== 1 || kx || ky) ? { still: true as const } : {}),
       ...(sh.a.algn && sh.a.algn !== 'b' ? { algn: sh.a.algn } : {}),
     }
   }
@@ -1763,11 +1810,20 @@ class SlideRenderer {
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
     if (!color) return undefined
     const wEmu = num(ln?.a.w) ?? num(refLn?.a.w) ?? 9525
-    const dash = kid(ln, 'prstDash')?.a.val ?? kid(refLn, 'prstDash')?.a.val
     const s: Stroke = { c: color, w: Math.max(0.5, emuToPx(wEmu)) }
     const cmpd = ln?.a.cmpd ?? refLn?.a.cmpd
     if (isCompound(cmpd)) s.cmpd = cmpd
-    if (dash && DASH[dash]) s.dash = DASH[dash].split(' ').map((d) => +(Number(d) * s.w).toFixed(2)).join(' ')
+    const dash = dashOf(ln, s.w) ?? dashOf(refLn, s.w)
+    if (dash) s.dash = dash
+    const cap = ln?.a.cap ?? refLn?.a.cap
+    if (cap === 'rnd' || cap === 'sq') s.cap = cap === 'rnd' ? 'round' : 'square'
+    const join = ln?.c.find(isJoin) ?? refLn?.c.find(isJoin)
+    if (join?.n === 'bevel') s.join = 'bevel'
+    else if (join?.n === 'miter') {
+      s.join = 'miter'
+      // (800 % is what PowerPoint writes; under 1 no corner is pointed)
+      s.miter = clamp(share(join.a.lim, 8), 1, 100)
+    }
     const headEnd = kid(ln, 'headEnd') ?? kid(refLn, 'headEnd')
     const tailEnd = kid(ln, 'tailEnd') ?? kid(refLn, 'tailEnd')
     const size = (v: string | undefined): EndSize | undefined => (v === 'sm' || v === 'lg' ? v : undefined)
@@ -1801,6 +1857,21 @@ class SlideRenderer {
   placeOf(id: number): Box | undefined {
     const el = this.shapeOf(id)
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
+  }
+
+  /** `placeOf` for every placeholder of the slide, in one pass */
+  placeholders(): Map<number, Box> {
+    const out = new Map<number, Box>()
+    const visit = (tree: XEl | undefined) => {
+      for (const c of tree?.c ?? []) {
+        const id = phOf(c) ? Number(kid(c.c[0], 'cNvPr')?.a.id) : NaN
+        const box = !Number.isNaN(id) && !out.has(id) && this.boxOf(this.inheritChain(c, this.slide).chain, ['spPr', 'xfrm'], identity)
+        if (box) out.set(id, box)
+        if (c.n === 'grpSp') visit(c)
+      }
+    }
+    visit(this.slide.spTree)
+    return out
   }
 
   /** the shape of the slide with the id `id`, one of a group too */
@@ -1961,7 +2032,7 @@ class SlideRenderer {
   private bulletPicture(blip: XEl | undefined, part: Part | undefined): string | undefined {
     if (!blip) return undefined
     const owner = [part ?? this.slide, this.layout, this.master].find((p) => p && bulletBlips(p.root).has(blip))
-    const rel = owner?.rels.get(blip.a['r:embed'] ?? '')
+    const rel = owner?.rels.get(embedOf(blip) ?? '')
     return rel && !rel.external ? rel.target : undefined
   }
 
@@ -2232,6 +2303,11 @@ class SlideRenderer {
     if (!box) return
     const style = kid(el, 'style')
     let fill: Fill | undefined
+    // *Slide background fill*: the background of the slide shown, also on a shape of its layout or master
+    if (el.a.useBgFill === '1' || el.a.useBgFill === 'true') {
+      const bg = this.background()
+      if (bg) fill = { ...bg, under: true }
+    }
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
     for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
     if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
@@ -2277,7 +2353,7 @@ class SlideRenderer {
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const bf = kid(el, 'blipFill')
-    const id = kid(bf, 'blip')?.a['r:embed']
+    const id = embedOf(kid(bf, 'blip'))
     const rel = id ? part.rels.get(id) : undefined
     const link = !rel ? part.rels.get(kid(bf, 'blip')?.a['r:link'] ?? '') : undefined
     if (link?.external) return void out.push(linkedFrame(box, link.target, path(el, 'nvPicPr', 'cNvPr')?.a.descr))
@@ -2362,7 +2438,7 @@ class SlideRenderer {
     const ole = kid(gd, 'oleObj')
     const olePic = kid(ole, 'pic')
     if (olePic) {
-      const id = path(olePic, 'blipFill', 'blip')?.a['r:embed']
+      const id = embedOf(path(olePic, 'blipFill', 'blip'))
       const rel = id ? part.rels.get(id) : undefined
       return void out.push({ t: 'pic', box, target: rel?.target })
     }

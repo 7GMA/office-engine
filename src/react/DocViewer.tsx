@@ -37,6 +37,7 @@ import { openAsking, openedFrom, useDocument, type AskPassword } from './useDocu
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
+import { dateOrderOf } from '../core/xlsx/typed-date'
 import { TOO_LARGE } from '../collab/protocol'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
 import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
@@ -117,6 +118,12 @@ export interface DocViewerProps {
    * Default false.
    */
   nativeOdf?: boolean
+  /**
+   * CSV / TSV files: which comes first in dates such as `05/12/2026`, where the file does not say it. Without it, a file
+   * opened alone is read in the order of `locale`, and one in a room (`collab`) keeps such a column as text: give
+   * everyone in a room the same. Read when a document is opened.
+   */
+  dateOrder?: 'dmy' | 'mdy'
   /**
    * What a document changes as it is typed, each change a step of Undo of its own. `links` (default true): a web or mail
    * address becomes a link at the space or Enter after it. `typography` (default false): quotes are those of the
@@ -367,7 +374,7 @@ function Viewer(props: DocViewerProps) {
   const [codeOpen, setCodeOpen] = useState(false)
   // (a preview of the edited source keeps the picture it has, while its pane is there to say why)
   const keep = !opened?.live ? false : codeOpen ? true : 'all'
-  const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, keep, askPassword, () => untouched.current())
+  const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab, dateOrder: props.dateOrder, readerDateOrder: dateOrderOf(t.locale), inRoom: !!props.collab }, keep, askPassword, () => untouched.current())
   // The host's font files measure and draw the engine's own pages too (paper, PDF). A host that names none may have
   // set fonts on the client itself: they are left as they are.
   const fontsIn = useRef<DocumentClient | null>(null)
@@ -430,7 +437,9 @@ function Viewer(props: DocViewerProps) {
   // (one that takes comments only: "editing" it is to write them, once the reader or the host asks for that)
   const commentsOnly = protection === 'comments'
   // a mail message, view only as well: the document it is shown as is not shared live (a peer's edits would change it)
-  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit && !locked) || (editing && commentsOnly && allowEdit ? 'comments' : false) || ((!locked || commentsOnly) && props.comments && props.comments.canComment ? 'comments' : false))
+  // (one not edited yet is being read again without the viewer's order of day and month: it joins the room after that)
+  const rereads = !!client?.readerDateOrder && client.info.dateColumns === 'order' && !saveSession.revision
+  const collab = useCollab(client, isPdf || client?.info?.mail || rereads ? undefined : props.collab, (editing && allowEdit && !locked) || (editing && commentsOnly && allowEdit ? 'comments' : false) || ((!locked || commentsOnly) && props.comments && props.comments.canComment ? 'comments' : false))
   const srcFormat = client?.info?.imported
   // an SVG file: the picture alone, read only (its text is edited in the source pane)
   const isPicture = srcFormat === 'svg'

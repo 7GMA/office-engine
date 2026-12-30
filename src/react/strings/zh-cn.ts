@@ -613,7 +613,7 @@ export const zhCn: Strings = {
     selectedCols: '所选列',
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `已选择 ${n} 个区域：${list}${more ? ' 等' : ''}；活动单元格 ${active}`,
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
-    mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域左上角的值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
+    mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域的第一个值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
     replacedCells: (n: number) => (n ? `已更改 ${n} 个单元格。` : '没有更改任何单元格。'),
     replaceLeft: (n: number) => `另有 ${n} 个含此文本的单元格保持不变：公式结果、替换后不再是日期或时间的日期或时间、数字格式的一部分、读法不变的数字，或位于被筛选隐藏的行中。`,
     /** the cell's input field */
@@ -839,6 +839,10 @@ export const zhCn: Strings = {
     cellGone: '正在编辑的单元格已被其他人删除',
     cellsGone: '未作任何更改：所选单元格已不存在',
     notUndone: '撤销未执行',
+    offlineStructure: '只有在连接状态下才能更改行、列和工作表。未做任何更改。',
+    lostBehind: '连接已断开：您在更改行或列之后输入的内容未被写入。',
+    stepLeftUndo: '某次剪切未被撤销：其他人已更改了它涉及的单元格。',
+    stepLeftRedo: '某次剪切未被重做：其他人已更改了它涉及的单元格。',
     notEntered: (text: string) => `未录入：${text}`,
     sheetGone: (text: string) => `正在编辑的工作表已被其他人删除。未输入的内容：${text}`,
     drawings: {

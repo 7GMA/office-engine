@@ -1406,7 +1406,7 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
       const fill = inverted ? '#ffffff' : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
       const edge = pointLine(s, k)
-      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.fill ?? undefined } : {}) }
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined

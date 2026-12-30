@@ -102,7 +102,7 @@ type Operation =
    * before revision 12) is dropped by them, as it was then. `block`: `target` wrote its cells as one block (a paste, a
    * fill, a sort).
    */
-  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true; peers?: Peer[] }
+  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true; peers?: Peer[]; move?: Move }
   /** a comment set / deleted; a thread's cell moves with inserted / deleted rows and columns */
   | (CommentOp & { id: string })
 
@@ -115,7 +115,13 @@ export interface Peer {
   rec: XRec
   block?: true
   need?: true
+  /** of cells cut and pasted: which of the two it is (`rec` holds its cells then), and the operation that takes it back */
+  move?: Move
+  op?: string
 }
+
+/** of a step that cut cells and pasted them: the operation that cleared them, or the one that pasted them */
+export type Move = 'cut' | 'paste'
 
 export const STRUCTURAL = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols'])
 
@@ -756,9 +762,9 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if ((pending.some(sorts) && remote.some((o) => o.t === 'comment')) || (remote.some(sorts) && pending.some((o) => o.t === 'comment'))) return true
   if (pending.some((o) => o.t === 'revert' || isStructural(o))) return true
   // derived styles are appended to one table: keep its order identical everywhere (a paint format that carries its
-  // format as content may append it too: it is adopted into each table)
+  // format as content may append it too: it is adopted into each table; so may a merge, whose value brings its format)
   const styles = (o: XOp) =>
-    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && (o.op.op === 'link' || (o.op.op === 'paste' && !!o.op.styles))) || multiline(o) || formats(o)
+    (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && (o.op.op === 'link' || o.op.op === 'merge' || (o.op.op === 'paste' && !!o.op.styles))) || multiline(o) || formats(o)
   if (pending.some(styles) && remote.some(styles)) return true
   // Links put in are none where the sheet has no room for them by then: what brings or takes links on the other side
   // goes before or after them, the same for all. (Not asked of the sheet: a cut and paste is of two.)
