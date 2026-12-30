@@ -256,6 +256,8 @@
  * - 119: in a workbook, deleting a thread of comments deletes its replies, and a reply to a thread that is not there
  *   is not kept (a copy of before keeps them aside); an Undo or Redo of a comment with nothing left to take back goes on
  *   to the step before
+ * - 119: a number format typed or pasted with bare letters (`0 kg`) goes into the style table with them quoted
+ *   (`quotedFormat`), and shows so: a copy of before keeps them bare
  */
 export const OPS_REV = 119
 

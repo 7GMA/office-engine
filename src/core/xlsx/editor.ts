@@ -16,7 +16,7 @@ import {
 } from '../raw'
 import { comparable, searcher } from '../find'
 import { kid, kids, parseXml } from '../xml'
-import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
+import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
 import { dict } from '../dict'
@@ -969,8 +969,11 @@ class StyleEditor {
   /** `own`: the table's own entry of that code first, when it has one (a format as content is the entry it was taken from) */
   private numFmtId(code: string, own = false): number {
     const { byCode, max } = this.numFmts()
+    const filed = byCode.get(code)
+    if (own && filed !== undefined) return filed
+    // (every code a person types or pastes comes through here)
+    code = quotedFormat(code)
     const had = byCode.get(code)
-    if (own && had !== undefined) return had
     // By its number, a format that is the same in every Excel only. The currency and accounting ones (5–8, 41–44)
     // are of the reader's own currency, and 23–36, 50–58 of an East Asian Excel alone: written by number, "$" would
     // show as "€" elsewhere, a Chinese date as m/d/yyyy.
