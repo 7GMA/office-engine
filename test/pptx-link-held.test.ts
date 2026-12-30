@@ -63,6 +63,11 @@ const cases: Record<string, { lines: string[]; sel: Sel; others: string[] | null
   'the same letters around it': { lines: ['aaaa'], sel: at(0, 1, 0, 3), others: ['aaaaa'], want: ['aa[aa]a'] },
   'all of it deleted': { lines: ['a TARGET z'], sel: at(0, 2, 0, 8), others: ['a  z'], want: null },
   'written over': { lines: ['a TARGET z'], sel: at(0, 2, 0, 8), others: ['a other z'], want: null },
+  'written over with shared letters': { lines: ['a target z'], sel: at(0, 2, 0, 8), others: ['a other z'], want: null },
+  'typed at the start and the end': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['Aoffice-engineB'], want: ['Aoff[ice-]engineB'] },
+  'typed at both ends of a single word': { lines: ['officeengine'], sel: at(0, 3, 0, 7), others: ['AofficeengineB'], want: ['Aoff[icee]ngineB'] },
+  'deleted before and typed after': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['ffice-engineB'], want: ['ff[ice-]engineB'] },
+  'typed at start, inside, and end': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['AofficXe-engineB'], want: ['Aoff[icXe-]engineB'] },
   'its paragraph deleted': { lines: ['one', 'TARGET', 'end'], sel: at(1, 0, 1, 6), others: ['one', 'end'], want: null },
   'the box deleted': { lines: ['TARGET'], sel: at(0, 0, 0, 6), others: null, want: null },
 }
