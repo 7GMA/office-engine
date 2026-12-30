@@ -4919,7 +4919,7 @@ export class XlsxEditor {
         if (op.op === 'merge') {
           const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
           await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
-          // (what a merged cell covers already is not seen: it is no value to keep)
+          // (what a merged cell covers already is not seen: it gives way to the first value that is, and is not counted)
           const over = mergeAt(d.merges)
           const covered = (r: number, c: number) => [over(r, c)].some((m) => m && (m.r0 !== r || m.c0 !== c))
           /** the blocks that have their value, by their row or column (rows come in order: of those merged each by itself, only the one at hand) */
@@ -4929,7 +4929,7 @@ export class XlsxEditor {
             const c = row[k] as number
             const block = op.mode === 'across' ? r : op.mode === 'down' ? c : 0
             const holds = (row[k + 1] !== T_EMPTY && row[k + 2] !== '') || d.formulas.has(r * MAX_COL + c)
-            if (holds && !have.has(block) && (stays(r, c) || !covered(r, c))) {
+            if (holds && !have.has(block) && !covered(r, c)) {
               if (op.mode === 'across') have.clear()
               have.add(block)
               if (stays(r, c)) return
@@ -4938,7 +4938,7 @@ export class XlsxEditor {
               clear.push({ ...to, input: '' }, { r, c, input: '' })
             } else if (row[k + 2] !== '' && !stays(r, c)) {
               clear.push({ r, c, input: '' })
-              dropped++
+              if (!covered(r, c)) dropped++
             }
           })
         }

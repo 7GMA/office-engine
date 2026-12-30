@@ -99,8 +99,22 @@ describe('the first value of cells merged goes into the merged cell', () => {
 
   test('what a merged cell covers already is not seen, and does not come out', async () => {
     const o = await open([[null, 'covered', 'seen']], { tail: '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>' })
-    await op(o, merge('A1:C1'))
+    // (nor is it said to be gone)
+    expect((await op(o, merge('A1:C1'))).dropped).toBeUndefined()
     expect(await shown(o, 'A1', 'B1', 'C1')).toEqual(['seen', '', ''])
+  })
+
+  test('nor where it is the first cell of a row or a column merged by itself: what is seen beside it stays', async () => {
+    const across = await open([['tall', 'r1'], ['covered', 'seen'], [null, 'x']], { tail: '<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>' })
+    expect((await op(across, merge('A1:B3', 'across'))).dropped).toBe(1)
+    expect(await shown(across, 'A1', 'A2', 'B2', 'A3')).toEqual(['tall', 'seen', '', 'x'])
+    await across.engine.call('xlsx.undo', [])
+    expect(await shown(across, 'A1', 'B1', 'A2', 'B2')).toEqual(['tall', 'r1', 'covered', 'seen'])
+    const down = await open([['wide', { f: '1+1', v: 2 }], ['c1', 'seen']], { tail: '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>' })
+    expect((await op(down, merge('A1:B2', 'down'))).dropped).toBe(1)
+    expect([await shown(down, 'A1', 'B1', 'B2'), await down.formula(0, 0, 1)]).toEqual([['wide', 'seen', ''], undefined])
+    await down.engine.call('xlsx.undo', [])
+    expect([await shown(down, 'A1', 'B1', 'B2'), await down.formula(0, 0, 1)]).toEqual([['wide', '2', 'seen'], '=1+1'])
   })
 
   test('a value in a row the filter hides is still not merged away', async () => {
