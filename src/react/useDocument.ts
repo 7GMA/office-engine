@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { HandoffContext } from './documentHandoff'
 import { passwordError, PasswordError } from '../core/filetype'
 import { extOf, PLAIN_EXT, unpackedName } from '../core/plain'
 import { CODE_EXT } from '../core/syntax'
@@ -60,21 +61,14 @@ export const openedFrom = new WeakMap<DocumentClient, DocSource>()
  * `ask`: asked for the password of a protected file (the document is `loading` meanwhile). Without it the state's `error`
  * is a `PasswordError`; set `options.password` to open the file again with one.
  */
-export function useDocument(src: DocSource | null | undefined, options: OpenOptions & { client?: DocumentClient } = {}, keep: boolean | 'all' = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
-  const { client: providedClient } = options
-  // a client handed from another view (the element moved to another document): the initial document,
-  // adopted once on mount; after that the hook manages clients normally
-  const initialClient = useRef<DocumentClient | null | undefined>(providedClient)
-  const mountSrc = useRef(src)
-  const [state, setState] = useState<Omit<DocumentState, 'retry'>>(() =>
-    providedClient
-      ? { client: providedClient, error: null, loading: false, progress: null }
-      : { client: null, error: null, loading: !!src, progress: null },
-  )
+export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep: boolean | 'all' = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
+  const [state, setState] = useState<Omit<DocumentState, 'retry'>>({ client: null, error: null, loading: !!src, progress: null })
   const { name, worker, credentials, language, password, nativeOdf } = options
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
   const mailKey = options.mail ? JSON.stringify(options.mail) : ''
   const shown = useRef<DocumentClient | null>(null)
+  const handoff = useContext(HandoffContext)
+  const adopted = handoff?.current && { client: handoff.current.client, loading: false, error: null, progress: null }
   // what the next document is opened with is what these are by then: a new one opens nothing again
   const latest = useRef({ name, worker, credentials, language, headersKey })
   latest.current = { name, worker, credentials, language, headersKey }
@@ -101,20 +95,17 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
     if (shown.current && shown.current !== c) shown.current.destroy()
     shown.current = c
   }
-  useEffect(() => () => show(null), [])
-  // adopts the handed-off client on mount: it belongs to this view from then on
-  useEffect(() => {
-    const c = initialClient.current
-    if (c === undefined) return
-    initialClient.current = undefined
-    if (c) {
-      c.adopt()
-      show(c)
-    }
+  useEffect(() => () => {
+    if (handoff?.current?.client !== shown.current) show(null)
   }, [])
   useEffect(() => {
-    // the handed-off client is already the document of this src: nothing to open
-    if (providedClient && src === mountSrc.current && shown.current === providedClient) return () => {}
+    if (handoff && adopted) {
+      handoff.current = undefined
+      show(adopted.client)
+      attempt.current.ext = extOf(latest.current.name ?? '')
+      setState(adopted)
+      return
+    }
     if (!src) {
       show(null)
       setState({ client: null, error: null, loading: false, progress: null })
@@ -177,7 +168,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       live = false
       giveUp.abort()
     }
-  }, [src, password, again, providedClient])
+  }, [src, password, again])
   useEffect(() => {
     const a = attempt.current
     if (src && (a.failed ? a.given !== given : !a.done && a.ext !== extOf(name ?? ''))) setAgain((n) => n + 1)
@@ -208,5 +199,6 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   const retry = useCallback(() => {
     if (attempt.current.failed) setAgain((n) => n + 1)
   }, [])
-  return { ...state, retry }
+  // The first render already belongs to the document being adopted, before its effects have run.
+  return { ...(adopted ?? state), retry }
 }

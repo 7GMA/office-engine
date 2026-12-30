@@ -58,24 +58,10 @@ export class DocumentClient {
   private listeners = new Map<keyof Events, Set<(d: unknown) => void>>()
   private urls = new Map<string, Promise<string>>()
   private destroyed = false
-  private released = false
 
   /** the document was closed (`destroy`): every call now fails with "Document closed" */
   get closed(): boolean {
     return this.destroyed
-  }
-
-  /**
-   * Hands the document to another view (the element moved to another document): `destroy` becomes a no-op until
-   * another view adopts the client. The document itself lives on in the worker, with its edits.
-   */
-  release() {
-    this.released = true
-  }
-
-  /** takes the document back from another view that released it: `destroy` works again */
-  adopt() {
-    this.released = false
   }
 
   private constructor(opts: OpenOptions) {
@@ -209,7 +195,7 @@ export class DocumentClient {
   }
 
   destroy() {
-    if (this.destroyed || this.released) return
+    if (this.destroyed) return
     this.destroyed = true
     this.worker?.terminate()
     this.engine?.dispose()

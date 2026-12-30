@@ -1,4 +1,5 @@
 import { createElement } from 'react'
+import { HandoffContext, type DocumentHandoff } from './react/documentHandoff'
 import { createRoot, type Root } from 'react-dom/client'
 import { DocViewer, type DocViewerProps } from './react/DocViewer'
 import type { Icons } from './react/edit/Toolbar'
@@ -7,7 +8,6 @@ import { createViewerController, type ViewerController } from './react/controlle
 import type { FontSource } from './core/fonts'
 import type { PdfJsSource } from './react/pdf/source'
 import { unnamedUser } from './react/unnamed'
-import type { DocumentClient } from './core/worker/client'
 
 export type MountOptions = Omit<DocViewerProps, 'styleTarget'>
 
@@ -35,12 +35,19 @@ export interface SaveEventDetail {
 
 /** Framework-free embedding: renders the viewer into `el`. */
 export function mount(el: HTMLElement, options: MountOptions): MountedViewer {
+  return mountViewer(el, options)
+}
+
+function mountViewer(el: HTMLElement, options: MountOptions, handoff?: DocumentHandoff): MountedViewer {
   let root: Root | null = createRoot(el)
   let props = options
   const ownController = createViewerController()
   let controller = options.controller ?? ownController
   const shadow = el.getRootNode() instanceof ShadowRoot ? (el.getRootNode() as ShadowRoot) : undefined
-  const render = () => root?.render(createElement(DocViewer, { ...props, controller, styleTarget: shadow }))
+  const render = () => {
+    const view = createElement(DocViewer, { ...props, controller, styleTarget: shadow })
+    root?.render(handoff ? createElement(HandoffContext.Provider, { value: handoff }, view) : view)
+  }
   render()
   return {
     get controller() { return controller },
@@ -84,8 +91,7 @@ export class OfficeViewerElement extends ElementBase {
   static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
   private viewer?: MountedViewer
   private mountedIn?: Document
-  /** the open document, handed to the new view when the element moves to another document */
-  private currentClient?: DocumentClient
+  private readonly handoff: DocumentHandoff = { moving: false }
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
   private readonly scrolled = new WeakMap<Element, [number, number]>()
   private readonly onScroll = (e: Event) => {
@@ -98,10 +104,7 @@ export class OfficeViewerElement extends ElementBase {
   private _fonts?: readonly FontSource[]
   private _pdfjs?: PdfJsSource
   // one function each for the element's life: a new one with every update would run the viewer's load effect again (a `load` event per update)
-  private readonly onLoad: NonNullable<MountOptions['onLoad']> = (client) => {
-    this.currentClient = client
-    this.dispatchEvent(new CustomEvent('load', { detail: { kind: client.kind, name: client.name } }))
-  }
+  private readonly onLoad: NonNullable<MountOptions['onLoad']> = (client) => this.dispatchEvent(new CustomEvent('load', { detail: { kind: client.kind, name: client.name } }))
   private readonly onError: NonNullable<MountOptions['onError']> = (error) => this.dispatchEvent(new CustomEvent('error', { detail: error }))
   private readonly onComment = (e: unknown) => this.dispatchEvent(new CustomEvent('comment', { detail: e }))
   /** what the last `dirty` event said */
@@ -177,14 +180,12 @@ export class OfficeViewerElement extends ElementBase {
 
   connectedCallback() {
     this.upgradeProperties()
-    let handoff: DocumentClient | undefined
     if (this.viewer) {
       if (this.mountedIn === this.ownerDocument) return this.restoreScroll()
-      // another document: the view is made anew there, the open document handed to it
-      // (its listeners and selection belong to the old one; the document lives in the worker)
-      handoff = this.currentClient
-      handoff?.release()
-      this.unmount(true)
+      // another document: the viewer's listeners and selection belong to the old one
+      this.handoff.moving = true
+      this.unmount()
+      this.handoff.moving = false
     }
     this.mountedIn = this.ownerDocument
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
@@ -192,7 +193,7 @@ export class OfficeViewerElement extends ElementBase {
     host.style.cssText = 'width:100%;height:100%'
     shadow.innerHTML = '<style>:host{display:block;height:480px;position:relative}</style>'
     shadow.appendChild(host)
-    this.viewer = mount(host, { ...this.props(), client: handoff })
+    this.viewer = mountViewer(host, this.props(), this.handoff)
     shadow.addEventListener('scroll', this.onScroll, true) // added once: the same function again is ignored
   }
 
@@ -210,15 +211,21 @@ export class OfficeViewerElement extends ElementBase {
     }
   }
 
-  private unmount(handoff = false) {
+  private unmount() {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
-    // on a handoff the document stays open with its edits; only a real teardown loses them
-    if (!handoff) {
-      this.currentClient = undefined
-      if (this.dirty) this.onDirtyChange(false)
+    if (!this.handoff.moving) this.closeDocument()
+  }
+
+  private closeDocument() {
+    // a second move or a removal may come before React has taken the document
+    if (this.handoff.current) {
+      this.handoff.current.saveSession.live = false
+      this.handoff.current.client.destroy()
+      this.handoff.current = undefined
     }
+    if (this.dirty) this.onDirtyChange(false)
   }
 
   /** a property set before the element was defined is an own property that hides the accessor: hand it over */
@@ -237,8 +244,10 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   private props(): MountOptions {
+    const src = this._file ?? this.getAttribute('src')
+    if (this.handoff.current && this.handoff.current.src !== src) this.closeDocument()
     return {
-      src: this._file ?? this.getAttribute('src'),
+      src,
       name: this.getAttribute('name') ?? undefined,
       language: this.getAttribute('language') || undefined,
       toolbar: this.hasAttribute('toolbar') ? this.getAttribute('toolbar') !== 'false' : undefined,
