@@ -733,6 +733,7 @@ export const de: Strings = {
     listOpen: 'Aus der Liste wählen',
     listEmpty: 'Die Liste hat keine Werte',
     listRefused: 'Diese Zelle nimmt nur einen Wert aus ihrer Liste an.',
+    listSourceBad: 'Das ist weder ein Zellbereich noch ein Name der Arbeitsmappe. Schreiben Sie etwa $A$1:$A$9 oder Tabelle2!$A$1:$A$9, oder einen definierten Namen.',
     replaceTooLong: (cells: string, more: number) => `Nicht ersetzt, eine Zelle fasst höchstens 32.767 Zeichen: ${cells}${more > 0 ? ` und ${more} weitere` : ''}.`,
     cellTooLong: 'Eine Zelle fasst höchstens 32.767 Zeichen: Es wurde nichts eingegeben.',
     limitChars: 'Eine Formel darf höchstens 8.192 Zeichen lang sein, Excels Grenze.',

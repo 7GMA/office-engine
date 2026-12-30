@@ -31,12 +31,12 @@ import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type 
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
 import { CELL_TOO_LONG, MAX_CELL_TEXT } from './limits'
-import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
+import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -3298,6 +3298,41 @@ export class XlsxEditor {
     return (await followChange(await this.tailsOf(), by, async () => undefined)).length > 0
   }
 
+  /**
+   * Throws unless `source` names cells for a list: a range, a name the workbook has, or a formula that gives a range.
+   * Excel does not open a file whose list reads anything else: `Pen Book` is the cells two names have in common.
+   */
+  private listSource(sheet: number, source: string): void {
+    const sheets = new Set(this.wb.sheets.map((s) => s.name.toLowerCase()))
+    // (a sheet of another workbook is not for this one to know)
+    const there = (name: string | undefined) => name === undefined || name.startsWith('[') || sheets.has(name.toLowerCase())
+    const cells = (a: Ast): boolean => {
+      switch (a.type) {
+        case 'ref':
+          return there(a.ref.sheet)
+        case 'range':
+          return cells(a.left) && cells(a.right)
+        case 'name': {
+          const own = a.sheet === undefined ? sheet : this.wb.sheets.findIndex((s) => s.name.toLowerCase() === a.sheet!.toLowerCase())
+          if (this.wb.names.get(a.name.toLowerCase())?.some((n) => n.local === undefined || n.local === own)) return true
+          const table = parseStructured(a.name)?.table
+          return table !== undefined && !!this.tableNamed(table)
+        }
+        case 'call':
+          return a.name === INTERSECT ? a.args.every(cells) : LIST_FUNCTIONS.has(a.name)
+        default:
+          return false
+      }
+    }
+    let ast: Ast | undefined
+    try {
+      ast = parseFormula(source.trim().replace(/^=/, ''))
+    } catch {
+      // (said below)
+    }
+    if (!ast || !cells(ast)) throw new Error(LIST_SOURCE_BAD)
+  }
+
   /** the style table grew: stores it, re-derives its css and returns the entries added after the first `before` */
   private restyled(ed: StyleEditor, before: number): NonNullable<XlsxEditResult['styles']> {
     const xml = ed.xml()
@@ -4784,6 +4819,8 @@ export class XlsxEditor {
         const there = this.used(d, R)
         const range: Range = { ...R, r1: Math.max(R.r0, there.r1), c1: Math.max(R.c0, there.c1) }
         const next = withoutRange(d.validations, R)
+        // (an operation of a room is applied as it was where it was made)
+        if (op.rule?.source !== undefined && !this.unchecked) this.listSource(sheet, op.rule.source)
         if (op.rule) {
           // the list these cells all had, edited: its messages are the file's own, and stay
           const had = validationAt(d.validations, R.r0, R.c0)
@@ -7165,6 +7202,9 @@ function setValidations(d: SheetData, list: DataValidation[]) {
   d.dirtyValidations = true
 }
 
+/** the functions that can give the cells of a list */
+const LIST_FUNCTIONS = new Set(['OFFSET', 'INDIRECT', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'IFERROR', 'SWITCH', 'XLOOKUP', 'LET', 'ANCHORARRAY'])
+
 /** values the dropdown of a list holds at most */
 const LIST_VALUES_MAX = 2000
 /** values of a list past which what is typed in its cells is not compared with them (it is let through) */
@@ -7182,7 +7222,7 @@ function listValidation(range: Range, rule: ListRule, had: DataValidation | unde
       if (!f1) throw new Error('empty')
       parseFormula(f1)
     } catch {
-      throw new Error('The cells of the list are not given as a range that reads: write them like $A$1:$A$9 or Sheet2!$A$1:$A$9, or as a defined name.')
+      throw new Error(LIST_SOURCE_BAD)
     }
     f1 = withFunctionPrefixes(f1)
   } else f1 = listFormula(rule.values ?? [])

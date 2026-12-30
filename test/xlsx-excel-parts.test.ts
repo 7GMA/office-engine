@@ -346,3 +346,20 @@ describe('the fields of a query table (#1247)', () => {
     expect((await fields(o)).length).toBe(3)
   })
 })
+
+describe('the source of a list (#1283)', () => {
+  const make = () => open({ sheets: [{ name: 'S', rows: rows([['Pen'], ['Book']]) }, { name: 'Other', rows: '' }], names: '<definedName name="Stock">S!$A$1:$A$2</definedName><definedName name="Mine" localSheetId="1">S!$A$1</definedName>' })
+  const give = (o: Opened, source: string) => op(o, { op: 'validate', range: range('C1'), rule: { source } })
+
+  test('words that name no cells are refused', async () => {
+    const o = await make()
+    for (const source of ['Pen Book', 'Pen', 'Mine', 'Nowhere!A1:A2', 'Stock Pen', '1,2', '"a"&"b"', 'SUM(A1:A2)', '5']) await expect(give(o, source)).rejects.toThrow('range')
+    await saved(o)
+  })
+
+  test('ranges, names and what gives a range are taken', async () => {
+    const o = await make()
+    for (const source of ['$A$1:$A$2', '=Other!$A$1:$A$9', 'stock', 'S!Stock', 'OFFSET($A$1,0,0,2,1)', 'INDIRECT("A1:A2")', '$A:$A', 'Stock $A$1:$A$2', '$A$1:INDEX($A:$A,2)']) await give(o, source)
+    await saved(o)
+  })
+})

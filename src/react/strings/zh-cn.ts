@@ -747,6 +747,7 @@ export const zhCn: Strings = {
     listEmpty: '列表中没有值',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: '此单元格只接受其列表中的值。',
+    listSourceBad: '这既不是单元格区域，也不是工作簿中的名称。请按 $A$1:$A$9 或 Sheet2!$A$1:$A$9 的形式填写，或使用定义的名称。',
     replaceTooLong: (cells: string, more: number) => `未替换（一个单元格最多容纳 32,767 个字符）：${cells}${more > 0 ? ` 等另外 ${more} 个` : ''}。`,
     cellTooLong: '一个单元格最多容纳 32,767 个字符：未输入任何内容。',
     limitChars: '公式最多可以有 8,192 个字符，这是 Excel 的限制。',
