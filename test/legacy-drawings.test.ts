@@ -188,6 +188,8 @@ describe('DOC drawings', () => {
     expect(drawn[2]).toContain('name="WordArt 3"')
     expect(drawn[2]).toContain('>Caption</w:t>')
     expect(drawn[2]).toContain('<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>')
+    // bent as Word bends it, and no room taken from its frame
+    expect(drawn[2]).toContain('fromWordArt="1"><a:prstTxWarp prst="textPlain">')
   })
 
   test('a drawing canvas in the line stays one drawing (#789)', async () => {
