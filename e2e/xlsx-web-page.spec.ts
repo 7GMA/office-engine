@@ -89,12 +89,13 @@ test('a right-to-left text ends where the filled cell before it begins', async (
 
 test('a line break of its own among the runs, and a text that only just fits, end where the number begins too', async () => {
   const run = (t: string, b = false) => `<r><rPr>${b ? '<b/>' : ''}<sz val="11"/><rFont val="Calibri"/></rPr><t xml:space="preserve">${t}</t></r>`
+  // ROOM 324010 fills about four fifths of the cell with both Carlito and Liberation Sans.
   const file = await book({
     styles: STYLES,
     sheets: [{
       name: 'S',
       head: '<cols><col min="1" max="1" width="16" customWidth="1"/></cols>',
-      rows: rows([[null, null, 1250], ['Fits in its cell', 7], ['Short', 7], [null, 7]]).replace('<row r="1">', '<row r="1"><c r="A1" t="s"><v>0</v></c>').replace('<row r="4">', '<row r="4"><c r="A4" t="s"><v>0</v></c>'),
+      rows: rows([[null, null, 1250], ['ROOM 324010', 7], ['Short', 7], [null, 7]]).replace('<row r="1">', '<row r="1"><c r="A1" t="s"><v>0</v></c>').replace('<row r="4">', '<row r="4"><c r="A4" t="s"><v>0</v></c>'),
     }],
     types: `<Override PartName="/xl/sharedStrings.xml" ContentType="${CT}.sharedStrings+xml"/>`,
     rels: '<Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>',
@@ -113,7 +114,7 @@ test('a line break of its own among the runs, and a text that only just fits, en
     }),
   )
   await page.close()
-  expect(got).toEqual([[`${LONG}end`, 'one more'], ['Fits in its cell', 'its cell'], ['Short', 'none'], [`${LONG}end`, 'its cell']])
+  expect(got).toEqual([[`${LONG}end`, 'one more'], ['ROOM 324010', 'its cell'], ['Short', 'none'], [`${LONG}end`, 'its cell']])
   expect(v.errors).toEqual([])
 })
 

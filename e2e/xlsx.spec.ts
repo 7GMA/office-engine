@@ -1601,8 +1601,8 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
   const text = (r: number, v: string, s = 1, attrs = '') => `<row r="${r}"${attrs}><c r="A${r}" s="${s}" t="inlineStr"><is><t>${v}</t></is></c></row>`
 
   test('a row without a height is as high as its wrapped text when the file opens (#178)', async () => {
-    const long = 'Taxi from the airport to the customer office and back again'
-    const v = await wrapped(text(2, long) + text(3, 'Line one\nLine two\nLine three') + text(4, 'No wrap\nwith a break', 0) + text(5, long, 1, ' ht="15"') + text(6, 'x'.repeat(60)))
+    const long = 'Taxi from the airport to the customer office, then to the station and back to the airport'
+    const v = await wrapped(text(2, long) + text(3, 'Line one\nLine two\nLine three') + text(4, 'No wrap\nhere', 0) + text(5, long, 1, ' ht="15"') + text(6, 'x'.repeat(60)))
     await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 20)
     const look = (start: string) =>
       v.page.evaluate((t) => {
@@ -1622,7 +1622,7 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     expect(await height(2)).toBeGreaterThanOrEqual(70)
     expect(await height(3)).toBeGreaterThanOrEqual(53)
     expect(await height(4)).toBe(20)
-    expect((await look('No wrap')).text).toBe('No wrapwith a break')
+    expect((await look('No wrap')).text).toBe('No wraphere')
     expect((await look('No wrap')).textH).toBeLessThan(20)
     // a height the file says stays
     expect(await height(5)).toBe(20)

@@ -84,7 +84,9 @@ describe('rows and columns are fitted to the last one that is meant (#721)', () 
     test(`a double click writes the heights of rows that are not fitted by themselves, ${what}: one step`, async () => {
       // (odd rows are wrapped, and merged over A and B where the case says so)
       const merges = merge ? `<mergeCells count="750">${many(750, (i) => `<mergeCell ref="A${2 * i - 1}:B${2 * i - 1}"/>`)}</mergeCells>` : ''
-      const { v, heights, until, undo, doubleClick } = await open(many(1500, (r) => `<row r="${r}" ht="60" customHeight="1">${text(`A${r}`, `${r} ${LONG}`, r % 2)}</row>`), head, '', merges)
+      // A and B together fit the original sentence in two lines with Carlito.
+      const description = merge ? `${LONG} ${LONG}` : LONG
+      const { v, heights, until, undo, doubleClick } = await open(many(1500, (r) => `<row r="${r}" ht="60" customHeight="1">${text(`A${r}`, `${r} ${description}`, r % 2)}</row>`), head, '', merges)
       await v.page.locator('.de-corner').click()
       await doubleClick('.de-grip-r[data-grip-row="0"]')
       const h = await until((h) => h.size === 750 && h.get(1499) !== 60)

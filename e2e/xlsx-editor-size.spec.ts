@@ -48,10 +48,12 @@ test('a long text is seen whole: the editor goes to the right edge of the grid, 
 })
 
 test('past the lower edge of the grid it scrolls, with the caret in view', async () => {
-  const v = await open([[FOX.repeat(90)]])
+  // With Carlito the shorter text fits almost entirely in the grid.
+  const text = FOX.repeat(140)
+  const v = await open([[text]])
   await v.clickCell('A1')
   await v.page.keyboard.press('F2')
-  await value(v, FOX.repeat(90))
+  await value(v, text)
   await v.page.keyboard.press('ControlOrMeta+End')
   const all = await editor(v)
   expect(all.bottom).toBeGreaterThanOrEqual(-1)
