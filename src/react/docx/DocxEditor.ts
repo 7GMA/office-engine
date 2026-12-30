@@ -1158,7 +1158,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
     let trackedCuts: Splice[] | undefined
     if (this.tracking && opts.history !== false && !opts.marked && !UNTRACKED.has(opts.label ?? '')) {
-      const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.tracksOnly || this.cutting)
+      const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported)
       trackedCuts = r.cuts
       next = r.next
       sel = r.sel
@@ -3276,20 +3276,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     data.setData('text/plain', text)
   }
 
-  /** what is taken out by `remove` is being cut: see `trackEdit` */
-  private cutting = false
-
   /** what a cut takes out: cells are emptied, paragraphs selected whole go, marks and all */
   remove(sel: Sel) {
-    this.cutting = true
-    try {
-      this.takeOut(sel)
-    } finally {
-      this.cutting = false
-    }
-  }
-
-  private takeOut(sel: Sel) {
     const [s, e] = ordered(this, sel)
     const r = this.cellRange(sel)
     if (r && r.cells > 1 && !this.wholeRange(s, e)) return this.emptyCells(r)
@@ -3361,7 +3349,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** Suggesting: marks all that cells of the table at `bi` hold deleted, objects too; the cells stay, and so does a table in one */
   private strikeCells(bi: number, cells: [ri: number, ci: number][]) {
     const mark = this.mark()
-    const text = this.cellText(bi, mark, true)
+    const text = this.cellText(bi, mark)
     const mixed: string[] = []
     for (const [ri, ci] of cells) {
       const cell = this.tableAt(bi)!.rows[ri].cells[ci]
@@ -3384,7 +3372,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * paragraphs that are new to it, and `write` changes those it has, each as any edit of text does. (Written with the
    * table, what somebody else types in them at the same moment would be lost.)
    */
-  private cellText(bi: number, mark: TrackMark | undefined, objects = this.tracksOnly || this.cutting) {
+  private cellText(bi: number, mark: TrackMark | undefined) {
     const marks = !this.client.info?.imported
     const own = (p: Paragraph) => p.end?.k === 'ins' && p.end.author === mark?.author
     const edits: [was: Paragraph[], next: Paragraph[]][] = []
@@ -3401,7 +3389,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         next[k] = { ...was.find((p, i) => i === was.length - 1 || !own(p))!, runs: next[k].runs, edited: true }
         // (all of what the cell held is replaced, whatever the two have in common)
         const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
-        const out = trackEdit(was, next, '0', all, all, mark, [0, 0], marks, objects).next
+        const out = trackEdit(was, next, '0', all, all, mark, [0, 0], marks).next
         const old = out.filter((p) => was.some((q) => q.pid === p.pid))
         // (the author's own paragraphs go, or are others by now: one edit of them all)
         if (old.length < was.length || old.some((p, i) => p.pid !== was[i].pid)) return edits.push([was, out]), cell

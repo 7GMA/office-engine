@@ -89,7 +89,10 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
       if (i === undefined) authors.set(k, (i = authors.size))
       return TRACK_COLORS[i % TRACK_COLORS.length]
     },
-    object: (x, f, behind, room) => drawObject(over(env, behind), x, image, diagram, f, room),
+    object: async (x, f, behind, room) => {
+      const obj = await drawObject(over(env, behind), x, image, diagram, f, room)
+      return obj && x.tc?.k === 'del' ? struckThrough(obj, parseColor(env.authorColor(x.tc.author))) : obj
+    },
   }
   // a diagram is drawn as a slide draws it
   const share = slideShare()
@@ -101,6 +104,18 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
+
+/** an object that a tracked change deletes: a line across it in the author's color, as through deleted text */
+function struckThrough(obj: Obj, color: Rgba | null): Obj {
+  if (!color) return obj
+  return {
+    ...obj,
+    draw: (x, y, out) => {
+      obj.draw(x, y, out)
+      out.push({ t: 'path', d: [{ k: 'M', x, y: y + obj.h }, { k: 'L', x: x + obj.w, y }], stroke: { paint: { t: 'color', color }, width: 1.5 } })
+    },
+  }
+}
 
 /** a picture, chart, text box or WordArt as something drawn at a place */
 async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, image: (target: string) => Promise<ImageData | null>, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues, room = 0): Promise<Obj | null> {
