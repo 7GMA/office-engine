@@ -1261,9 +1261,10 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
     // (written as before though edited in the view: the edit is not in the text, which `reads` says)
     if (n >= 0) {
       const [g] = gone.splice(n, 1)
-      // (another alt text is all there is to say of a picture; a comment edited, and written as it now reads, lost nothing)
-      const comment = g.lit.startsWith('<!--') && /^<!--[\s\S]*-->$/.test(c.lit) && textOf(u).includes(c.lit)
-      if ((c.kind !== 'picture' || g.target !== c.target) && !comment) out.changed.push(c)
+      // (another alt text is all there is to say of a picture; HTML edited, a tag or a comment, and written as the page
+      // now shows it, lost nothing)
+      const shown = (c.kind === 'html' || c.kind === 'tag') && /^<[\s\S]*>$/.test(c.lit) && textOf(u).includes(c.lit.replace(/\n/g, ' '))
+      if ((c.kind !== 'picture' || g.target !== c.target) && !shown) out.changed.push(c)
     } else out.added.push(c)
   }
   return out

@@ -1578,6 +1578,15 @@ const whole = (d: Doc, word: string) => {
   d.ed.input.lastSel = sel
   return sel
 }
+/** `part` of the paragraph that holds `word` selected */
+const part = (d: Doc, word: string, from: string, to = from) => {
+  const [pa, p] = find(d, word)
+  const sel = { a: { pa, o: textOf(p).indexOf(from) }, f: { pa, o: textOf(p).indexOf(to) + to.length } }
+  d.ed.input.sel = () => sel
+  d.ed.input.lastSel = sel
+  return sel
+}
+
 describe('a rule is never the first line of a file that had no front matter (#1273)', () => {
   const MD = '# Draft\n\n---\n\nFirst.\n\n---\n\nThank you.\n'
   test('the title above it deleted: the rule is written *** and all is read back', async () => {
@@ -1589,4 +1598,18 @@ describe('a rule is never the first line of a file that had no front matter (#12
     const out = await after(`---\nt: 1\n---\n\n${MD}`, (d) => opDelete(d.ed, whole(d, 'Draft')))
     expect(out).toEqual({ text: '---\nt: 1\n---\n\n---\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
   })
+})
+
+describe('HTML edited that reads as the page shows it is no loss (#1411)', () => {
+  for (const [md, word, from, to] of [
+    ['See <a href="https://example.com/v1">the page</a> for files.\n', 'See', 'v1', 'v2'],
+    ['<div>\n<img src="a.png" alt="old">\n</div>\n', 'old', 'old', 'new'],
+  ])
+    test(from, async () => {
+      const out = await after(md, (d) => {
+        const sel = part(d, word, from)
+        opInsert(d.ed, sel, to)
+      })
+      expect(out).toEqual({ text: md.replace(from, to), lost: [] })
+    })
 })
