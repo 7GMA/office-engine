@@ -883,7 +883,8 @@ function Viewer(props: DocViewerProps) {
     // (each time: saved since the last one, the source is unsaved again. Last: a host may save as it is told)
     setDirty(true)
     clearTimeout(reloadTimer.current)
-    if (srcFormat) reloadTimer.current = setTimeout(() => showPreview(text), 350)
+    // (by the time it runs the host may have given another name: what it is built with is read then, not now)
+    if (srcFormat) reloadTimer.current = setTimeout(() => previewLatest.current(text), 350)
   }
   /** the document built from the source as it is now takes the place of the one shown, once it is built */
   const showPreview = (text: string) => {
@@ -895,6 +896,7 @@ function Viewer(props: DocViewerProps) {
     builtFrom.set(preview, saveSession.source)
     setOpened({ src: preview, name: n, label: clientName, picked: !!opened && (!opened.live || opened.picked), converted: true, live: true })
   }
+  const previewLatest = useLatest(showPreview)
   // the pane closed while the page was held at an earlier text: the text as it is, whatever it shows. What cannot be
   // opened at all stays held, and the page says so (see below)
   useEffect(() => {

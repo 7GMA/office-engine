@@ -445,6 +445,28 @@ describe('the name of a text file is kept (#839)', () => {
     await v.page.waitForFunction(() => document.querySelector('.de-bar .de-title')?.textContent === 'other.markdown')
     expect((await savedFile(v)).name).toBe('other.markdown')
   })
+
+  for (const [when, first] of [
+    ['before the first preview', false],
+    ['over a preview', true],
+  ] as const) {
+    test(`a new name from the host between a key in the pane and the preview, ${when}, is kept (#1169)`, async () => {
+      const v = await open('hello\n', 'a.md')
+      await pane(v)
+      if (first) await built(v, () => retype(v, 'hello', 'hello one'))
+      // the key and the new name in one task of the page: the preview's time cannot come between them
+      await built(v, () =>
+        input(v).evaluate((el: HTMLTextAreaElement) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'typed\n')
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          window.__setProps({ name: 'other.markdown' })
+        }),
+      )
+      await v.page.locator('.de-page-inner', { hasText: 'typed' }).waitFor()
+      expect(await v.title()).toBe('other.markdown')
+      expect((await savedFile(v)).name).toBe('other.markdown')
+    })
+  }
 })
 
 describe('a source that cannot be drawn', () => {
