@@ -825,6 +825,8 @@ export const de: Strings = {
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',
     cellsGone: 'Es wurde nichts geändert: Die ausgewählten Zellen sind nicht mehr da',
     notUndone: 'Rückgängig wurde nicht ausgeführt',
+    stepLeftUndo: 'Nicht rückgängig gemacht: Andere haben die Zellen dieses Ausschneidens inzwischen geändert. Erneutes Rückgängig nimmt den Schritt davor zurück.',
+    stepLeftRedo: 'Nicht wiederholt: Andere haben die Zellen dieses Ausschneidens inzwischen geändert.',
     notEntered: (text: string) => `Nicht eingegeben: ${text}`,
     sheetGone: (text: string) => `Das Blatt, in das Sie geschrieben haben, wurde von jemand anderem gelöscht. Nicht eingegeben: ${text}`,
     drawings: {

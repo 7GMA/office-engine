@@ -2134,6 +2134,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const editNow = useRef(edit)
   editNow.current = edit
   const cellGone = str.xlsx.cellGone
+  // (a step Undo or Redo left as it is in a room: said, or the key would seem to have done nothing)
+  const { stepLeftUndo, stepLeftRedo } = str.xlsx
+  useEffect(() => client.on('collab:left', (kind) => store.say(kind === 'undo' ? stepLeftUndo : stepLeftRedo)), [client, store, stepLeftUndo, stepLeftRedo])
   useEffect(
     () =>
       client.on('collab:xlsx', (res) => {

@@ -854,6 +854,8 @@ export const en = {
     cellGone: 'The cell you were typing in was deleted by someone else',
     cellsGone: 'Nothing was changed: the cells that were selected are no longer there',
     notUndone: 'Undo was not done',
+    stepLeftUndo: 'Not undone: others have changed the cells of this cut since. Undo again takes back the step before.',
+    stepLeftRedo: 'Not redone: others have changed the cells of this cut since.',
     notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,
     drawings: {

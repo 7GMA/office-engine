@@ -648,7 +648,10 @@ export class XlsxCollab implements Adapter<XOp> {
     // (only measured, so it takes no ids: `aged` counts them)
     const undo = this.reverts([{ kind: 'op', id: of[0].id, block: true }, { kind: 'op', id: of[1].id }], 'prev', () => ops[0].id)
     // (the columns of a table renamed are named back)
-    return this.client.direct('collab.xlsx.records', of.map((op) => op.id)).then((recs) => undo.map((op, i) => ({ ...op, rec: recs[i], ...(of[i].renamed ? { renamed: of[i].renamed } : {}) })))
+    return this.client.direct('collab.xlsx.records', of.map((op) => op.id)).then((recs) =>
+      // (each says what stands in the other, see `Peer.move`: as large again)
+      undo.map((op, i) => ({ ...op, rec: recs[i], ...(recs[1 - i] ? { peers: [{ rec: recs[1 - i]! }] } : {}), ...(of[i].renamed ? { renamed: of[i].renamed } : {}) })),
+    )
   }
 
   /**
@@ -660,15 +663,22 @@ export class XlsxCollab implements Adapter<XOp> {
     // of a step of several, all or nothing: asked before any is taken
     let peers: (Peer | null)[] | undefined
     if (steps.length > 1) {
-      const whole = await this.client.direct('collab.xlsx.whole', steps.map((e) => e.id), which, steps.find((e) => e.moved)?.with)
+      const paste = steps.find((e) => e.moved)
+      const whole = await this.client.direct('collab.xlsx.whole', steps.map((e) => e.id), which, paste?.with, paste?.id)
       if (!whole) {
         this.pass(...steps)
+        this.client.notify('collab:left', which === 'prev' ? 'undo' : 'redo')
         if (only || this.done !== done) return null
         return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
       }
       peers = whole.map((p, i) => p && (steps[i].block ? { ...p, block: true as const } : p))
     }
-    const ops = this.reverts(steps, which).map((op, i) => (peers ? { ...op, peers: peers.filter((p, j): p is Peer => j !== i && !!p) } : op))
+    const reverts = this.reverts(steps, which)
+    const ops = reverts.map((op, i) => {
+      if (!peers) return op
+      const move = peers[i]?.move
+      return { ...op, ...(move ? { move } : {}), peers: peers.flatMap((p, j) => (j !== i && p ? [{ ...p, op: reverts[j].id }] : [])) }
+    })
     let all: (XlsxEditResult | null)[]
     try {
       all = (await this.submitAll!(ops)) as (XlsxEditResult | null)[]
@@ -681,6 +691,12 @@ export class XlsxCollab implements Adapter<XOp> {
     // nothing of it is here to take back, what it changed is gone: the step is left, and the one before it taken
     const gone = steps.filter((_, i) => ops[i].rec === null || all[i]?.stale)
     if (gone.length) this.pass(...gone)
+    // (the cells changed while this was being asked for: the step of a cut is left as a whole)
+    if (all.some((r) => r?.left)) {
+      this.client.notify('collab:left', which === 'prev' ? 'undo' : 'redo')
+      await this.trim().then(() => this.publishHistory())
+      return null
+    }
     if (gone.length < steps.length) await this.trim().then(() => this.publishHistory())
     else if ((steps.length === 1 || all.every((r) => r?.stale)) && !only && this.done === done) return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
     if (steps.some((x) => x.table)) {
@@ -829,6 +845,17 @@ export class XlsxCollab implements Adapter<XOp> {
     delete op.renamed
     delete op.did
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind, this.rev < WHOLE_REV || undefined)
+    // (an Undo of cells cut made again after what others did meanwhile can turn out not to stand: its author is told)
+    if (res?.left && kind !== 'local') {
+      if (kind === 'replay' && op.t === 'revert') {
+        const step = [...this.undoStack, ...this.redoStack].filter((e): e is Own => e.kind === 'op' && e.id === op.target)
+        if (step.length) {
+          this.pass(...[...this.undoStack, ...this.redoStack].filter((e) => e.kind === 'op' && step.some((x) => x.id === e.id || x.with === e.id || e.with === x.id)))
+          this.client.notify('collab:left', op.which === 'prev' ? 'undo' : 'redo')
+        }
+      }
+      return { result: null, undo: rec }
+    }
     if (op.t === 'book') {
       if (op.op.op === 'delete') this.born.delete(op.op.path)
       if (res?.added) this.born.set(res.added, op.id)

@@ -839,6 +839,8 @@ export const zhCn: Strings = {
     cellGone: '正在编辑的单元格已被其他人删除',
     cellsGone: '未作任何更改：所选单元格已不存在',
     notUndone: '撤销未执行',
+    stepLeftUndo: '未撤销：其他人已更改了此次剪切涉及的单元格。再次撤销将撤销上一步。',
+    stepLeftRedo: '未重做：其他人已更改了此次剪切涉及的单元格。',
     notEntered: (text: string) => `未录入：${text}`,
     sheetGone: (text: string) => `正在编辑的工作表已被其他人删除。未输入的内容：${text}`,
     drawings: {

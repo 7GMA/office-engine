@@ -622,6 +622,8 @@ export interface XlsxEditResult {
   undone?: boolean
   /** in a room: an Undo or Redo of a comment with nothing left to take back (others deleted or answered it) */
   stale?: boolean
+  /** with `stale`: the step is of cells cut and pasted, which have been changed since: none of it was taken back */
+  left?: true
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */

@@ -431,7 +431,7 @@ export interface Methods {
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
   /** whether a step of several operations can be taken whole (see `XlsxCollabWorker.whole`) */
-  'collab.xlsx.whole'(ops: string[], which: 'prev' | 'next', cut?: string): (Peer | null)[] | null
+  'collab.xlsx.whole'(ops: string[], which: 'prev' | 'next', cut?: string, paste?: string): (Peer | null)[] | null
   /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
   'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
@@ -459,6 +459,8 @@ export interface Events {
   'xlsx:progress': SheetProgress
   /** collaboration: remote (or rebased) XLSX changes applied on this client */
   'collab:xlsx': XlsxEditResult
+  /** a step of this person's in a room that Undo or Redo left as it is: others have changed its cells since */
+  'collab:left': 'undo' | 'redo'
   /** collaboration: a slide (or the slide list) changed remotely */
   'collab:pptx': PptxCollabResult
   /** the document opened, but not whole: what is missing from it (more columns in a CSV than a sheet holds…) */

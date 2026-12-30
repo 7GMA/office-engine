@@ -4211,6 +4211,59 @@ export class XlsxEditor {
     return res
   }
 
+  /**
+   * Whether the cells that `paste` moved, after `cut` cleared them where they were, can all be moved back (`which`
+   * 'prev') or moved again: each is still where that left it, and the place it goes to is free for it (nobody wrote
+   * there since, no sort and no row or column put something else there, and none of them was deleted). Else the whole
+   * step is left as it is: a part of it would leave a cell twice, or nowhere. Told by the cells alone, so every copy
+   * that holds them answers alike.
+   */
+  async cutStands(cut: XRec, paste: XRec, which: 'prev' | 'next'): Promise<boolean> {
+    await this.ready()
+    const at = (path: string) => this.wb.sheets.findIndex((s) => s.path === path)
+    const [from, to] = [at(cut.sheet), at(paste.sheet)]
+    if (from < 0 || to < 0) return false
+    type Cell = XRec['cells'][number]
+    const text = (e: XEntry | null | undefined, f: string | undefined) => (f !== undefined ? '=' + f : !e || e[0] === T_EMPTY ? '' : e[0] === T_SST ? 'v' + T_STR + String(e[3] ?? '') : 'v' + e[0] + String(e[1]))
+    // (a table that goes keeps its header cells where the cut leaves them: they are not among the cells that move)
+    const tables = [...(cut.tables ?? []), ...(paste.tables ?? [])]
+    const header = (side: 'was' | 'is', path: string, key: number) =>
+      tables.some((m) => {
+        const g = m[side]
+        return !!g && (side === 'was' ? m.from : m.to) === path && Math.floor(key / MAX_COL) === g.r0 && key % MAX_COL >= g.c0 && key % MAX_COL <= g.c1
+      })
+    const moved = (list: Cell[], side: 'prev' | 'next', of: 'was' | 'is', path: string) =>
+      list.filter((c) => text(c[side], side === 'prev' ? c.prevF : c.nextF) !== '' && !header(of, path, c.key)).sort((a, b) => a.key - b.key)
+    const sources = moved(cut.cells, 'prev', 'was', cut.sheet)
+    const goals = moved(paste.cells, 'next', 'is', paste.sheet)
+    // (rows or columns deleted in one of the two places only)
+    if (sources.length !== goals.length || sources.some((c, i) => c.prevF === undefined && goals[i].nextF === undefined && text(c.prev, undefined) !== text(goals[i].next, undefined))) return false
+    const said = await this.renamedSince([...(cut.columns ?? []), ...(paste.columns ?? [])])
+    return this.holding(async () => {
+      const rows = (i: number, list: Cell[]) => list.map((c) => ({ sheet: i, r0: Math.floor(c.key / MAX_COL), r1: Math.floor(c.key / MAX_COL) }))
+      await this.hold([...rows(from, sources), ...rows(to, goals)])
+      const now = (i: number, key: number) => {
+        const d = this.sheet(i)
+        const e = getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)
+        const f = d.formulas.get(key)
+        if (f !== undefined) return '=' + f
+        if (!e || e[0] === T_EMPTY || this.wb.calc.spilledAt(i, key)) return ''
+        return e[0] === T_SST ? 'v' + T_STR + (this.wb.sst[e[1] as number] ?? '') : 'v' + e[0] + String(e[1])
+      }
+      const held = (e: XEntry | null, f: string | undefined, key: number) => text(e, said(f, key))
+      // (where the two places overlap: a cell that holds what the other operation left in it is free once that is taken back)
+      const other = new Map(
+        from !== to ? [] : (which === 'prev' ? paste.cells.map((c): [number, string] => [c.key, held(c.next, c.nextF, c.key)]) : cut.cells.map((c): [number, string] => [c.key, held(c.prev, c.prevF, c.key)])),
+      )
+      const free = (i: number, key: number, empty: string) => {
+        const there = now(i, key)
+        return there === empty || there === other.get(key)
+      }
+      if (which === 'prev') return goals.every((c) => now(to, c.key) === held(c.next, c.nextF, c.key)) && sources.every((c) => free(from, c.key, held(c.next, c.nextF, c.key)))
+      return sources.every((c) => now(from, c.key) === held(c.prev, c.prevF, c.key)) && goals.every((c) => free(to, c.key, held(c.prev, c.prevF, c.key)))
+    })
+  }
+
   /** sets the cells / layout touched by `ch` to its `which` state, recorded as a new change */
   async restoreRecord(ch: Change, which: 'prev' | 'next'): Promise<XlsxEditResult> {
     return this.recompute(await this.holding(() => this.restored(ch, which)))
@@ -7747,18 +7800,45 @@ function needsWrite(d: SheetData): boolean {
   return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.dirtyFilter || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0 || d.dirtyValidations
 }
 
-const ruleKey = (v: DataValidation) => JSON.stringify([v.a, v.f1, v.f2, v.ranges.map((g) => [g.r0, g.c0, g.r1, g.c1])])
 
 /**
  * The rules after a change that moved some (`left`: as it left them) is taken back or made again (`to`), where the
- * rules are `now`: as they were when nobody changed them since, else the rules the change made go and those it took
- * away come back, beside what others have set.
+ * rules are `now`: as they were when nobody changed them since. Else, cell by cell: the cells whose rules the change
+ * changed get theirs back where they are still as it left them, the rest stays as it is. A rule somebody has taken off
+ * cells since (removed, replaced, moved by a sort) is given to no cell again: it could not be told from one they took
+ * off the cells it is to come back to, which had none by then.
  */
 function restoreRules(now: DataValidation[], left: DataValidation[], to: DataValidation[]): DataValidation[] {
-  const [is, was, will] = [now, left, to].map((list) => list.map(ruleKey))
-  if (now === left || (is.length === was.length && is.every((k, i) => k === was[i]))) return to
-  const [made, kept] = [new Set(was), new Set(will)]
-  return [...now.filter((_, i) => !made.has(is[i]) || kept.has(is[i])), ...to.filter((_, i) => !made.has(will[i]))]
+  const what = (v: DataValidation) => JSON.stringify([Object.entries(v.a).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)), v.f1, v.f2])
+  const byRule = (list: DataValidation[]) => {
+    const out = new Map<string, DataValidation>()
+    for (const v of list) {
+      const k = what(v)
+      const had = out.get(k)
+      out.set(k, had ? { ...had, ranges: [...had.ranges, ...v.ranges] } : v)
+    }
+    return out
+  }
+  const [is, was, will] = [now, left, to].map(byRule)
+  /** the rectangles of `a` outside those of `b` */
+  const beyond = (a: DataValidation | undefined, b: DataValidation | undefined): Range[] => (!a ? [] : (b?.ranges ?? []).reduce((rest, g) => withoutRange(rest, g), [a]).flatMap((v) => v.ranges))
+  const differ = (a: Map<string, DataValidation>, b: Map<string, DataValidation>) => [...new Set([...a.keys(), ...b.keys()])].flatMap((k) => [...beyond(a.get(k), b.get(k)), ...beyond(b.get(k), a.get(k))])
+  const changed = differ(is, was)
+  if (!changed.length) return to
+  // (what is taken off cells by others comes back to none)
+  for (const [k, v] of will) {
+    if (!beyond(was.get(k), is.get(k)).length) continue
+    const had = was.get(k)!
+    const ranges = had.ranges.flatMap((g) => withinRange([v], g).flatMap((x) => x.ranges))
+    if (ranges.length) will.set(k, { ...v, ranges })
+    else will.delete(k)
+  }
+  const kept = [...will.values()]
+  let regions = differ(was, will)
+  for (const g of changed) regions = withoutRange([{ ranges: regions, a: {} }], g).flatMap((v) => v.ranges)
+  let out = now
+  for (const g of regions) out = [...withoutRange(out, g), ...withinRange(kept, g)]
+  return out === now ? now : [...byRule(out).values()]
 }
 
 /** the rules of the cells of `range` as a string, whatever their order (to tell whether somebody changed them) */

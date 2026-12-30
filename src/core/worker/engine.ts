@@ -507,7 +507,7 @@ export class Engine {
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.whole':
-        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined)
+        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined, args[3] as string | undefined)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
       case 'collab.xlsx.records':
