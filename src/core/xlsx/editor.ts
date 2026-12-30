@@ -6811,7 +6811,8 @@ export class XlsxEditor {
     // shared formula groups whose master was overwritten → dependents get explicit formulas
     const fix = new Map<number, string>()
     const broken = new Set<number>()
-    for (const [si, g] of d.shared) if (d.edited.has(g.master)) broken.add(si)
+    // (a row written again from the model has its first cell as a plain formula too: a sort, a format on many cells)
+    for (const [si, g] of d.shared) if (d.edited.has(g.master) || d.rewrite.has(Math.floor(g.master / MAX_COL))) broken.add(si)
     if (broken.size) {
       for (const [key, si] of d.depOf) {
         if (!broken.has(si) || d.edited.has(key)) continue

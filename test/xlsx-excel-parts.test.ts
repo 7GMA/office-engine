@@ -177,3 +177,21 @@ describe('the drawing of notes openpyxl writes (#1210)', () => {
     expect((await call(again, 'comments.list')).length).toBe(count)
   })
 })
+
+describe('a shared formula whose first cell is written again (#1211)', () => {
+  const make = () =>
+    open({
+      sheets: [{ name: 'S', rows: rows(Array.from({ length: 6 }, (_, i) => [6 - i, 2, i === 0 ? { f: 'A1*B1', v: 12, shared: { si: 0, ref: 'C1:C6' } } : { f: '', v: (6 - i) * 2, shared: { si: 0 } }])) }],
+    })
+
+  test.each([
+    ['sorted in part', (o: Opened) => op(o, { op: 'sort', range: range('A1', 'C3'), col: 0 })],
+    ['sorted and undone', async (o: Opened) => (await op(o, { op: 'sort', range: range('A1', 'C3'), col: 0 }), call(o, 'xlsx.undo'))],
+  ])('%s: the cells below keep their formulas', async (_, edit) => {
+    const o = await make()
+    await edit(o)
+    const xml = await (await saved(o)).text(SHEET)
+    expect(xml).toContain('<f>A4*B4</f>')
+    expect(xml).toContain('<f>A6*B6</f>')
+  })
+})
