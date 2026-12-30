@@ -193,7 +193,9 @@ test('the slide, and the sheet, another is on has a mark in the list', async () 
   await goTo(bob, 1)
   await until(() => marked(ann), [['1', 'Bob']])
   await command(ann, 1, 'Move slide down')
-  await until(async () => (await marked(ann)).map(([n]) => n).join() === (await place(bob)).n, true)
+  // The two numbers agree before the move, too. Wait for both to show the new place.
+  await until(async () => (await place(bob)).n, '2')
+  await until(() => marked(ann), [['2', 'Bob']])
 
   const [cat, dan] = await pair('sample.xlsx')
   const tabs = (v: Viewer) => v.page.evaluate(() => [...document.querySelectorAll('.de-tab')].flatMap((t, i) => (t.querySelector('.de-peers-at') ? [i] : [])))
