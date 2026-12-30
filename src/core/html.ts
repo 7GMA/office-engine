@@ -49,9 +49,9 @@ export interface PastedPara {
   align?: Align
   /** a paragraph that is not read from text: a diagram's drawing (see `htmlParas`) */
   atom?: ImportPara
-  /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has */
   /** the `<br>` of a file that ends the block it stands in, left out of the runs */
   br?: LElement
+  /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has. Of a cell of a file: the look the cell gives its text */
   blank?: RunSet
   /** a paste: what our own clipboard says of the paragraph (see docx/own-para.ts) */
   own?: OwnPara
@@ -347,7 +347,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   // (a page's or a table's is behind the text, not of it; a cell and a row of cells are filled with theirs, see `tableOf`)
   if (!base.paste && BACKED.test(el.tagName)) {
     const back = attrHex(el.getAttribute('bgcolor'))
-    if (back) s.box = CELLS.test(el.tagName) ? undefined : back
+    if (back) s.box = back
   }
   const st = base.look?.(el) ?? el.style
   if (st.fontWeight) s.b = st.fontWeight === 'bold' || st.fontWeight === 'bolder' || Number(st.fontWeight) >= 600
@@ -404,7 +404,7 @@ function light(color: string | undefined): boolean {
 }
 
 /** the background text is given: its own, or, light text in a dark box, that of the box: without it, it would not be seen */
-export const backOf = (c: Ctx): string | undefined => c.hl ?? (c.box && light(c.color) && !light(c.box) ? c.box : undefined)
+export const backOf = (c: Ctx): string | undefined => (c.box && light(c.color) && !light(c.box) && (!c.hl || light(c.hl)) ? c.box : c.hl)
 
 function toRun(text: string, c0: Ctx): Inline {
   const hl = backOf(c0)
@@ -1087,8 +1087,12 @@ const background = (el: HElement, look: HStyle) => hex(look.backgroundColor) ?? 
 export function lookIn(el: HElement, base: Ctx): Ctx {
   const s = styleOf(el, base)
   if (!/^T(?:ABLE|R|D|H|HEAD|BODY|FOOT)$/.test(el.tagName)) return s
-  if (background(el, base.look?.(el) ?? el.style)) {
-    delete s.hl
+  const fill = background(el, base.look?.(el) ?? el.style)
+  if (fill) {
+    // (over a background that is behind the table, the text of a file has that of the cells: the page's is in the
+    // document's *Normal* style, which would show in the cells where the text has none of its own)
+    if (base.hl && !base.paste) s.hl = fill
+    else delete s.hl
     delete s.box
   }
   return s
@@ -1132,7 +1136,12 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
       if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
       const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
-      if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
+      if (file) {
+        if (!paras.length) paras.push({ runs: [], el: el as LElement })
+        // (what is typed in it, or in a cell made like it, has the look the cell gives its text)
+        const look = (toRun('', cc) as { d?: RunSet }).d
+        if (look) for (const p of paras) p.blank ??= look
+      }
       return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })

@@ -316,7 +316,7 @@ export function placeOf(el: Styled, outer: Place): Place {
 
 /** a number of `rgb()` or `hsl()`: a percentage is so many hundredths of `whole`, a bare one counts in steps of `one` */
 function amount(v: string, whole: number, one = 1): number {
-  const m = /^([-+]?(?:\d+\.?\d*|\.\d+))(%|deg)?$/.exec(v)
+  const m = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+))(%|deg)?$/.exec(v)
   return !m ? NaN : m[2] === '%' ? (Number(m[1]) / 100) * whole : Number(m[1]) * one
 }
 

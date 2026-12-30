@@ -162,3 +162,27 @@ describe('tables made by chance', () => {
     expect(seen.size).toBeGreaterThan(110)
   }, 60_000)
 })
+
+describe('cells on a page that has a background of its own', () => {
+  const page = (table: string) => `<body style="background:#f4f4f4">\n<p>intro</p>\n${table}\n</body>\n`
+
+  test('the text has the background of its cell, not of the page, and typing writes none into the file', async () => {
+    for (const table of ['<table><tr><td style="background:#1a1a2e;color:#ffffff">white</td></tr></table>', '<table><tr style="background:#1a1a2e;color:white"><td>white</td></tr></table>', '<table bgcolor="#1a1a2e"><tr><td><font color="white">white</font></td></tr></table>']) {
+      const src = page(table)
+      expect([table, (await html(src))[0]]).toEqual([table, '#1a1a2e|white #ffffff on #1a1a2e'])
+      expect(await typed(src, 0, 'r')).toBe(src.replace('>white<', '>whiter<'))
+    }
+  })
+
+  test('light text in a `bgcolor` cell of a table inside a cell keeps that background', async () => {
+    const src = '<table><tr><td><table><tr><td bgcolor="navy"><font color="white">w</font></td></tr></table></td></tr></table>\n'
+    expect(await html(src)).toEqual(['|w #ffffff on #000080'])
+    expect(await html(page(src))).toEqual(['|w #ffffff on #000080'])
+  })
+})
+
+test('a number of a color that is very long and wrong is given up at once', async () => {
+  const at = performance.now()
+  expect(await html(`<table><tr><td style="color:rgb(${'1'.repeat(100_000)}x,0,0)">a</td></tr></table>`)).toEqual(['|a'])
+  expect(performance.now() - at).toBeLessThan(3000)
+})

@@ -232,6 +232,22 @@ test.each(LOOKS)('the look of the page is not said again: %s', async (_, edits, 
   expect(lost).toEqual([])
 })
 
+test('a cell with a color of its own gives it to what is typed in it and in a row or column put in beside it, on a page with a background too', async () => {
+  const cells = ['style="background:#1b6e4f;color:#ffffff"', 'style="background:#ffffff;color:#000000"', 'bgcolor="navy"', 'style="color:#cc0000"', '']
+  for (const page of ['background:#f4f4f4', 'background:#121212;color:#eeeeee', 'color:#333333;font-size:20px', ''])
+    for (const cell of cells) {
+      const row = (a: string, b: string) => `<tr><td ${cell}>${a}</td><td ${cell}>${b}</td></tr>`
+      const src = `<body style="${page}">\n<p>one</p>\n<table>\n${row('Desk', '')}\n</table>\n</body>\n`
+      const told = [page, cell]
+      const file = async (edits: Edit[]) => ((r) => [...told, r.text, r.lost])(await edited(src, edits))
+      expect(await file([type(() => place('1.0.1.0'), 'new')])).toEqual([...told, src.replace('></td>', '>new</td>'), []])
+      expect(await file([type(() => place('1.0.0.0', 2), 'new')])).toEqual([...told, src.replace('Desk', 'Denewsk'), []])
+      const td = cell ? `<td ${cell}>` : '<td>'
+      expect(await file([table('rowBelow', '1.0.0.0'), type(() => place('1.1.0.0'), 'new')])).toEqual([...told, src.replace('</tr>\n', `</tr>\n<tr>${td}new</td>${td}</td></tr>\n`), []])
+      expect(await file([table('colRight', '1.0.1.0'), type(() => place('1.0.2.0'), 'new')])).toEqual([...told, src.replace('</tr>\n', `${td}new</td></tr>\n`), []])
+    }
+})
+
 test('what a table gives its text is not said at a paragraph or a cell of it (#1410)', async () => {
   const src = '<p>Prices from January.</p>\n<table style="color:#0066cc;background:#eeeeee">\n<tr><td>Colors of the table</td></tr>\n</table>\n'
   expect((await edited(src, [type((d) => at(d, 'Prices', 19), ' on')])).text).toBe(src.replace('January', 'January on'))
