@@ -1059,6 +1059,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   vertical-align: top;
 }
 .de-stbl .de-diag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* (lines of merged cells that no cell can have as a border: see GridLines) */
+.de-stbl-lines { position: absolute; inset: 0; pointer-events: none; }
+.de-stbl-lines > * { position: absolute; }
 .de-hidden-slide { opacity: 0.55; }
 
 /* ---------------------------------------------------------------- pdf */

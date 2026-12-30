@@ -862,7 +862,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const copy = table.cloneNode(true) as HTMLTableElement
     Object.assign(copy.style, { visibility: 'hidden', position: 'absolute', left: '0', top: '0', width: `${width}px` })
     copy.querySelectorAll<HTMLElement>(':scope > colgroup > col').forEach((c, i) => (c.style.width = `${(el.cols[i] * width) / total}px`))
-    copy.querySelectorAll('td').forEach((td) => (td.style.height = '0'))
+    copy.querySelectorAll<HTMLElement>('tr, td').forEach((x) => (x.style.height = '0'))
     table.parentElement!.appendChild(copy)
     const out = Array.from(copy.rows, (tr, i) => {
       // (an empty cell draws nothing: it is as high as the line that would be typed in it)

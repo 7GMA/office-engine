@@ -19,12 +19,13 @@ import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { langOf, useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
+import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
 import { fitDiagram, gradStops, LUMA, pathFill, patternMix, pictureSteps, rectGradientSvg } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
 import { getSel } from '../edit/input'
 import { photoTurn } from '../edit/picture'
-import { sizeObserver } from '../common/dom'
+import { sizeObserver, winOf } from '../common/dom'
 
 /**
  * A click on a field or an equation (one thing, not editable) puts the caret beside it, on the side clicked: inside it
@@ -958,7 +959,91 @@ function CellView({ cell, client, live, h, sid, at, editing, width }: { width: n
   )
 }
 
+/**
+ * Lines over a table (see `loosened`), placed by its rows as they are laid out: a row grows with its text, also while
+ * that is typed. In parts of the whole, so that the zoom does not matter.
+ */
+function GridLines({ lines, rows, cols, rtl }: { lines: GridLine[]; rows: { cells: TCell[] }[]; cols: number[]; rtl?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useIsoLayoutEffect(() => {
+    const over = ref.current!
+    const table = over.previousElementSibling as HTMLTableElement
+    const [right, below] = Array.from(over.children).slice(lines.length)
+    const place = () => {
+      const px = (el: Element, side: 'width' | 'height') => parseFloat(winOf(el).getComputedStyle(el)[side])
+      const [w, h] = [px(over, 'width'), px(over, 'height')]
+      // (not shown: its rows are seen again when it is)
+      if (!(w > 0 && h > 0)) return
+      // Whatever turns, flips or slants the table (its own box, the shadow of its group, the page around the viewer): the
+      // sizes a style has are those before that, and the middle of an element is the middle of its bounding box after it.
+      // So the middles, along the ways from that of the whole to its right side and to its bottom, say where things are.
+      const middle = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return [r.left + r.width / 2, r.top + r.height / 2]
+      }
+      const o = middle(over)
+      const way = (el: Element) => middle(el).map((v, i) => v - o[i])
+      const cross = (a: number[], b: number[]) => a[0] * b[1] - a[1] * b[0]
+      const [across, down] = [way(right), way(below)]
+      const area = cross(across, down)
+      /** the middle of an element, in parts of the whole (seen from its edge, nothing can be told: the middle of it) */
+      const at = (el: Element) => (Math.abs(area) > 1e-6 * w * h ? [cross(way(el), down), cross(across, way(el))].map((v) => 0.5 + v / area / 2) : [0.5, 0.5])
+
+      const body = table.tBodies[0]
+      const [bx, by] = at(body)
+      const wide = cols.reduce((a, b) => a + b, 0)
+      // the lines between the columns, from the side the first one is at, and those between the rows
+      const xs: number[] = []
+      if (wide && rows.every((r) => r.cells.length <= cols.length)) {
+        const part = px(body, 'width') / w
+        xs.push((rtl ? 1 - bx : bx) - part / 2)
+        for (const c of cols) xs.push(xs[xs.length - 1] + (c / wide) * part)
+      } else {
+        // the file does not say the width of every column: they are where the browser put their cells
+        const spans = spansOf(rows.map((r) => r.cells))
+        rows.forEach((r, ri) => {
+          let td = 0
+          r.cells.forEach((c, ci) => {
+            const cell = c.hidden ? undefined : table.rows[ri].cells[td++]
+            if (!cell) return
+            const [mid, half] = [at(cell)[0], cell.offsetWidth / w / 2]
+            xs[ci] = (rtl ? 1 - mid : mid) - half
+            xs[ci + spans[ri][ci][1]] = xs[ci] + 2 * half
+          })
+        })
+        // (no cell begins or ends there)
+        for (let i = 1; i < xs.length; i++) xs[i] ??= xs[i - 1]
+      }
+      const x = (i: number) => (rtl ? 1 - xs[i] : xs[i])
+      const high = Array.from(table.rows, (tr) => px(tr, 'height') / h)
+      const ys = [by - high.reduce((a, b) => a + b, 0) / 2]
+      for (const part of high) ys.push(ys[ys.length - 1] + part)
+      // (a column with no width may come out a hair below 0, which is no width to the browser: the one before would stay)
+      const pc = (part: number) => `${Math.max(0, part) * 100}%`
+      lines.forEach(({ upright, line, from, to }, i) => {
+        const [x0, x1] = upright ? [x(line), x(line)] : [x(rtl ? to : from), x(rtl ? from : to)]
+        const [y0, y1] = upright ? [ys[from], ys[to]] : [ys[line], ys[line]]
+        Object.assign((over.children[i] as HTMLElement).style, { left: `${x0 * 100}%`, width: pc(x1 - x0), top: `${y0 * 100}%`, height: pc(y1 - y0) })
+      })
+    }
+    place()
+    const sized = sizeObserver(table, place)
+    for (const row of table.rows) sized.observe(row)
+    return () => sized.disconnect()
+  }, [lines, rows, cols, rtl])
+  return (
+    <div ref={ref} aria-hidden className="de-stbl-lines">
+      {lines.map(({ upright, stroke }, i) => (
+        <div key={i} style={upright ? { borderLeft: strokeCss(stroke), transform: 'translateX(-50%)' } : { borderTop: strokeCss(stroke), transform: 'translateY(-50%)' }} />
+      ))}
+      <i style={{ left: '100%', top: '50%' }} />
+      <i style={{ left: '50%', top: '100%' }} />
+    </div>
+  )
+}
+
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+  const { rows, lines } = useMemo(() => loosened(el.rows, el.rtl), [el.rows, el.rtl])
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
       <table className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
@@ -968,13 +1053,15 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
           ))}
         </colgroup>
         <tbody>
-          {el.rows.map((r, ri) => (
-            <tr key={ri}>
+          {rows.map((r, ri) => (
+            // (a row whose cells are all merged with those of another has no cell to say its height)
+            <tr key={ri} style={{ height: r.h }}>
               {r.cells.map((c, ci) => (c.hidden ? null : <CellView key={ci} cell={c} client={client} live={live} h={r.h} sid={el.sid} at={[ri, ci]} editing={editing} width={el.cols.slice(ci, ci + Math.max(1, c.colSpan)).reduce((a, b) => a + b, 0)} />))}
             </tr>
           ))}
         </tbody>
       </table>
+      {lines.length > 0 && <GridLines lines={lines} rows={rows} cols={el.cols} rtl={el.rtl} />}
     </div>
   )
 }

@@ -485,6 +485,15 @@ class SlideDrawer {
         edge(cell.bb, x, y + h, x + w, y + h)
         edge(cell.bl, x, y, x, y + h)
         edge(cell.br, x + w, y, x + w, y + h)
+        for (const { side, at, stroke } of cell.pieces ?? []) {
+          if (side === 'bt' || side === 'bb') {
+            const [px, py] = [left(ci + at, 1), side === 'bt' ? y : y + h]
+            edge(stroke, px, py, px + (cols[ci + at] ?? 0), py)
+          } else {
+            const px = side === 'bl' ? x : x + w
+            edge(stroke, px, ys[ri + at], px, ys[ri + at + 1])
+          }
+        }
       }
     }
     return [{ t: 'group', transform: boxMatrix(el.box), items: [...fills, ...texts, ...borders] }]

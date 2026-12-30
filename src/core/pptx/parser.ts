@@ -19,7 +19,7 @@ import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
 import { boundsOf } from './group-fx'
-import { tableEdges } from './table-edges'
+import { spansOf, tableEdges, type StylePart } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
@@ -2513,8 +2513,8 @@ class SlideRenderer {
     const flag = (k: string) => tblPr?.a[k] === '1' || tblPr?.a[k] === 'true'
     const styleId = kid(tblPr, 'tableStyleId')?.t.trim()
     // (a style the file names and does not define is one of PowerPoint's own: the two with no style are known by id,
-    // any other is drawn as the default one)
-    const ts = styleId ? (this.tableStyles.get(styleId) ?? plainTableStyle(styleId) ?? DEFAULT_TABLE_STYLE) : undefined
+    // any other is drawn as the default one; a table that names none has the grid)
+    const ts = styleId ? (this.tableStyles.get(styleId) ?? plainTableStyle(styleId) ?? DEFAULT_TABLE_STYLE) : plainTableStyle(NO_STYLE_TABLE_GRID)
     const trs = kids(tbl, 'tr')
     const nRows = trs.length
     const nCols = cols.length
@@ -2522,64 +2522,58 @@ class SlideRenderer {
     // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
     const rtl = flag('rtl')
 
-    // the parts of the style a cell belongs to, each with the rows and columns it covers
-    const parts = (ri: number, ci: number) => {
-      const out: { el: XEl; rank: number; rows: [number, number]; cols: [number, number] }[] = []
-      const [all, wide]: [[number, number], [number, number]] = [[0, nRows - 1], [0, nCols - 1]]
-      // (the rank is the part's place in the order Office gives them, whatever else the cell is in: an edge is settled
-      // between two cells by it)
-      const add = (rank: number, n: string, rows: [number, number], cols: [number, number]) => {
-        const el = kid(ts, n)
-        if (el) out.push({ el, rank, rows, cols })
-      }
-      add(0, 'wholeTbl', all, wide)
-      const bodyRi = ri - (flag('firstRow') ? 1 : 0)
-      if (flag('bandRow') && bodyRi >= 0) add(1, bodyRi % 2 === 0 ? 'band1H' : 'band2H', [ri, ri], wide)
-      const bodyCi = ci - (flag('firstCol') ? 1 : 0)
-      if (flag('bandCol') && bodyCi >= 0) add(2, bodyCi % 2 === 0 ? 'band1V' : 'band2V', all, [ci, ci])
-      if (flag('firstCol') && ci === 0) add(3, 'firstCol', all, [ci, ci])
-      if (flag('lastCol') && ci === nCols - 1) add(4, 'lastCol', all, [ci, ci])
-      if (flag('lastRow') && ri === nRows - 1) add(5, 'lastRow', [ri, ri], wide)
-      if (flag('firstRow') && ri === 0) add(6, 'firstRow', [ri, ri], wide)
-      // the corner cells, over the row and the column they are in
-      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(7, at, [ri, ri], [ci, ci])
-      corner('lastRow', 'lastCol', 'seCell')
-      corner('lastRow', 'firstCol', 'swCell')
-      corner('firstRow', 'lastCol', 'neCell')
-      corner('firstRow', 'firstCol', 'nwCell')
-      return out
+    const merged = (v: string | undefined) => v === '1' || v === 'true'
+    const tcs = trs.map((tr) => kids(tr, 'tc').map((tc) => ({ tc, colSpan: num(tc.a.gridSpan, 1)!, rowSpan: num(tc.a.rowSpan, 1)!, hidden: merged(tc.a.hMerge) || merged(tc.a.vMerge) })))
+    const spans = spansOf(tcs)
+
+    // the parts of the style that are on, by name: one the style does not have leaves its row or column to the bands
+    const styled = new Map<string, StylePart & { el: XEl }>()
+    // (the rank is the part's place in the order Office gives them, whatever else a cell is in: an edge is settled
+    // between two cells by it)
+    TABLE_PARTS.forEach(([n, ...flags], rank) => {
+      const el = flags.every(flag) ? kid(ts, n) : undefined
+      if (el) styled.set(n, { el, name: n, rank, sides: new Map((kid(kid(el, 'tcStyle'), 'tcBdr')?.c ?? []).map((s) => [s.n, this.stroke(kid(s, 'ln'), kid(s, 'lnRef'))])) })
+    })
+    /** the parts a cell belongs to: a merged one to the last row or column when it reaches it */
+    const partsOf = (ri: number, ci: number) => {
+      const [rows, cols] = spans[ri][ci]
+      // (a row or column the style has no part for has no corner cells either, though the style may have some)
+      const [first, last] = [ri === 0 && styled.has('firstRow'), ri + rows === nRows && styled.has('lastRow')]
+      const [start, end] = [ci === 0 && styled.has('firstCol'), ci + cols === nCols && styled.has('lastCol')]
+      const [bodyRi, bodyCi] = [ri - (styled.has('firstRow') ? 1 : 0), ci - (styled.has('firstCol') ? 1 : 0)]
+      const names = [
+        'wholeTbl', bodyRi >= 0 && `band${(bodyRi % 2) + 1}H`, bodyCi >= 0 && `band${(bodyCi % 2) + 1}V`, end && 'lastCol', start && 'firstCol', last && 'lastRow', first && 'firstRow',
+        // the corner cells, over the row and the column they are in
+        last && end && 'seCell', last && start && 'swCell', first && end && 'neCell', first && start && 'nwCell',
+      ]
+      return names.flatMap((n) => (n && styled.get(n)) || [])
     }
+    const parts = tcs.map((row, ri) => row.map((_, ci) => partsOf(ri, ci)))
 
     // the lines of all cells at once: an edge has one, whichever of its two cells names it
-    const merged = (v: string | undefined) => v === '1' || v === 'true'
     const edges = tableEdges(
-      trs.map((tr, ri) =>
-        kids(tr, 'tc').map((tc, ci) => {
+      tcs.map((row, ri) =>
+        row.map(({ tc }, ci) => {
           const own: Record<string, Stroke | undefined> = {}
           for (const [tag, side] of [['lnL', 'left'], ['lnR', 'right'], ['lnT', 'top'], ['lnB', 'bottom']]) {
             const el = kid(kid(tc, 'tcPr'), tag)
             // (one that says no paint, a width alone, leaves it to the table style)
             if (el?.c.some((c) => c.n.endsWith('Fill'))) own[side] = this.stroke(el, undefined)
           }
-          return {
-            parts: parts(ri, ci).map(({ el, ...p }) => ({ ...p, sides: new Map((kid(kid(el, 'tcStyle'), 'tcBdr')?.c ?? []).map((s) => [s.n, this.stroke(kid(s, 'ln'), kid(s, 'lnRef'))])) })),
-            own,
-            colSpan: num(tc.a.gridSpan, 1)!,
-            rowSpan: num(tc.a.rowSpan, 1)!,
-            hidden: merged(tc.a.hMerge) || merged(tc.a.vMerge),
-          }
+          return { parts: parts[ri][ci], own }
         }),
       ),
+      spans,
     )
 
     const rows = trs.map((tr, ri) => {
-      const cells: TCell[] = kids(tr, 'tc').map((tc, ci) => {
+      const cells: TCell[] = tcs[ri].map(({ tc, colSpan, rowSpan, hidden }, ci) => {
         const tcPr = kid(tc, 'tcPr')
         let fill: Fill | undefined
         // what the table style says of the cell's text
         const look: RunProps = {}
         const bord: Record<string, Stroke | undefined> = dict({})
-        for (const { el: sp } of parts(ri, ci)) {
+        for (const { el: sp } of parts[ri][ci]) {
           const tcStyle = kid(sp, 'tcStyle')
           const f = this.fill(kid(tcStyle, 'fill'), part.rels) ?? this.themeFill(kid(tcStyle, 'fillRef'))
           if (f) fill = f
@@ -2600,7 +2594,7 @@ class SlideRenderer {
         const textEl = kid(tc, 'txBody')
         // the text of a cell of the slide's own table is editable, so an empty one has a body too
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
-        if (!text && sid !== undefined && !(tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true')) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
+        if (!text && sid !== undefined && !hidden) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
           const [l, r] = [emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marR, 91440))]
           text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]
@@ -2612,7 +2606,8 @@ class SlideRenderer {
         const [falls, rises] = rtl ? (['bltr', 'tlbr'] as const) : (['tlbr', 'bltr'] as const)
         const down = diagonal('lnTlToBr', 'tl2br')
         const up = diagonal('lnBlToTr', 'tr2bl')
-        const { left: start, right: end, top, bottom } = edges[ri][ci]
+        const { left: start, right: end, top, bottom, pieces } = edges[ri][ci]
+        const sides = { left: rtl ? 'br' : 'bl', right: rtl ? 'bl' : 'br', top: 'bt', bottom: 'bb' } as const
         return {
           text,
           fill: fill ?? tableFill,
@@ -2622,9 +2617,10 @@ class SlideRenderer {
           br: rtl ? start : end,
           bt: top,
           bb: bottom,
-          colSpan: num(tc.a.gridSpan, 1)!,
-          rowSpan: num(tc.a.rowSpan, 1)!,
-          hidden: tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true',
+          ...(pieces.length && !hidden ? { pieces: pieces.map((p) => ({ ...p, side: sides[p.side] })) } : {}),
+          colSpan,
+          rowSpan,
+          hidden,
         }
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
@@ -2635,6 +2631,12 @@ class SlideRenderer {
 
 /** `v` under `key`, or nothing at all: what is not said does not hide what is inherited */
 const some = <K extends string>(key: K, v: string | undefined) => (v ? ({ [key]: v } as Record<K, string>) : {})
+
+/** the parts of a table style, each over those before it, with what switches them on */
+const TABLE_PARTS = [
+  ['wholeTbl'], ['band1H', 'bandRow'], ['band2H', 'bandRow'], ['band1V', 'bandCol'], ['band2V', 'bandCol'], ['lastCol', 'lastCol'], ['firstCol', 'firstCol'], ['lastRow', 'lastRow'], ['firstRow', 'firstRow'],
+  ['seCell', 'lastRow', 'lastCol'], ['swCell', 'lastRow', 'firstCol'], ['neCell', 'firstRow', 'lastCol'], ['nwCell', 'firstRow', 'firstCol'],
+]
 
 const NO_STYLE_NO_GRID = '{2D5ABB26-0587-4C30-8999-92F81FD0307C}'
 const NO_STYLE_TABLE_GRID = '{5940675A-B579-460E-94D1-54222C63F5DA}'
