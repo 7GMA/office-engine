@@ -1392,11 +1392,17 @@ const OWNED_REL = new Set([
 const isOwned = (type: string) => OWNED_REL.has(type.slice(type.lastIndexOf('/') + 1))
 
 /**
- * Lets go of relationships that are gone: an element naming one by its id would name a part that is not there. A link
- * (`a:hlinkClick r:id="rId7" action="ppaction://hlinksldjump"`, on a run or on a shape) to a deleted slide is removed,
- * the text or the shape stays: a jump with no slide to go to is not a link PowerPoint opens, and the id of the removed
- * relationship would have it ask to repair the file. (Not checked against PowerPoint, which is not at hand; it is what a
- * file with no such link looks like.) Anything else holding the id loses the attribute.
+ * Lets go of relationships that are gone, in any part that had them: an element naming one by its id would name a part
+ * that is not there. This is where everything that names a slide by a relationship is taken out when the slide goes
+ * (Undo puts the parts back as they were):
+ * - a link (`a:hlinkClick r:id="rId7" action="ppaction://hlinksldjump"`, on a run, a shape, a picture, an action
+ *   button; `hlinkHover`, `hlinkMouseOver`) is removed, the text or the shape stays;
+ * - an entry of a list of slides is removed: of the presentation (`p:sldId`), of a custom show and of the outline view
+ *   in `viewProps.xml` (`p:sld`, which the schema does not take without its id);
+ * - anything else holding the id loses the attribute.
+ * Sections and zooms name slides by their number in the list instead (`syncSections`, `zoomsGone`), and the text
+ * templates kept of other slides are cleaned when they are used (`dropDeadLinks`). (Not checked against PowerPoint,
+ * which is not at hand; it is what a file with no such link or entry looks like.)
  */
 async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], slideIds?: Set<string>): Promise<string[]> {
   if (!/\.xml$/i.test(part) || !pres.pkg.has(part)) return []
@@ -1431,7 +1437,7 @@ async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], sl
       for (const m of c.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
         if (!prefixes.has(m[1]) || !gone.has(m[3] ?? m[4] ?? '')) continue
         changed = true
-        if (/^(hlink\w+|sldId)$/.test(local(c.q))) return false
+        if (/^(hlink\w+|sldId|sld)$/.test(local(c.q))) return false
         setAttr(c, `${m[1]}:${m[2]}`, undefined)
       }
       visit(c)
@@ -1627,11 +1633,6 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       const entry = kidsOf(lst, 'sldId').find((x) => rels.get(getAttr(x, 'r:id') ?? '')?.target === s.path)
       if (entry) lst.c.splice(lst.c.indexOf(entry), 1)
       syncSections(root, lst)
-      // a custom show names its slides by their relationship, which goes with the slide
-      for (const show of kidsOf(kidOf(root, 'custShowLst'), 'custShow')) {
-        const list = kidOf(show, 'sldLst')
-        if (list) list.c = list.c.filter((c) => !(isNode(c) && rels.get(getAttr(c, 'r:id') ?? '')?.target === s.path))
-      }
       pres.pkg.setPart(pres.mainPath, serialize(nodes))
       // its comments go with it
       const roots = await slideRoots(pres, s.path)

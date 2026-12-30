@@ -265,8 +265,10 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
+ * - 126: deleting a slide takes its entry out of the outline view (`viewProps.xml`), and text written to a slide takes
+ *   no link whose relationship went with a deleted slide: a copy of before would keep both
  */
-export const OPS_REV = 124
+export const OPS_REV = 126
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
