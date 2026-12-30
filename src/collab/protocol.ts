@@ -287,7 +287,9 @@
  *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
  *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
  *   edit's `lines` which paragraph went where when the words do not say it). A paste
- *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
+ *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them
  */
 export const OPS_REV = 127
 
