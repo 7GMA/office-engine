@@ -195,3 +195,62 @@ describe('a shared formula whose first cell is written again (#1211)', () => {
     expect(xml).toContain('<f>A6*B6</f>')
   })
 })
+
+describe('the totals row of a table (#1212)', () => {
+  const table = `<table xmlns="${NS}" id="1" name="Pay" displayName="Pay" ref="A1:C4" totalsRowCount="1"><autoFilter ref="A1:C3"/><tableColumns count="3"><tableColumn id="1" name="Who" totalsRowLabel="Total"/><tableColumn id="2" name="Hours" totalsRowFunction="sum"/><tableColumn id="3" name="Pay" totalsRowFunction="custom"><totalsRowFormula>SUM(Pay[Pay])*2</totalsRowFormula></tableColumn></tableColumns></table>`
+  const make = () =>
+    open({
+      sheets: [
+        {
+          name: 'S',
+          rows: rows([['Who', 'Hours', 'Pay'], ['Ann', 1, 10], ['Bo', 2, 20], ['Total', { f: 'SUBTOTAL(109,Pay[Hours])', v: 3 }, { f: 'SUM(Pay[Pay])*2', v: 60 }]]),
+          tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>',
+        },
+      ],
+      types: override('xl/tables/table1.xml', `${CT}.table+xml`),
+      parts: { 'xl/worksheets/_rels/sheet1.xml.rels': rels([['t', 'table', '../tables/table1.xml']]), 'xl/tables/table1.xml': table },
+    })
+  const part = async (o: Opened) => (await saved(o)).text('xl/tables/table1.xml')
+
+  test('untouched, the part is as the file had it', async () => {
+    const o = await make()
+    await o.set(0, 'B2', '5')
+    expect(await part(o)).toBe(table)
+  })
+
+  test.each([
+    ['a label typed', 'A4', 'Sum', 'name="Who" totalsRowLabel="Sum"'],
+    ['another function', 'B4', '=SUBTOTAL(104,Pay[Hours])', 'name="Hours" totalsRowFunction="max"'],
+    ['a formula of one’s own', 'B4', '=1+1', 'name="Hours" totalsRowFunction="custom"><totalsRowFormula>1+1</totalsRowFormula>'],
+    ['another formula of one’s own', 'C4', '=SUM(Pay[Pay])', '<totalsRowFormula>SUM(Pay[Pay])</totalsRowFormula>'],
+    ['text in place of a function', 'B4', 'all', 'name="Hours" totalsRowLabel="all"'],
+    ['a number in place of a label', 'A4', '7', 'name="Who"/>'],
+    ['a number in place of a formula', 'C4', '7', 'name="Pay"/>'],
+    ['a formula in place of a label', 'A4', '=SUBTOTAL(103,Pay[Who])', 'name="Who" totalsRowFunction="count"'],
+  ])('%s', async (_, cell, input, want) => {
+    const o = await make()
+    await o.set(0, cell, input)
+    expect(await part(o)).toContain(want)
+    await call(o, 'xlsx.undo')
+    expect(await part(o)).toBe(table)
+  })
+
+  test('Replace all, and a paste over the row', async () => {
+    const o = await make()
+    await call(o, 'xlsx.replace', 0, 'Total', 'Sum')
+    expect(await part(o)).toContain('totalsRowLabel="Sum"')
+    await op(o, { op: 'paste', range: range('A4', 'B4'), from: { r0: 9, c0: 0 }, cells: [[[2, 'End', 0], [0, 5, 0]]] })
+    const xml = await part(o)
+    expect(xml).toContain('totalsRowLabel="End"')
+    expect(xml).not.toContain('totalsRowFunction="sum"')
+  })
+
+  test('a copy of the sheet says the same of its own table', async () => {
+    const o = await make()
+    await o.set(0, 'A4', 'Sum')
+    await call(o, 'xlsx.bookOp', { op: 'duplicate', index: 0 })
+    const out = await saved(o)
+    const copy = out.paths.find((p) => /tables\/table\d+\.xml$/.test(p) && p !== 'xl/tables/table1.xml')!
+    expect(await out.text(copy)).toContain('totalsRowLabel="Sum"')
+  })
+})

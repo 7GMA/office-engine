@@ -46,7 +46,7 @@ import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
-import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
+import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
@@ -6199,6 +6199,8 @@ export class XlsxEditor {
           drawing: (xml) => (sd?.measure ? fitDrawing(xml, sd.measure, measureOf(sd)) : xml),
         }, duplicateXml(source))
         await copyComments(pkg, this.wb.comments, src.path, path)
+        // (the copy's tables are the source's parts, which are fitted to the cells only as a file is written)
+        if (sd && needsWrite(sd)) await this.fitTotalsRows(pkg, path, sd, made.formula)
         lacks = made.lacks
         const xml = made.xml
         this.newSheets.set(path, xml)
@@ -6621,6 +6623,7 @@ export class XlsxEditor {
       pkg.setPart(info.path, () => this.rewrite(info.path, d))
       await this.dropUnusedLinks(pkg, info)
       await this.fitDrawings(pkg, info.path, d)
+      await this.fitTotalsRows(pkg, info.path, d)
     }
     if (any || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
@@ -6800,6 +6803,29 @@ export class XlsxEditor {
     if (!pkg.has(path)) return
     await pkg.addRel(this.wb.mainPath, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles', path)
     await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml')
+  }
+
+  /**
+   * The tables of the sheet at `path` say of their totals rows what the cells of `d` hold now: typed, pasted, filled,
+   * replaced or sorted, all of it is in the cells when the file is written. `said`: a formula as the sheet at `path` has it.
+   */
+  private async fitTotalsRows(pkg: OpcPackage, path: string, d: SheetData, said: (formula: string) => string = (f) => f): Promise<void> {
+    for (const rel of (await pkg.rels(path)).values()) {
+      if (rel.external || !rel.type.endsWith('/table') || !pkg.has(rel.target)) continue
+      const xml = await pkg.text(rel.target)
+      const row = totalsRow(xml)
+      if (row === undefined) continue
+      await d.pages?.ensure(row, row)
+      const next = fitTotals(xml, (r, c) => {
+        const key = r * MAX_COL + c
+        if (!d.structural && !d.rewrite.has(r) && !d.edited.has(key)) return undefined
+        const formula = d.formulas.get(key)
+        if (formula !== undefined) return { formula: said(formula), array: d.arrays.has(key) }
+        const e = getEntry(d, r, c)
+        return { text: e?.[0] === T_SST ? this.wb.sst[e[1] as number] : e?.[0] === T_STR ? String(e[1]) : undefined }
+      })
+      if (next !== xml) pkg.setPart(rel.target, next)
+    }
   }
 
   /** Streams the original sheet XML, patching only rows that contain edits. */
