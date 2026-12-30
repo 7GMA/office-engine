@@ -12,6 +12,7 @@ import { refuseLongComment, tooLongComment } from '../core/xlsx/comment-limit'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
+import { textFollows } from './xlsx-typed'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type Peer, type XOp } from './xlsx-ops'
 import type { CommentOp } from './comments'
 import { checkSheetName } from '../core/names'
@@ -912,6 +913,10 @@ export class XlsxCollab implements Adapter<XOp> {
       const o = { op: op.op.op, ...shiftOf(op) }
       seen = { ...res, moved: { axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n } }
     } else if (kind !== 'remote' && res?.sorted) seen = { ...res, sorted: undefined }
+    if (kind === 'remote' && seen) {
+      const follows = textFollows(op, seen, this.meta.sheets)
+      if (follows) seen = { ...seen, follows }
+    }
     if (isStructural(op)) {
       this.moved++
       // What was done before stays to be taken back: the worker moves its records with what moved. Only a step nothing

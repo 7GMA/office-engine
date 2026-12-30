@@ -1,12 +1,12 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
+import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, TextFollows, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE, TABLE_OVERLAP, FAULT_MESSAGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
 import { colName, MAX_ROWS, T_BOOL, T_NUM } from '../../core/xlsx/workbook'
 import { bandsOf, overlaps, within, without } from '../../core/xlsx/areas'
-import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
+import { closeFormula, followTyped, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
 import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
@@ -1693,9 +1693,11 @@ const LIST_CARD_H = 240
  * The Name box: the address or the name of what is selected; an address or a name typed in it is gone to with Enter.
  * The text is shown as text, and the field lies over it, seen while it is typed in.
  */
-function NameBox({ text, field, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
+function NameBox({ text, field, follow, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; follow: (apply: (change: (body: string) => string) => void) => () => void; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
   const str = useStrings()
   const [typed, setTyped] = useState<string | null>(null)
+  // (an address typed and not gone to yet goes with its cells)
+  useEffect(() => follow((change) => setTyped((v) => (v === null ? null : change(v)))), [follow])
   const label = useId()
   return (
     <>
@@ -1870,6 +1872,31 @@ interface EditState {
   stamp?: { text: string; value: number; fmt: string; time?: boolean }
   /** the name taken from the list, and where: nothing more is offered for it as it stands */
   chosen?: { s: number; text: string }
+}
+
+/** the editor's formula after somebody else's change (`TextFollows`): the text, the caret and what is being pointed at */
+function followEdit(e: EditState, f: TextFollows, pathOf: (id: string) => string, idAt: (path: string) => string): EditState {
+  const home = pathOf(e.sheet)
+  const move = (text: string, places: number[] = []) => {
+    if (!isFormula(text)) return { text, at: places }
+    const x = followTyped(text.slice(1), (g) => f.text(g, home, { r: e.r, c: e.c }), places.map((p) => Math.max(0, p - 1)))
+    return { text: '=' + x.text, at: x.at.map((p, i) => (places[i] ? p + 1 : 0)) }
+  }
+  const p = e.point
+  const value = move(e.value, [e.caret, e.caretEnd, p?.s ?? 0, p?.e ?? 0, e.noSuggest ?? 0])
+  const initial = move(e.initial).text
+  const refused = e.refused === undefined ? undefined : move(e.refused).text
+  let point = p
+  if (p) {
+    const path = pathOf(p.sheet)
+    const a = f.cell(path, p.ar, p.ac)
+    const b = f.cell(path, p.fr, p.fc)
+    point = a && b && a.path === b.path ? { s: value.at[2], e: value.at[3], sheet: a.path === path ? p.sheet : idAt(a.path), ar: a.r, ac: a.c, fr: b.r, fc: b.c } : undefined
+  }
+  const [caret, caretEnd] = value.at
+  const same = value.text === e.value && caret === e.caret && caretEnd === e.caretEnd
+  if (same && initial === e.initial && refused === e.refused && JSON.stringify(point) === JSON.stringify(p)) return e
+  return { ...e, value: value.text, initial, caret, caretEnd, sync: same ? e.sync : e.sync + 1, point, ...(refused === undefined ? {} : { refused }), ...(e.noSuggest ? { noSuggest: value.at[4] } : {}) }
 }
 
 const NO_NAMES: BookName[] = []
@@ -2180,7 +2207,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if (!to) {
             setEdit(null)
             setToast(cellGone)
-          } else if (to[0] !== e.r || to[1] !== e.c) setEdit({ ...e, r: to[0], c: to[1] })
+          } else if (to[0] !== e.r || to[1] !== e.c) setEdit((was) => was && { ...was, r: to[0], c: to[1] })
         }
         if (res.sheet !== place()) return
         // (the row the view keeps on top goes with its cells: the rows above it are not all as high as each other)
@@ -2206,6 +2233,31 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         })
       }),
     [client, sheet, setEdit, cellGone],
+  )
+  // What is typed and not entered holds addresses as a cell's formula does: the formula in the editor, with the
+  // reference being pointed at, and the text of a box that takes one, follow what a collaborator moves or renames.
+  const pathOf = useCallback((id: string) => (client.info.xlsx as WorkbookMeta).sheets[store.indexOf(id)]?.path ?? '', [client, store])
+  useEffect(
+    () =>
+      client.on('collab:xlsx', (res) => {
+        const f = res.follows
+        if (!f) return
+        const idAt = (path: string) => store.idOf((client.info.xlsx as WorkbookMeta).sheets.findIndex((x) => x.path === path))
+        const pd = pointDrag.current
+        const on = editNow.current?.point?.sheet
+        const at = pd && on !== undefined ? f.cell(pathOf(on), pd.ar, pd.ac) : null
+        if (pd && at) pointDrag.current = { ...pd, ar: at.r, ac: at.c }
+        setEdit((e) => e && followEdit(e, f, pathOf, idAt))
+      }),
+    [client, store, setEdit, pathOf],
+  )
+  /** a box that takes a reference follows too (`change` is given the reference, without `=` or `#`) */
+  const followBox = useCallback(
+    (apply: (change: (body: string) => string) => void) =>
+      client.on('collab:xlsx', ({ follows: f }) => {
+        if (f) apply((body) => followTyped(body, (g) => f.text(g, pathOf(sid))).text)
+      }),
+    [client, pathOf, sid],
   )
   // (before the selection follows what a collaborator moved: told in the order the listeners were added)
   useEffect(() => {
@@ -4045,7 +4097,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const queue = gathering()!.queue
     const last = queue[queue.length - 1]
     // (a character: it comes as text. Shift+Space after text is one; else it selects the row)
-    if (e.key.length === 1 && (!mod || (e.ctrlKey && e.altKey)) && !(e.code === 'Space' && e.shiftKey && (!last || 'key' in last))) return
+    if (e.key.length === 1 && (!mod || (e.ctrlKey && e.altKey)) && !(e.code === 'Space' && e.shiftKey && (!last || 'key' in last))) {
+      // (a command of a menu leaves the keys with the grid itself: the field takes the character from there)
+      if (editRef.current && e.target !== editRef.current) editRef.current.focus({ preventScroll: true })
+      return
+    }
     const k = keyOf(e)
     const ours = mod
       ? ['z', 'y', 'b', 'i', 'u', 'd', 'r', 'k', '\\', 'x', 'f', 'h', 'a', 's', 'l', ';', ' '].includes(k) || e.code === 'Semicolon' || e.code === 'Space' || /^(Enter|Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)
@@ -5982,6 +6038,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       initial,
       note: client.info.imported ? `${str.xlsx.linkNote}. ${str.xlsx.linkPlain}` : str.xlsx.linkNote,
       ok: str.common.apply,
+      // (a place in the workbook goes with its cells; given back as it then is, it changes nothing: the link followed too)
+      follow: (set) =>
+        followBox((change) => {
+          const moved = (v: string) => (v.startsWith('#') ? '#' + change(v.slice(1)) : v)
+          if (initial !== undefined) initial = moved(initial)
+          set(moved)
+        }),
       onOk: (v) => {
         const text = v.trim()
         if (had && v === initial) return
@@ -7070,7 +7133,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     <>
       {/* data-shown: the cell whose content the bar shows, once it is read (what tests wait for) */}
       <div className="de-fx" data-shown={detailReady ? `${colName(sel.ac)}${sel.ar + 1}` : undefined}>
-        <NameBox text={selectedName ?? (oneCell || many ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`)} field={nameRef} onGo={gotoText} onLeave={focusGrid} />
+        <NameBox text={selectedName ?? (oneCell || many ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`)} field={nameRef} follow={followBox} onGo={gotoText} onLeave={focusGrid} />
         {editable ? (
           <textarea
             ref={fxRef}
@@ -7416,6 +7479,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         <ValidationDialog
           cells={ruleFor.held.cells.map(rangeAddress).join(', ')}
           had={ruleFor.had}
+          follow={followBox}
           onClose={() => {
             letGo(ruleFor.held)
             setRuleFor(null)

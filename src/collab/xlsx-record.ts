@@ -177,7 +177,7 @@ function movedKey(key: number, c: Extract<SheetChange, { kind: 'shift' }>): numb
 }
 
 /** the formulas of cells of sheet `home` as `c` rewrites them */
-function rewriter(c: SheetChange): (f: string, home: string, key?: number) => string {
+export function rewriter(c: SheetChange): (f: string, home: string, key?: number) => string {
   if (c.kind === 'rename') return (f) => renameSheetInFormula(f, c.name, c.to)
   if (c.kind === 'drop') {
     const lost = columnRenamer(c.tables.map((table): ColumnRename => ({ table, from: null, to: null })))
