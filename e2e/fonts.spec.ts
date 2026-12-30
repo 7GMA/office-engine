@@ -261,6 +261,25 @@ describe('fonts the host supplies', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('a font the page adds loaded already, which nothing announces: measured again; and again when it is taken out (#1165)', async () => {
+    const fallback = await fallbackPages()
+    const { v } = await open({ editable: true })
+    expect(await pages(v)).toBe(fallback)
+    await v.page.evaluate(async () => {
+      const face = new FontFace('Wide Test', 'url(/gen/added.ttf)')
+      await face.load()
+      let said = 0
+      document.fonts.addEventListener('loadingdone', () => said++)
+      document.fonts.add(face)
+      Object.assign(window, { __face: face, __said: () => said })
+    })
+    expect(await pages(v, (x) => x > fallback * 2)).toBeGreaterThan(fallback * 2)
+    expect(await v.page.evaluate(() => (window as unknown as { __said(): number }).__said())).toBe(0)
+    await v.page.evaluate(() => document.fonts.delete((window as unknown as { __face: FontFace }).__face))
+    expect(await pages(v, (x) => x === fallback)).toBe(fallback)
+    expect(v.errors).toEqual([])
+  })
+
   /** a number in a font 2 em a digit, which its column has room for by the file: drawn narrower, to end inside its cell */
   const fitted = async (v: Viewer) => {
     // (in the browser's own font it takes most of its width, or all of it)
