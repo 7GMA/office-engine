@@ -4349,8 +4349,8 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   const boxes = new Map(paras.map((p) => [p.spec.pid, p.inBoxes]))
   const within = pids.filter((pid) => !boxes.has(pid))
   for (const pid of within) doc.within.add(pid)
-  // the paragraphs it held: a list among them numbered the lists after it
-  const was = (op.item !== undefined ? (doc.itemTables.get(op.item) ?? doc.itemParas.get(placeOfTable(op.item).item)) : doc.newTables.get(op.tid)) ?? []
+  // the paragraphs it held, those put in with Enter too: a list among them numbered the lists after it
+  const was = op.item !== undefined ? doc.tableHolds(op.item) : (doc.newTables.get(op.tid) ?? [])
   const listy = paras.some((p) => mayList(p.spec)) || was.some((pid) => doc.info.get(pid)?.num)
   const noted = notesIn(doc, was)
   if (op.item !== undefined) {

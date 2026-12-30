@@ -51,6 +51,13 @@ export interface Ev {
   lambda(args: Ast[]): Val
   /** ISOMITTED(parameter) */
   omitted(arg: Ast): Val
+  /**
+   * What is empty in the result of the formula leaves its cell empty, and is no 0 there. QUERY says so: it is a function
+   * of Google Sheets, where an empty cell stays one through whatever the formula does with it (IFERROR, SORT, INDEX…).
+   */
+  blanks: boolean
+  /** the cells of the formula are asked for, not its values */
+  readonly naming: boolean
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val

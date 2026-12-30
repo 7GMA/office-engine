@@ -625,7 +625,7 @@ export const en = {
     /** what a screen reader says of several selected ranges: `list` the first of them, `more` when that is not all */
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `${n} ranges selected: ${list}${more ? ' and more' : ''}; active cell ${active}`,
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
-    mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
+    mergeDropped: (n: number, undo: string) => `Merging keeps only the first value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
     replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date or time that would be none, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */
@@ -854,6 +854,10 @@ export const en = {
     cellGone: 'The cell you were typing in was deleted by someone else',
     cellsGone: 'Nothing was changed: the cells that were selected are no longer there',
     notUndone: 'Undo was not done',
+    offlineStructure: 'Rows, columns and sheets can be changed only while connected. Nothing was done.',
+    lostBehind: 'The connection was lost: what you typed after the change to rows or columns was not entered.',
+    stepLeftUndo: 'A cut was not undone: others have changed its cells since.',
+    stepLeftRedo: 'A cut was not redone: others have changed its cells since.',
     notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,
     drawings: {

@@ -19,7 +19,7 @@ import { lookOf } from '../pptx/look'
 import { PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
 import { artPath, vmlArt, vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
-import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
+import { desc, descAll, embedOf, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
@@ -1534,7 +1534,7 @@ export class Converter {
     // (a shape filled with a picture is that picture, in the shape's outline; a group or a canvas with a picture is its
     // first picture's run, and is drawn whole)
     const blip = node?.n === 'wsp' ? desc(kid(node, 'spPr'), 'blip') : desc(gd, 'blip')
-    const target = this.target(blip?.a['r:embed'])
+    const target = this.target(embedOf(blip))
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
       const sr = desc(gd, 'srcRect')
@@ -1544,7 +1544,7 @@ export class Converter {
       const drawn = pic && this.drawnPicture(read(pic), target)
       const several = node && node.n !== 'wsp' && shapeCount(node) > 1
       const held = several ? (node.n === 'wpc' ? 'canvas' : 'group') : undefined
-      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
+      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: embedOf(blip), ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
       return
     }
     if (hidden) return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
@@ -2716,6 +2716,28 @@ export class DocxDocument {
    * Those of the file that no edit reached included. (What a save writes them in: the order the editor's model must have.)
    */
   order(): number[] {
+    const { out, block, paras } = this.standing()
+    for (let i = 0; i < this.items.length; i++) {
+      let ord = 0
+      this.tables.get(i)?.forEach((t, nth) => {
+        paras(i, ord, t.from)
+        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
+        ord = t.to
+      })
+      paras(i, ord)
+    }
+    return out
+  }
+
+  /** the paragraphs in the table of the file that `item` names, as they stand: those put in since and what is in its new tables included */
+  tableHolds(item: number): number[] {
+    const { out, block } = this.standing()
+    block(fileTable(item))
+    return out
+  }
+
+  /** for `order`: puts the paragraphs of a block, and those that stand where `from` up to `to` of item `item` stood, in `out` */
+  private standing() {
     const out: number[] = []
     /** the tables of the file named so far: each stands in one place */
     const named = new Set<number>()
@@ -2736,16 +2758,7 @@ export class DocxDocument {
         for (const id of this.groups.get(`${item}:${ord}`) ?? (own !== undefined ? [own] : [])) block(id)
       }
     }
-    for (let i = 0; i < this.items.length; i++) {
-      let ord = 0
-      this.tables.get(i)?.forEach((t, nth) => {
-        paras(i, ord, t.from)
-        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
-        ord = t.to
-      })
-      paras(i, ord)
-    }
-    return out
+    return { out, block, paras }
   }
 
   /** Recomputes list markers in document order; returns changed ones. */

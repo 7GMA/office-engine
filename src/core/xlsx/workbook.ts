@@ -9,6 +9,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
+import { ofDateColumn, withTime } from '../date-columns'
 import { everyDigit, plainDialect, separated, separatorCheck, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
@@ -20,14 +21,14 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
-import { unlockedCells } from './unlocked'
+import { EditRanges, unlockedCells } from './unlocked'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
@@ -296,9 +297,16 @@ export class RowAttrMap extends Map<number, RowAttrs> {
  * The values of a filter as a file names them, with what the cells of its column (`text`) show now for a number that is
  * less than 0 and shows as zero (`zeros`, see `shownCol`): up to 0.24.0 that had a minus (`-0`, `-0 m2`), and is named
  * so in the files saved then. Not where cells show it with the minus still, as with the format `0;-0`.
+ *
+ * So too for what the text section of a format showed then (`before`: what that was, and what the cells show now): `3`
+ * for -3 in `0;@`. Not where another cell shows 3: the file does not say which of the two was meant.
  */
-export const withZeros = (shown: string[], text: string[], zeros: Set<string>): string[] =>
-  zeros.size ? [...new Set(shown.flatMap((v) => (v[0] === '-' && zeros.has(v.slice(1)) && !text.includes(v) ? [v, v.slice(1)] : [v])))] : shown
+export function withZeros(shown: string[], text: string[], zeros: Set<string>, before?: Map<string, Set<string>>): string[] {
+  if (!zeros.size && !before?.size) return shown
+  const now = new Set(text)
+  const more = (v: string) => (now.has(v) ? [] : [...(v[0] === '-' && zeros.has(v.slice(1)) ? [v.slice(1)] : []), ...(before?.get(v) ?? [])])
+  return [...new Set(shown.flatMap((v) => [v, ...more(v)]))]
+}
 
 /**
  * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
@@ -360,6 +368,8 @@ export class SheetData implements MarkHolder {
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
+  /** the ranges everyone may edit though the sheet is protected, as the file has them: see `EditRanges` */
+  editRanges: string[] = []
   /** whole-sheet rewrite needed (rows/cols inserted or deleted) */
   get structural() {
     return this.marks.has(F.structural)
@@ -574,6 +584,8 @@ export interface ListItem {
 
 /** links of a sheet past which the rest are not read (Excel keeps 65,530 at most) */
 const MAX_LINKS = 100_000
+/** what a <protectedRange> says of who may edit it: with one of these not everyone may, unasked */
+const EDIT_LIMITS = ['password', 'algorithmName', 'hashValue', 'saltValue', 'securityDescriptor']
 
 /** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep */
 const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
@@ -632,6 +644,8 @@ class SheetHandler implements SaxHandler {
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
   private rowLast = -1
   private rowUnordered = false
+  /** the <protectedRange> being read lets everyone edit its cells */
+  private forAll = false
   /** inside <rowBreaks> / <colBreaks>; the header or footer of <headerFooter> being read */
   private breaks: 'row' | 'col' | '' = ''
   private hf = ''
@@ -788,6 +802,15 @@ class SheetHandler implements SaxHandler {
       case 'sheetProtection':
         if (a.sheet === '1' || a.sheet === 'true') this.d.protection = { ...a }
         return
+      case 'protectedRange':
+        this.forAll = a.sqref !== undefined && !EDIT_LIMITS.some((x) => a[x] !== undefined)
+        if (this.forAll) this.d.editRanges.push(a.sqref!)
+        return
+      // (the people who may edit the range: written as an attribute, or as an element of it)
+      case 'securityDescriptor':
+        if (this.forAll) this.d.editRanges.pop()
+        this.forAll = false
+        return true
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
           this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
@@ -1594,8 +1617,9 @@ export class XlsxWorkbook {
     for (const [c, crit] of cols) {
       if (c === but || !('shown' in crit)) continue
       const zeros = new Set<string>()
-      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1, zeros)
-      const want = new Set(withZeros(crit.shown, text, zeros).map((v) => v.toLowerCase()))
+      const before = new Map<string, Set<string>>()
+      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1, zeros, before)
+      const want = new Set(withZeros(crit.shown, text, zeros, before).map((v) => v.toLowerCase()))
       for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
     }
     return pass
@@ -1701,8 +1725,22 @@ export class XlsxWorkbook {
   }
 
   /** the cells of a protected sheet that can be typed in; undefined: it is not protected */
-  unlocked(d: SheetData): UnlockedRows[] | undefined {
-    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
+  unlocked(sheet: number, d: SheetData): UnlockedRows[] | undefined {
+    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs, this.editRanges(sheet, d)) : undefined
+  }
+
+  private editRangesAt = new WeakMap<SheetData, { rev: number; ranges: EditRanges }>()
+
+  /** the ranges of the protected sheet `d` everyone may edit, where they are now; undefined: it has none */
+  editRanges(sheet: number, d: SheetData): EditRanges | undefined {
+    if (!d.editRanges.length) return undefined
+    let had = this.editRangesAt.get(d)
+    if (had?.rev !== this.followRev) {
+      const { path } = this.sheets[sheet]
+      const shifts = this.followLog.slice(this.followSince.get(path) ?? 0).flatMap((c) => (c.kind === 'shift' && c.path === path ? [c.shift] : []))
+      this.editRangesAt.set(d, (had = { rev: this.followRev, ranges: new EditRanges(d.editRanges, shifts) }))
+    }
+    return had.ranges
   }
 
   /**
@@ -2013,7 +2051,7 @@ export class XlsxWorkbook {
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
       p.tableEnds = this.tableEnds(sheet)
-      p.unlocked = this.unlocked(d)
+      p.unlocked = this.unlocked(sheet, d)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -2183,9 +2221,9 @@ export class XlsxWorkbook {
   /**
    * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
    * where the cell is not one): what the sheet's filter compares, and lists in order. `zeros` gets what those below 0
-   * show that show as zero does.
+   * show that show as zero does; `before` what the text section of a format showed up to 0.24.0 (see `withZeros`).
    */
-  async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>): Promise<{ text: string[]; num: Float64Array }> {
+  async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>, before?: Map<string, Set<string>>): Promise<{ text: string[]; num: Float64Array }> {
     const n = Math.max(0, r1 - r0 + 1)
     const text = new Array<string>(n).fill('')
     const num = new Float64Array(n).fill(NaN)
@@ -2209,6 +2247,9 @@ export class XlsxWorkbook {
           if (!zeroAs.has(xf.numFmt)) zeroAs.set(xf.numFmt, formatValue(0, xf.numFmt, this.date1904).text)
           if (zeroAs.get(xf.numFmt) === text[i]) zeros.add(text[i])
         }
+        // (one that shows nothing now is no longer told from an empty cell)
+        const was = before && text[i] ? shownAsText(num[i], xf.numFmt) : undefined
+        if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
       else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'
@@ -2472,6 +2513,13 @@ export class XlsxWorkbook {
     const blobs: Blob[] = []
     let parts: BlobPart[] = []
     let held = 0
+    /** the formats of columns of dates by the cells' styles ('': another) */
+    const dates = new Map<number, string>()
+    const dateColumn = (st: number) => {
+      let code = dates.get(st)
+      if (code === undefined) dates.set(st, (code = ofDateColumn((code = this.styles.xfs[st]?.numFmt ?? '')) ? code : ''))
+      return code
+    }
     /** a letter that is not ASCII was written */
     let letters = false
     const step = d.pages?.size ?? 4096
@@ -2501,7 +2549,16 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
-          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect)
+          // (what the format of a column of dates does not show would be lost: a formula's number that is no date, a
+          // number filled or pasted there)
+          const code = own && number !== undefined ? dateColumn(c[2]) : ''
+          if (code) {
+            const seconds = Math.round(number! * 86400)
+            if (number! < (this.date1904 ? 0 : 61)) out = csvField(c, number, undefined, true, mark)
+            else if (exact && seconds % 86400) out = formatValue(number!, withTime(code, seconds % 60 !== 0), this.date1904, false, signs).text
+          }
+          const date = !!form.quotedDates && number !== undefined && this.kindOf(this.styles.xfs[c[2]]?.numFmt ?? '').date
+          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect, date)
         })
         lines.push(line.join(form.sep))
         next++
