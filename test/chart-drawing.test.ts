@@ -115,6 +115,21 @@ describe('axes and their labels', () => {
     expect(corner.y).toBeLessThan(at(svg, '-4').y)
   })
 
+  test('a scatter line is straight or a curve as its series says, else as the chart style does', async () => {
+    const xy = (i: number, smooth: string) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:xVal>${nums([1, 2, 3, 4])}</c:xVal><c:yVal>${nums([2, 9, 3, 3])}</c:yVal>${smooth}</c:ser>`
+    const curved = async (style: string, ...smooth: string[]) => {
+      const svg = await draw(chart(`<c:scatterChart>${style && `<c:scatterStyle val="${style}"/>`}${smooth.map((s, i) => xy(i, s)).join('')}${IDS}</c:scatterChart>` + axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l')))
+      return [...svg.matchAll(/<path d="M[-\d. ]+(L|C)/g)].map((m) => m[1] === 'C')
+    }
+    const [no, yes, bare] = ['<c:smooth val="0"/>', '<c:smooth val="1"/>', '<c:smooth/>']
+    // each series of one chart by its own word
+    for (const style of ['smoothMarker', 'smooth']) expect(await curved(style, no, yes, bare, '')).toEqual([false, true, true, true])
+    for (const style of ['lineMarker', 'line', '']) expect(await curved(style, no, yes, bare, '')).toEqual([false, true, true, false])
+    // a line chart has no such style: without a word its lines are straight
+    const lines = await draw(chart(line([no, yes, bare, ''].map((after, i) => ser(i, 'S', [2, 9, 3], { after })).join('')) + AXES))
+    expect([...lines.matchAll(/<path d="M[-\d. ]+(L|C)/g)].map((m) => m[1])).toEqual(['L', 'C', 'C', 'L'])
+  })
+
   test('long category labels end inside the chart, cut where they would take too much of it', async () => {
     const names = Array.from({ length: 8 }, (_, i) => `Category ${i + 1} quarterly total`)
     const svg = await draw(chart(bar(ser(0, 'V', [1, 2, 3, 4, 5, 6, 7, 8], { cats: str(names) })) + AXES))

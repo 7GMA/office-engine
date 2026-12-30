@@ -177,7 +177,8 @@ export interface ChartSeries {
   /** line (lines, scatter; bar outlines); null: none */
   line: { color: string; width: number; dash?: string } | null
   marker: { symbol: string; size: number; fill?: string; line?: string } | null
-  smooth: boolean
+  /** its line is a curve; undefined: the file does not say (a scatter chart's style does then) */
+  smooth?: boolean
   invertIfNegative: boolean
   points: Record<number, ChartPoint>
   labels?: DataLabels
@@ -1061,7 +1062,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(look && fill !== null ? { look } : {}),
     line,
     marker,
-    smooth: on(kid(ser, 'smooth')),
+    ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
     invertIfNegative: on(kid(ser, 'invertIfNegative')),
     points,
