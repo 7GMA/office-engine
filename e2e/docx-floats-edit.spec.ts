@@ -104,6 +104,77 @@ async function choose(v: Viewer, i: number) {
 }
 
 describe('the character of a float in the text', () => {
+  test('the arrows go from one paragraph beside a float to the next and back, and into a table before it', async () => {
+    const tall = pic({ wrap: '<wp:wrapSquare wrapText="bothSides"/>', hRel: 'column', x: 0, y: 0, h: 5 })
+    const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${p(run(text))}</w:tc>`
+    const table = (tblpPr = '') => `<w:tbl><w:tblPr>${tblpPr}<w:tblW w:w="4500" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell('tt')}</w:tr></w:tbl>`
+    for (const [body, stops] of [
+      [p(tall, run('ab')) + p(run('cd')) + p() + p(run('ef')), ['0:0', '0:1', '0:2', '1:0', '1:1', '1:2', '2:0', '3:0', '3:1', '3:2']],
+      // (one line high above the text of the paragraph after it, which begins with a block then)
+      [p(run('ab'), pic({ wrap: '<wp:wrapTopAndBottom/>', y: 0.6, h: 1 })) + p(run('cd')), ['0:0', '0:1', '0:2', '1:0', '1:1', '1:2']],
+      [table('<w:tblpPr w:leftFromText="100" w:rightFromText="100" w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="1"/>') + p(run('cd')) + p(pic({ y: 4 }), run('ef')), ['0.0.0.0:0', '0.0.0.0:1', '0.0.0.0:2', '1:0', '1:1', '1:2', '2:0', '2:1', '2:2']],
+    ] as const) {
+      const v = await open(body)
+      expect(await v.page.locator('.de-pages .de-wrap').count()).toBeGreaterThan(0)
+      await at(v, stops[0].split(':')[0], 0)
+      const right = [await caret(v)]
+      for (const _ of stops.slice(1)) {
+        await press(v, 'ArrowRight')
+        right.push(await caret(v))
+      }
+      expect(right).toEqual([...stops])
+      const left = [await caret(v)]
+      for (const _ of stops.slice(1)) {
+        await press(v, 'ArrowLeft')
+        left.push(await caret(v))
+      }
+      expect(left).toEqual([...stops].reverse())
+      // (the selection grows over the edge as well, and what is typed then goes where the caret is seen)
+      const last = stops.at(-1)!.split(':')[0]
+      await at(v, last, 0)
+      await press(v, 'Shift+ArrowLeft')
+      await press(v, 'Shift+ArrowLeft')
+      const chosen = await v.page.evaluate(() => getSelection()!.toString().replace(/[\s\u200b]/g, ''))
+      expect(chosen.length).toBe(stops.at(-4) === '2:0' ? 0 : 1)
+      await at(v, last, 0)
+      await press(v, 'ArrowLeft')
+      await v.page.keyboard.type('Q')
+      await v.page.waitForTimeout(200)
+      expect((await texts(v)).join('|')).toMatch(/Q\|(cd|ef)$/)
+      expect(v.errors).toEqual([])
+      await v.ctx.close()
+    }
+  })
+
+  test('the arrows keep the order of the text in a row that a page cuts, beside a float in one of its cells', async () => {
+    const lines = (name: string) => Array.from({ length: 12 }, (_, i) => p(run(`${name}${i}`))).join('')
+    const float = pic({ wrap: '<wp:wrapSquare wrapText="bothSides"/>', hRel: 'column', x: 0, y: 0, w: 1, h: 1 })
+    const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${text}</w:tc>`
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell(lines('a'))}${cell(p(run('b'), float, run('c')) + lines('d'))}</w:tr></w:tbl>`
+    const v = await open(Array.from({ length: 40 }, () => p(run('f'))).join('') + table)
+    // (both pages of the row are drawn)
+    await v.page.setViewportSize({ width: 1600, height: 2600 })
+    await v.page.locator('.de-pages [data-pa="40.0.0.11"]').waitFor()
+    const parts = await v.page.locator('.de-pages [data-pa^="40.0.0."]').evaluateAll((all) => all.map((x) => x.closest('.de-page')!.getAttribute('data-page')))
+    expect(new Set(parts).size).toBe(2)
+    const step = async (from: string, o: number, key: string) => {
+      await at(v, from, o)
+      await press(v, key)
+      return caret(v)
+    }
+    // (on from the last paragraph the first cell has on the first page: to its next one, not into the cell beside it)
+    const cut = parts.lastIndexOf(parts[0])
+    const last = `40.0.0.${cut}`
+    expect(await step(last, `a${cut}`.length, 'ArrowRight')).toBe(`40.0.0.${cut + 1}:0`)
+    await v.page.keyboard.type('Q')
+    await v.page.waitForTimeout(200)
+    expect((await texts(v)).join('|')).toContain(`|Qa${cut + 1}|`)
+    // (back from the start of the second cell: to the end of the first one, which is on the next page)
+    const end = (await v.page.locator('.de-pages [data-pa="40.0.0.11"]').innerText()).length
+    expect(await step('40.0.1.0', 0, 'ArrowLeft')).toBe(`40.0.0.11:${end}`)
+    expect(v.errors).toEqual([])
+  })
+
   test('the arrows pass over it: every press moves the caret', async () => {
     // (float in the middle of a text, at its start, at its end, and alone in a paragraph)
     const v = await open(p(run('ab'), pic(), run('cd')) + p(pic({ y: 3 }), run('ef')) + p(run('gh'), pic({ y: 3 })) + p(pic({ y: 4 })) + p(run('ij')))

@@ -12,11 +12,11 @@ import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { CHANGED_FILL, shownIn } from '../spec'
 import { columnWidths } from '../table-fit'
-import { shownCell, tableFrame, tableSide, withoutHidden } from '../table-look'
+import { shownCell, tableFrame, tableLeft, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
-import { lineRoom, type Placed } from '../wrap'
+import { lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
 import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
@@ -100,7 +100,14 @@ export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldVal
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
   const frame = borderRoom(p.ps, joinTop, joinBottom)
   const [padT, padB] = [frame.top * PX, frame.bottom * PX]
-  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)), undefined, past)
+  // (`room` counts from the top of the box, the lines from where the text begins in it)
+  const beside =
+    room &&
+    ((top: number, h: number, first: boolean) => {
+      const r = room(top + before + padT, h, first)
+      return { ...r, top: r.top - before - padT }
+    })
+  const lines = breakPara(m, width, beside, undefined, past)
   return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
 }
 
@@ -309,6 +316,29 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
       const [prev, next] = [shown[i - 1], shown[i + 1]]
       // (only a cell's text is nested in something)
       const space = spaceOf(b, prev, next, env.addSpace, depth > 0)
+      const cap = capOf(b)
+      if (cap) {
+        const pb = await paraBox(env, { ...b, ps: { ...b.ps, align: 'left' } }, width, f, boxHang(env, shown, i), space, prev, next, undefined, past)
+        const h = partH(pb, 0, pb.lines.length)
+        const w = (pb.lines[0]?.inked ?? 0) + pb.m.padL
+        if (!cap.margin) {
+          floats.push({ x: 0, y, w, h, fl: capFloat(cap.space) })
+          around = true
+          low = Math.max(low, y + h)
+        }
+        const dx = cap.margin ? -w - cap.space * PX : 0
+        parts.push({
+          y,
+          ...(cap.margin || limit !== undefined ? {} : { low: h }),
+          draw: (x, yy, sink) => void drawPara(pb, 0, pb.lines.length, x + dx, yy, sink),
+          // (it is stacked as no height: what comes next begins where it does)
+          take: (from, room, how) => {
+            const part = takePara(pb, from as Pos | undefined, room, how)
+            return part.none ? part : { ...part, h: 0, draw: (x, yy, sink) => part.draw(x + dx, yy, sink) }
+          },
+        })
+        continue
+      }
       let placed: Map<FloatObj, { x: number; y: number }> | undefined
       let reach: number | undefined
       if (byCell && b.runs.some((x) => 'fl' in x && x.fl)) {
@@ -351,6 +381,9 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
       if (depth > 12) continue
       const tb = await tableBox(env, b, width, f, depth + 1)
       around ||= tb.around
+      // (it is not laid over a drop cap beside a short paragraph: it begins below)
+      const gap = belowSolid(floats, tb.x, tb.w, y, tb.rows.reduce((a, r) => a + r.h, 0)) - y
+      y += gap
       let ry = y
       for (const r of tb.rows) {
         for (const c of r.cells) for (const n of c.content.notes) notes.push({ ref: n.ref, y: ry + c.pad[0] + n.y })
@@ -359,7 +392,11 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
       parts.push({
         y,
         draw: (x, yy, sink) => tb.draw(0, tb.rows.length, x, yy, sink),
-        take: (from, room, how) => tb.take(from as TableAt | undefined, room, how),
+        take: (from, room, how) => {
+          if (from || !gap) return tb.take(from as TableAt | undefined, room, how)
+          const part = tb.take(undefined, room - gap, how)
+          return part.none ? part : { ...part, h: part.h + gap, draw: (x, yy, sink) => part.draw(x, yy + gap, sink) }
+        },
       })
       y = ry
     }
@@ -591,9 +628,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   const edges = [0]
   for (const c of cols) edges.push(edges[edges.length - 1] + c)
   const total = edges[edges.length - 1]
-  const side = tableSide(t)
-  const indent = t.align ? 0 : (t.indL ?? 0) * PX
-  const x = side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
+  const x = tableLeft(t, total, width)
   // the grid: which columns each row's cells start at (cells merged from rows above take theirs)
   // (per grid column, the row after the last that a merge from above covers: not a grid of rows × columns)
   const covered = new Int32Array(nCols)

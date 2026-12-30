@@ -18,7 +18,7 @@ import { claimFocus, isTextEntry, useForceUpdate, useSize } from '../common/hook
 import { Finder, type FindState } from './finder'
 import { useLongScroll } from '../docx/longscroll'
 import { useFileOps, useViewer, useSelectAll } from '../common/Slots'
-import { useViewCommands, type TextFormat } from '../controller'
+import { useViewCommands, type FormatCommand, type TextFormat } from '../controller'
 import { cellFormat, cellPatch, marksAfter } from '../edit/format'
 import { Status } from '../common/Status'
 import { ZoomControl } from '../common/ZoomControl'
@@ -57,7 +57,7 @@ import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
-import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
+import { addArea, addressed, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
@@ -77,7 +77,7 @@ import { PeersAt } from '../PeersAt'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
-import { enterGathered, Held, type Gathered, type Pick, type RowOutcome } from './held'
+import { enterGathered, Held, type Gathered, type GridNow, type Pick, type RowOutcome, type Turn } from './held'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
@@ -1693,14 +1693,28 @@ const LIST_CARD_H = 240
 
 /**
  * The Name box: the address or the name of what is selected; an address or a name typed in it is gone to with Enter.
- * The text is shown as text, and the field lies over it, seen while it is typed in.
+ * The text is shown as text, and the field lies over it, seen while it is typed in. `onGo`: whether it went there; null:
+ * there is no such place, and nothing else was chosen since.
  */
-function NameBox({ text, field, follow, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; follow: (apply: (change: (body: string) => string) => void) => () => void; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
+function NameBox({ text, field, follow, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; follow: (apply: (change: (body: string) => string) => void) => () => void; onGo: (text: string) => Promise<boolean | null>; onLeave: () => void }) {
   const str = useStrings()
   const [typed, setTyped] = useState<string | null>(null)
   // (an address typed and not gone to yet goes with its cells)
   useEffect(() => follow((change) => setTyped((v) => (v === null ? null : change(v)))), [follow])
+  /** what is on its way and not found yet: it stays to be read while the keyboard is with the cells. Typed in again: none */
+  const going = useRef<object | null>(null)
   const label = useId()
+  const go = (text: string, el: HTMLInputElement) => {
+    const now = (going.current = {})
+    void onGo(text).then((went) => {
+      if (going.current !== now) return
+      going.current = null
+      // (to be put right; not where the user, or the keyboard, has gone elsewhere since)
+      if (went === null) el.focus({ preventScroll: true })
+      if (went || docOf(el).activeElement !== el) setTyped(null)
+      else el.select()
+    })
+  }
   return (
     <>
       {/* (its text is of the document, its name is not) */}
@@ -1711,13 +1725,17 @@ function NameBox({ text, field, follow, onGo, onLeave }: { text: string; field: 
           ref={field}
           aria-labelledby={label}
           value={typed ?? text}
+          data-typed={typed !== null || undefined}
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
           enterKeyHint="go"
           onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => setTyped(e.target.value)}
-          onBlur={() => setTyped(null)}
+          onChange={(e) => {
+            going.current = null
+            setTyped(e.target.value)
+          }}
+          onBlur={() => going.current || setTyped(null)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
             // (Tab: back to the cells too, not into the formula bar, where the cell would be edited)
@@ -1728,9 +1746,8 @@ function NameBox({ text, field, follow, onGo, onLeave }: { text: string; field: 
               onLeave()
             } else if (e.key === 'Enter') {
               e.preventDefault()
-              const el = e.currentTarget
               if (typed === null || !typed.trim()) return onLeave()
-              void onGo(typed).then((went) => (went ? setTyped(null) : el.select()))
+              go(typed, e.currentTarget)
             }
           }}
         />
@@ -3496,20 +3513,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (g.more?.length) setSel(ofAreas([area, ...g.more.map((m) => areaAt(m.r0, m.c0, m.r1, m.c1))], 0))
     // (selected already: the active cell stays)
     else if (many || rect.r0 !== g.r || rect.c0 !== g.c || rect.r1 !== to.r || rect.c1 !== to.c || sel.whole !== area.whole) setSel(area)
-    else land()
     // (past the end of the sheet as it is drawn: the grid is as large as that only once the cell is selected)
     if (g.r >= rowAxis.count || g.c >= colAxis.count) far.current = { r: g.r, c: g.c }
     else if (!g.to || !inView(g.r, g.c, to.r, to.c)) scrollIntoView(g.r, g.c)
   }, [going, sized]) // eslint-disable-line react-hooks/exhaustive-deps
-  // the keyboard is on its way from the Name box: the grid gets it with the new selection, not before. A Delete in
-  // between would empty the cell that was selected until then
-  const landing = useRef(false)
-  const land = () => {
-    if (!landing.current) return
-    landing.current = false
-    focusGrid()
-  }
-  useLayoutEffect(land, [picked]) // eslint-disable-line react-hooks/exhaustive-deps
   const far = useRef<{ r: number; c: number } | null>(null)
   useLayoutEffect(() => {
     const at = far.current
@@ -3536,24 +3543,48 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     onSheet(to.sheet)
   }
 
-  /** the place a text typed in the Name box names: selected and in view, on its sheet; none: said, and the text stays to be put right */
-  const gotoText = async (text: string): Promise<boolean> => {
-    const to = await client.call('xlsx.placeOf', place(), text, act).catch(() => undefined)
+  /**
+   * The place a text typed in the Name box names: selected and in view, on its sheet; none: said, and the text stays to
+   * be put right. A name is looked up by the worker, which may be busy for seconds: what is typed, pressed or clicked
+   * meanwhile is for the place named, not for the cell selected until then, and waits for it (`Walk`).
+   */
+  const gotoText = (text: string) =>
+    new Promise<boolean | null>((told) => {
+      // (at once, also where this place waits for one before it: the next key is for the cells)
+      focusGrid()
+      inOrder((grid) => grid.goTo(text).then(told), 'place')
+    })
+  const goTo = (text: string) => {
+    const grid = scrollRef.current?.closest('.de-xlsx')
+    return inStep(async (w) => arriveAt(text, addressed(text, meta.sheets, place()) ?? (await client.call('xlsx.placeOf', place(), text, act).catch(() => undefined)), grid, w))
+  }
+  const arriveAt = (text: string, to: (Range & { sheet: number; more?: Range[] }) | undefined, grid: Element | null | undefined, w: Walk): boolean | null => {
+    // (typed for that place, and the grid gone since: entered there, or said to be nowhere)
+    if (w.gone) {
+      if (to?.sheet === place()) enterAt(w.gone, { r: to.r0, c: to.c0 })
+      else lostWith(w.gone)
+    }
     // (cells on a hidden sheet are not gone to, as by a link)
     if (!to || meta.sheets[to.sheet]?.hidden) {
       setToast(str.xlsx.noPlace(text.trim()))
-      return false
+      // what was meant for that place is for no other; what the user chose since stays
+      const next = w.queue.findIndex((g) => 'back' in g || ownPlace(g))
+      for (const g of w.queue.splice(0, next < 0 ? w.queue.length : next)) if ('copy' in g) g.later.drop()
+      return next < 0 && grid?.contains(docOf(grid).activeElement) ? null : false
     }
     const one = to.r0 === to.r1 && to.c0 === to.c1
     const t = store.sheet(to.sheet)
     t.goto = { r: to.r0, c: to.c0, ...(one ? {} : { to: { r: to.r1, c: to.c1 } }), more: to.more }
     // (gone to with the keyboard: its note shows, as after an arrow key)
     byKey.current = true
-    if (to.sheet === place()) {
-      landing.current = true
-      store.emit()
-    } else {
-      store.focusGrid = true
+    if (to.sheet === place()) store.emit()
+    // (not where the user went to another sheet meanwhile)
+    else if (scrollRef.current) {
+      // (the keys stay where they are: with the grid, in the Name box typed in again, or in a field of the page)
+      const on = grid && docOf(grid).activeElement
+      store.focusGrid = on && on === nameRef.current ? 'name' : !!grid?.contains(on ?? null)
+      // (what is kept goes on in the grid of that sheet)
+      if (store.walk) store.walk.moving = true
       onSheet(to.sheet)
     }
     return true
@@ -3589,7 +3620,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   // ---------------------------------------------------------------- editing
 
-  const focusGrid = () => ((editable ? editRef.current : null) ?? scrollRef.current)?.focus({ preventScroll: true })
+  /** what was kept is played, and the keyboard is by now in a field of the toolbar or of the page: it stays there */
+  const awayMeanwhile = () => {
+    const now = draining.current && (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
+    return !!now && now !== docOf(now).body && leaves(now)
+  }
+  const focusGrid = () => awayMeanwhile() || ((editable ? editRef.current : null) ?? scrollRef.current)?.focus({ preventScroll: true })
   const selectSheet = () => setSel({ ar: 0, ac: 0, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' })
   /**
    * Ctrl/⌘+A, as in Excel: the block of filled cells the active one is in, the whole sheet when that is selected
@@ -3759,7 +3795,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return begin(initial, '\u0000', 'enter')
     }
     // (hidden, on a sheet that is not protected: read while that was not known yet)
-    const known = !!detailState && detailState.r === ar && detailState.c === ac && !(detailState.d?.hidden && !s.unlocked)
+    // (played right behind another edit of what was kept: the cell as that one leaves it)
+    const before = draining.current && unanswered.current
+    const known = !before && !!detailState && detailState.r === ar && detailState.c === ac && !(detailState.d?.hidden && !s.unlocked)
     let d = known ? detailState.d : undefined
     // (asked again for the same cell, F2 twice or the formula bar after it: what was typed so far goes on to this one,
     // and the first is not called back)
@@ -3768,6 +3806,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!known) {
       const wait = { typed, sheet: sid, r: ar, c: ac }
       opening.current = wait
+      if (before) await Promise.race([before, new Promise((r) => setTimeout(r, EDIT_WAIT))])
       d = await client.call('xlsx.cell', place(), ar, ac).catch(() => undefined)
       // (another edit begun meanwhile comes first; the reader gone elsewhere or out by Escape is not called back)
       if (pendingEdit() !== wait) return
@@ -3775,7 +3814,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       typed = wait.typed
     }
     const current = shown(d, ar, ac)
-    begin(current + typed, current, 'edit', d?.hidden)
+    const open = () => begin(current + typed, current, 'edit', d?.hidden)
+    // (drawn at once where it was waited for: what is kept goes on into this edit, not over the cell)
+    if (known) open()
+    else flushSync(open)
   }
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
@@ -3989,10 +4031,28 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** it is done: what was kept for it is played, once the grid is drawn with the selection there */
   const walkOver = (w: Walk) => {
     if (store.walk !== w || --w.busy) return
-    if (!w.queue.length) store.walk = null
+    // (text still being composed is in the hidden field, not kept yet: `drainWalk` gives it to the cell)
+    const more = w.queue.length > 0 || composing.current
+    if (!more) store.walk = null
     // (the grid that is there now draws, an Undo's may be of another sheet)
-    if (w.queue.length || store.held) store.emit()
+    if (more || store.held) store.emit()
   }
+  /** something the worker is asked for, which what is typed and pressed next waits for */
+  const inStep = async <T,>(run: (w: Walk) => Promise<T>): Promise<T> => {
+    const w = startWalk()
+    w.steps++
+    try {
+      return await run(w)
+    } finally {
+      // (a turn later: the grid has drawn its selection)
+      setTimeout(() => {
+        w.steps--
+        walkOver(w)
+      })
+    }
+  }
+  /** it chooses by itself which cells it is for */
+  const ownPlace = (g: Gathered) => ('run' in g && g.from === 'place') || ('pick' in g && !g.pick.shift && !g.pick.add)
   /** a key that moves about and writes nothing */
   const moves = (g: Gathered) => 'key' in g && (/^(Arrow|Home|End|Page)/.test(g.key.key) || (!g.key.ctrlKey && !g.key.metaKey && /^(Tab|Enter|Escape)$/.test(g.key.key)))
   /** whether all that waits for a key only moves about: nothing typed, pasted, copied or written would be lost with it */
@@ -4005,7 +4065,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return true
   }
   useEffect(() => {
-    const press = () => void endWalk()
+    const press = () => {
+      // (the user goes to a field: no command did)
+      beneath.current = null
+      endWalk()
+    }
     const win = winOf(scrollRef.current)
     win.addEventListener('pointerdown', press, true)
     return () => win.removeEventListener('pointerdown', press, true)
@@ -4023,7 +4087,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    */
   const handOver = (w: Walk) => {
     store.walk = null
-    if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g)) return
+    // (what follows another name typed is for cells only a grid can find: it is not written into those of the first)
+    const named = w.queue.findIndex((g) => 'run' in g && g.from === 'place')
+    if (named >= 0) {
+      const lost = new Held(sid, { r: 0, c: 0 }, { name: '', c0: 0, c1: 0 })
+      lost.queue = w.queue.splice(named)
+      lost.outcome = 'refused'
+      store.leave(lost)
+      store.away(lost)
+    }
+    if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g || 'run' in g)) return
     const at = isDrawn() ? s.sel : wanted.current
     const h = new Held(sid, { r: at?.ar ?? 0, c: at?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
     h.queue = w.queue.splice(0)
@@ -4050,13 +4123,41 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (w.gone) enterAt(w.gone, { r, c })
     else if (store.walk === w) gotoCell(r, c, extend)
   }
+  /** what was typed for a place that is not found is entered nowhere, and it is said */
+  const lostWith = (h: Held) => {
+    if (h.resume) return
+    h.outcome = 'refused'
+    store.away(h)
+  }
   /** a key that found no way (its rows could not be read) */
   const lostWay = (w: Walk) => {
-    if (w.gone && !w.gone.resume) {
-      w.gone.outcome = 'refused'
-      store.away(w.gone)
-    }
+    if (w.gone) lostWith(w.gone)
     walkOver(w)
+  }
+  /** text played last, and the keyboard elsewhere by now: entered, as when a cell being typed in is left */
+  const leaveEdit = () => void (awayMeanwhile() && !opening.current && flushSync(() => api.current.commit()))
+  /** where the keyboard was when the last command was played: elsewhere now, that command has opened something */
+  const beneath = useRef<Element | null>(null)
+  const keyboardAt = () => (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null
+  /** a dialog whose contents the worker is asked for: what is typed meanwhile is not for the cells */
+  const opens = (open: () => Promise<void>) => {
+    beneath.current = keyboardAt()
+    return inStep(open)
+  }
+  /** plays the first of what is kept; false: there is none. Typed behind what opened a field, it is for that field, and behind a dialog or a menu for nothing, never for a cell */
+  const playNext = (queue: Gathered[]) => {
+    const now = keyboardAt()
+    const was = beneath.current
+    if (now && was && now !== was && ![docOf(now).body, scrollRef.current, editRef.current, fxRef.current].includes(now as HTMLElement)) {
+      const next = queue.findIndex((g) => !('text' in g || 'paste' in g || 'key' in g))
+      const typed = queue.splice(0, next < 0 ? queue.length : next).map((g) => ('text' in g ? g.text : 'paste' in g ? g.paste : ''))
+      // (a list to choose from takes no text, and the browser would write it where text was typed last)
+      if (isTextEntry(now) && now.tagName !== 'SELECT') docOf(now).execCommand('insertText', false, typed.join(''))
+    }
+    beneath.current = now
+    const g = queue.shift()
+    if (g) flushSync(() => api.current.play(g))
+    return !!g
   }
   const drainWalk = () => {
     const w = store.walk
@@ -4064,10 +4165,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     draining.current = true
     try {
       while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && isDrawn()) {
-        const g = w.queue.shift()
-        if (!g) break
-        flushSync(() => api.current.play(g))
+        if (!playNext(w.queue)) break
       }
+      if (!w.queue.length) leaveEdit()
     } finally {
       draining.current = false
     }
@@ -4084,10 +4184,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     draining.current = true
     try {
       while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current && isDrawn()) {
-        const g = h.queue.shift()
-        if (!g) break
-        flushSync(() => api.current.play(g))
+        if (!playNext(h.queue)) break
       }
+      if (!h.queue.length) leaveEdit()
     } finally {
       draining.current = false
     }
@@ -4136,12 +4235,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const play = (g: Gathered) => {
     const insert = (v: string) =>
       setEdit((p) => (p ? { ...p, value: p.value.slice(0, p.caret) + v + p.value.slice(p.caretEnd), caret: p.caret + v.length, caretEnd: p.caret + v.length, sync: p.sync + 1, point: undefined } : p))
+    // (`Space` comes as the text it types: on a checkbox it turns it, as the key does when nothing waits)
+    if ('text' in g && g.text === ' ' && !edit && editable && boxAt(act.r, act.c)) return void (!refuseAside() && inStep(turnSelected))
     if ('text' in g) return edit ? insert(g.text) : void (!refuseAside() && startEdit(g.text))
     if ('paste' in g) return edit ? insert(g.paste) : void (!refuseAside() && pasteText(g.paste, g.html))
     if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
-    if ('press' in g) return void (g.press.isConnected && g.press.click())
+    // (text not ended with Enter is of the cell it was typed for)
+    if ('run' in g && g.from) commit()
+    if ('run' in g) return void g.run(api.current)
+    if ('press' in g) {
+      // (a button of the bar of another sheet is gone with it: the same one of this sheet's)
+      const { isConnected, title } = g.press
+      return (isConnected ? g.press : [...(viewer.bar?.querySelectorAll('button') ?? [])].find((b) => title && b.title === title))?.click()
+    }
     let taken = false
     const el = editRef.current
     const e = { ...g.key, keyCode: 0, nativeEvent: { isComposing: false }, target: el, currentTarget: el, preventDefault: () => (taken = true), stopPropagation: () => {} } as unknown as React.KeyboardEvent<HTMLTextAreaElement>
@@ -4362,6 +4470,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const el = inputEl()
     if (!el) return
     if (unasked.current) return void (unasked.current = false)
+    if (awayMeanwhile()) return
     const root = el.getRootNode() as Document | ShadowRoot
     if (root.activeElement !== el) el.focus({ preventScroll: true })
     else if (edit.sync && el === editRef.current && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
@@ -4926,8 +5035,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // them reaches every row, those still being read and those another copy of a room has added
   const fmtRange = () => meantRange(sel, rect)
   const fmtRanges = () => (many ? areasOf(sel).map(meantOf) : fmtRange())
-  const fmt = (patch: FmtPatch) => fmtAt(fmtRanges(), patch)
-  const openFormatCells = async () => {
+  const fmt = (patch: FmtPatch) => {
+    // (kept from a field of the toolbar, and read only since)
+    if (!editableNow.current) return Promise.resolve(false)
+    if (patch.clear) pendingFmt.current = null
+    return fmtAt(fmtRanges(), patch)
+  }
+  const openFormatCells = () => opens(async () => {
     if (!editable || !s.done) return
     const ranges = chosen()
     if (!fewEnough(ranges.length)) return
@@ -4939,13 +5053,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (another sheet meanwhile: the dialog would be of cells that are not seen)
     if (here.current.sheet !== sid || !held.cells) return letGo(held)
     const value = cell?.value ?? ''
-    setFormatting({ held, format: sharedFormat(formats, ranges), sample: value !== '' && Number.isFinite(Number(value)) && cell?.type !== 'string' ? Number(value) : value || 1234.5678 })
-  }
+    flushSync(() => setFormatting({ held, format: sharedFormat(formats, ranges), sample: value !== '' && Number.isFinite(Number(value)) && cell?.type !== 'string' ? Number(value) : value || 1234.5678 }))
+  })
   const toggling = useRef<Promise<unknown>>(Promise.resolve())
   /** every checkbox of `ranges` to one value: ticked, but all unticked where one is ticked (as Excel turns several) */
-  const turnBoxes = (ranges: Range[]) => {
-    if (!s.done) return
-    const sheet = place()
+  const turnBoxes = (ranges: Range[], sheet = place()) => {
+    if (!s.done || !editableNow.current) return Promise.resolve()
     // (one turn after the other: a second press reads what the first wrote)
     toggling.current = toggling.current
       .then(async () => {
@@ -4955,12 +5068,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         await run(client.call('xlsx.set', sheet, cells.map(({ r, c }) => ({ r, c, input }))))
       })
       .catch(sayRefused)
+    return toggling.current
   }
+  /** `Space` on a box */
+  const turnSelected = () => turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
   /** a click on a box turns that one; with a key held it only selects, as on the cell beside it */
   const turnClicked = (e: React.MouseEvent, r: number, c: number) => {
     if (edit || !s.done || e.shiftKey || addsRange(e, isApple())) return
-    turnBoxes([{ r0: r, c0: c, r1: r, c1: c }])
+    // (behind what is kept for something under way, as the press on its cell is)
+    const on = place()
+    inOrder((grid) => grid.turnBox({ r0: r, c0: c, r1: r, c1: c }, on))
   }
+  const turnBox = (range: Range, sheet: number) => void inStep(() => turnBoxes([range], sheet))
   /** whether the cell (r, c) is drawn as a checkbox */
   const boxAt = (r: number, c: number) => {
     const cell = store.row(sheet, r)?.find((x) => x[0] === c)
@@ -5072,6 +5191,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return changed
   }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
+    // (played right behind another of what was kept, or a command of the host: the cell does not show that one yet)
+    if (draining.current || pendingFmt.current) return formatNow({ op: 'toggle', mark: ({ b: 'bold', i: 'italic', u: 'underline', strike: 'strike' } as const)[k] }, true)
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
     fmt({ [k]: !on })
   }
@@ -5079,6 +5200,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const takeBack = (kind: 'undo' | 'redo') => {
     if (getLocalWaits(client)?.[kind] && unlinked(client, store.say, str.xlsx.offlineStructure)) return
     if (!draining.current && store.walk) return gather({ back: kind })
+    pendingFmt.current = null
     store.taking++
     void step(kind).finally(() => store.taking--)
   }
@@ -5107,27 +5229,26 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (a sheet has no width to fit: `fit` is 100%)
     setZoom: (z) => store.zoomTo(sheet, z === 'fit' ? 1 : z),
     undo: () => {
-      pendingFmt.current = null
       if (editable) undo()
     },
     redo: () => {
-      pendingFmt.current = null
       if (editable) redo()
     },
-    format: (c) => {
-      const p = pendingFmt.current && pendingFmt.current.sel === selKey ? pendingFmt.current : null
-      const now = p ? p.fmt : cellFmt
-      const patch = editable && cellPatch(c, now)
-      if (!patch) return
-      const q = p ?? { sel: selKey, fmt: now, waiting: 0 }
-      q.fmt = marksAfter(c, now)
-      q.waiting++
-      pendingFmt.current = q
-      void fmtAt(fmtRanges(), patch, false).finally(() => {
-        q.waiting--
-      })
-    },
+    format: (c) => inOrder((grid) => grid.formatNow(c)),
   })
+  const formatNow = (c: FormatCommand, focus = false) => {
+    const p = pendingFmt.current && pendingFmt.current.sel === selKey ? pendingFmt.current : null
+    const now = p ? p.fmt : cellFmt
+    const patch = editable && cellPatch(c, now)
+    if (!patch) return
+    const q = p ?? { sel: selKey, fmt: now, waiting: 0 }
+    q.fmt = marksAfter(c, now)
+    q.waiting++
+    pendingFmt.current = q
+    void fmtAt(fmtRanges(), patch, focus).finally(() => {
+      q.waiting--
+    })
+  }
   useEffect(() => {
     publishFormat(editable ? cellFmt : null)
     const h = store.history
@@ -5287,9 +5408,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     )
   }
 
+  /** whether what is done to the cells selected, or chooses others, waits behind something under way */
+  const waits = () => !draining.current && !!store.walk && !store.held
+  const inOrder = (run: Turn['run'], from?: Turn['from']) => void (waits() ? gather({ run, from }) : run(api.current))
   const keepPress = (e: React.MouseEvent) => {
     const press = (e.target as Element).closest('button')
-    if (!press || draining.current || !store.walk || store.held) return
+    if (!press || !waits()) return
     e.preventDefault()
     e.stopPropagation()
     gather({ press })
@@ -5545,7 +5669,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (turns) {
       e.preventDefault()
-      if (!e.repeat) turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
+      if (!e.repeat) void turnSelected()
     } else if (e.key === 'F2') {
       e.preventDefault()
       void startEdit()
@@ -6024,7 +6148,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0, grow: true }), { r0: l.r, c0: l.c, r1: l.r, c1: l.c })
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
-  const openRules = async () => {
+  const openRules = () => opens(async () => {
     const { r0, c0 } = fmtRange()
     const held = holdCells(chosen(), () => {
       setRuleFor(null)
@@ -6033,8 +6157,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const first = await client.call('xlsx.cell', place(), r0, c0).catch(() => undefined)
     if (!held.cells) return
     if (!editableNow.current) return letGo(held)
-    setRuleFor({ held, had: first?.validation })
-  }
+    flushSync(() => setRuleFor({ held, had: first?.validation }))
+  })
   /** the selected cells, each range */
   const chosen = () => (many ? areasOf(sel).map(meantOf) : [fmtRange()])
   /** the cells of `held` where they are now, for a command; undefined: there is nothing left to give one to */
@@ -6069,7 +6193,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * starts from is the link of the active cell, else the address its text is. A link given back as it was changes
    * nothing. `on`: the cells it is for, where they were taken before (the menu).
    */
-  const askLink = async (on: CellsHeld = { sheet: sid, cells: chosen() }) => {
+  const askLink = (on: CellsHeld = { sheet: sid, cells: chosen() }) => opens(async () => {
     if (!on.cells) return setToast(str.edit.linkGone)
     endLink()
     const held = (linkHeld.current.dialog = holdCells(on.cells, () => {
@@ -6083,7 +6207,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const had = links?.find((l) => l.from === 'file')
     const from = had ?? links?.find((l) => l.from === 'text')
     let initial = from && (from.href ?? `#${from.location}`)
-    setLinkAsk({
+    const show = (ask: NonNullable<typeof linkAsk>) => flushSync(() => setLinkAsk(ask))
+    show({
       title: had ? str.edit.editLink : str.edit.link,
       placeholder: str.edit.linkPlaceholder,
       initial,
@@ -6107,7 +6232,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       },
       extra: had ? { label: str.common.remove, run: () => setLink(held, null) } : undefined,
     })
-  }
+  })
   // the selection holds merged cells (it always covers them whole): Unmerge / toggle unmerges them all
   const merged = s.merges.some((m) => rects.some((g) => m.r0 >= g.r0 && m.r1 <= g.r1 && m.c0 >= g.c0 && m.c1 <= g.c1))
   const toggleMerge = () => merge(merged ? 'unmerge' : 'all')
@@ -6846,8 +6971,28 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** the menu of the cells: at a press on one, else (the Menu key, Shift+F10) at the active cell */
+  const openMenu: GridNow['openMenu'] = (at) => {
+    if (!at) {
+      const view = viewRef.current!.getBoundingClientRect()
+      const b = cellBox(act.r, act.c)
+      const within = (v: number, most: number) => Math.max(0, Math.min(v, most - 8))
+      setCtx({ x: (s.rtl ? view.right : view.left) + way * within(b.x, size.w) * zoom, y: view.top + within(b.y + b.h, size.h) * zoom })
+      return
+    }
+    const { r, c } = at
+    if (r >= 0 && c >= 0 && !picks(r, c)) setSel({ ar: r, ac: c, fr: r, fc: c })
+    // a header: the menu is that column's / row's, unless it is one of the columns / rows selected
+    else if (r < 0 && c >= 0 && !areasOf(sel).some((a, i) => a.whole === 'col' && c >= rects[i].c0 && c <= rects[i].c1)) setSel({ ar: 0, ac: c, fr: Math.max(0, s.rows - 1), fc: c, whole: 'col' })
+    else if (c < 0 && r >= 0 && !areasOf(sel).some((a, i) => a.whole === 'row' && r >= rects[i].r0 && r <= rects[i].r1)) setSel({ ar: r, ac: 0, fr: r, fc: Math.max(0, s.cols - 1), whole: 'row' })
+    // (under a chart too the menu is the cell's, whose address is shown: so are the keys after it)
+    aside.current = null
+    setCtx({ x: at.x, y: at.y })
+  }
+
+  const viewRef = useRef<HTMLDivElement>(null)
   /** what outlives the render it was made in calls the grid as it is now */
-  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd }
+  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd, goTo, openMenu, formatNow, turnBox }
   const api = useRef(latest)
   api.current = latest
 
@@ -7191,7 +7336,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             onFocus={() => {
               end()
               // (a locked cell: said at the first key, not to one who clicks here to read or copy it)
-              if (!edit && !locked()) void startEdit(undefined, true)
+              // (with something under way: the cell it leads to is the one edited, once it is there)
+              if (!edit && waits()) {
+                gather({ key: { key: 'F2', code: 'F2', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false } })
+                focusGrid()
+              } else if (!edit && !locked()) void startEdit(undefined, true)
             }}
             onChange={(e) => onInput(e.target)}
             onSelect={(e) => readCaret(e.currentTarget)}
@@ -7268,6 +7417,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       >
         <div style={{ position: 'relative', width: Math.max(spacerW, size.w), height: Math.max(spacerH, size.h) }}>
           <div
+            ref={viewRef}
             className="de-grid-view"
             style={{ width: size.w, height: size.h, ...(meta.baseFont as CSSProperties) }}
             onMouseDown={onMouseDown}
@@ -7277,21 +7427,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               if (!editable) return
               e.preventDefault()
               // the Menu key, Shift+F10: the field that has the keyboard is parked in a corner. The menu is the active cell's
-              if (byKeyboard()) {
-                const view = e.currentTarget.getBoundingClientRect()
-                const b = cellBox(act.r, act.c)
-                const within = (v: number, most: number) => Math.max(0, Math.min(v, most - 8))
-                setCtx({ x: (s.rtl ? view.right : view.left) + way * within(b.x, size.w) * zoom, y: view.top + within(b.y + b.h, size.h) * zoom })
-                return
-              }
-              const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
-              if (r >= 0 && c >= 0 && !picks(r, c)) setSel({ ar: r, ac: c, fr: r, fc: c })
-              // a header: the menu is that column's / row's, unless it is one of the columns / rows selected
-              else if (r < 0 && c >= 0 && !areasOf(sel).some((a, i) => a.whole === 'col' && c >= rects[i].c0 && c <= rects[i].c1)) setSel({ ar: 0, ac: c, fr: Math.max(0, s.rows - 1), fc: c, whole: 'col' })
-              else if (c < 0 && r >= 0 && !areasOf(sel).some((a, i) => a.whole === 'row' && r >= rects[i].r0 && r <= rects[i].r1)) setSel({ ar: r, ac: 0, fr: r, fc: Math.max(0, s.cols - 1), whole: 'row' })
-              // (under a chart too the menu is the cell's, whose address is shown: so are the keys after it)
-              aside.current = null
-              setCtx({ x: e.clientX, y: e.clientY })
+              const at = byKeyboard() ? undefined : { ...cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement), x: e.clientX, y: e.clientY }
+              inOrder((grid) => grid.openMenu(at), at && 'place')
             }}
             onDoubleClick={(e) => {
               if (edit) return
@@ -7430,7 +7567,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           gridlines={s.gridLines}
           painter={!!painter}
           onToggle={toggle}
-          onFormat={fmt}
+          onFormat={(p) => inOrder((grid) => grid.fmt(p), 'field')}
           canUndo={store.history.undo > 0}
           canRedo={store.history.redo > 0}
           onUndo={undo}

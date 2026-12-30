@@ -28,7 +28,9 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
 import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
-import { takesNoRoom } from '../../core/docx/layout/place'
+import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
+import { bandsOf, capOf } from '../../core/docx/wrap'
+import { encodeStrips, stripsOf } from './beside'
 import { WordArtView } from './wordart'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -69,6 +71,13 @@ export interface RenderCtx {
   noteId?: string
   /** drawing a note, by its `data-note`: its own mark leads back to the reference ('' while it is measured) */
   noteBack?: string
+  /**
+   * in a section whose columns are not equal, where the pages give no strips: what text goes round stays in the line,
+   * and a drop cap is a paragraph of its own (not in a table cell, which places its floats itself)
+   */
+  inLine?: boolean
+  /** in a table cell: how wide its text is (px), for the floats placed by the cell */
+  cellWidth?: number
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -319,7 +328,7 @@ function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
   let low = high(ctx.sz, usual)
   let out: CSSProperties | undefined
   for (const x of p.runs) {
-    if (ctx.float && takesNoRoom(x, ctx.float === 'hf')) continue
+    if (lifted(x, ctx)) continue
     // (what else stands in a paragraph has a size of its own, or sets its text by the paragraph's)
     if (x.t !== 'text' && x.t !== 'field' && x.t !== 'ref') return undefined
     if (x.t !== 'field' && !x.text) continue
@@ -588,6 +597,10 @@ function ShapeView({ x, ctx }: { x: Extract<Inline, { t: 'shape' }>; ctx: Render
   )
 }
 
+/** whether this object is drawn out of the line here (see `takesNoRoom`) */
+const lifted = (x: Inline, ctx: RenderCtx): x is Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float } =>
+  !!ctx.float && takesNoRoom(x) && !(ctx.inLine && !ctx.cell && x.fl.wrap !== 'none')
+
 /** the context of what a float holds: in its own box, not in a cell that would cut it, and nothing of it floats again */
 const held = new WeakMap<RenderCtx, RenderCtx>()
 function heldIn(ctx: RenderCtx): RenderCtx {
@@ -602,25 +615,30 @@ function heldIn(ctx: RenderCtx): RenderCtx {
  * a part of its paragraph after the first (`mark`), it is nothing but the character.
  */
 function Floating({ x, ctx, o, obj, mark }: { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; ctx: RenderCtx; o: number; obj: Record<string, unknown>; mark?: boolean }) {
-  if (ctx.measuring || mark) return <span {...obj} className="de-float de-float-mark" />
   // (the size the PDF draws it in)
-  let w = x.w * PX
-  let h = x.h * PX
-  let lean: [number, number] | undefined
-  if (x.t === 'img') {
-    const room = turnedSize(w, h, x.group ? undefined : x.look?.rot)
-    if (room.w !== w || room.h !== h) lean = [(room.w - w) / 2, (room.h - h) / 2]
-    ;[w, h] = [room.w, room.h]
-    if (x.beside) {
-      const all = [x.beside.before?.box, x.hidden ? undefined : room, x.beside.after?.box].filter((b) => !!b)
-      w = all.reduce((n, b) => n + b.w, 0)
-      h = Math.max(0, ...all.map((b) => b.h))
-    }
-  }
+  const { w, h, lean } = floatSize(x, ctx.cellWidth)
+  const cut = ctx.cellWidth !== undefined && cutByCell(x) && w < x.w * PX
+  // (a text box that text goes round is measured: what it grows to is what the lines beside it keep clear)
+  if (ctx.measuring && !mark && x.t === 'box' && wrapsText(x))
+    return (
+      <span {...obj} className="de-float de-float-mark">
+        <span data-grown={o} style={{ position: 'absolute', visibility: 'hidden', width: w, minHeight: h }}>
+          <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+        </span>
+      </span>
+    )
+  if (ctx.measuring || mark) return <span {...obj} className="de-float de-float-mark" />
   const style: CSSProperties = { fontSize: pt(ctx.sz), fontFamily: ctx.font }
   return (
     <FloatOnPage fl={x.fl} w={w} h={h} lean={lean} grows={x.t === 'box'} edge={ctx.float === 'hf'} obj={obj} label={x.t === 'shape' ? x.alt : undefined} className={x.t === 'img' ? (x.beside ? 'de-float-row' : 'de-float-pic') : undefined} style={style}>
-      <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+      {cut ? (
+        // (cut where the cell's text ends, a little past it for the lines of its outline)
+        <span style={{ display: 'block', width: '100%', height: '100%', clipPath: 'inset(-6px)' }}>
+          <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+        </span>
+      ) : (
+        <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+      )}
     </FloatOnPage>
   )
 }
@@ -774,7 +792,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
     ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
-  if (!bare && ctx.float && takesNoRoom(x, ctx.float === 'hf')) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
+  if (!bare && lifted(x, ctx)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
   switch (x.t) {
     case 'text': {
       const tc = x.tc
@@ -944,13 +962,35 @@ function endsInBreak(p: Paragraph): boolean {
 }
 
 /**
+ * The room a paragraph's own floats take of its lines in a table cell, which places them (`byCell`), as `stack` of the
+ * PDF has it; the lines of the paragraphs after it go round them as the browser carries a float on in a cell.
+ */
+function cellStrips(p: Paragraph, ctx: RenderCtx, space: Space): string | undefined {
+  const w = ctx.cellWidth
+  if (!w || ctx.float !== 'body') return undefined
+  const top = (space.above ?? 0) * PX
+  const floats = p.runs.flatMap((x) => {
+    if (!wrapsText(x) || !byCell(x.fl)) return []
+    const size = floatSize(x, w)
+    return [{ ...placeInCell(x.fl, size.w, size.h, 0, w, top, size.lean), w: size.w, h: size.h, fl: x.fl }]
+  })
+  if (!floats.length) return undefined
+  const past = p.ps.bidi ? 0 : Math.max(0, -(p.ps.indR ?? 0)) * PX
+  // (how high its lines are, by its first text)
+  const text = p.runs.find((x) => x.t === 'text')
+  const look = text?.t === 'text' ? text.s : undefined
+  const lh = (look?.sz ?? p.markSz ?? ctx.sz ?? 11) * PX * lineRatio(look?.font ?? ctx.font ?? '') * (p.ps.lineRule === 'auto' || !p.ps.lineRule ? (p.ps.line ?? 1) : 1)
+  return encodeStrips(w, bandsOf(floats, 0, w + past, top, lh, w).map((b) => ({ ...b, y: b.y + top }))) || undefined
+}
+
+/**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string }) {
+function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string; strips?: string }) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
-  const floats = ctx.float ? p.runs.filter((x) => takesNoRoom(x, ctx.float === 'hf')) : []
+  const floats = p.runs.filter((x) => lifted(x, ctx))
   const onlyFloats = floats.length > 0 && floats.length === p.runs.length
   const visible = p.runs.length > 0 && !onlyFloats
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
@@ -976,6 +1016,23 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const exact = !!strut
   const low = visible && !exact ? strutFont(p, ctx) : undefined
   Object.assign(style, strut ?? low)
+  // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
+  // one in the margin takes none anywhere; elsewhere it floats
+  const cap = ctx.inLine && !ctx.cell ? undefined : capOf(p)
+  if (cap) {
+    // (on paper and in the web page too: those are the pages as on screen, with the next paragraph's strips)
+    const paged = ctx.float === 'body' && !ctx.cell
+    const aside = !!cap.margin
+    Object.assign(style, { width: 'max-content', textAlign: 'left' })
+    if (!paged && !aside) Object.assign(style, { float: 'left', marginRight: pt(cap.space) })
+    // (on the pages it is measured as high as it is: `paginate` needs that)
+    else if (!(paged && ctx.measuring)) Object.assign(style, { height: 0, minHeight: 0, marginBottom: 0, position: 'relative', zIndex: 1 })
+    if (aside && !ctx.measuring) style.translate = `calc(-100% - ${cap.space}pt) 0`
+  }
+  // the room floats take of its lines: what the pages give it, or in a cell what its own floats take
+  const beside = gone ? undefined : (strips ?? (from ? undefined : cellStrips(p, ctx, space)))
+  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
+  if (round?.textIndent) style.textIndent = round.textIndent
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
@@ -1026,7 +1083,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       }
     }
     // (the floats of a paragraph a page cuts are on the page it starts on, wherever their characters are)
-    else if (first && !last && o >= (to ?? 0) && ctx.float && !ctx.measuring && takesNoRoom(x, ctx.float === 'hf'))
+    else if (first && !last && o >= (to ?? 0) && ctx.float && !ctx.measuring && lifted(x, ctx))
       runs.push(<span key={i} className="de-float-of" data-float={o} data-drawn="" contentEditable={ctx.editable ? false : undefined}><Floating x={x} ctx={inner} o={o} obj={{}} /></span>)
     o += n
   })
@@ -1046,6 +1103,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       data-pa={pa}
       data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
       data-from={first ? undefined : from}
+      data-cap={cap ? '' : undefined}
       data-to={to}
       data-above={floats.length ? space.above : undefined}
       data-end={end?.k}
@@ -1055,6 +1113,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       spellCheck={p.code !== undefined ? false : undefined}
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
+      {round?.floats}
       {first && p.marker && (
         <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
       )}
@@ -1124,7 +1183,7 @@ function crossed(c: TableCell): string | undefined {
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
-function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number } & RowParts) {
+function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
   const { fit } = t
@@ -1145,6 +1204,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
   else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
   else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
+  // (a floating one is put where it stands by what holds it)
+  if (floated) style.margin = 0
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length || !!fromRow || !!toRow
   // (not where rows are measured: they are read as they are drawn)
@@ -1157,8 +1218,15 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
    * What a cell of a row cut by a page shows here: its blocks from the break the row goes on from (`start`) down to the
    * one it ends at here (`end`), the paragraph cut as one of the body is
    */
+  /** how wide the text of a cell is (px), where a float of the cell asks: as its columns say */
+  const textWidthOf = (c: TableCell) => {
+    if (!c.blocks.some((b) => b.t === 'p' && b.runs.some(wrapsText))) return undefined
+    const g = gridCached(t).cells.find((x) => x.cell === c)?.g
+    return g === undefined ? undefined : (t.cols.slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
+  }
   const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
     const blocks = shownIn(t.rows, ri, c)
+    const textWidth = textWidthOf(c)
     const found = units?.[ri]?.cells[ci]
     const places = listPlaces(blocks)
     const out: ReactNode[] = []
@@ -1186,7 +1254,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
           // (turned text: its floats stay in the line)
-          ctx={{ ...ctx, cell: true, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
+          ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
           frame={frameOf(blocks, i)}
@@ -1353,7 +1421,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
       {table}
       {handles}
     </div>
@@ -1391,6 +1459,12 @@ export interface BlockViewProps extends RowParts {
   gone?: boolean
   /** a list item: its level, position and set size (`placeOf`): a string, so that an unchanged one is not drawn again */
   place?: string
+  /** a paragraph beside floats of its page: the room they take (`beside.tsx`) */
+  strips?: string
+  /** a floating table of its page: where it stands from the place of its block, `x,y` px */
+  stand?: string
+  /** a table that begins lower, below a floating table or a drop cap (px) */
+  down?: number
 }
 
 export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block): string | undefined => {
@@ -1398,18 +1472,22 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
   return at && `${at.level} ${at.pos} ${at.size}`
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} />
-    case 'tbl':
+      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} strips={strips} />
+    case 'tbl': {
+      // a floating one takes no height, and stands where its page puts it
+      const at = stand?.split(',').map(Number)
+      const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
       return (
-        <div className={goneBlock(block) ? 'de-gone' : undefined} style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
-          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} />
+        <div className={goneBlock(block) ? 'de-gone' : at ? 'de-float-tbl' : undefined} style={style} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
+          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
         </div>
       )
+    }
     default:
       return <div />
   }

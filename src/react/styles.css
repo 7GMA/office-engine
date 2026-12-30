@@ -545,6 +545,8 @@
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
+/* a table in a cell does not stand beside a drop cap above it: it begins below, as in the PDF */
+.de-doc td [data-cap] ~ div:has(> .de-tbl, > .de-tbl-wrap) { clear: both; }
 /* hidden text that is a whole paragraph or row takes no place; it keeps where it stands, for what goes there */
 .de-doc .de-p.de-gone, .de-doc div.de-gone { height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; visibility: hidden; }
 .de-doc tr.de-gone { visibility: collapse; }
@@ -669,6 +671,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-float-row { flex-direction: row; align-items: flex-end; }
 .de-float-pic, .de-float-row { line-height: 0; }
 .de-float-mark { width: 0; height: 0; }
+/* the room a float takes of a paragraph beside it (see docx/beside.tsx): its lines go round these, nothing else does */
+.de-wrap { display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.de-wrap-indent { display: inline-block; width: 0; }
 /* (a float is not cut by the row of exact height its paragraph is in) */
 .de-tbl .de-cut:has(.de-float) { clip-path: none; }
 /* text boxes and links take the pointer (a box's text is selected, a link followed); where the text is edited, every float
@@ -717,7 +722,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
 }
 .de-fx-ref > input { position: absolute; inset: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0 10px; border: 0; outline: none; background: var(--de-input-bg); color: var(--de-text); font: inherit; opacity: 0; cursor: text; }
-.de-fx-ref > input:focus { opacity: 1; box-shadow: inset 0 -2px 0 var(--de-accent); }
+.de-fx-ref > input:is(:focus, [data-typed]) { opacity: 1; }
+.de-fx-ref > input:focus { box-shadow: inset 0 -2px 0 var(--de-accent); }
 .de-fx-ref:hover { color: var(--de-text); }
 /* the formula of another cell, which fills this one */
 .de-fx-val.de-fx-ghost { color: var(--de-muted); }

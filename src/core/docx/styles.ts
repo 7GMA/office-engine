@@ -224,6 +224,8 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         if (m !== undefined) ps.bBetween = m ?? undefined
         break
       }
+      // (of frames only drop caps are laid out)
+      case 'framePr': ps.cap = c.a.dropCap === 'drop' || c.a.dropCap === 'margin' ? { ...(c.a.dropCap === 'margin' ? { margin: true } : {}), space: (num(c.a.hSpace) ?? 0) / 20 } : undefined; break
       case 'keepNext': ps.keepNext = onOff(c); break
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break

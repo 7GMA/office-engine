@@ -4972,8 +4972,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         blocks: (moves ? c.blocks : textBlocks(c.blocks)).map((b) => (b.t === 'p' ? adopt(b, clean(b)) : b)),
       })),
     }))
-    // (a new table is written left to right: shown as it will be saved)
-    return { ...this.puts({ ...t, rows }), tid: this.nextPid++, ...(moves ? {} : { item: undefined, look: undefined, bidi: undefined }) }
+    // (a new table is written left to right and in the flow: shown as it will be saved)
+    return { ...this.puts({ ...t, rows }), tid: this.nextPid++, ...(moves ? {} : { item: undefined, look: undefined, bidi: undefined, fl: undefined }) }
   }
 
   /**

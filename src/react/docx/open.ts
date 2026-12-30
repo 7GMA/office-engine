@@ -4,7 +4,7 @@ import type { Block, DocxMeta, HFSetResult } from '../../core/docx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { useIsoLayoutEffect } from '../common/hooks'
 import { DocxEditor, type DocState } from './DocxEditor'
-import type { Lines, ViewSection } from './paginate'
+import type { Lines, Sized, ViewSection } from './paginate'
 import type { Space } from './render'
 
 /** the blocks of a document and what a view measured of them (`measuredIn`: the section setup each was measured in) */
@@ -13,6 +13,10 @@ export interface ViewState extends DocState {
   measuredIn: WeakMap<Block, ViewSection>
   spaced: WeakMap<Block, Space>
   framed: WeakMap<Block, string>
+  /** where text goes round floats (see `PageWraps`): each block with nothing beside it, and beside strips, by those */
+  plain: WeakMap<Block, Sized>
+  banded: WeakMap<Block, Map<string, Sized>>
+  beside: WeakSet<Block>
 }
 
 /** what the view there is now is told */
@@ -62,6 +66,12 @@ const withHF = (m: DocxMeta, r: Omit<HFSetResult, 'undo'>): DocxMeta => ({
   ...m, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, parts: undefined, refs: undefined, ...r.headers, titlePg: r.titlePg, sects: r.sects,
 })
 
+export function forgetWraps(st: ViewState) {
+  st.plain = new WeakMap()
+  st.banded = new WeakMap()
+  st.beside = new WeakSet()
+}
+
 /** nothing of the document is measured: a new view measures it all */
 function forgetMeasures(st: ViewState) {
   st.heights = new WeakMap()
@@ -69,6 +79,7 @@ function forgetMeasures(st: ViewState) {
   st.measuredIn = new WeakMap()
   st.spaced = new WeakMap()
   st.framed = new WeakMap()
+  forgetWraps(st)
   st.dirty.clear()
   st.frontier = 0
 }
@@ -83,7 +94,7 @@ let made = 0
 
 /** `beside`: the document as another view has it by now, for one more view */
 function make(client: DocumentClient, beside?: OpenDocx): OpenDocx {
-  const st: ViewState = { blocks: beside ? [...beside.st.blocks] : [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), framed: new WeakMap(), dirty: new Set(), frontier: 0 }
+  const st: ViewState = { blocks: beside ? [...beside.st.blocks] : [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), framed: new WeakMap(), plain: new WeakMap(), banded: new WeakMap(), beside: new WeakSet(), dirty: new Set(), frontier: 0 }
   const editor = new DocxEditor(client, st, () => open.watch?.edited())
   // (a document that says so opens with its changes tracked)
   editor.tracksOnly = takesTrackedOnly(client)

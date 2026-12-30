@@ -15,9 +15,9 @@ import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
-import { holdOnPage, placeObject } from './place'
-import { lineRoom, type Placed } from '../wrap'
-import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
+import { BY_PARAGRAPH, floatsTable, holdOnPage, placeObject, placeTableFloat, takenDown } from './place'
+import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
+import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
@@ -44,8 +44,23 @@ export interface FlowOptions {
 
 type Section = DocSection & { blocks: Block[] }
 
-/** what a float's height on the page is counted from when it goes with its paragraph */
-const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+/** a drop cap or a floating table that waits for the paragraph it goes with (see `rides`) */
+interface Rider {
+  /** where it stands beside a paragraph whose top is `top` on the page, its text beginning at `paraTop` */
+  stand(top: number, paraTop: number): Stood
+}
+
+interface Stood {
+  /** what text goes round (one not already on the page: `early` ones are) */
+  box?: Placed
+  /** how far down it reaches, where that goes with its paragraph */
+  low: number
+  /** drawn once the first lines of the paragraph are on the page */
+  draw(): void
+}
+
+/** px: a line, where only that one is there at all counts */
+const LINE = 16
 
 interface Frame {
   x: number
@@ -274,6 +289,7 @@ class Flow {
   page!: PageState
   /** the bookmarks met, by name: [section, page number] */
   bookmarks = new Map<string, [number, number]>()
+  private riders: Rider[] = []
   /** the page each footnote was first called on, by `noteKey` */
   notePages = new Map<string, number>()
   private noteStacks = new Map<string, Stack>()
@@ -356,7 +372,7 @@ class Flow {
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]
         if (b.t === 'p') i = await this.placeParas(blocks, i)
-        else if (b.t === 'tbl') await this.placeTable(blocks, i)
+        else if (b.t === 'tbl' && !(await this.ride(blocks, i))) await this.placeTable(blocks, i)
       }
     }
     await this.endnotes()
@@ -765,6 +781,8 @@ class Flow {
     if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
     const seen: [number, number][] = []
     let done = false
+    /** how far below its paragraph's top what floats before it reaches: the paragraph takes that much with it */
+    let low = 0
     for (; end < blocks.length; end++) {
       const b = blocks[end]
       if (b.t === 'p' && end > kept && b.pb) {
@@ -778,6 +796,14 @@ class Flow {
         seen.length = 0
         break
       }
+      // (what takes no height beside a paragraph after it)
+      if (rides(b) && anchorComes(blocks, end, blocks.length)) {
+        const beside = await this.rideLow(b, blocks, end)
+        if (beside !== undefined) {
+          low = Math.max(low, beside)
+          continue
+        }
+      }
       let h: number
       /** nothing after this block is kept with it */
       let last = false
@@ -789,6 +815,9 @@ class Flow {
         const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
         h = partH(bb, 0, bb.lines.length)
       }
+      if (b.t === 'p' && !(end === from && own)) h += takenDown(b, LINE, frame.x, frame.w, page.setup)
+      h = Math.max(h, low)
+      low = 0
       need += h
       if (end > kept) seen.push([end, h])
       if (last) {
@@ -812,6 +841,28 @@ class Flow {
     let c = this.rowKeeps.get(tb)
     if (!c || c.limit !== limit) this.rowKeeps.set(tb, (c = { limit, keeps: keptRows(withoutHidden(t), (r) => tb.rows[r].h, limit) }))
     return c.keeps
+  }
+
+  /**
+   * How far below the top of its paragraph a drop cap or floating table reaches, where it goes on with that paragraph
+   * (one placed by the page or a margin: not at all). Undefined for a table that is laid out in the flow.
+   */
+  private async rideLow(b: Block, blocks: Block[], i: number): Promise<number | undefined> {
+    if (b.t === 'p') {
+      const box = await this.box(b, blocks, i, this.frame, null)
+      return partH(box, 0, box.lines.length)
+    }
+    const t = b as Table
+    if (this.page.setup.colOwn) return undefined
+    const tb = await this.tableBox(t)
+    if (!this.floats(tb)) return undefined
+    return BY_PARAGRAPH.has(t.fl!.vRel) ? t.fl!.y * PX + tb.rows.reduce((a, r) => a + r.h, 0) : 0
+  }
+
+  /** whether a floating table as laid out floats: one higher than a page or with a footnote call is in the flow */
+  private floats(tb: TBox): boolean {
+    const h = tb.rows.reduce((a, r) => a + r.h, 0)
+    return floatsTable(h, this.bottom - this.frame.top) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
   }
 
   /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
@@ -843,6 +894,14 @@ class Flow {
       for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
       return i
     }
+    const cap = capOf(p)
+    if (cap) {
+      this.riders.push(await this.capRider(p, blocks, i, cap))
+      // (one with no paragraph to go with stands where it is)
+      if (!anchorComes(blocks, i, blocks.length)) await this.dropRiders()
+      return i
+    }
+    let riding: Stood[] = []
     let k = 0
     let pb: PBox | null = null
     /** takes the paragraph's floats off the page it leaves */
@@ -895,9 +954,17 @@ class Flow {
         const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
         // (one the page was made with keeps the room it has there: only its drawing is placed now)
         free.m.floats.forEach((fo, n) => this.putFloat(fo, frame.x, frame.w, top + free.before, page, this.early.at.get(this.floatKey(p, n))?.page !== page.index, tags))
+        riding = this.riders.map((r) => r.stand(top, top + free.before))
+        for (const r of riding) if (r.box) page.floats.push(r.box)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = fitH(pb, 0, n)
+        // what goes with it does not fit below here: both go on
+        if (!this.atTop && riding.some((r) => r.low > this.bottom + 0.01)) {
+          unplace()
+          await this.advance()
+          continue
+        }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
           const { need, end } = await this.chainNeed(blocks, i, i, pb)
@@ -954,7 +1021,11 @@ class Flow {
         while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + fitH(box, k, j))) j--
         if (j === k) j = k + 1
       }
-      if (k === 0) this.anchored(p, box, top, page, frame)
+      if (k === 0) {
+        this.anchored(p, box, top, page, frame)
+        for (const r of riding) r.draw()
+        this.riders = []
+      }
       // (where the text ends, the space below its last line and the paragraph left out: its notes may stand in it)
       const end = page.y + fitH(box, k, j)
       // (in text columns line by line: columns are balanced by their lines)
@@ -977,6 +1048,76 @@ class Flow {
     return i
   }
 
+  /** a drop cap: drawn where the next paragraph begins, which goes around it (one in the margin stands left of it) */
+  private async capRider(p: Paragraph, blocks: Block[], i: number, cap: NonNullable<ParaStyle['cap']>): Promise<Rider> {
+    const box = await this.box({ ...p, ps: { ...p.ps, align: 'left' } }, blocks, i, this.frame, null)
+    const h = partH(box, 0, box.lines.length)
+    const w = (box.lines[0]?.inked ?? 0) + box.m.padL
+    const space = cap.space * PX
+    return {
+      stand: (top) => {
+        const { page, frame } = this
+        return {
+          ...(cap.margin ? {} : { box: { x: frame.x, y: top, w, h, fl: capFloat(cap.space) } }),
+          low: top + h,
+          draw: () => {
+            drawPara(box, 0, box.lines.length, cap.margin ? frame.x - w - space : frame.x, top, this.sinkOf(page), false)
+            this.mark(page)
+          },
+        }
+      },
+    }
+  }
+
+  /** those that wait for a paragraph stand where the text is: none comes for them */
+  private async dropRiders() {
+    for (const r of this.riders) {
+      let stood = r.stand(this.page.y, this.page.y)
+      if (!this.atTop && stood.low > this.bottom + 0.01) {
+        await this.advance()
+        stood = r.stand(this.page.y, this.page.y)
+      }
+      if (stood.box) this.page.floats.push(stood.box)
+      stood.draw()
+    }
+    this.riders = []
+  }
+
+  /**
+   * Whether floating table `i` waits for the paragraph after it, which it floats beside. One that no paragraph comes
+   * for, that is higher than a page, that calls a footnote or stands in unequal columns is laid out in the flow.
+   */
+  private async ride(blocks: Block[], i: number): Promise<boolean> {
+    const t = blocks[i] as Table
+    const fl = t.fl
+    if (!fl || this.page.setup.colOwn || (!this.riders.length && !anchorComes(blocks, i, blocks.length))) return false
+    let tb = await this.tableBox(t)
+    if (!this.floats(tb)) return false
+    const h = tb.rows.reduce((a, r) => a + r.h, 0)
+    const at = this.bodyAt.get(t)
+    const key = at === undefined ? '' : `t${at}`
+    this.riders.push({
+      stand: (_top, paraTop) => {
+        const { page, frame } = this
+        const s = page.setup
+        // (one the page was made with is on it already: it is drawn there)
+        const was = this.early.at.get(key)
+        const there = was?.page === page.index ? was.box : undefined
+        const box = there ?? { ...placeTableFloat(fl, tb.w, h, frame.x, frame.w, paraTop, s, !!s.mirror && page.number % 2 === 0, page.floats), w: tb.w, h, fl }
+        return {
+          ...(there ? {} : { box }),
+          low: BY_PARAGRAPH.has(fl.vRel) ? box.y + h : 0,
+          draw: () => {
+            this.early1(key, fl, () => box, paraTop, page)
+            tb.draw(0, tb.rows.length, box.x - tb.x, box.y, this.sinkOf(page))
+            this.mark(page)
+          },
+        }
+      },
+    })
+    return true
+  }
+
   private floatKey(p: Paragraph, n: number): string {
     const at = this.bodyAt.get(p)
     return at === undefined ? '' : `${at}:${n}`
@@ -989,23 +1130,27 @@ class Flow {
   private anchored(p: Paragraph, box: PBox, top: number, page: PageState, frame: Frame) {
     box.m.floats.forEach((fo, n) => {
       const fl = fo.inl.fl!
-      const key = this.floatKey(p, n)
-      if (!key || fl.wrap === 'none' || BY_PARAGRAPH.has(fl.vRel) || this.early.dropped.has(key)) return
-      const was = this.early.at.get(key)
-      if (was) {
-        if (was.page === page.index) return
-        this.early.at.delete(key)
-        this.early.dropped.add(key)
-      } else {
-        const at = this.floatBox(fo, frame.x, frame.w, top + box.before, page.setup, page.number)
-        const [dt, dr, , dl] = fl.dist.map((d) => d * PX)
-        // (over text of a column: what is above the paragraph in its own, or the lines of one before it)
-        const covers = page.frames.some((f, c) => at.x - dl < f.x + f.w && at.x + at.w + dr > f.x && at.y - dt < (c === page.col ? top : page.used[c]) - 0.5 && (c === page.col ? top : page.used[c]) > f.top + 0.5)
-        if (!covers) return
-        this.early.at.set(key, { page: page.index, box: at })
-      }
-      this.early.changed = true
+      if (fl.wrap !== 'none') this.early1(this.floatKey(p, n), fl, () => this.floatBox(fo, frame.x, frame.w, top + box.before, page.setup, page.number), top, page)
     })
+  }
+
+  /** one float of those, `key` (see `Early`), its anchor at `top` on `page` */
+  private early1(key: string, fl: Float, box: () => Placed, top: number, page: PageState) {
+    if (!key || BY_PARAGRAPH.has(fl.vRel) || this.early.dropped.has(key)) return
+    const was = this.early.at.get(key)
+    if (was) {
+      if (was.page === page.index) return
+      this.early.at.delete(key)
+      this.early.dropped.add(key)
+    } else {
+      const at = box()
+      const [dt, dr, , dl] = fl.dist.map((d) => d * PX)
+      // (over text of a column: what is above the paragraph in its own, or the lines of one before it)
+      const covers = page.frames.some((f, c) => at.x - dl < f.x + f.w && at.x + at.w + dr > f.x && at.y - dt < (c === page.col ? top : page.used[c]) - 0.5 && (c === page.col ? top : page.used[c]) > f.top + 0.5)
+      if (!covers) return
+      this.early.at.set(key, { page: page.index, box: at })
+    }
+    this.early.changed = true
   }
 
   private count: LineCount = { n: 0 }
@@ -1223,6 +1368,7 @@ class Flow {
 
   private async placeTable(blocks: Block[], i: number) {
     const t = blocks[i] as Table
+    await this.dropRiders()
     let tb = await this.tableBox(t)
     const n = tb.rows.length
     /** where the rows placed so far end (a row cut by a page end) */
@@ -1231,6 +1377,8 @@ class Flow {
     for (let guard = 0; n > 0; guard++) {
       if (guard > LIMIT_PAGES + n) throw new Error('A table could not be placed on the pages')
       tb = await this.tableBox(t)
+      // (it is not laid over a floating table or a drop cap: it begins below)
+      if (!at && this.page.floats.length) this.page.y = belowSolid(this.page.floats, this.frame.x + tb.x, tb.w, this.page.y, tb.rows.reduce((a, r) => a + r.h, 0))
       const headH = tb.headH
       const page = this.page
       const frame = this.frame

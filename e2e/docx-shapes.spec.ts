@@ -237,7 +237,7 @@ describe('DOCX shapes on screen', () => {
       const over = words.filter((w) => shapes.some((s) => w.left < s.right - 1 && w.right > s.left + 1 && w.top + w.height / 2 > s.top && w.top + w.height / 2 < s.bottom))
       return { shapes: shapes.length, floats: page.querySelectorAll('.de-float').length, words: words.length, over: over.length }
     })
-    expect(got).toEqual({ shapes: 4, floats: 0, words: 4, over: 0 })
+    expect(got).toEqual({ shapes: 4, floats: 4, words: 4, over: 0 })
     expect(v.errors).toEqual([])
   })
 
