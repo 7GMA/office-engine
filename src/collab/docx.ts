@@ -28,7 +28,7 @@ import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mapByDiff, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
-import { partsAt, wholeBlocks, wholeParas, type Part } from '../react/docx/whole'
+import { wholeBlocks, wholeParas, type Part } from '../react/docx/whole'
 import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
@@ -744,7 +744,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   private whole(before: Paragraph[], next: Paragraph[]) {
-    return wholeParas(this.st.blocks, before, next)
+    return wholeParas(this.st.blocks, before, next, (pid) => this.locate(pid))
   }
 
   private wholeBlocks(bi: number, before: Block[], next: Block[]) {
@@ -753,7 +753,7 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   /** every block of paragraph `pid` (page-break parts) with its address */
   private locate(pid: number): Part[] {
-    return partsAt(this.st.blocks, pid)
+    return this.ed.locate(pid)
   }
 
   private topIndex(k: BKey): number {
@@ -1574,7 +1574,8 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   /** a remembered place in the current model; undefined: its paragraph is gone */
   private now(d: Place): Pos | undefined {
-    const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
+    const locs = this.locate(d.pid)
+    const l = locs[d.k] ?? locs[0]
     if (!l) return undefined
     const now = runsText(l.p.runs as RRun[])
     return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
