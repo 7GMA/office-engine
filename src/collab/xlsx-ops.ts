@@ -8,7 +8,7 @@ import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/e
 import { numberSyntax } from '../core/number-input'
 import { findLinks } from '../core/url'
 import type { CommentOp } from './comments'
-import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
+import { cuts, followPeer, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
 /**
  * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
@@ -101,9 +101,20 @@ type Operation =
    * before revision 12) is dropped by them, as it was then. `block`: `target` wrote its cells as one block (a paste, a
    * fill, a sort).
    */
-  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true }
+  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true; peers?: Peer[] }
   /** a comment set / deleted; a thread's cell moves with inserted / deleted rows and columns */
   | (CommentOp & { id: string })
+
+/**
+ * Of another operation of the same step, what tells whether a change of rows, columns or sheets made at the same moment
+ * leaves it to be taken back: with it, one that cannot be takes the whole step along (`need`: also one whose sheet went,
+ * as the clear of cells cut, without which they would be nowhere).
+ */
+export interface Peer {
+  rec: XRec
+  block?: true
+  need?: true
+}
 
 export const STRUCTURAL = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols'])
 
@@ -434,9 +445,20 @@ function transformRevert(op: Extract<XOp, { t: 'revert' }>, prior: XOp): XOp | n
   const change = changeOf(prior)
   if (!change || op.rec === undefined || op.rec === null) return op
   if (!readableRecord(op.rec)) return null
-  if (op.block && change.kind === 'shift' && change.path === op.rec.sheet && cuts(op.rec.range, change.axis, change.at, change.n)) return null
+  const cutThrough = (x: XRec, block: boolean | undefined) => !!block && change.kind === 'shift' && change.path === x.sheet && cuts(x.range, change.axis, change.at, change.n)
+  if (cutThrough(op.rec, op.block)) return null
   const rec = followRecord(op.rec, change)
-  return rec && { ...op, rec }
+  if (!rec) return null
+  if (op.peers === undefined) return { ...op, rec }
+  if (!Array.isArray(op.peers)) return null
+  const peers: Peer[] = []
+  for (const p of op.peers) {
+    if (!p || !readableRecord(p.rec) || cutThrough(p.rec, p.block)) return null
+    const next = followPeer(p.rec, change)
+    if (next === 'stuck' || (next === 'gone' && p.need)) return null
+    if (next !== 'gone') peers.push({ ...p, rec: next })
+  }
+  return { ...op, rec, peers }
 }
 
 /** `op` adjusted to apply after `prior` (deterministic) */

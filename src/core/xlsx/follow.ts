@@ -1733,6 +1733,26 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
   return out.join('')
 }
 
+/**
+ * The table of `xml`, which a cut took from sheet `from` to sheet `to`, put back over `at` (or over it again): by
+ * where it is wanted, not by what its part said then, so that it goes there whatever moved rows and columns since. It is
+ * as large as `at`: rows somebody put into it where it was are left out, rows put where it goes are its own.
+ */
+export function placedTable(xml: string, at: Range, from: string, to: string): string {
+  const nodes = parseRaw(xml)
+  const table = rootEl(nodes)
+  const ref = table && getAttr(table, 'ref')
+  const now = ref ? areasOf(ref.replace(/\$/g, ''))?.[0] : undefined
+  if (!table || !now) return xml
+  const moved = parseRaw(movedTable(xml, { from, to, r0: now.r0, c0: now.c0, r1: now.r1, c1: now.c1, dr: at.r0 - now.r0, dc: at.c0 - now.c0 }))
+  const root = rootEl(moved)!
+  const say = (g: Range) => `${colName(g.c0)}${g.r0 + 1}:${colName(g.c1)}${g.r1 + 1}`
+  setAttr(root, 'ref', say(at))
+  const filter = root.c.find((k): k is RNode => isNode(k) && local(k.q) === 'autoFilter')
+  if (filter) setAttr(filter, 'ref', say({ ...at, r1: at.r1 - (Number(getAttr(root, 'totalsRowCount')) || 0) }))
+  return serialize(moved)
+}
+
 /** a table that a cut takes along, cells and all: what it says of its cells says where they are now */
 function movedTable(xml: string, m: MoveOp): string {
   const nodes = parseRaw(xml)

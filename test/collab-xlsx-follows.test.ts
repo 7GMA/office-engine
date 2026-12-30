@@ -223,3 +223,91 @@ test('a whole column cut in a room: what names it follows in both copies, and ba
   await same([a, b])
   expect((await b.client.call('xlsx.cell', 0, 0, 7))?.formula).toBe('=SUM(B:B)')
 })
+
+describe('Undo and Redo of a cut table after rows or columns were inserted or deleted: the whole step, or none', () => {
+  const value = async (c: Copy, sheet: number, ref: string) => (await c.client.call('xlsx.cell', sheet, at(ref).r, at(ref).c))?.value ?? ''
+  const rows = (sheet: number, row: number, op: 'insertRows' | 'deleteRows' = 'insertRows') => (c: Copy) => c.client.call('xlsx.sheetOp', sheet, { op, at: row, n: 1 })
+  const column = (sheet: number, col: number) => (c: Copy) => c.client.call('xlsx.sheetOp', sheet, { op: 'insertCols', at: col, n: 1 })
+
+  // (cut to H1 of the sheet or to B3 of the other; where the table's first item is then, after the change)
+  const carried: [string, 'H1' | 'B3', (c: Copy) => Promise<unknown>, string, string][] = [
+    ['a row on a sheet with nothing of it', 'H1', rows(1, 40), 'A2', 'H2'],
+    ['a row below it', 'H1', rows(0, 40), 'A2', 'H2'],
+    ['a row above it', 'H1', rows(0, 0), 'A3', 'H3'],
+    ['a row inside it and the place it left', 'H1', rows(0, 3), 'A2', 'H2'],
+    ['a column left of the place it left', 'H1', column(0, 0), 'B2', 'I2'],
+    ['a row above it on the sheet cut to', 'B3', rows(1, 0), 'A2', 'B5'],
+    ['a row inside it on the sheet cut to', 'B3', rows(1, 4), 'A2', 'B4'],
+    ['a row on the sheet it left', 'B3', rows(0, 0), 'A3', 'B4'],
+  ]
+  for (const [what, to, change, back, again] of carried)
+    for (const [who, when] of [['the other', 'Undo'], ['the one who cut', 'Undo'], ['the other', 'Redo']] as const)
+      test(`${what}, by ${who}, before ${when}: cut to ${to}, the step is whole`, async () => {
+        const { a, b } = await two()
+        const sheet = to === 'B3' ? 1 : 0
+        await cutPaste(a, 'A1:D6', to, 0, sheet)
+        await same([a, b])
+        const by = who === 'the other' ? b : a
+        if (when === 'Redo') await a.client.call('xlsx.undo')
+        await same([a, b])
+        await change(by)
+        await same([a, b])
+        // (their own change is the step before: taken back first, it leaves the cut to be taken back as if never made)
+        if (by === a) {
+          await a.client.call('xlsx.undo')
+          await same([a, b])
+        }
+        await a.client.call(when === 'Undo' ? 'xlsx.undo' : 'xlsx.redo')
+        await same([a, b])
+        const [on, there, gone] = when === 'Redo' ? [sheet, again, back] : by === a ? [0, 'A2', to === 'H1' ? 'H2' : 'B4'] : [0, back, again]
+        expect(await value(b, on, there)).toBe('pen')
+        expect(await value(b, on === sheet && when === 'Redo' ? 0 : sheet, gone)).not.toBe('pen')
+        expect((await header(b)).names).toBe(kept)
+      }, 30000)
+
+  const dropped: [string, (c: Copy) => Promise<unknown>][] = [
+    ['a row of it is deleted on the sheet cut to', rows(1, 3, 'deleteRows')],
+    ['a column is put into it', column(1, 2)],
+  ]
+  for (const [what, change] of dropped)
+    test(`${what}: nothing of the step is taken back, and the Undo takes the step before`, async () => {
+      const { a, b } = await two()
+      await a.client.call('xlsx.set', 0, [{ ...at('H9'), input: 'note' }])
+      await cutPaste(a, 'A1:D6', 'B3', 0, 1)
+      await same([a, b])
+      await change(b)
+      const after = await same([a, b])
+      await a.client.call('xlsx.undo')
+      expect(await same([a, b])).toEqual(after.filter((x) => !x.startsWith('0!8,7:')))
+    }, 30000)
+
+  for (const [what, change] of [['a row below on the same sheet', rows(1, 40)], ['a row through it', rows(1, 4)], ['a column through it', column(1, 2)]] as const)
+    for (const first of [true, false])
+      test(`${what} inserted as the Undo is made, ${first ? 'before' : 'after'} it: the whole step or none`, async () => {
+        const { a, b } = await two()
+        await cutPaste(a, 'A1:D6', 'B3', 0, 1)
+        await same([a, b])
+        const undo = () => a.client.call('xlsx.undo')
+        await Promise.all(first ? [change(b), undo()] : [undo(), change(b)])
+        await same([a, b])
+        const found = [await value(b, 0, 'A2'), await value(b, 1, 'B4')].filter((x) => x === 'pen')
+        expect(found).toEqual(['pen'])
+        expect((await header(b)).names.startsWith('Item,')).toBe(true)
+      }, 30000)
+})
+
+test('an Undo of a sort that a cut table has moved into leaves the rows, and what went with them, where they are', async () => {
+  const { a, b } = await two()
+  await a.client.call('xlsx.set', 0, [{ ...at('H9'), input: 'b' }, { ...at('H10'), input: 'a' }])
+  await a.client.call('comments.set', '000000A1', { id: '000000A1', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'on b', at: { sheet: 'xl/worksheets/sheet1.xml', r: 8, c: 7 } })
+  await a.client.call('xlsx.sheetOp', 0, { op: 'link', range: range('H9'), link: { to: 'https://site.test' } })
+  await a.client.call('xlsx.sheetOp', 0, { op: 'sort', range: range('H9:H10'), col: 7 })
+  await same([a, b])
+  await cutPaste(b, 'A1:D6', 'H9')
+  await same([a, b])
+  const where = async () => [(await a.client.call('comments.list')).map((c: any) => c.at.r), (await a.client.call('xlsx.cell', 0, 9, 7))?.value]
+  const before = await where()
+  await a.client.call('xlsx.undo')
+  await same([a, b])
+  expect(await where()).toEqual(before)
+})

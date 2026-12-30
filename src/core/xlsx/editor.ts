@@ -54,7 +54,7 @@ import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
-import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, outside, followChange, followParts, placedTable, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import { rowSays,
   followColumns,
   followingCells,
@@ -117,14 +117,31 @@ export interface TableMove {
   part: string
   from: string
   to: string
+  /** the cells it was over on `from`, and those it is over on `to`; rows and columns inserted or deleted move them */
+  was?: Range
+  is?: Range
+  /** which rows and columns of those are the ones it had: the same ones must be left of each (see `followRecord`) */
+  own?: { was: Spans; is: Spans }
 }
+
+/** runs of rows and of columns, each `[first, last, which of the table's own the first is]` */
+export interface Spans {
+  rows: [number, number, number][]
+  cols: [number, number, number][]
+}
+
+const spansOf = (g: Range): Spans => ({ rows: [[g.r0, g.r1, 0]], cols: [[g.c0, g.c1, 0]] })
 
 /** the columns a table had when a cut's change was recorded, and where the table was */
 export interface ColumnsThen {
   part: string
   names: string[]
+  /** the ids its part gives them: a column is that one wherever it stands, and whatever it is called */
+  ids: number[]
   area: Range
 }
+
+const columnIds = (xml: string): number[] => [...xml.matchAll(/<(?:[\w.-]+:)?tableColumn\s[^>]*?\bid="(\d+)"/g)].map((m) => Number(m[1]))
 
 export interface Change {
   /** its number among the steps of undo made in this workbook */
@@ -4218,7 +4235,7 @@ export class XlsxEditor {
     // Only the cells that still hold what this change left in them: one somebody changed since is theirs (undoing
     // a change of one's own does not take away what others typed after it).
     const cells: CellChange[] = []
-    const said = this.renamedSince(ch.columns)
+    const said = await this.renamedSince(ch.columns)
     for (const c of ch.cells) {
       let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
@@ -4241,7 +4258,7 @@ export class XlsxEditor {
     }
     // Links as cells are: one that is not what the change left is somebody's since. Nor of a cell left as it is.
     const links: LinkChange[] = []
-    if (ch.links?.length) {
+    if (ch.links?.length && !(ch.sort && this.headedIn(ch.sheet, ch.range))) {
       const now = await this.sheetLinks(ch.sheet, true)
       const read = await this.linkReader(ch.sheet)
       const [written, restored] = [ch.cells, cells].map((list) => new Set(list.map((c) => c.key)))
@@ -4262,7 +4279,9 @@ export class XlsxEditor {
     // are: somebody may have changed it since, or put it there.
     const sort: Change['sort'] = !ch.sort || this.headedIn(ch.sheet, ch.range) ? undefined : which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort
     const at = sort && inverse(sort.order)
-    const cm = !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
+    // (a sort whose rows stay: nothing that went with them goes back either)
+    const stays = !!ch.sort && !sort
+    const cm = stays ? undefined : !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
     const counter: Change = {
       sheet: ch.sheet,
       cells,
@@ -4273,7 +4292,7 @@ export class XlsxEditor {
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
       // (the cells of the change as they were; what others set on other cells since is theirs, and so are the cells whose
       // rules somebody else changed since: as for a cell somebody typed over, they are left as they left them)
-      rules: at ? this.sortedRules(ch.sheet, d, ch.range, at) : ch.rules?.map((v) => {
+      rules: stays ? undefined : at ? this.sortedRules(ch.sheet, d, ch.range, at) : ch.rules?.map((v) => {
         const now = this.wb.sheetsData.get(v.sheet)?.validations ?? []
         const [left, to] = which === 'prev' ? [v.after, v.before] : [v.before, v.after]
         if (v.byRule) return { ...v, before: now, after: restoreRules(now, left, to) }
@@ -4302,9 +4321,9 @@ export class XlsxEditor {
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
       moved: ch.moved && (which === 'prev' ? relocationBack(ch.moved) : ch.moved),
       tables: ch.tables,
-      columns: ch.columns && this.columnsNow(new Set(ch.columns.map((x) => x.part))),
+      columns: ch.columns && (await this.columnsNow(new Set(ch.columns.map((x) => x.part)))),
       // (what follows the rows of the sheets: the entries that still read as the change left them are turned back)
-      ref: at ? await this.sortedTail(ch.sheet, ch.range, at, { edits: ch.ref?.kind === 'sections' ? ch.ref.edits : [], which }) : ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
+      ref: stays ? undefined : at ? await this.sortedTail(ch.sheet, ch.range, at, { edits: ch.ref?.kind === 'sections' ? ch.ref.edits : [], which }) : ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
       sections: ch.sections && { kind: 'sections', edits: turned(ch.sections.edits, which) },
       // (the rows as they are now, put back in the order they had)
       sort,
@@ -4318,7 +4337,14 @@ export class XlsxEditor {
     const res = this.step(counter, 'next')
     // the tables a cut took along go back to their sheet, or to the other one again
     if (ch.tables) {
-      await this.hostTables(counter, ch.tables, which)
+      // (one with columns put beside it at the same moment stays where it is: its part has a list of them)
+      const goes = ch.tables.filter((m) => {
+        const t = this.wb.tables.find((t) => t.part === m.part)
+        const at = which === 'prev' ? m.was : m.is
+        return !t || !at || t.c1 - t.c0 === at.c1 - at.c0
+      })
+      await this.hostTables(counter, goes, which)
+      await this.placeTables(counter, goes, which)
       await this.nameHeaders(counter, ch.tables)
       // (rolled back, the tables are on the sheets they are on now, whatever the record taken back says of them: one
       // carried by an operation says nothing)
@@ -4475,7 +4501,9 @@ export class XlsxEditor {
     }
     // (a table that grew gains columns and formulas, which no patch of values says: said as what it is, see `regrow`)
     if (ch.grown) out.grown = ch.grown
-    if (ch.parts && !ch.grown) out.parts = ch.parts.map(partPatch).filter((p) => p.edits.length)
+    // (the part of a table a cut took says where it is, which is said by `tables`: see `placeTables`)
+    const placed = new Set(ch.tables?.filter((m) => m.was).map((m) => m.part))
+    if (ch.parts && !ch.grown) out.parts = ch.parts.filter((p) => !placed.has(p.path)).map(partPatch).filter((p) => p.edits.length)
     const tails = [...(ch.ref?.kind === 'sections' ? ch.ref.edits : []), ...(ch.grown ? [] : (ch.sections?.edits ?? []))]
     if (tails.length) out.tails = tails
     if (ch.links) out.links = ch.links
@@ -4648,12 +4676,13 @@ export class XlsxEditor {
     if (x.tables) {
       const known = (m: TableMove) => !!m && this.wb.tables.some((t) => t.part === m.part) && index(m.from) >= 0 && index(m.to) >= 0
       if (!Array.isArray(x.tables) || !x.tables.every(known)) return undefined
-      ch.tables = x.tables.map((m) => ({ part: m.part, from: m.from, to: m.to }))
+      const box = (g: Range) => ({ r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 })
+      ch.tables = x.tables.map((m) => ({ part: m.part, from: m.from, to: m.to, ...(m.was && m.is && m.own ? { was: box(area(m.was)), is: box(area(m.is)), own: m.own } : {}) }))
     }
     if (x.columns) {
       const known = (e: ColumnsThen) => !!e && typeof e.part === 'string' && Array.isArray(e.names) && e.names.every((n) => typeof n === 'string') && !!e.area && [e.area.r0, e.area.r1].every((n) => int(n, ROWS)) && [e.area.c0, e.area.c1].every((n) => int(n, MAX_COL))
       if (!Array.isArray(x.columns) || !x.columns.every(known)) return undefined
-      ch.columns = x.columns.map((e) => ({ part: e.part, names: [...e.names], area: { r0: e.area.r0, c0: e.area.c0, r1: e.area.r1, c1: e.area.c1 } }))
+      ch.columns = x.columns.map((e) => ({ part: e.part, names: [...e.names], ids: Array.isArray(e.ids) ? e.ids.filter((n) => Number.isInteger(n)) : [], area: { r0: e.area.r0, c0: e.area.c0, r1: e.area.r1, c1: e.area.c1 } }))
     }
     if (x.tails) {
       const entry = (c: unknown) => Array.isArray(c) && Number.isInteger(c[0]) && typeof c[1] === 'string' && Array.isArray(c[2]) && c[2].every((n) => typeof n === 'string' && n.startsWith('<'))
@@ -5504,26 +5533,31 @@ export class XlsxEditor {
     const steps = this.undoStack.length
     const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas })
     const taken = new Set([...kept.map((t) => t.part), ...(Array.isArray(keeps) ? keeps : [])])
-    if (taken.size && this.undoStack.length > steps) this.undoStack.at(-1)!.columns = this.columnsNow(taken)
+    if (taken.size && this.undoStack.length > steps) this.undoStack.at(-1)!.columns = await this.columnsNow(taken)
     return res
   }
 
-  private columnsNow(parts: Set<string | undefined>): ColumnsThen[] {
-    return this.wb.tables.flatMap((t) => (t.part && parts.has(t.part) ? [{ part: t.part, names: [...t.columns], area: { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 } }] : []))
+  private async columnsNow(parts: Set<string | undefined>): Promise<ColumnsThen[]> {
+    const tables = this.wb.tables.filter((t) => t.part && parts.has(t.part))
+    return Promise.all(tables.map(async (t) => ({ part: t.part!, names: [...t.columns], ids: columnIds(await this.wb.pkg.text(t.part!)), area: { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 } })))
   }
 
   /**
    * A formula of a cut's change (in the cell `key`) as it says it now: the columns renamed since are called by their
-   * new names. A column is the one at its place in the table; a table with more or fewer columns by now is left be.
+   * new names.
    */
-  private renamedSince(columns: ColumnsThen[] = []): (f: string | undefined, key: number) => string | undefined {
+  private async renamedSince(columns: ColumnsThen[] = []): Promise<(f: string | undefined, key: number) => string | undefined> {
     const renames: ColumnRename[] = []
     const places: [Range, string][] = []
     for (const x of columns) {
       const t = this.wb.tables.find((t) => t.part === x.part)
-      if (!t || t.columns.length !== x.names.length) continue
+      if (!t?.part) continue
       places.push([x.area, t.name])
-      x.names.forEach((from, i) => from !== t.columns[i] && renames.push({ table: t.name, from, to: t.columns[i]! }))
+      const now = columnIds(await this.wb.pkg.text(t.part))
+      x.names.forEach((from, i) => {
+        const to = t.columns[now.indexOf(x.ids[i]!)]
+        if (to !== undefined && to !== from) renames.push({ table: t.name, from, to })
+      })
     }
     if (!renames.length) return (f) => f
     const rename = columnRenamer(renames)
@@ -5699,6 +5733,27 @@ export class XlsxEditor {
     if (!into.parts.length) return
     ch.hosted = { ref: { kind: 'sections', edits: into.edits }, parts: into.parts }
     this.follow(ch.hosted.ref)
+    this.bookChanged = true
+    await this.wb.loadNames()
+  }
+
+  /** puts the tables of `moves` over the cells they go back to (`prev`) or to again, recorded on `ch` */
+  private async placeTables(ch: Change, moves: TableMove[], which: 'prev' | 'next') {
+    const made: PartEdit[] = []
+    for (const m of moves) {
+      const at = which === 'prev' ? m.was : m.is
+      const t = this.wb.tables.find((t) => t.part === m.part)
+      const [from, to] = (which === 'prev' ? [m.to, m.from] : [m.from, m.to]).map((path) => this.wb.sheets.find((s) => s.path === path)?.name)
+      if (!at || !t?.part || from === undefined || to === undefined) continue
+      const xml = await this.wb.pkg.text(t.part)
+      const next = placedTable(xml, at, from, to)
+      if (next === xml) continue
+      this.wb.pkg.setPart(t.part, next)
+      made.push({ path: t.part, prev: xml, next })
+    }
+    if (!made.length) return
+    ch.hosted ??= { ref: { kind: 'sections', edits: [] }, parts: [] }
+    ch.hosted.parts.push(...made)
     this.bookChanged = true
     await this.wb.loadNames()
   }
@@ -6980,7 +7035,7 @@ export class XlsxEditor {
    * Cells were cut and pasted: everything that says where they are, besides the formulas of cells (the caller's), says
    * where they are now, and what was on the cells pasted over is gone with them. What it records is put on `ch`.
    */
-  private async followMove(move: MoveOp, fromPath: string, toPath: string, ch: Change, moving: { t: TableInfo }[] = []): Promise<void> {
+  private async followMove(move: MoveOp, fromPath: string, toPath: string, ch: Change, moving: { t: TableInfo; to: Range }[] = []): Promise<void> {
     const t: Transform = { kind: 'move', move }
     const book: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
     const carried = new Set(moving.map((m) => m.t.part!))
@@ -7010,8 +7065,11 @@ export class XlsxEditor {
       this.follow(ch.ref)
     }
     if (carried.size) {
-      ch.tables = [...carried].map((part) => ({ part, from: fromPath, to: toPath }))
-      ch.columns = this.columnsNow(carried)
+      ch.tables = moving.map(({ t, to }) => {
+        const was = { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 }
+        return { part: t.part!, from: fromPath, to: toPath, was, is: { r0: to.r0, c0: to.c0, r1: to.r1, c1: to.c1 }, own: { was: spansOf(was), is: spansOf(to) } }
+      })
+      ch.columns = await this.columnsNow(carried)
       await this.hostTables(ch, ch.tables, 'next')
       if (ch.hosted) {
         ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }

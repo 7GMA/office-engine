@@ -96,6 +96,21 @@ async function check(copies: Copy[], log: string[]) {
   saved.destroy()
 }
 
+const ITEMS = ['pen', 'ink', 'pad', 'cap', 'bag']
+
+/** where each item stands, as `sheet:row,col` */
+async function items(c: Copy) {
+  const out = new Map<string, string[]>(ITEMS.map((x) => [x, []]))
+  for (let sheet = 0; sheet < c.paths().length; sheet++)
+    for (const line of await cells(c, sheet)) {
+      const [at, shown, formula] = line.split(':')
+      // (not what a formula shows of one)
+      if (formula) continue
+      out.get(shown)?.push(`${sheet}:${at}`)
+    }
+  return out
+}
+
 const spec = () => {
   const s = sales({ totals: true })
   s.sheets.push({ name: 'Spare', rows: rows([['spare']]) })
@@ -185,13 +200,90 @@ async function run(seed: number) {
 
 // (without CUT_SEEDS a handful: the last two found an Undo that, rolled back, left a copy with the table on another sheet)
 const FIRST = Number(process.env.CUT_FIRST ?? 1)
-const SEEDS = process.env.CUT_SEEDS ? Array.from({ length: Number(process.env.CUT_SEEDS) }, (_, i) => FIRST + i) : process.env.CUT_FIRST ? [FIRST] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1121, 1429]
-
-test(`cut tables in a room, ${SEEDS.length} random runs`, async () => {
-  const failed: string[] = []
-  for (const seed of SEEDS) {
+/**
+ * One action at a time, so that what is right is known: every item of the table is in the workbook once (or gone because
+ * somebody deleted its row, column or sheet), and the table is over those there are. One of them cuts and takes it
+ * back; rows and columns are inserted and deleted by all, on any sheet. (Cells somebody else moved on since are not
+ * followed by an Undo, of a table or not, so that two cutting one after the other is left to the runs above.)
+ */
+async function walk(seed: number) {
+  let state = (seed * 2654435761) | 0
+  const rand = (n: number) => {
+    state = (Math.imul(state ^ (state >>> 15), 2246822519) + 0x9e3779b9) | 0
+    return (state >>> 7) % n
+  }
+  const hub = new CollabHub()
+  const src = await book(spec())
+  const copies: Copy[] = []
+  for (const name of ['A', 'B', 'C'].slice(0, 2 + rand(2))) copies.push(await join(hub, name, src))
+  await settle(copies)
+  const log: string[] = []
+  const deleted = new Set<string>()
+  for (let step = 0; step < 24; step++) {
+    const kind = rand(12)
+    const who = kind >= 3 && kind < 6 ? rand(copies.length) : 0
+    const c = copies[who]
+    const t = (await tables(c))[0]
+    const g = t && parse(t.ref)
+    const sheet = t ? c.paths().indexOf(t.sheet) : 0
+    const say = (what: string) => log.push(`${'ABC'[who]} ${what}`)
+    const before = await items(c)
+    let deletes = false
     try {
-      await run(seed)
+      if (kind < 3 && g) {
+        const to = rand(c.paths().length)
+        const [r, col] = [[0, 7], [1, 0], [9, 1], [0, 1], [2, 2], [12, 6]][rand(6)]
+        if (to === sheet && r === g.r0 && col === g.c0) continue
+        say(`cut ${t.ref} of ${sheet} to ${to}:${r},${col}`)
+        const clip = (await c.client.call('xlsx.copy', sheet, g, true)) as XlsxClip
+        const [h, w] = clip.size ?? [clip.cells.length, Math.max(...clip.cells.map((x) => x.length))]
+        await c.client.call('xlsx.sheetOp', to, { op: 'paste', range: { r0: r, c0: col, r1: r + h - 1, c1: col + w - 1 }, cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: g.r0, c0: g.c0 }, moved: true, clears: true })
+      } else if (kind < 6) {
+        const on = rand(2) ? sheet : rand(c.paths().length)
+        const rowwise = rand(2) === 0
+        const at = rand(rowwise ? 16 : 12)
+        const ins = rand(3) > 0
+        deletes = !ins
+        say(`${ins ? 'insert' : 'delete'} ${rowwise ? 'row' : 'column'} ${at} of ${on}`)
+        await c.client.call('xlsx.sheetOp', on, { op: rowwise ? (ins ? 'insertRows' : 'deleteRows') : ins ? 'insertCols' : 'deleteCols', at, n: 1 })
+      } else {
+        const which = kind < 10 ? 'xlsx.undo' : 'xlsx.redo'
+        say(which.slice(5))
+        await c.client.call(which)
+      }
+    } catch (e) {
+      log.push(`  refused: ${(e as Error).message}`)
+    }
+    await check(copies, log)
+    const now = await items(c)
+    const found = (await tables(c))[0]
+    const at = found && parse(found.ref)
+    for (const [item, places] of now) {
+      if (!places.length && deletes && before.get(item)!.length) deleted.add(item)
+      if (process.env.CUT_LOG && places.length !== (places.length === 0 && deleted.has(item) ? 0 : 1)) console.log(log.join('\n'), item, places, found)
+      expect({ log, item, places: places.length }).toEqual({ log, item, places: places.length === 0 && deleted.has(item) ? 0 : 1 })
+      for (const place of places) {
+        const [on, rc] = place.split(':')
+        const [r, col] = rc.split(',').map(Number)
+        const inside = c.paths().indexOf(found.sheet) === Number(on) && r > at.r0 && r <= at.r1 && col >= at.c0 && col <= at.c1
+        if (process.env.CUT_LOG && !inside) console.log(log.join('\n'), item, place, found, c.paths())
+        expect({ log, item, place, table: `${found.ref}`, inside }).toEqual({ log, item, place, table: `${found.ref}`, inside: true })
+      }
+    }
+  }
+  for (const c of copies) {
+    c.collab.close()
+    c.client.destroy()
+  }
+}
+
+const asked = process.env.CUT_SEEDS ? Array.from({ length: Number(process.env.CUT_SEEDS) }, (_, i) => FIRST + i) : process.env.CUT_FIRST ? [FIRST] : undefined
+
+const all = (name: string, one: (seed: number) => Promise<void>, few: number[], seeds = asked ?? few) => test(`${name}, ${seeds.length} random runs`, async () => {
+  const failed: string[] = []
+  for (const seed of seeds) {
+    try {
+      await one(seed)
     } catch (e) {
       if (!process.env.CUT_ALL) {
         console.log('seed', seed)
@@ -203,3 +295,7 @@ test(`cut tables in a room, ${SEEDS.length} random runs`, async () => {
   }
   expect(failed).toEqual([])
 }, 3_000_000)
+
+all('cut tables in a room', run, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1121, 1429])
+// (451 and 522: a row deleted through both places of a table, at another row of each)
+all('cut tables in a room, one action after another', walk, [1, 2, 3, 4, 451, 522])

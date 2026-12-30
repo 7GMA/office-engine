@@ -12,8 +12,8 @@ import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
 import { checkedComment } from '../core/comments'
-import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
-import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
+import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type Peer, type XOp } from './xlsx-ops'
+import { followAll, lives, readableRecord, type SheetChange, type Why } from './xlsx-record'
 import type { ApplyKind } from './session'
 
 interface Rec {
@@ -25,6 +25,8 @@ interface Rec {
   epoch: number
   /** the record as content, once a structural change was made after it (null: nothing of it can be taken back) */
   x?: XRec | null
+  /** it could not be followed: its step is taken back whole or not at all (see `whole`) */
+  stuck?: boolean
   /** style table sizes before the op, when the op derived new styles (dropped again when it is undone) */
   styles?: Record<string, number>
   /**
@@ -399,7 +401,11 @@ export class XlsxCollabWorker {
   private async record(r: Rec): Promise<XRec | null> {
     if (r.x === undefined && r.since === this.changes.length) return (await this.ed.portable(r.ch!, r.paths)) ?? null
     let x = r.x !== undefined ? r.x : ((await this.ed.portable(r.ch!, r.paths)) ?? null)
-    if (x && r.since < this.changes.length) x = followAll(x, this.changes.slice(r.since))
+    if (x && r.since < this.changes.length) {
+      const why: Why = {}
+      x = followAll(x, this.changes.slice(r.since), why)
+      if (why.stuck) r.stuck = true
+    }
     r.since = this.changes.length
     r.ch = undefined
     return (r.x = x)
@@ -408,6 +414,39 @@ export class XlsxCollabWorker {
   /** what the operations `ops` changed, as a `revert` of each says it */
   records(ops: string[]): Promise<(XRec | null)[]> {
     return Promise.all(ops.map((op) => this.own(op)).map((r) => (r ? this.record(r) : null)))
+  }
+
+  /**
+   * Whether the step the operations `ops` make can be taken back (`which` 'prev') or made again as a whole: none of
+   * them stuck, nor out of reach; where it moved cells (`cut`, the operation that cleared them), not without that one;
+   * and the tables it took still where it left them, their place free. Null: it cannot, and nothing of it is to be
+   * taken. Else what the others are to know of each when a change of rows or columns gets to the room first (`Peer`).
+   */
+  async whole(ops: string[], which: 'prev' | 'next', cut?: string): Promise<(Peer | null)[] | null> {
+    // (`undefined`: no record of it here, so nothing is known against taking it)
+    const recs: (XRec | null | undefined)[] = []
+    for (const op of ops) {
+      const r = this.own(op)
+      recs.push(r && (await this.record(r)))
+      if (r?.stuck) return null
+    }
+    if (cut !== undefined && recs[ops.indexOf(cut)] === null && recs.some((x) => x)) return null
+    const { tables, sheets, sheetsData } = this.wb
+    const moves = recs.flatMap((x) => x?.tables ?? [])
+    for (const m of moves) {
+      const [now, then] = which === 'prev' ? [{ path: m.to, at: m.is }, { path: m.from, at: m.was }] : [{ path: m.from, at: m.was }, { path: m.to, at: m.is }]
+      const t = tables.find((t) => t.part === m.part)
+      // (a table that went since is left out; one that is elsewhere is somebody's)
+      if (!t || !now.at || !then.at) continue
+      const on = sheets.findIndex((s) => s.path === then.path)
+      // (moved on, or with columns somebody typed beside it: the part has a list of them)
+      if (t.sheet !== sheets.find((s) => s.path === now.path)?.name || t.r0 !== now.at.r0 || t.c0 !== now.at.c0 || t.c1 - t.c0 !== then.at.c1 - then.at.c0 || on < 0) return null
+      const g = then.at
+      const over = (o: Range) => o.r0 <= g.r1 && o.r1 >= g.r0 && o.c0 <= g.c1 && o.c1 >= g.c0
+      if (tables.some((o) => o.sheet === sheets[on]!.name && !moves.some((x) => x.part === o.part) && over(o))) return null
+      if (sheetsData.get(on)?.merges.some(over)) return null
+    }
+    return recs.map((x, i) => (x ? { rec: { sheet: x.sheet, range: x.range, cells: [], styles: {}, tables: x.tables, parts: x.parts, tails: x.tails, sort: x.sort }, ...(cut === ops[i] ? { need: true as const } : {}) } : null))
   }
 
   /** of the operations `ops`, those a shared undo can take nothing of back any more: what they changed is gone */
