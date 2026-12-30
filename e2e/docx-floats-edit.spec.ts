@@ -310,12 +310,14 @@ describe('the character of a float in the text', () => {
     await press(v, 'Backspace')
     expect(await v.page.locator('.de-pages [data-pa="0"] [data-tc]').count()).toBeGreaterThan(0)
     expect([await floats(v), await selected(v)]).toEqual([1, 0])
-    // selected, it goes as a picture in the line does: pictures are not tracked
+    // selected, it is deleted as a picture in the line is: it stays, marked, until that is accepted
+    const struck = () => v.page.locator(`${FLOATS}[data-tc="del"]`).count()
+    expect(await struck()).toBe(0)
     await choose(v, 0)
     await press(v, 'Delete')
-    expect(await floats(v)).toBe(0)
+    expect([await floats(v), await struck()]).toEqual([1, 1])
     await undo(v)
-    expect(await floats(v)).toBe(1)
+    expect([await floats(v), await struck()]).toEqual([1, 0])
     expect(v.errors).toEqual([])
   })
 
