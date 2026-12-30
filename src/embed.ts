@@ -7,6 +7,7 @@ import { createViewerController, type ViewerController } from './react/controlle
 import type { FontSource } from './core/fonts'
 import type { PdfJsSource } from './react/pdf/source'
 import { unnamedUser } from './react/unnamed'
+import type { DocumentClient } from './core/worker/client'
 
 export type MountOptions = Omit<DocViewerProps, 'styleTarget'>
 
@@ -83,6 +84,8 @@ export class OfficeViewerElement extends ElementBase {
   static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
   private viewer?: MountedViewer
   private mountedIn?: Document
+  /** the open document, handed to the new view when the element moves to another document */
+  private currentClient?: DocumentClient
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
   private readonly scrolled = new WeakMap<Element, [number, number]>()
   private readonly onScroll = (e: Event) => {
@@ -95,7 +98,10 @@ export class OfficeViewerElement extends ElementBase {
   private _fonts?: readonly FontSource[]
   private _pdfjs?: PdfJsSource
   // one function each for the element's life: a new one with every update would run the viewer's load effect again (a `load` event per update)
-  private readonly onLoad: NonNullable<MountOptions['onLoad']> = (client) => this.dispatchEvent(new CustomEvent('load', { detail: { kind: client.kind, name: client.name } }))
+  private readonly onLoad: NonNullable<MountOptions['onLoad']> = (client) => {
+    this.currentClient = client
+    this.dispatchEvent(new CustomEvent('load', { detail: { kind: client.kind, name: client.name } }))
+  }
   private readonly onError: NonNullable<MountOptions['onError']> = (error) => this.dispatchEvent(new CustomEvent('error', { detail: error }))
   private readonly onComment = (e: unknown) => this.dispatchEvent(new CustomEvent('comment', { detail: e }))
   /** what the last `dirty` event said */
@@ -171,10 +177,14 @@ export class OfficeViewerElement extends ElementBase {
 
   connectedCallback() {
     this.upgradeProperties()
+    let handoff: DocumentClient | undefined
     if (this.viewer) {
       if (this.mountedIn === this.ownerDocument) return this.restoreScroll()
-      // another document: the viewer's listeners and selection belong to the old one
-      this.unmount()
+      // another document: the view is made anew there, the open document handed to it
+      // (its listeners and selection belong to the old one; the document lives in the worker)
+      handoff = this.currentClient
+      handoff?.release()
+      this.unmount(true)
     }
     this.mountedIn = this.ownerDocument
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
@@ -182,7 +192,7 @@ export class OfficeViewerElement extends ElementBase {
     host.style.cssText = 'width:100%;height:100%'
     shadow.innerHTML = '<style>:host{display:block;height:480px;position:relative}</style>'
     shadow.appendChild(host)
-    this.viewer = mount(host, this.props())
+    this.viewer = mount(host, { ...this.props(), client: handoff })
     shadow.addEventListener('scroll', this.onScroll, true) // added once: the same function again is ignored
   }
 
@@ -200,12 +210,15 @@ export class OfficeViewerElement extends ElementBase {
     }
   }
 
-  private unmount() {
+  private unmount(handoff = false) {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
-    // (its unsaved changes are gone with it)
-    if (this.dirty) this.onDirtyChange(false)
+    // on a handoff the document stays open with its edits; only a real teardown loses them
+    if (!handoff) {
+      this.currentClient = undefined
+      if (this.dirty) this.onDirtyChange(false)
+    }
   }
 
   /** a property set before the element was defined is an own property that hides the accessor: hand it over */

@@ -90,6 +90,8 @@ export interface DocViewerProps {
    * colors. Default 'light'.
    */
   theme?: Theme
+  /** An open document handed from another view (the element moved to another document): shown instead of opening `src`. */
+  client?: DocumentClient
   onLoad?: (client: DocumentClient) => void
   onError?: (error: Error) => void
   /** Start in edit mode. Default false (view). */
@@ -366,7 +368,7 @@ function Viewer(props: DocViewerProps) {
   const [codeOpen, setCodeOpen] = useState(false)
   // (a preview of the edited source keeps the picture it has, while its pane is there to say why)
   const keep = !opened?.live ? false : codeOpen ? true : 'all'
-  const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, keep, askPassword, () => untouched.current())
+  const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab, client: props.client }, keep, askPassword, () => untouched.current())
   // The host's font files measure and draw the engine's own pages too (paper, PDF). A host that names none may have
   // set fonts on the client itself: they are left as they are.
   const fontsIn = useRef<DocumentClient | null>(null)

@@ -116,17 +116,34 @@ describe('embedding without React', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('<office-viewer>: moved into another document, the viewer is mounted again there (#427)', async () => {
-    const v = await viewer({}, { page: 'embed.html' })
-    await v.page.locator('#wc .de-page-inner').first().waitFor()
+  test('<office-viewer>: moved into another document, the viewer is mounted again there and keeps the open document (#427, #1194)', async () => {
+    const paras = Array.from({ length: 50 }, (_, i) => ({ runs: [{ text: `Paragraph ${i + 1}` }] }))
+    const docx = Buffer.from(await (await parasToDocx(paras)).arrayBuffer())
+    const v = await viewer({}, { page: 'embed.html', setup: (v) => v.ctx.route('**/gen/move.docx', (r) => r.fulfill({ body: docx })) })
+    const wc = v.page.locator('#wc')
+    await wc.locator('.de-page-inner').first().waitFor()
+    await v.page.evaluate(() => document.getElementById('wc')!.setAttribute('src', 'gen/move.docx'))
+    await wc.getByText('Paragraph 1', { exact: true }).waitFor()
+    await wc.locator('.de-bar button.de-mode', { hasText: 'Edit' }).click()
+    await wc.getByText('Paragraph 2', { exact: true }).click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type(' typed')
+    await wc.getByText('Paragraph 2 typed', { exact: true }).waitFor()
+    const loads = () => v.page.evaluate(() => (window as any).__wcEvents.length)
+    const before = await loads()
+
     await v.page.evaluate(() => {
       const frame = document.createElement('iframe')
       frame.style.cssText = 'width:100%;height:500px'
       document.body.prepend(frame)
       frame.contentDocument!.body.append(document.getElementById('wc')!)
     })
-    await v.page.frameLocator('iframe').locator('#wc .de-page-inner').first().waitFor()
-    await v.page.waitForFunction(() => (window as any).__wcEvents.length === 2)
+    const frame = v.page.frameLocator('iframe')
+    await frame.locator('#wc .de-page-inner').first().waitFor()
+    // the view is made anew in the frame, the open document handed to it: one `load` for the new view, no re-open of the file
+    await v.page.waitForFunction((n) => (window as any).__wcEvents.length === n + 1, before)
+    // what was typed is still there, as when the element moves within its page
+    await frame.locator('#wc').getByText('Paragraph 2 typed', { exact: true }).waitFor()
     expect(v.errors).toEqual([])
   })
 
