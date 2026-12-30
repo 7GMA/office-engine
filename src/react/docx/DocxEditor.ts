@@ -79,6 +79,15 @@ export interface DocState {
   frontier: number
 }
 
+/** the answer to write number `seq`; `tid`: of a table that was new to the file with it, whose look it has */
+interface Answer {
+  res: EditResult
+  seq: number
+  tid?: number
+}
+/** the looks of tables new to the file, by `tid` */
+type Looks = [tid: number, look: NonNullable<EditResult['look']>][]
+
 interface Entry {
   pas: string[]
   before: Paragraph[]
@@ -180,7 +189,11 @@ const unmoved = ({ mv: _, ins, ...tc }: TrackMark): TrackMark => ({ ...tc, ...(i
 /** the answers to several writes as one, the later over the earlier */
 export const together = (answers: EditResult[]): EditResult =>
   answers.reduce(
-    (all, x) => ({ ...all, ...x, blocks: Object.assign(all.blocks, x.blocks), markers: Object.assign(all.markers, x.markers), ...(all.notes || x.notes ? { notes: { ...all.notes, ...x.notes } } : {}) }),
+    (all, x) => {
+      // (a paragraph converted later has its number of then with it: one an earlier answer told is old, and would be put over it)
+      for (const pid in x.blocks) delete all.markers[pid]
+      return { ...all, ...x, blocks: Object.assign(all.blocks, x.blocks), markers: Object.assign(all.markers, x.markers), ...(all.notes || x.notes ? { notes: { ...all.notes, ...x.notes } } : {}) }
+    },
     { blocks: {}, markers: {} } as EditResult,
   )
 
@@ -512,7 +525,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** paragraph id → the last write that asked for its conversion (see `overtaken`) */
   private askedIn = new Map<number, number>()
   /** answers that came during an IME composition, applied when it ends */
-  private held: { res: EditResult; seq: number; noRefocus: boolean; tid?: number }[] = []
+  private held: { res: EditResult; seq: number; noRefocus: boolean; looks: Looks }[] = []
   onState?: (s: FormatState | null) => void
   private stateSubs = new Set<(s: FormatState | null) => void>()
   /** hears the current formatting state, then every one `onState` does (the viewer's controller, beside the toolbar) */
@@ -860,7 +873,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    */
   private batched(fn: () => void) {
     if (this.batch) return fn()
-    const batch: NonNullable<DocxEditor['batch']> = (this.batch = { tables: new Map(), answers: [], seq: 0, noRefocus: false })
+    const batch: NonNullable<DocxEditor['batch']> = (this.batch = { tables: new Map(), answers: [], noRefocus: false })
     const made = this.asked.batch()
     const ownFresh = !this.fresh
     if (ownFresh) this.fresh = { tables: new Set(), rows: new Set() }
@@ -875,7 +888,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.batch = undefined
       if (!this.unwritten) this.index = undefined
       // (each without what was written again since it was sent, also by a later write of the batch)
-      if (answers.length) this.answered(Promise.all(answers).then((all) => together(all.map((x) => this.overtaken(x.res, x.seq)))), batch.seq, batch.noRefocus, undefined, answers.length)
+      if (answers.length) this.answered(answers, batch.noRefocus)
     }
   }
 
@@ -885,7 +898,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    */
   hold(): () => void {
     const tables = (this.unwritten = new Map())
-    const held = (this.heldBatch = { answers: [] as Promise<{ res: EditResult; seq: number }>[], seq: 0, noRefocus: false, emitted: false })
+    const held: NonNullable<DocxEditor['heldBatch']> = (this.heldBatch = { answers: [], noRefocus: false, emitted: false })
     const ownFresh = !this.fresh
     if (ownFresh) this.fresh = { tables: new Set(), rows: new Set() }
     this.inflight++
@@ -901,13 +914,13 @@ export class DocxEditor implements RichHost<Paragraph> {
         this.inflight--
       }
       this.forget()
-      if (held.answers.length) this.answered(Promise.all(held.answers).then((all) => together(all.map((x) => this.overtaken(x.res, x.seq)))), held.seq, held.noRefocus, undefined, held.answers.length)
+      if (held.answers.length) this.answered(held.answers, held.noRefocus)
       if (held.emitted) this.emitState(this.pendingSel ?? this.input.sel())
     }
   }
 
   private unwritten?: Map<number, Set<number>>
-  private heldBatch?: { answers: Promise<{ res: EditResult; seq: number }>[]; seq: number; noRefocus: boolean; emitted: boolean }
+  private heldBatch?: { answers: Promise<Answer>[]; noRefocus: boolean; emitted: boolean }
 
   /** `batched`, and what `fn` did is one step to undo */
   together(fn: () => void) {
@@ -922,7 +935,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * See `batched`: the tables to write, by id, with the paragraphs of each to convert; and the answers to what was
    * written meanwhile, taken in as one (each on its own would go through the whole document again)
    */
-  private batch?: { tables: Map<number, Set<number>>; answers: Promise<{ res: EditResult; seq: number }>[]; seq: number; noRefocus: boolean }
+  private batch?: { tables: Map<number, Set<number>>; answers: Promise<Answer>[]; noRefocus: boolean }
 
   selectAll() {
     this.input.selectAll()
@@ -1453,25 +1466,40 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.inflight++
     // Asynchronous conversion must preserve the host control's focus after a format command.
     const noRefocus = this.input.formatting
-    const answer = (this.client.call as (m: string, op: EditOp | TableOp) => Promise<EditResult>)(method, op)
     // (the look of a table new to the file is taken in by its own id: see `applyResult`)
-    const target = this.batch ?? this.heldBatch
-    if (!target || ((op as TableOp).tid !== undefined && (op as TableOp).item === undefined)) return this.answered(answer, seq, noRefocus, (op as TableOp).tid, 1)
-    target.answers.push(answer.then((res) => ({ res, seq })))
-    target.seq = seq
+    const tid = method === 'docx.table' && (op as TableOp).item === undefined ? (op as TableOp).tid : undefined
+    const answer = (this.client.call as (m: string, op: EditOp | TableOp) => Promise<EditResult>)(method, op).then((res): Answer => ({ res, seq, ...(tid !== undefined ? { tid } : {}) }))
+    // (what is kept back while others' edits come in is kept back whole, a batch in it too: an answer that went before the
+    // ones to earlier writes would have its numbers overwritten by theirs)
+    const target = this.heldBatch ?? this.batch
+    if (!target) return this.answered([answer], noRefocus)
+    target.answers.push(answer)
     target.noRefocus ||= noRefocus
   }
 
-  /** takes in the answer to `writes` writes, the last of them number `seq` */
-  private answered(answer: Promise<EditResult>, seq: number, noRefocus: boolean, tid: number | undefined, writes: number) {
-    void answer
-      .finally(() => (this.inflight -= writes))
-      .then((res) => {
+  /** the answers before are taken in */
+  private turn: Promise<unknown> = Promise.resolve()
+
+  /**
+   * Takes in the answers to some writes, as one, after those to the writes before them: each says the numbers that changed
+   * with it, so an older one taken in later would bring back old numbers.
+   */
+  private answered(answers: Promise<Answer>[], noRefocus: boolean) {
+    const all = Promise.all(answers)
+    // (one that fails is told below, and holds nothing up)
+    all.catch(() => {})
+    this.turn = this.turn
+      .then(() => all)
+      .finally(() => (this.inflight -= answers.length))
+      .then((all) => {
+        const last = all[all.length - 1].seq
+        const res = all.length > 1 ? together(all.map((x) => this.overtaken(x.res, x.seq))) : all[0].res
+        const looks = all.flatMap(({ res, tid }): Looks => (res.look && tid !== undefined ? [[tid, res.look]] : []))
         // Conversion can change the look after replace's optimistic notification. Use the selection now,
         // after completing the edit, so the toolbar also sees the current history and busy state. The last answer
         // in is told even when it changed nothing (an obsolete one): what is published then is the model as it
         // stands, no longer busy, never the look of an obsolete answer.
-        if (this.applyResult(res, seq, noRefocus, tid) || this.settled) this.emitState(this.input.sel())
+        if (this.applyResult(res, last, noRefocus, looks) || this.settled) this.emitState(this.input.sel())
       })
       // (a listener that throws included: reported here, not left as an unhandled rejection)
       .catch((e) => console.error('[office-engine] edit failed', e))
@@ -1648,20 +1676,20 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** applies the answer to write `seq`; true when something changed */
-  private applyResult(res: EditResult, seq: number, noRefocus: boolean, tid?: number): boolean {
+  private applyResult(res: EditResult, seq: number, noRefocus: boolean, looks: Looks = []): boolean {
     const own = !this.fresh
     if (own) this.fresh = { tables: new Set(), rows: new Set() }
     try {
-      return this.takeResult(res, seq, noRefocus, tid)
+      return this.takeResult(res, seq, noRefocus, looks)
     } finally {
       if (own) this.fresh = undefined
     }
   }
 
-  private takeResult(res: EditResult, seq: number, noRefocus: boolean, tid?: number): boolean {
+  private takeResult(res: EditResult, seq: number, noRefocus: boolean, looks: Looks): boolean {
     // never rebuild paragraphs under an IME composition: the answer waits for its end (composed)
     if (this.input.isComposing) {
-      this.held.push({ res, seq, noRefocus, tid })
+      this.held.push({ res, seq, noRefocus, looks })
       return false
     }
     // written again since: the later write's answer is the one applied
@@ -1671,11 +1699,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.readSel()
     const rebuilt = new Set<string>()
     // the look of a table new to the file, as it was written
-    if (res.look && tid !== undefined) {
+    for (const [tid, look] of looks) {
       const bi = this.st.blocks.findIndex((b) => b.t === 'tbl' && b.tid === tid && !b.look)
       if (bi >= 0) {
         const was = this.st.blocks[bi] as Table
-        const t = dressTable({ ...was, look: res.look })
+        const t = dressTable({ ...was, look })
         this.estimate(was, t)
         this.st.blocks[bi] = t
         this.index = undefined
@@ -1759,7 +1787,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** an IME composition ended (its text is in): the answers that came meanwhile are applied, the toolbar told */
   composed() {
     let applied = false
-    for (const { res, seq, noRefocus, tid } of this.held.splice(0)) applied = this.applyResult(res, seq, noRefocus, tid) || applied
+    for (const { res, seq, noRefocus, looks } of this.held.splice(0)) applied = this.applyResult(res, seq, noRefocus, looks) || applied
     if (applied || this.settled) this.emitState(this.input.sel())
   }
 

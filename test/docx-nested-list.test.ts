@@ -550,7 +550,7 @@ describe('shared', () => {
   })
 
   test('random edits of two at once: the same document and numbers for both, and one who joins later', async () => {
-    for (let seed = 1; seed <= (SEEDS || 10); seed++) {
+    for (let seed = 1; seed <= (SEEDS || 40); seed++) {
       const rnd = random(seed)
       const slow = random(seed + 99)
       const src = await doc(randomBody(rnd))
