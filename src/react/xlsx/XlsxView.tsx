@@ -806,6 +806,8 @@ class XlsxStore {
   waitingPastes = new Set<{ stale: boolean; cancelled: boolean; theirs: (res: XlsxEditResult) => boolean }>()
   /** the last of them, until it is made or given up: a copy made meanwhile is read after it */
   pasting: Promise<unknown> | null = null
+  /** the last edit sent to the worker, on whatever sheet (a save waits for it) */
+  lastRun: { current: Promise<unknown> } = { current: Promise.resolve() }
   /** gives up the pastes that wait: whether there was one */
   giveUpPastes(): boolean {
     let any = false
@@ -2052,8 +2054,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }, [!!edit]) // eslint-disable-line react-hooks/exhaustive-deps
   /** the column a row of entries began in: Enter after Tab goes back to it */
   const tabStart = useRef<number | null>(null)
-  /** the last edit sent to the worker (a save waits for it) */
-  const lastRun = useRef<Promise<unknown>>(Promise.resolve())
+  const lastRun = store.lastRun
   /** an emptied cell whose write waits to hear whether it held something: Undo and Redo come after it */
   const asking = useRef<EditState['held'] | null>(null)
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
@@ -4164,15 +4165,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return { r, c }
   }
 
-  /** the rows r0..r1 as the worker has them (the cached blocks where they are whole, else read); `fixed` gets those with a height of their own */
-  const rowsOf = async (r0: number, r1: number, fixed?: Set<number>): Promise<Map<number, CellOut[]>> => {
+  /** the rows r0..r1 of this sheet, or of sheet `of`, as the worker has them (the cached blocks where they are whole, else read); `fixed` gets those with a height of their own */
+  const rowsOf = async (r0: number, r1: number, fixed?: Set<number>, of = sid): Promise<Map<number, CellOut[]>> => {
+    const held = of === sid ? s : store.sheet(store.indexOf(of))
     const out = new Map<number, CellOut[]>()
     for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(r1 / BLOCK); b++) {
-      const cached = s.blocks.get(b)
+      const cached = held.blocks.get(b)
       let rows = cached?.complete ? cached.rows : undefined
       if (rows) cached!.fixed.forEach((r) => fixed?.add(r))
       else {
-        const read = (await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK, false, store.signs)).rows
+        const read = (await client.call('xlsx.block', store.indexOf(of), b * BLOCK, (b + 1) * BLOCK, false, store.signs)).rows
         rows = new Map(read.map((x) => [x.r, x.cells]))
         if (fixed) for (const x of read) if (x.fixed) fixed.add(x.r)
       }
@@ -4290,15 +4292,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /**
    * columns that show #### for the numbers written in `range` (its first `most` rows) are widened, as Excel does (a
-   * width set by hand stays), as a part of the step `joins` that wrote them
+   * width set by hand stays), as a part of the step `joins` that wrote them. `of`: the sheet they are on, which is not
+   * the one shown when a formula was finished on another sheet it points at
    */
   const widen = async (range: Range | Range[], joins: XlsxEditResult['step'], of = sid, most = 1000) => {
     // it runs after the edit's result: the document may have been closed (another one opened) meanwhile
-    if (!editable || of !== sid || client.closed) return
-    const live = s
+    if (!editable || client.closed || store.indexOf(of) < 0) return
+    const live = store.sheet(store.indexOf(of))
     const need = new Map<number, number>()
     for (const g of Array.isArray(range) ? range : [range]) {
-      const rows = await rowsOf(g.r0, Math.min(g.r1, g.r0 + most - 1)).catch((e: Error) => {
+      const rows = await rowsOf(g.r0, Math.min(g.r1, g.r0 + most - 1), undefined, of).catch((e: Error) => {
         if (client.closed) return null
         throw e
       })
@@ -4320,10 +4323,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         }
       }
     }
-    if (client.closed || !need.size) return
+    if (client.closed || !need.size || store.indexOf(of) < 0) return
     const cols = [...need].map(([c, px]) => ({ c, px: Math.min(px, 400) }))
     // (a protected sheet that keeps its widths takes what was written all the same: nothing to say)
-    await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null), 'edit', 'keeps', true)
+    await run(client.call('xlsx.sheetOp', store.indexOf(of), { op: 'widen', cols, joins }).catch(() => null), 'edit', 'keeps', true)
     // (one that has another width by now was set by hand meanwhile)
     for (const { c, px } of cols) if (live.colAxis.own(c) === px) live.autoW.set(c, px)
   }
