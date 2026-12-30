@@ -318,14 +318,24 @@ export function mergeTable(was: Shape, next: Table, cur: Table, told: CellsTold)
     const to = seenIn(W, s, N)
     if (to.size < 2 && !to.has(-1)) return
     to.delete(-1)
+    // (by row of the result, those in it: two people may have split one cell into thousands each)
+    const inRow = new Map<number, { n: number; y: Rect; nth: number }[]>()
+    let nth = 0
+    for (const n of to) {
+      const y = rectOf(toN, N.cells[n])
+      if (!y) continue
+      const piece = { n, y, nth: nth++ }
+      for (let r = y.r0; r <= y.r1; r++) inRow.get(r)?.push(piece) ?? inRow.set(r, [piece])
+    }
     for (const u of seenIn(W, s, C)) {
       const x = regions[u < 0 ? -1 : regionOf[u]]
       // (merged with others by somebody meanwhile: that stays)
       if (!x || [...seenIn(C, C.cells[u], W)].some((k) => k !== w)) continue
-      const pieces = [...to].flatMap((n) => {
-        const y = rectOf(toN, N.cells[n])
-        const at = y && { r0: Math.max(x.r0, y.r0), r1: Math.min(x.r1, y.r1), g0: Math.max(x.g0, y.g0), g1: Math.min(x.g1, y.g1) }
-        return at && at.r0 <= at.r1 && at.g0 <= at.g1 ? [{ n, x: { ...at, n, parts: [{ r: at.r0, g: at.g0, u, blocks: [] as Block[] }] } }] : []
+      const near = new Set<{ n: number; y: Rect; nth: number }>()
+      for (let r = x.r0; r <= x.r1; r++) for (const p of inRow.get(r) ?? []) if (p.y.g0 <= x.g1 && p.y.g1 >= x.g0) near.add(p)
+      const pieces = [...near].sort((a, b) => a.nth - b.nth).map(({ n, y }) => {
+        const at = { r0: Math.max(x.r0, y.r0), r1: Math.min(x.r1, y.r1), g0: Math.max(x.g0, y.g0), g1: Math.min(x.g1, y.g1) }
+        return { n, x: { ...at, n, parts: [{ r: at.r0, g: at.g0, u, blocks: [] as Block[] }] } }
       })
       if (pieces.length === 1 && placesOf(pieces[0].x).length === placesOf(x).length) continue
       x.gone = true
@@ -411,15 +421,16 @@ export function mergeTable(was: Shape, next: Table, cur: Table, told: CellsTold)
       return owner[i] >= 0 || (bare.has(i) ? false : (has(C, ofC, r, g) ?? has(N, ofN, r, g)))
     })
     // (a place of both a new row and somebody's new column: none where the row leaves out all it has to one side)
-    const none = (part: (boolean | undefined)[]) => part.some((x) => x !== undefined) && !part.includes(true)
-    const full = line.map((x, g) => x ?? !(none(line.slice(0, g)) || none(line.slice(g + 1))))
+    const [from, to] = [line.indexOf(true), line.lastIndexOf(true)]
+    const [out, outTo] = [line.indexOf(false), line.lastIndexOf(false)]
+    const full = line.map((x, g) => x ?? !((out >= 0 && out < g && !(from >= 0 && from < g)) || (outTo > g && !(to > g))))
     for (let g = 0; g < width; g++) if (full[g] && owner[r * width + g] < 0) blanks.add(r * width + g)
-    const first = Math.min(...own[r].map((x) => x.g0), ...full.flatMap((x, g) => (x && owner[r * width + g] < 0 ? [g] : [])))
-    if (first === Infinity) return undefined
-    // (only what is before its first cell can be left out, and what is after its last)
-    const last = Math.max(first, ...own[r].map((x) => x.g1), full.lastIndexOf(true))
-    for (let g = first; g < last; g++) if (!full[g]) blanks.add(r * width + g)
-    return full.slice(0, first).includes(false) ? first : 0
+    // (only what is before the first place that has a cell can be left out, and what is after the last: the places a merged
+    // cell goes over from above are not left out, the file has a cell at each)
+    const first = full.indexOf(true)
+    if (first < 0) return undefined
+    for (let g = first; g < full.lastIndexOf(true); g++) if (!full[g]) blanks.add(r * width + g)
+    return first
   })
   const blankIn = rows.map(() => 0)
   for (const i of blanks) blankIn[Math.floor(i / width)]++

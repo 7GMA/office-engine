@@ -3,8 +3,8 @@ import { afterEach, expect, test } from 'bun:test'
 import { CollabHub, MemoryTransport, startCollab } from '../src/collab'
 import { OPS_REV } from '../src/collab/protocol'
 import { registerHost } from '../src/collab/hosts'
-import type { Block, Table, TableCell } from '../src/core/docx/types'
-import { colIds, gridOf, rowIds } from '../src/react/docx/tables'
+import type { Block, Paragraph, Table, TableCell } from '../src/core/docx/types'
+import { colIds, gridOf, mergeCells, named, rowIds, unmergeCell } from '../src/react/docx/tables'
 import { mergeTable, tableShape } from '../src/react/docx/table-merge'
 import { opEnter, opInsert } from '../src/react/edit/input'
 import { bareDocx, para, table } from './docx-builder'
@@ -392,3 +392,36 @@ test.if(!!process.env.SHOW)('pairs', async () => {
     console.log(`${x}  +  ${y}\n   ${[...new Set(out)].join('\n   ')}`)
   }
 }, 120000)
+
+test('a row that leaves out its first column, with a merged cell from above beside it, is saved as it is shown', async () => {
+  const tc = (text: string, more = '') => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${more}</w:tcPr>${para(text)}</w:tc>`
+  const ragged = `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid><w:tr>${tc('a')}${tc('m', '<w:vMerge w:val="restart"/>')}${tc('c')}</w:tr><w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${tc('', '<w:vMerge/>')}${tc('d')}</w:tr></w:tbl>`
+  for (const first of [0, 1]) {
+    const { a, b, atOnce } = await pair(ragged)
+    const ann = op('colRight', 0, 2)
+    const bob = shade(0, 0, 0, 0, '#ff0000')
+    const now = await (first ? atOnce(b, bob, a, ann) : atOnce(a, ann, b, bob))
+    expect(now).toBe('a{ff0000} | m | c | \n. | < | d | ')
+    for (const c of open.splice(0)) c.close()
+  }
+})
+
+test('a large merged cell split by two at once, and a wide table, take their time by their cells', () => {
+  let pid = 100
+  const P = (): Paragraph => ({ t: 'p', ps: {}, runs: [], pid: pid++ }) as unknown as Paragraph
+  const cell = () => ({ blocks: [P()], colSpan: 1, rowSpan: 1, borders: {} })
+  const grid = (rows: number, cols: number) => named({ t: 'tbl', tid: 1, cols: Array(cols).fill(50), rows: Array.from({ length: rows }, () => ({ cells: Array.from({ length: cols }, cell) })) } as unknown as Table)
+  const told = { set: new Set<number>(), put: new Set<number>(), into: new Map() }
+  const from = performance.now()
+  // 10,000 cells of each of the two, which went through each other
+  const merged = named(mergeCells(grid(100, 100), { r0: 0, r1: 99, g0: 0, g1: 99 })!)
+  const [ann, bob] = [0, 1].map(() => unmergeCell(merged, 0, 0, P)!)
+  const now = mergeTable(tableShape(merged), bob, ann, told) ?? bob
+  expect(gridOf(now).cells.length).toBe(10_000)
+  // 20,000 columns put in on one side, rows on the other: for each place of the crossing the whole row was gone through
+  const was = grid(2, 2)
+  const wide = { ...was, ids: [...colIds(was), ...Array.from({ length: 20_000 }, (_, i) => 2e7 + i)], cols: Array(20_002).fill(1), rows: was.rows.map((r) => ({ ...r, cells: [...r.cells, ...Array.from({ length: 20_000 }, cell)] })) } as unknown as Table
+  const tall = { ...was, rows: [...was.rows, ...Array.from({ length: 10 }, (_, i) => ({ id: 3e7 + i, cells: [{ ...cell(), colSpan: 2 }] }))] } as unknown as Table
+  expect(mergeTable(tableShape(was), wide, tall, told)!.rows.length).toBe(12)
+  expect(performance.now() - from).toBeLessThan(6000)
+}, 60_000)
