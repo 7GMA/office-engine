@@ -304,7 +304,8 @@
  *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
  *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
  *   paste that moves the table empties them. The
- *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`) 128: Undo and Redo of cells cut are made whole or
+ *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`).
+ * 128: Undo and Redo of cells cut are made whole or
  *   not at all, decided by every copy from what the operations say of each other (`revert.move`, `Peer.op`), and give
  *   rules back to the cells cut only; a merge that arrives over a table, an array or a PivotTable is dropped, and a
  *   table that arrives on merged cells unmerges them.
