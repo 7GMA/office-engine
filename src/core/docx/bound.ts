@@ -1,12 +1,15 @@
 /**
  * Content controls bound to a value kept elsewhere in the file (`w:dataBinding`): a document property, or an element or
  * attribute of a custom XML part. The text in the body is a copy, and the value is what counts: a control shows it when
- * the file is opened, and a text changed in one is written there when the file is saved. Plain text controls (`w:text`)
- * only: a date, a list or rich text says its value in another form than it shows.
+ * the file is opened, and a text changed in one is written there when the file is saved. A list, a date and a check box
+ * say their value in another form than they show it (`bound-values.ts`); a text that stands for no value takes the
+ * control's binding off, so that the text counts. A picture control's value is the picture's bytes. Rich text and the
+ * other kinds are left as they are.
  */
 import { relOfType, relsOfType, type OpcPackage, type Rels } from '../opc'
 import { clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
 import { plainXml } from '../xmlform'
+import { formOf, kindOf, type Form, type Kind } from './bound-values'
 import { textContentXml } from './run-text'
 
 /** the ids Word gives the parts of the properties */
@@ -17,6 +20,8 @@ const PARTS = /\/(?:header|footer|footnotes|endnotes)$/
 /** what is read for values at most, in characters: of one part and of all */
 const PART_MAX = 4_000_000
 const ALL_MAX = 16_000_000
+/** the largest picture written as a value, in bytes: a larger one would not be read again */
+const PICTURE_MAX = 2_900_000
 /**
  * What is put in controls at most, in characters, in the body and in the other parts: a small file can name one large
  * value any number of times. The controls after that keep the text the file has.
@@ -121,8 +126,16 @@ const nodeAt = (root: RNode, at: number[]) => at.reduce((n, k) => n.c[k] as RNod
 
 const TAG = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<(\/?)((?:[\w.-]+:)?)sdt(?=[\s>])(?:"[^"]*"|'[^']*'|[^"'>])*>/g
 
-/** the controls of `xml` that are bound and of plain text, in document order; none inside another */
-function controls(xml: string): { from: number; to: number; node: RNode }[] {
+interface Bound {
+  from: number
+  to: number
+  node: RNode
+  kind: Kind
+  form: Form
+}
+
+/** the controls of `xml` that are bound and of a kind that is followed, in document order; none inside another */
+function controls(xml: string): Bound[] {
   if (!xml.includes('dataBinding')) return []
   const spans: { from: number; to: number }[] = []
   const open: { from: number; to: number }[] = []
@@ -137,18 +150,19 @@ function controls(xml: string): { from: number; to: number; node: RNode }[] {
       open.push(s)
     }
   }
-  const out: { from: number; to: number; node: RNode }[] = []
+  const out: Bound[] = []
   let done = 0
   for (const { from, to } of spans) {
     if (!to || from < done) continue
     const own = xml.slice(from, to)
     // (looked for in the control itself: one without a content would have all the rest gone through)
     const pr = own.slice(0, Math.max(0, own.indexOf('sdtContent')))
-    if (!pr.includes('dataBinding') || !/<(?:[\w.-]+:)?text(?=[\s/>])/.test(pr)) continue
+    if (!pr.includes('dataBinding') || !/<(?:[\w.-]+:)?(?:text|dropDownList|comboBox|date|checkbox|picture)(?=[\s/>])/.test(pr)) continue
     const node = rootEl(parseRaw(own))
     const props = kidOf(node, 'sdtPr')
-    if (!node || !kidOf(props, 'dataBinding') || !kidOf(props, 'text')) continue
-    out.push({ from, to, node })
+    const kind = kindOf(props)
+    if (!node || !kidOf(props, 'dataBinding') || !kind) continue
+    out.push({ from, to, node, kind: kind.kind, form: formOf(kind.kind, kind.node) })
     done = to
   }
   return out
@@ -178,6 +192,13 @@ function shownIn(control: RNode): string | undefined {
     })
   const content = kidOf(control, 'sdtContent')
   return !content || !walk(content) ? undefined : isPrompt(control) ? '' : text
+}
+
+/** the picture a picture control shows, by the relationship that names it; empty: none */
+const pictureIn = (control: RNode) => {
+  const content = kidOf(control, 'sdtContent')
+  const blip = content && (collect(content, 'blip')[0] ?? collect(content, 'imagedata')[0])
+  return (blip && (getAttr(blip, 'embed', true) ?? getAttr(blip, 'id', true))) || ''
 }
 
 /** the control has come with a tracked insertion: nothing in it was there before (one that was, and is typed over, keeps its text as deleted) */
@@ -244,7 +265,10 @@ function show(control: RNode, text: string): boolean {
   return true
 }
 
-const isOneLine = (control: RNode) => !/^(1|true|on)$/.test(getAttr(kidOf(kidOf(control, 'sdtPr'), 'text')!, 'multiLine', true) ?? '')
+const isOneLine = (control: RNode) => {
+  const text = kidOf(kidOf(control, 'sdtPr'), 'text')
+  return !text || !/^(1|true|on)$/.test(getAttr(text, 'multiLine', true) ?? '')
+}
 /** `text` as a control shows it: one of one line has a line break as a space */
 const asShown = (control: RNode, text: string) => (isOneLine(control) ? text.replace(/\n/g, ' ') : text)
 const same = (control: RNode, a: string, b: string) => a === b || asShown(control, a) === asShown(control, b)
@@ -270,6 +294,12 @@ class Room {
 /** says of a control the save writes which one of the file it is: `BoundText.save` tells by it that one was split, and takes it out */
 export const markBound = (binding: RNode, name: string) => void (binding.a = ` oe-of="${name}"${binding.a}`)
 const MARK = /(<(?:[\w.-]+:)?dataBinding) oe-of="[\d.]+"/g
+
+function base64(bytes: Uint8Array): string {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
 
 type Texts = Map<string, Set<string>>
 const put = (texts: Texts, key: string, text: string) => {
@@ -333,33 +363,46 @@ export class BoundText {
     return place
   }
 
-  /** goes through the bound controls of `xml`, `was`: what one shows (undefined: more than text); `fn`: whether it changed the control */
-  private each(xml: string, fn: (control: RNode, place: Place, was: string | undefined) => boolean): string {
+  /** goes through the bound controls of `xml`, `was`: what one shows (undefined: more than text; of a picture control: which picture); `fn`: whether it changed the control */
+  private each(xml: string, fn: (control: RNode, place: Place, was: string | undefined, bound: Bound) => boolean): string {
     let out = ''
     let done = 0
-    for (const { from, to, node } of controls(xml)) {
+    for (const bound of controls(xml)) {
+      const { from, to, node, kind } = bound
       const place = this.placeOf(node)
-      if (!place || !fn(node, place, shownIn(node))) continue
+      if (!place || !fn(node, place, kind === 'picture' ? pictureIn(node) : shownIn(node), bound)) continue
       out += xml.slice(done, from) + serialize(node)
       done = to
     }
     return done ? out + xml.slice(done) : xml
   }
 
-  /** shows `value` in a control that shows another text; an empty value leaves the text there is */
-  private set(control: RNode, value: string, was: string, room: Room, key: string | number): string | undefined {
-    const text = asShown(control, value.replace(/\r\n?/g, '\n'))
-    return text && !same(control, text, was) && room.take(key, text) && show(control, text) ? text : undefined
+  /**
+   * Shows `value` in a control that shows another one, and notes it in its properties; an empty value leaves the text
+   * there is. Returns whether the control changed, and the text it shows then.
+   */
+  private set(control: RNode, { kind, form }: Bound, value: string, was: string, room: Room, key: string | number): { changed: boolean; text: string } {
+    const kept = { changed: false, text: was }
+    if (kind === 'picture' || !value) return kept
+    // (a text that already stands for the value stays as it was typed)
+    const stands = form.stored(was, value)
+    if (stands !== undefined && same(control, stands, value)) return { changed: was !== '' && form.mark(value), text: was }
+    const shown = form.shown(value.replace(/\r\n?/g, '\n'))
+    const text = shown === undefined ? '' : asShown(control, shown)
+    if (!text || same(control, text, was) || !room.take(key, text) || !show(control, text)) return kept
+    form.mark(value)
+    return { changed: true, text }
   }
 
   /** Item `index` of the body with each bound control showing its value. */
   item(xml: string, index: number): string {
     this.body.begin(index)
-    return this.each(xml, (control, place, was) => {
+    return this.each(xml, (control, place, was, bound) => {
       if (was === undefined) return false
-      const now = this.set(control, place.value, was, this.body, index)
-      put(this.opened, place.key, now ?? was)
-      return now !== undefined
+      const now = this.set(control, bound, place.value, was, this.body, index)
+      put(this.opened, place.key, now.text)
+      // (the marks alone are not worth writing an item again for)
+      return now.text !== was
     })
   }
 
@@ -372,7 +415,7 @@ export class BoundText {
     const xml = await pkg.text(path)
     const had = await this.textsOf(pkg, path)
     this.parts.begin(path)
-    const now = this.each(xml, (control, place, was) => was !== undefined && (!had || !!had.get(place.key)?.has(was)) && this.set(control, place.value, was, this.parts, path) !== undefined)
+    const now = this.each(xml, (control, place, was, bound) => was !== undefined && (!had || !!had.get(place.key)?.has(was)) && this.set(control, bound, place.value, was, this.parts, path).text !== was)
     return now === xml ? undefined : now
   }
 
@@ -400,13 +443,15 @@ export class BoundText {
     const body = marked.replace(MARK, '$1')
     if (body !== marked) pkg.setPart(mainPath, body)
     const typed = new Map<string, Place>()
+    /** the places of pictures that were put in: the relationship that names each, and the part its control is in */
+    const pictures = new Map<string, { place: Place; rid: string; path: string; i: number }>()
     /** by part, the controls to be bound no more: the how manieth they are */
     const loose = new Map<string, Set<number>>()
     const look = (path: string, xml: string, own: (place: Place, text: string) => boolean) => {
       const firsts = new Map<string, string | undefined>()
       const split = new Set(tracked ? [...xml.matchAll(/ oe-of="([\d.]+)"/g)].map((m) => m[1]).filter((m, i, all) => all.indexOf(m) !== i) : [])
       let i = -1
-      this.each(xml, (control, place, text) => {
+      this.each(xml, (control, place, text, { kind, form }) => {
         i++
         const of = getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')
         const again = of !== undefined && firsts.has(of)
@@ -420,10 +465,14 @@ export class BoundText {
         const first = again ? firsts.get(of) : undefined
         const known = typed.get(place.key)
         const mine = own(place, text)
-        if (again ? first === undefined || !same(control, first, text) : mine && known && !same(control, known.value, text)) {
+        // (the value the text stands for; none: the control is bound no more, and the text counts)
+        const value = mine && kind !== 'picture' ? form.stored(asShown(control, text), known?.value ?? place.value) : undefined
+        const unread = mine && (kind === 'picture' ? !text : value === undefined)
+        if (again ? first === undefined || !same(control, first, text) : unread || (value !== undefined && known && !same(control, known.value, value))) {
           if (!loose.has(path)) loose.set(path, new Set())
           loose.get(path)!.add(i)
-        } else if (mine && !known) typed.set(place.key, { ...place, value: asShown(control, text) })
+        } else if (mine && kind === 'picture') pictures.set(place.key, { place, rid: text, path, i })
+        else if (value !== undefined && !known) typed.set(place.key, { ...place, value })
         return false
       })
     }
@@ -432,6 +481,15 @@ export class BoundText {
     for (const path of others) {
       const had = await this.textsOf(pkg, path)
       if (had) look(path, await pkg.text(path), (place, text) => text !== place.value && !(had.get(place.key)?.has(text) ?? true))
+    }
+    for (const [key, { place, rid, path, i }] of pictures) {
+      const rel = (await pkg.rels(path)).get(rid)
+      const bytes = rel && !rel.external && pkg.has(rel.target) ? new Uint8Array(await new Response(await pkg.stream(rel.target)).arrayBuffer()) : undefined
+      if (bytes && bytes.length <= PICTURE_MAX) typed.set(key, { ...place, value: base64(bytes) })
+      else {
+        if (!loose.has(path)) loose.set(path, new Set())
+        loose.get(path)!.add(i)
+      }
     }
     if (!typed.size && !loose.size) return
     const roots = new Map<Store, { nodes: ReturnType<typeof parseRaw>; root: RNode }>()
@@ -463,13 +521,13 @@ export class BoundText {
     for (const path of [mainPath, ...others]) {
       const xml = await pkg.text(path)
       let i = -1
-      const now = this.each(xml, (control, place, was) => {
+      const now = this.each(xml, (control, place, was, bound) => {
         if (loose.get(path)?.has(++i)) {
           removeKids(kidOf(control, 'sdtPr')!, 'dataBinding')
           return true
         }
         const value = typed.get(place.key)?.value
-        return value !== undefined && was !== undefined && this.set(control, value, was, room, path) !== undefined
+        return value !== undefined && was !== undefined && this.set(control, bound, value, was, room, path).changed
       })
       if (now !== xml) pkg.setPart(path, now)
     }
