@@ -75,6 +75,10 @@ describe('pasted into an empty line', () => {
     ['Word: two lists, and one that goes on', word(1, 1, '1.', 'a') + word(1, 1, '2.', 'b') + '<p>t</p>' + word(2, 1, '1.', 'c') + word(2, 1, '2.', 'd') + '<p>u</p>' + word(2, 1, '3.', 'e'), '1.a 2.b t 1.c 2.d u 3.e'],
     ['Word: letters, Roman numbers, a start', word(1, 1, 'I.', 'a') + word(1, 1, 'II.', 'b') + word(2, 1, 'h)', 'c') + word(2, 1, 'i)', 'd') + word(3, 1, '8.', 'e'), 'I.a II.b h.c i.d 8.e'],
     ['Word: levels', word(1, 1, '1.', 'a') + word(1, 2, 'a.', 'x') + word(1, 3, 'i.', 'm') + word(1, 3, 'ii.', 'n') + word(1, 1, '2.', 'b') + word(1, 2, 'a.', 'y') + word(2, 1, '1.', 'c'), '1.a a.x i.m ii.n 2.b a.y 1.c'],
+    ['Word: numbers no document can have are the next ones of their list', word(1, 1, '1.', 'a') + word(1, 1, '1a.', 'b') + word(1, 1, '1b.', 'c') + word(1, 1, '2.', 'd') + word(1, 1, '3.', 'e'), '1.a 2.b 3.c 2.d 3.e'],
+    ['Word: two lists of such numbers', word(1, 1, 'A1.', 'a') + word(1, 1, 'A2.', 'b') + '<p>t</p>' + word(2, 1, 'A1.', 'c') + word(2, 1, 'A2.', 'd'), '1.a 2.b t 1.c 2.d'],
+    ['Word: such a number after letters, and first on a level', word(1, 1, 'c.', 'a') + word(1, 1, 'd1.', 'b') + word(1, 1, 'e.', 'c') + word(1, 2, 'x1.', 'x') + word(1, 2, 'x2.', 'y'), 'c.a d.b e.c a.x b.y'],
+    ['Word: legal numbers and numbers in other signs are bullets, as before', word(1, 1, '1.1.', 'a') + word(1, 1, '1-', 'b') + word(1, 1, '[1]', 'c'), '•a •b •c'],
     ['a table with lists in an item, and the list goes on', `<ol><li>a</li><li>b<table><tr><td>${ol('xy')}</td><td>${ol('z', ' type=a')}</td></tr></table></li><li>c</li></ol>`, '1.a 2.b [1.x 2.y|a.z] 3.c'],
   ] as const)
     test(name, async () => {
@@ -268,7 +272,10 @@ test('a number is read as what writes it', () => {
 
 test('random lists: each item has the number it has on the page, in the document and in the saved file', async () => {
   let seed = 11
-  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n))
+  const rnd = (n: number) => {
+    seed = (Math.imul(seed ^ (seed >>> 15), 2246822519) + 0x6d2b79f5) | 0
+    return ((seed ^ (seed >>> 13)) >>> 0) % n
+  }
   const KINDS = { a: 'lowerLetter', A: 'upperLetter', i: 'lowerRoman', I: 'upperRoman', 1: 'decimal' } as const
   for (let round = 0; round < 80; round++) {
     const want: string[] = []

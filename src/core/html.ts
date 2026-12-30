@@ -575,7 +575,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   /** the kind of number each `<ol>` says, by the `listId` of its items */
   const kinds = new WeakMap<object, string>()
   /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
-  const wordLists = new Map<string, { id: object; last: { n: number; fmt: string }[] }>()
+  const wordLists = new Map<string, { id: object; last: { n: number; fmt?: string }[] }>()
   /** the paragraph of the list item opened last */
   let item: PastedPara | null = null
   const waits = (p: PastedPara | null) => (p?.runs.every((r) => r.t === 'text' && r.text === ' ') ? p : null)
@@ -780,14 +780,17 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           const { level } = mso
           let of = wordLists.get(mso.list)
           if (!of) wordLists.set(mso.list, (of = { id: {}, last: [] }))
-          const said = markerNumber(markers.get(made) ?? '', of.last[level])
-          made.list = said || NUMBERED.test(markers.get(made) ?? '') ? 'number' : 'bullet'
+          const marker = markers.get(made) ?? ''
+          const before = of.last[level]
+          // (one that numbers, but as no document does ("1a."), is the next one of its list)
+          const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
+          made.list = said ? 'number' : 'bullet'
           if (level) made.level = level
           if (said) {
             made.listId = of.id
-            made.fmt = said.fmt
+            if (said.fmt) made.fmt = said.fmt
             // (one that goes on, or begins at 1, need not say it)
-            if (said.n !== (of.last[level]?.n ?? 0) + 1) made.start = said.n
+            if (said.n !== (before?.n ?? 0) + 1) made.start = said.n
             of.last[level] = said
           }
           of.last.length = Math.min(of.last.length, level + 1)

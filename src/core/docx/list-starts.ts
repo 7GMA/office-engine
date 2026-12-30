@@ -26,16 +26,16 @@ function counted(c: Count, level: number, n: number) {
 }
 
 /** what the text of a page can say of a list: Word's marker ("4.", "b)", "(iv)") as the number it is and its kind */
-export function markerNumber(marker: string, before?: { n: number; fmt: string }): { n: number; fmt: string } | undefined {
+export function markerNumber(marker: string, before?: { n: number; fmt?: string }): { n: number; fmt: string } | undefined {
   const text = /^\(?([\da-z]+)[.)]$/i.exec(marker)?.[1]
   if (!text) return undefined
   // ("i" goes on after "h", and is the first of the Roman ones elsewhere)
-  if (before && formatNumber(before.n + 1, before.fmt) === text) return { n: before.n + 1, fmt: before.fmt }
+  if (before?.fmt && formatNumber(before.n + 1, before.fmt) === text) return { n: before.n + 1, fmt: before.fmt }
   const capital = /[A-Z]/.test(text)
   const roman = capital ? 'upperRoman' : 'lowerRoman'
   const letter = capital ? 'upperLetter' : 'lowerLetter'
   const fmts = /\d/.test(text) ? ['decimal', 'decimalZero'] : text.length > 1 || /i/i.test(text) ? [roman, letter] : [letter, roman]
-  if (before && fmts.includes(before.fmt)) fmts.unshift(before.fmt)
+  if (before?.fmt && fmts.includes(before.fmt)) fmts.unshift(before.fmt)
   for (const fmt of fmts) {
     const n = readNumber(text, fmt)
     if (n !== undefined) return { n, fmt }
