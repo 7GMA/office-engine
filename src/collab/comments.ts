@@ -30,12 +30,12 @@ interface CommentUndo {
 export const isCommentUndo = (u: unknown): u is CommentUndo => !!u && typeof u === 'object' && 'cid' in u && 'prev' in u
 
 export async function applyComment(client: DocumentClient, op: CommentOp): Promise<ApplyResult> {
-  const prev = await client.direct('comments.set', op.cid, op.c, op.kept, true)
+  const prev = await client.direct('comments.set', op.cid, op.c, op.kept)
   return { undo: { cid: op.cid, prev, ...(op.kept ? { kept: op.kept } : {}) } satisfies CommentUndo, result: prev }
 }
 
 /** reverts a comment op (its undo token); false when `undo` is not one */
 export function revertComment(client: DocumentClient, undo: unknown): Promise<void> | false {
   if (!isCommentUndo(undo)) return false
-  return client.direct('comments.set', undo.cid, undo.prev, undo.kept, true).then(() => undefined)
+  return client.direct('comments.set', undo.cid, undo.prev, undo.kept).then(() => undefined)
 }
