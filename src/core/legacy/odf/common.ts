@@ -221,10 +221,13 @@ export function textContent(n: ONode | string): string {
 
 /** a length in points: "2.5cm", "12pt", "0.5in", "10mm", "1pc", "96px"; undefined for none or a percentage */
 export function toPt(v: string | undefined): number | undefined {
-  const m = /^\s*(-?[\d.]+(?:e-?\d+)?)\s*(cm|mm|in|inch|pt|pc|px|em)?\s*$/i.exec(v ?? '')
+  // (a length is short: the pattern over a long run of spaces takes minutes)
+  if (v === undefined || v.length > 100) return undefined
+  const m = /^\s*(-?[\d.]+(?:e-?\d+)?)\s*(cm|mm|in|inch|pt|pc|px|em)?\s*$/i.exec(v)
   if (!m) return undefined
   const n = Number(m[1])
-  if (!Number.isFinite(n)) return undefined
+  // (no page is a billion points wide, and every unit of one that large stays a number)
+  if (!(Math.abs(n) <= 1e9)) return undefined
   switch ((m[2] ?? 'pt').toLowerCase()) {
     case 'cm':
       return (n * 72) / 2.54

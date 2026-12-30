@@ -5,7 +5,8 @@
 import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { child, children, isEl, textContent, toHex, toPt, type ONode } from './common'
-import { customGeom, ellipseGeom, frameBox, linePoints, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Box, type Geom } from './odp-geom'
+import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
+import { frameBox, linePoints, type Box } from './transform'
 import { emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
 import { bodyPrXml, fitScale, padding, paragraphsXml, rPrXml, shrinks, type ParaMetric, type TextEnv, type TextFrame } from './odp-text'
 
