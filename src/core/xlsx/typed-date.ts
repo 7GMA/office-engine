@@ -133,6 +133,12 @@ export const DURATION = '[h]:mm:ss'
 /** whether `fmt` counts hours, minutes or seconds on */
 export const countsOn = (fmt: string): boolean => /\[[hms]+\]/i.test(fmt.replace(/"[^"]*"|\\./g, ''))
 
+/** whether a date format shows hours, minutes or seconds and no day, month or year (`m` beside hours or seconds is minutes) */
+export const timeOnly = (fmt: string): boolean => {
+  const f = fmt.replace(/"[^"]*"|\\.|[_*]./g, '').replace(/\[(?![hms]+\])[^\]]*\]/gi, '')
+  return /[hs]|\[m/i.test(f) && !/[dyebg]/i.test(f.replace(/general/gi, ''))
+}
+
 /**
  * h:mm, h:mm:ss, with AM / PM (or A / P) after a space: the fraction of the day, and its format. From 24:00 on, up to the
  * 9999 hours Excel takes, it is a duration: days and a part of one, in a format that counts the hours on.
