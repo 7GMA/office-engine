@@ -78,3 +78,13 @@ test('a query that gives one empty value, as an array formula, and in other func
   await o.set(0, 'H1', '=FILTER(B1:B6,A1:A6="Cid")')
   expect(await o.shown(0, 0, 7)).toBe('0')
 })
+
+test('a text in a column of numbers is an empty cell of the result (#1358)', async () => {
+  const o = await openBook(await staff())
+  await o.set(0, 'C4', 'n/a')
+  expect(await query(o, 'select A, C', 6, 2)).toEqual([['Name', 'Pay'], ['Ann', '1000'], ['Bob', '900'], ['Cid', ''], ['Dee', '850'], ['Eve', '']])
+  expect(await query(o, 'select B, sum(C) where B is not null group by B', 4, 2)).toEqual([['Team', 'sum Pay'], ['KT', '1000'], ['NS', '1750'], ['', '']])
+  expect(await query(o, 'select A where C <> 900', 4, 1)).toEqual([['Name'], ['Ann'], ['Dee'], ['']])
+  // (the cell itself is as it was typed)
+  expect(await o.shown(0, 3, 2)).toBe('n/a')
+})
