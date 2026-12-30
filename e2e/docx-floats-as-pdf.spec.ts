@@ -14,7 +14,7 @@ import { ZipArchive } from '../src/core/zip'
 import { bareDocx, type DocxParts } from '../test/docx-builder'
 import { floatArt, floatBox, floatChart, floatGroup, floatParts, floatPicture, floatShape, type Anchor } from '../test/floats-fixtures'
 import { buildFont } from '../test/font-tables'
-import { useBrowser, viewer, type Viewer } from './harness'
+import { docxBlocks, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser({ args: ['--font-render-hinting=none'] })
 
@@ -194,6 +194,7 @@ async function same(doc: Doc, floats: number, { zoom = false, lines = true } = {
   return { v, pages, got }
 }
 
+const MOD = process.platform === 'darwin' ? 'Meta' : 'Control'
 const size = { w: 3, h: 2 }
 const pictureAt = (a: Omit<Anchor, 'w' | 'h'>) => floatPicture({ ...size, ...a })
 
@@ -583,8 +584,76 @@ describe('drop caps stand on screen as in the PDF', () => {
   }, 60000)
 })
 
-describe('a drop cap goes with its paragraph, on screen as in the PDF', () => {
+/** a floating table (w:tblpPr) `w` twips wide, its cells named `Tab<n>` and counted */
+function floating(n: number, pos: string, rows = 3, w = 2800, overlap = '', ruled = true) {
+  const borders = !ruled ? '' : `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<w:${b} w:val="single" w:sz="4"/>`).join('')}</w:tblBorders>`
+  const cell = (text: string) => `<w:tc><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>${run(text)}</w:p></w:tc>`
+  return `<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" ${pos}/>${overlap}<w:tblW w:w="${w}" w:type="dxa"/>${borders}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="${w}"/></w:tblGrid>${Array.from({ length: rows }, (_, r) => `<w:tr>${cell(`Tab${n}row${r}`)}</w:tr>`).join('')}</w:tbl>`
+}
+const TEXT = 'w:vertAnchor="text" w:horzAnchor="text"'
+
+/** `same` of the text of the flow, and each cell of the floating tables has its word where the PDF has it */
+async function sameTables(doc: Doc, tables: number) {
+  const out = await same(doc, 0, { lines: false })
+  expect(await shown(out.v)).toEqual(printed(out.pages, /^Tab\d/))
+  const got = await out.v.page.evaluate(() =>
+    [...document.querySelectorAll('.de-pages .de-page-inner')].flatMap((page, n) => {
+      const from = page.getBoundingClientRect()
+      const z = from.width / (page as HTMLElement).offsetWidth || 1
+      return [...page.querySelectorAll('.de-float-tbl [data-pa]')].map((el) => {
+        const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode() as Text
+        const range = document.createRange()
+        range.setStart(text, 0)
+        range.setEnd(text, 1)
+        const r = range.getBoundingClientRect()
+        return { word: text.data, page: n, x: (r.left - from.left) / z, y: (r.top + r.height / 2 - from.top) / z }
+      })
+    }),
+  )
+  expect(await out.v.page.locator('.de-float-tbl').count()).toBe(tables)
+  for (const t of got) {
+    const at = out.pages[t.page].items.find((i): i is Extract<DrawItem, { t: 'text' }> => i.t === 'text' && i.text.startsWith(t.word))
+    // (the baseline of the PDF is a little below the middle of the letter on screen)
+    const d = { dx: (at?.x ?? -1e6) - t.x, dy: (at?.y ?? -1e6) - t.y }
+    expect({ word: t.word, ...d, ok: Math.abs(d.dx) <= 1.5 && d.dy > 0 && d.dy <= 8 }).toMatchObject({ ok: true })
+  }
+  return out
+}
+
+describe('a floating table stands where the PDF has it, text round it', () => {
   beforeEach(() => void (seed = 12))
+
+  const cases: [string, string][] = [
+    ['at the left of the column', `${TEXT} w:tblpXSpec="left" w:tblpY="1"`],
+    ['at the right of the margins', 'w:vertAnchor="text" w:horzAnchor="margin" w:tblpXSpec="right" w:tblpY="200"'],
+    ['in the middle, lower than its paragraph', `${TEXT} w:tblpXSpec="center" w:tblpY="600"`],
+    ['at an offset', `${TEXT} w:tblpX="3000" w:tblpY="300"`],
+    ['placed by the page, over lines before its paragraph', 'w:vertAnchor="page" w:horzAnchor="page" w:tblpX="6000" w:tblpY="2600"'],
+    ['placed by the margins below its paragraph', 'w:vertAnchor="margin" w:horzAnchor="margin" w:tblpX="1" w:tblpY="8000"'],
+  ]
+  for (const [name, pos] of cases)
+    test(`a table ${name}`, async () => {
+      await sameTables({ body: text(3) + floating(1, pos) + text(9) }, 1)
+    })
+
+  test('two before one paragraph, one as wide as the column, and a table of the flow after a short paragraph', async () => {
+    const left = floating(1, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`)
+    const right = floating(2, `${TEXT} w:tblpXSpec="right" w:tblpY="1"`)
+    const plain = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${para(run('plain'))}</w:tc></w:tr></w:tbl>`
+    await sameTables({ body: text(2) + left + right + text(4) + floating(3, `${TEXT} w:tblpY="1"`, 2, 9000) + text(3) + floating(4, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`) + para(run('short')) + plain + text(2) }, 4)
+  })
+
+  test('a right-to-left one; a page break and keep with next before its paragraph; on facing pages', async () => {
+    const rtl = floating(1, `${TEXT} w:tblpXSpec="right" w:tblpY="1"`, 3, 2800, '<w:bidiVisual/>')
+    const broken = para(run(sentence(12)), '<w:keepNext/>') + floating(2, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`) + para(run(sentence(40)), '<w:pageBreakBefore/>')
+    const inside = floating(3, 'w:vertAnchor="text" w:horzAnchor="margin" w:tblpXSpec="inside" w:tblpY="1"')
+    await sameTables({ body: text(2) + rtl + text(5) + broken + text(3) + inside + text(3), settings: '<w:mirrorMargins/>', sectPr: A4('', 11906, 16838, 2268) }, 3)
+  })
+
+  test('one that does not fit goes to the next page with its paragraph; in two columns', async () => {
+    await sameTables({ body: text(21) + floating(1, `${TEXT} w:tblpXSpec="right" w:tblpY="1"`, 14) + text(9) }, 1)
+    await sameTables({ body: text(10) + floating(2, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`, 3, 1800) + text(30), sectPr: A4('<w:cols w:num="2" w:space="567"/>') }, 1)
+  })
 
   test('a drop cap goes to the next page with its paragraph, and a table begins below it', async () => {
     const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
@@ -598,19 +667,113 @@ describe('a drop cap goes with its paragraph, on screen as in the PDF', () => {
     }
   })
 
-  test('a margin letter stands in the margin', async () => {
+  test('typing in a cell moves the text round it, and arrows go in and out of it', async () => {
+    const body = text(2) + floating(1, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`) + text(6)
+    const { v } = await sameTables({ body }, 1)
+    const before = await shown(v)
+    const cell = v.page.locator('.de-float-tbl [data-pa]').nth(2)
+    await cell.click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type(' more words that make this cell and the table much higher than it was')
+    await v.page.waitForTimeout(400)
+    expect((await v.page.locator('.de-float-tbl [data-pa]').nth(2).innerText()).includes('much higher')).toBe(true)
+    expect(await shown(v)).not.toEqual(before)
+    const caret = () => v.page.evaluate(() => (getSelection()!.anchorNode!.parentElement!.closest('[data-pa]') as HTMLElement).dataset.pa!)
+    // the arrows go through it in document order, as through a table of the flow
+    const above = v.page.locator('.de-page-body [data-pa="1"]')
+    await above.click({ position: { x: 300, y: (await above.boundingBox())!.height - 6 } })
+    /** the paragraphs the caret comes through, one key after the other (the last cell has several lines) */
+    const through = async (key: string) => {
+      const seen: string[] = []
+      for (let i = 0; i < 12 && seen.length < 4; i++) {
+        await v.page.keyboard.press(key)
+        const at = await caret()
+        if (at !== seen.at(-1) && at !== (seen.length ? '' : key === 'ArrowDown' ? '1' : '3')) seen.push(at)
+      }
+      return seen
+    }
+    expect(await through('ArrowDown')).toEqual(['2.0.0.0', '2.1.0.0', '2.2.0.0', '3'])
+    expect(await through('ArrowUp')).toEqual(['2.2.0.0', '2.1.0.0', '2.0.0.0', '1'])
+    // and Select all takes it out with the rest, Undo brings it back floating
+    await v.page.keyboard.press(`${MOD}+a`)
+    await v.page.keyboard.press('Delete')
+    expect(await v.page.locator('.de-page-body table').count()).toBe(0)
+    await v.page.keyboard.press(`${MOD}+z`)
+    await v.page.waitForSelector('.de-float-tbl table')
+    expect(v.errors).toEqual([])
+  })
+
+  test('its rows, columns and widths are edited as of any table, and saved floating; a copy of it is one of the flow', async () => {
+    const pos = `${TEXT} w:tblpXSpec="right" w:tblpY="1"`
+    const { v } = await open({ body: text(2) + floating(1, pos) + text(6) }, { onSave: true })
+    const cells = v.page.locator('.de-float-tbl td')
+    await cells.first().click({ button: 'right' })
+    await v.page.getByText('Insert row below', { exact: true }).last().click()
+    await v.page.waitForTimeout(400)
+    expect(await cells.count()).toBe(4)
+    const handle = (await v.page.locator('.de-float-tbl .de-col-resize').first().boundingBox())!
+    const width = (await v.page.locator('.de-float-tbl table').boundingBox())!.width
+    await v.page.mouse.move(handle.x + handle.width / 2, handle.y + 4)
+    await v.page.mouse.down()
+    await v.page.mouse.move(handle.x + 60, handle.y + 4, { steps: 4 })
+    await v.page.mouse.up()
+    await v.page.waitForTimeout(400)
+    expect((await v.page.locator('.de-float-tbl table').boundingBox())!.width).toBeGreaterThan(width + 30)
+    const saved = await docxBlocks(Buffer.from((await v.save()).bytes))
+    const tables = saved.filter((b) => b.t === 'tbl')
+    expect(tables.map((t) => [t.rows.length, t.fl?.hAlign, t.fl?.vRel])).toEqual([[4, 'right', 'paragraph']])
+    // cut away with its paragraphs and pasted, it is that table again; copied, the copy is one of the flow
+    await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await v.page.locator('.de-page-body [data-pa="1"]').click()
+    for (const key of [`${MOD}+a`, `${MOD}+c`, 'ArrowRight', 'Enter', `${MOD}+v`]) {
+      await v.page.keyboard.press(key)
+      await v.page.waitForTimeout(150)
+    }
+    await v.page.waitForTimeout(600)
+    expect(await v.page.locator('.de-page-body table').count()).toBe(2)
+    expect(await v.page.locator('.de-float-tbl').count()).toBe(1)
+    const again = (await docxBlocks(Buffer.from((await v.save()).bytes))).filter((b) => b.t === 'tbl')
+    expect(again.map((t) => !!t.fl)).toEqual([true, false])
+    expect(v.errors).toEqual([])
+  })
+
+  test('printed and in the web page it stands as on screen; a margin letter stands in the margin', async () => {
     const cap = '<w:p><w:pPr><w:framePr w:dropCap="margin" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="page"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
-    const { v } = await open({ body: text(2) + text(3) + cap + text(3) })
+    const { v } = await open({ body: text(2) + floating(1, `${TEXT} w:tblpXSpec="right" w:tblpY="1"`) + text(3) + cap + text(3) })
     const { text: html } = await v.downloadAs('Web page')
     const web = await v.ctx.newPage()
     await web.setContent(html)
     const at = await web.evaluate(() => {
       const page = document.querySelector('.de-page-inner')!.getBoundingClientRect()
+      const table = document.querySelector('.de-float-tbl table')!.getBoundingClientRect()
       const letter = document.querySelector('[data-cap]')!.getBoundingClientRect()
       const body = document.querySelector('.de-page-body')!.getBoundingClientRect()
-      return { letter: letter.right - body.left, page: letter.left - page.left }
+      return { table: table.right - body.right, letter: letter.right - body.left, page: letter.left - page.left }
     })
+    expect(Math.abs(at.table)).toBeLessThanOrEqual(2)
     expect(at.letter).toBeLessThanOrEqual(0)
     expect(at.page).toBeGreaterThan(0)
   })
+})
+
+// (without rules: a browser lays a table with them a part of a px a row higher than the PDF, and a line at its foot
+// is then beside it on one and below it on the other)
+describe('random documents with floating tables', () => {
+  for (const start of [1, 2, 3, 4, 5, 6])
+    test(`document ${start} has the lines and cells of its PDF`, async () => {
+      seed = 500 + start * 977
+      const pick = <T>(all: T[]) => all[random(all.length)]
+      let tables = 0
+      const body = Array.from({ length: 34 }, () => {
+        const props = `<w:spacing w:before="120" w:after="80"/>${pick(['', '', '<w:jc w:val="both"/>', '<w:ind w:left="567"/>', '<w:keepNext/>'])}`
+        const paragraph = `<w:p><w:pPr>${props}</w:pPr>${run(sentence(1 + random(40)))}</w:p>`
+        if (tables >= 4 || random(5)) return paragraph
+        const horz = pick(['text', 'margin', 'page'])
+        const x = horz === 'page' ? `w:tblpX="${1440 + random(5000)}"` : random(2) ? `w:tblpXSpec="${pick(['left', 'center', 'right'])}"` : `w:tblpX="${1 + random(5000)}"`
+        const vert = pick(['text', 'text', 'text', 'margin', 'page'])
+        const y = vert === 'text' ? 1 + random(600) : 1440 + random(6000)
+        return floating(++tables, `w:vertAnchor="${vert}" w:horzAnchor="${horz}" ${x} w:tblpY="${y}"`, 1 + random(8), 1500 + random(3000), random(3) ? '' : '<w:tblOverlap w:val="never"/>', false) + paragraph
+      }).join('')
+      await sameTables({ body }, tables)
+    })
 })

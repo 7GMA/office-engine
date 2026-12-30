@@ -1174,7 +1174,7 @@ function crossed(c: TableCell): string | undefined {
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
-function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number } & RowParts) {
+function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
   const { fit } = t
@@ -1195,6 +1195,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
   else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
   else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
+  // (a floating one is put where it stands by what holds it)
+  if (floated) style.margin = 0
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length || !!fromRow || !!toRow
   // (not where rows are measured: they are read as they are drawn)
@@ -1410,7 +1412,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
       {table}
       {handles}
     </div>
@@ -1450,7 +1452,9 @@ export interface BlockViewProps extends RowParts {
   place?: string
   /** a paragraph beside floats of its page: the room they take (`beside.tsx`) */
   strips?: string
-  /** a table that begins lower, below a drop cap (px) */
+  /** a floating table of its page: where it stands from the place of its block, `x,y` px */
+  stand?: string
+  /** a table that begins lower, below a floating table or a drop cap (px) */
   down?: number
 }
 
@@ -1459,18 +1463,22 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
   return at && `${at.level} ${at.pos} ${at.size}`
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, down, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
     case 'p':
       return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} strips={strips} />
-    case 'tbl':
+    case 'tbl': {
+      // a floating one takes no height, and stands where its page puts it
+      const at = stand?.split(',').map(Number)
+      const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
       return (
-        <div className={goneBlock(block) ? 'de-gone' : undefined} style={{ overflow: 'visible', paddingTop: down }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
-          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} />
+        <div className={goneBlock(block) ? 'de-gone' : at ? 'de-float-tbl' : undefined} style={style} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
+          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
         </div>
       )
+    }
     default:
       return <div />
   }

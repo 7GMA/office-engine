@@ -34,8 +34,11 @@ export interface Placed {
 /** a drop cap as the float text goes around: on its right, `space` pt off */
 export const capFloat = (space: number): Float => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square', side: 'right', dist: [0, space, 0, 0], solid: true })
 
-/** A block that takes no height and stands beside the paragraph after it: a drop cap. It goes where that paragraph goes. */
-export const rides = (b: Block): boolean => b.t === 'p' && !!capOf(b)
+/**
+ * A block that takes no height and stands beside the paragraph after it: a drop cap, a floating table. It goes where
+ * that paragraph goes.
+ */
+export const rides = (b: Block): boolean => (b.t === 'tbl' ? !!b.fl : b.t === 'p' && !!capOf(b))
 
 /** whether a paragraph comes for blocks[i] to go with: the first after it that is not another such block, before `end` */
 export function anchorComes(blocks: readonly Block[], i: number, end: number, gone?: (j: number) => boolean): boolean {
@@ -48,8 +51,8 @@ export function anchorComes(blocks: readonly Block[], i: number, end: number, go
 }
 
 /**
- * The top a block that is not text (a table) `h` high at [x, x + w) has from `y`: below the drop caps it would
- * lie over
+ * The top a block that is not text (a table) `h` high at [x, x + w) has from `y`: below the floating tables and drop
+ * caps it would lie over
  */
 export function belowSolid(floats: readonly Placed[], x: number, w: number, y: number, h: number): number {
   let top = y

@@ -256,6 +256,64 @@ describe('tables in tables, in rows of exact height', () => {
   })
 })
 
+describe('a floating table (w:tblpPr)', () => {
+  // (a table 200 px wide: one column of 150 pt)
+  const table = (pos: string, rows = 3, text = 'cell') =>
+    `<w:tbl><w:tblPr>${pos}<w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${Array.from({ length: rows }, () => `<w:tr><w:tc><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>${run(text)}</w:p></w:tc></w:tr>`).join('')}</w:tbl>`
+  const at = (attrs: string, extra = '') => `<w:tblpPr ${attrs}/>${extra}`
+  const BESIDE = 'w:vertAnchor="text" w:horzAnchor="text" w:tblpY="1"'
+  const left = (pos = BESIDE) => table(at(`${pos} w:tblpXSpec="left"`))
+
+  test('stands where it says, the paragraph after it beside it', async () => {
+    const [p] = await layout(left() + `<w:p>${run(words(60))}</w:p>`)
+    const beside = texts(p).filter((t) => t.text.startsWith('aaa'))
+    expect(word(p, 'cell').y).toBeLessThan(96 + 20)
+    expect(beside[0].y).toBeLessThan(96 + 20)
+    expect(beside[0].x).toBeCloseTo(96 + 200, 0)
+    expect(beside.at(-1)!.x).toBeCloseTo(96, 0)
+  })
+
+  test('at the right, and at an offset', async () => {
+    const [p] = await layout(table(at(`${BESIDE} w:tblpXSpec="right"`)) + `<w:p>${run(words(40))}</w:p>`)
+    expect(word(p, 'aaa').x).toBeCloseTo(96, 0)
+    expect(word(p, 'cell').x).toBeGreaterThan(96 + 400)
+    const [q] = await layout(table(at('w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="4320"')) + `<w:p>${run('after')}</w:p>`)
+    expect(word(q, 'cell').x).toBeGreaterThan(95)
+    expect(word(q, 'cell').x).toBeLessThan(110)
+    expect(word(q, 'cell').y).toBeGreaterThan(288)
+    expect(word(q, 'after').y).toBeLessThan(96 + 20)
+  })
+
+  test('several stand beside one paragraph; one in the flow that would lie over them begins below', async () => {
+    const [p] = await layout(left() + table(at(`${BESIDE} w:tblpXSpec="right"`), 3, 'other') + `<w:p>${run('short')}</w:p>` + table('', 1, 'plain'))
+    expect(word(p, 'other').y).toBeCloseTo(word(p, 'cell').y, 0)
+    expect(word(p, 'short').x).toBeCloseTo(96 + 200, 0)
+    expect(word(p, 'plain').y).toBeGreaterThan(texts(p).filter((t) => t.text === 'cell').at(-1)!.y + 8)
+  })
+
+  test('one as wide as the column has the text below it', async () => {
+    const wide = `<w:tbl><w:tblPr>${at(BESIDE)}</w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:p>${run('wide')}</w:p></w:tc></w:tr></w:tbl>`
+    const [p] = await layout(wide + `<w:p>${run('after')}</w:p>`)
+    expect(word(p, 'after').x).toBeCloseTo(96, 0)
+    expect(word(p, 'after').y).toBeGreaterThan(word(p, 'wide').y + 8)
+  })
+
+  test('one that does not fit below its paragraph goes to the next page with it', async () => {
+    const fill = Array.from({ length: 50 }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const pages = await layout(fill + table(at(BESIDE + ' w:tblpXSpec="left"'), 12) + `<w:p>${run('after')}</w:p>`)
+    expect(pages.map((p) => !!word(p, 'cell'))).toEqual([false, true])
+    expect(!!word(pages[1], 'after')).toBe(true)
+  })
+
+  test('one Word takes for no floating table, and one higher than a page, are in the flow', async () => {
+    for (const t of [table('<w:tblpPr w:horzAnchor="text" w:vertAnchor="margin"/>'), table('<w:tblpPr/>'), left().replace(/(<w:tr>[\s\S]*<\/w:tr>)/, (r) => r.repeat(30))]) {
+      const [p] = await layout(t + `<w:p>${run('after')}</w:p>`)
+      expect(word(p, 'cell').x).toBeLessThan(110)
+      if (word(p, 'after')) expect(word(p, 'after').y).toBeGreaterThan(word(p, 'cell').y + 8)
+    }
+  })
+})
+
 describe('a drop cap goes with its paragraph', () => {
   const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
   const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')

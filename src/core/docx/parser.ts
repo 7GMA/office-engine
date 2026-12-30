@@ -1877,7 +1877,42 @@ export class Converter {
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
       ...(onOff(kid(tblPr, 'bidiVisual')) ? { bidi: true } : {}),
+      ...tablePlace(tblPr),
     })
+  }
+}
+
+/**
+ * Where a floating table stands (w:tblpPr). Omitted attributes are as Word takes them ([MS-OI29500] 17.4.57, which
+ * differs from the standard's `page`): from the margin down, from the column across. It writes a distance of 0 as 1, and
+ * reads 1 as 0, because one with all of this at 0 across the column is no floating table to it.
+ */
+function tablePlace(tblPr: XEl | undefined): { fl: Float } | undefined {
+  const el = kid(tblPr, 'tblpPr')
+  const a = el?.a
+  if (!a || !Object.keys(a).length) return undefined
+  const hRel = a.horzAnchor === 'page' || a.horzAnchor === 'margin' ? a.horzAnchor : 'column'
+  const vRel = a.vertAnchor === 'page' ? 'page' : a.vertAnchor === 'text' ? 'paragraph' : 'margin'
+  const x = num(a.tblpX) ?? 0
+  const y = num(a.tblpY) ?? 0
+  // (a side or place said by name says where it stands)
+  if (!a.tblpXSpec && !a.tblpYSpec && !x && !y && hRel === 'column' && vRel !== 'paragraph') return undefined
+  const pt = (v: number) => (Math.abs(v) === 1 ? 0 : v / 20)
+  const gap = (v: string | undefined) => Math.max(0, num(v) ?? 0) / 20
+  return {
+    fl: {
+      hRel,
+      x: pt(x),
+      ...(a.tblpXSpec ? { hAlign: a.tblpXSpec } : {}),
+      vRel,
+      y: pt(y),
+      // (from the paragraph it is a distance only: a place by name is ignored, as is 'inline')
+      ...(a.tblpYSpec && a.tblpYSpec !== 'inline' && vRel !== 'paragraph' ? { vAlign: a.tblpYSpec } : {}),
+      wrap: 'square',
+      dist: [gap(a.topFromText), gap(a.rightFromText), gap(a.bottomFromText), gap(a.leftFromText)],
+      solid: true,
+      ...(kid(tblPr, 'tblOverlap')?.a.val === 'never' ? { noOverlap: true } : {}),
+    },
   }
 }
 

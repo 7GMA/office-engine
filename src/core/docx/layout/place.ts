@@ -5,6 +5,7 @@
  */
 import { turnedSize } from '../shapes'
 import type { Float, Inline, PageSetup } from '../types'
+import { belowSolid, type Placed } from '../wrap'
 
 const PX = 96 / 72
 
@@ -42,6 +43,19 @@ export function placeObject(fl: Float, w: number, h: number, colX: number, colW:
   if (!fl.vAlign) at.y -= lean?.[1] ?? 0
   return at
 }
+
+/**
+ * Where a floating table stands: as a drawing of its size does, and below the floating tables before it that it may not
+ * overlap (w:tblOverlap)
+ */
+export function placeTableFloat(fl: Float, w: number, h: number, colX: number, colW: number, paraTop: number, s: Parameters<typeof placeFloat>[6], even: boolean, floats: readonly Placed[]): { x: number; y: number } {
+  const at = placeFloat(fl, w, h, colX, colW, paraTop, s, even)
+  if (fl.noOverlap) at.y = belowSolid(floats, at.x, w, at.y, h)
+  return at
+}
+
+/** what of the page's height a floating table may take, and still leave a line: a higher one is laid out in the flow */
+export const floatsTable = (h: number, body: number): boolean => h <= body - 48
 
 /** what a float of a cell is placed by: what is from the column, the text or the margin is from the cell */
 const BY_CELL = { across: new Set(['column', 'character', 'char', 'text', 'margin']), down: new Set(['paragraph', 'line', 'text']) }

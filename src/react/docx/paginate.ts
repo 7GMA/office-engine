@@ -1,5 +1,5 @@
 import { gone } from '../../core/docx/hidden'
-import { floatSize, placeObject, wrapsText } from '../../core/docx/layout/place'
+import { floatSize, floatsTable, placeObject, placeTableFloat, wrapsText } from '../../core/docx/layout/place'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { anchorComes, bandsOf, belowSolid, rides, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -238,7 +238,9 @@ export interface PageSlice {
   cols?: [number, number, RowBreak?][]
   /** the paragraphs beside floats, by their block: the room the floats take of them (`beside.tsx`) */
   wraps?: Record<number, string>
-  /** tables of the flow that begin lower, below a drop cap: by their block, px */
+  /** the floating tables, by their block: how far from where the block is they stand, `x,y` px */
+  stand?: Record<number, string>
+  /** tables of the flow that begin lower, below a floating table or a drop cap: by their block, px */
   down?: Record<number, number>
   /** the section the page begins in, when pages are cut by sections */
   sec?: number
@@ -521,8 +523,10 @@ function cutPages(
   let mark = 0
   /** where the floats of that block stand, by their characters */
   const stands = new Map<number, Placed>()
-  /** drop caps that wait for the paragraph they go with (see `rides`) */
+  /** drop caps and floating tables that wait for the paragraph they go with (see `rides`) */
   let pend: { i: number; b: Block; h: number; l?: Lines }[] = []
+  /** where the floating tables of those stand, by their blocks */
+  const tableAt = new Map<number, Placed>()
   /** the column being filled, on its page (px) */
   const column = () => {
     const even = (number?.number ?? pages.length + 1) % 2 === 0
@@ -531,17 +535,52 @@ function cutPages(
     const c = columns[Math.min(col, columns.length - 1)]
     return { box, even: !!box.mirror && even, left: (box.ml + c.x) * PX, width: c.w * PX, pageTop: (cur.area?.mt ?? box.mt) * PX }
   }
-  /** puts the drop caps that wait beside the paragraph that begins here */
-  const stand = () => {
-    const { left, pageTop } = column()
+  /** puts what waits beside a paragraph whose top is the text's, its own text beginning at `paraTop` */
+  const stand = (paraTop: number) => {
+    const { box, even, left, width, pageTop } = column()
+    tableAt.clear()
     for (const p of pend) {
       const cap = p.b.t === 'p' ? capOf(p.b) : undefined
-      if (cap && !cap.margin) floats.push({ x: left, y: pageTop + y, w: p.l?.cap ?? 0, h: p.h, fl: capFloat(cap.space) })
+      if (cap) {
+        if (!cap.margin) floats.push({ x: left, y: pageTop + y, w: p.l?.cap ?? 0, h: p.h, fl: capFloat(cap.space) })
+        continue
+      }
+      const t = p.b as Table
+      const fl = t.fl!
+      // (one the page was cut with is on it already)
+      const was = early.at.get(`t${p.i}`)
+      if (was && was.page === pages.length) {
+        tableAt.set(p.i, was.box)
+        continue
+      }
+      const w = columnWidths(t, width / PX).reduce((a, v) => a + v, 0) * PX || width
+      const at = { ...placeTableFloat(fl, w, p.h, left, width, paraTop, box, even, floats), w, h: p.h, fl }
+      floats.push(at)
+      tableAt.set(p.i, at)
     }
   }
-  /** how far down the column what waits reaches */
-  const lowest = () => pend.reduce((low, p) => Math.max(low, y + p.h), 0)
-  /** how far a table of the flow is pushed down here, not to lie over a drop cap (px) */
+  /** how far down the column what waits reaches, of what goes on with its paragraph */
+  const lowest = () => {
+    const { pageTop } = column()
+    return pend.reduce((low, p) => {
+      if (p.b.t === 'p') return Math.max(low, y + p.h)
+      const at = tableAt.get(p.i)
+      return at && BY_PARAGRAPH.has(at.fl.vRel) ? Math.max(low, at.y + at.h - pageTop) : low
+    }, 0)
+  }
+  /** what waits is on the page, where the text is: how each floating table is drawn from its block's place */
+  const settle = () => {
+    if (!pend.length) return
+    const { left, pageTop } = column()
+    for (const p of pend) {
+      const at = tableAt.get(p.i)
+      if (!at) continue
+      ;(cur.stand ??= {})[p.i] = `${+(at.x - left).toFixed(2)},${+(at.y - pageTop - y).toFixed(2)}`
+      note1(`t${p.i}`, at.fl, at, y)
+    }
+    pend = []
+  }
+  /** how far a table of the flow is pushed down here, not to lie over a floating table or a drop cap (px) */
   let down = 0
   const pushDown = (b: Block) => {
     down = 0
@@ -567,7 +606,7 @@ function cutPages(
     if (!plain && !pend.length) return
     const { box, left, width, pageTop } = column()
     const top = pageTop + y
-    if (pend.length && b.t === 'p') stand()
+    if (pend.length && b.t === 'p') stand(top + spaceOf(b, beside(blocks, i, -1), beside(blocks, i, 1), wraps.addSpace).before * PX)
     if (!plain) return
     if (b.t === 'p' && mine.length) {
       const paraTop = top + spaceOf(b, beside(blocks, i, -1), beside(blocks, i, 1), wraps.addSpace).before * PX
@@ -602,23 +641,22 @@ function cutPages(
   }
   /** block `i` begins on this page: its floats that stand over text set before it are placed when the page starts */
   const anchored = (i: number, b: Block, before: number) => {
-    if (!wraps || !setup || before <= EPS) return
-    for (const { x, o } of floatsOf(b)) {
-      const key = `${i}:${o}`
-      if (BY_PARAGRAPH.has(x.fl.vRel) || early.dropped.has(key)) continue
-      const was = early.at.get(key)
-      if (was) {
-        if (was.page === pages.length) continue
-        early.at.delete(key)
-        early.dropped.add(key)
-      } else {
-        const box = stands.get(o)
-        const top = (cur.area?.mt ?? setup.box.mt) * PX + before
-        if (!box || box.y - box.fl.dist[0] * PX >= top - 0.5) continue
-        early.at.set(key, { page: pages.length, box })
-      }
-      early.changed = true
+    for (const { x, o } of floatsOf(b)) note1(`${i}:${o}`, x.fl, stands.get(o), before)
+  }
+  /** one float of those, `key`, standing at `box`, its anchor `before` down the column */
+  const note1 = (key: string, fl: Float, box: Placed | undefined, before: number) => {
+    if (!wraps || !setup || before <= EPS || BY_PARAGRAPH.has(fl.vRel) || early.dropped.has(key)) return
+    const was = early.at.get(key)
+    if (was) {
+      if (was.page === pages.length) return
+      early.at.delete(key)
+      early.dropped.add(key)
+    } else {
+      const top = (cur.area?.mt ?? setup.box.mt) * PX + before
+      if (!box || box.y - box.fl.dist[0] * PX >= top - 0.5) return
+      early.at.set(key, { page: pages.length, box })
     }
+    early.changed = true
   }
   /** ends the column: what it holds, and its notes, are the page's */
   const colEnd = () => {
@@ -860,17 +898,21 @@ function cutPages(
       y += lead
       ink = y
     }
-    // a drop cap waits for the paragraph it goes with
+    // a drop cap or a floating table waits for the paragraph it goes with. (Not a table that is higher than a page, calls
+    // a footnote, stands in unequal columns or is of an endnote: it is in the flow)
     const cap = b.t === 'p' && wraps ? capOf(b) : undefined
-    if (setup && cap && (pend.length || anchorComes(blocks, i, count, (j) => gone(blocks, j)))) {
+    const floating = wraps && b.t === 'tbl' && b.fl && !(uneven && setup?.widths) && !(footnotes?.ends !== undefined && i >= footnotes.ends)
+    if (setup && (cap || floating) && (pend.length || anchorComes(blocks, i, count, (j) => gone(blocks, j)))) {
       const [h, l] = sizeOf(b)
-      pend.push({ i, b, h, l })
-      continue
+      if (cap || (floatsTable(h, avail) && !l?.notes?.length)) {
+        pend.push({ i, b, h, l })
+        continue
+      }
     }
     // (one that none comes for, after others that wait)
     if (pend.length && b.t !== 'p') {
-      stand()
-      pend = []
+      stand(column().pageTop + y)
+      settle()
     }
     mark = floats.length
     // a drop cap takes no height: it is a float beside what comes after it, and goes to the next page where it does not
@@ -906,7 +948,7 @@ function cutPages(
       cur.to = cur.toRow = undefined
       if (sig) (cur.wraps ??= {})[i] = sig
       if (down) (cur.down ??= {})[i] = down
-      pend = []
+      settle()
       anchored(i, b, y)
       y += bh
       ink = y - (bh - bInk)
@@ -969,7 +1011,7 @@ function cutPages(
       if (sig) (cur.wraps ??= {})[i] = sig
       if (!k) {
         if (down) (cur.down ??= {})[i] = down
-        pend = []
+        settle()
         anchored(i, b, y)
       }
       cur.end = i + 1
@@ -1113,7 +1155,8 @@ function cutPages(
     if (colW() !== undefined) note(b, h, s.l)
   }
   if (pend.length) {
-    stand()
+    stand(column().pageTop + y)
+    settle()
     cur.end = count
   }
   // (the rest of a long footnote, after the last of the text)
@@ -1233,6 +1276,8 @@ export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMa
             if (no !== undefined) out.push({ col, y: y + ys[k] - (from ? ys[from] : 0), h: ys[k + 1] - ys[k], n: no, ...(pt ? { size: (pt * 4) / 3 } : {}) })
           }
         }
+        // (a floating table takes no place in the flow)
+        if (p.stand?.[i] !== undefined) continue
         y += p.down?.[i] ?? 0
         const head = b.t === 'tbl' && from ? headOf(l, p.area?.avail ?? secs[sec].avail) : 0
         // (a table that ends here: one that goes on is the last of its column)

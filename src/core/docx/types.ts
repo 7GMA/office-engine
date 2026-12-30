@@ -401,8 +401,10 @@ export interface Float {
   behind?: boolean
   /** room kept free around it: top, right, bottom, left (pt) */
   dist: [number, number, number, number]
-  /** a drop cap: what is not text beside it (a table) begins below it, it is not laid over */
+  /** a table or drop cap: what is not text beside it (a table) begins below it, it is not laid over */
   solid?: boolean
+  /** a floating table that does not overlap another one (w:tblOverlap never) */
+  noOverlap?: boolean
 }
 
 /** where the text of a text box stands on its shape (px of the drawing) */
@@ -992,6 +994,8 @@ export interface Table {
    * round, `align` and `indL` too (see `shownCell`, `tableSide`)
    */
   bidi?: boolean
+  /** it floats, text going round it (w:tblpPr): it stands where this says, and is anchored to the paragraph after it */
+  fl?: Float
   w?: number
 }
 

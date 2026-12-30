@@ -2846,6 +2846,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           height={height}
           place={placeOf(places, b)}
           strips={strips}
+          stand={slice.stand?.[i]}
           down={slice.down?.[i]}
         />,
       )
