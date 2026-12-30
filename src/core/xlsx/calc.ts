@@ -1767,7 +1767,8 @@ export class Calc {
       if (!a) throw new UnsupportedFormula()
       // What the engine does not know stops a formula that has a value to keep (the file's: there is no better one).
       // With none (typed, pasted, filled), or one made here without knowing all, it is an error the formula may catch.
-      const ctx: EvalContext = { provider: this.provider(pending, open), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, written: d.formulas.get(key), legacy: !dynamic && !rg }
+      const provider = this.provider(pending, open)
+      const ctx: EvalContext = { provider: this.onlyTexts ? this.wary(provider, idOf(sheet, key)) : provider, sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, written: d.formulas.get(key), legacy: !dynamic && !rg }
       if (node) node.asks = this.volatile.has(node.id) ? [] : undefined
       const filled = dynamic ? evaluateDynamic(a, ctx) : rg ? evaluateArray(a, ctx, rg.r1 - rg.r0 + 1, rg.c1 - rg.c0 + 1) : undefined
       const v = filled ? filled[0][0] : evaluate(a, ctx)
@@ -1799,6 +1800,23 @@ export class Calc {
 
   /** stores what a formula gave */
   private write(sheet: number, key: number, d: SheetData, { v, filled, dynamic, rg, missed }: Result) {
+    // only texts are asked for (`textsOf`), only of some cells, and none from what could not be had
+    if (this.onlyTexts) {
+      const { cells, texts, doubt, misled } = this.onlyTexts
+      const known = !missed?.size && !misled.has(idOf(sheet, key))
+      const take = (k: number, x: Value | undefined) => {
+        const id = idOf(sheet, k)
+        if (!cells.has(id)) return
+        // (what the 0 there stands for is not known: a formula that reads it knows no more)
+        if (!known || x === undefined || x instanceof FormulaError) return doubt.add(sheet, Math.floor(k / MAX_COL), k % MAX_COL)
+        if (typeof x !== 'string') return
+        texts.set(id, x)
+        store(d, k, x)
+      }
+      if (!rg) return take(key, v)
+      for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) take(r * MAX_COL + c, filled ? filled[r - rg.r0]?.[c - rg.c0] : v)
+      return
+    }
     // nothing in the formula caught the error of what it could not have: the value there is says more
     if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
@@ -3086,6 +3104,44 @@ export class Calc {
   }
 
   /**
+   * The texts the formulas `formulas` give in `cells` (their own, and those an array formula fills). No cell that is
+   * not asked for gets another value, and one asked for only a text. What reads one whose result is not known (`lost`,
+   * and those this engine cannot compute) gives none.
+   */
+  textsOf(formulas: { sheet: number; key: number }[], cells: { sheet: number; key: number }[], lost: { sheet: number; key: number }[]): { sheet: number; key: number; text: string }[] {
+    const texts = new Map<Id, string>()
+    const doubt = new Marks()
+    for (const { sheet, key } of lost) doubt.add(sheet, Math.floor(key / MAX_COL), key % MAX_COL)
+    this.onlyTexts = { cells: new Set(cells.map((c) => idOf(c.sheet, c.key))), texts, doubt, misled: new Set() }
+    try {
+      this.computeMissing(formulas)
+    } finally {
+      this.onlyTexts = undefined
+    }
+    return [...texts].map(([id, text]) => ({ ...at(id), text }))
+  }
+
+  /** `doubt`: cells asked for whose result could not be had; `misled`: the formulas that read one of them */
+  private onlyTexts?: { cells: Set<Id>; texts: Map<Id, string>; doubt: Marks; misled: Set<Id> }
+
+  /** `p` for the formula `id`, which is noted as misled when it reads a cell in doubt */
+  private wary(p: CellProvider, id: Id): CellProvider {
+    const { doubt, misled } = this.onlyTexts!
+    // (after the reading: what is read may have been computed for it)
+    const seen = <T>(got: T, on: string | undefined, r0: number, c0: number, r1: number, c1: number): T => {
+      if (doubt.any(this.sheetIndex(on, this.cur), r0, c0, r1, c1)) misled.add(id)
+      return got
+    }
+    return {
+      ...p,
+      value: (on, r, c) => seen(p.value(on, r, c), on, r, c, r, c),
+      read: (on, r0, c0, r1, c1, cb) => seen(p.read!(on, r0, c0, r1, c1, cb), on, r0, c0, r1, c1),
+      block: (on, r0, c0, r1, c1, whole) => seen(p.block!(on, r0, c0, r1, c1, whole), on, r0, c0, r1, c1),
+      running: (on, r0, c0, r1, c1) => seen(p.running!(on, r0, c0, r1, c1), on, r0, c0, r1, c1),
+    }
+  }
+
+  /**
    * Formulas whose value is missing or not to be trusted (files written without cached values); `clock`: and those
    * whose value is of the moment (TODAY, NOW, RAND…), with what reads them. Returns the sheets computed in.
    */
@@ -3139,6 +3195,36 @@ function* edge(rg: Merge, side: 'top' | 'left' | 'corner'): Generator<number> {
     if (rg.r0 && rg.c0) yield (rg.r0 - 1) * MAX_COL + rg.c0 - 1
   } else if (side === 'top') for (let c = rg.c0; rg.r0 && c <= rg.c1; c++) yield (rg.r0 - 1) * MAX_COL + c
   else for (let r = rg.r0; rg.c0 && r <= rg.r1; r++) yield r * MAX_COL + rg.c0 - 1
+}
+
+/** cells that are marked, by sheet and column, to ask whether a range holds one of them */
+class Marks {
+  private readonly rows = new Map<number, Map<number, number[]>>()
+
+  /** the first of `list` (in order) that is `r` or after it */
+  private static from(list: number[], r: number): number {
+    let [lo, hi] = [0, list.length]
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid] < r) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+
+  add(sheet: number, r: number, c: number) {
+    let columns = this.rows.get(sheet)
+    if (!columns) this.rows.set(sheet, (columns = new Map()))
+    const list = columns.get(c)
+    if (!list) return void columns.set(c, [r])
+    const i = Marks.from(list, r)
+    if (list[i] !== r) list.splice(i, 0, r)
+  }
+
+  any(sheet: number, r0: number, c0: number, r1: number, c1: number): boolean {
+    for (const [c, list] of this.rows.get(sheet) ?? []) if (c >= c0 && c <= c1 && list[Marks.from(list, r0)] <= r1) return true
+    return false
+  }
 }
 
 /** what a formula gave */

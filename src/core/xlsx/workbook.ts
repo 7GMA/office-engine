@@ -1951,6 +1951,51 @@ export class XlsxWorkbook {
   }
 
   private stale?: Promise<void>
+
+  /**
+   * What the formulas of the cells `asked` (by sheet name) give, where that is a text; the others' results are not
+   * taken, and no other formula's. Every value the file holds is read as it is stored.
+   */
+  async textsAt(asked: ReadonlyMap<string, ReadonlySet<number>>): Promise<Map<string, Map<number, string>>> {
+    await Promise.all(this.sheets.map((s) => this.loadSheet(s.index, () => {})))
+    await this.settled()
+    const wanted: { sheet: number; key: number }[] = []
+    const cells: { sheet: number; key: number }[] = []
+    const lost: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.sheetsData) {
+      const keys = asked.get(this.sheets[sheet].name)
+      if (!keys || d.error) continue
+      expandShared(d)
+      for (const key of keys) {
+        wanted.push({ sheet, key })
+        if (d.formulas.has(key)) cells.push({ sheet, key })
+      }
+      // (a cell of an array formula has its value from the formula in the first one. Only a cell without a formula of
+      // its own is one, and no more is gone through than the array or those cells have: there may be many of both)
+      const loose = new Set([...keys].filter((k) => !d.formulas.has(k)))
+      if (!loose.size) continue
+      const inside = (k: number, rg: Merge) => Math.floor(k / MAX_COL) >= rg.r0 && Math.floor(k / MAX_COL) <= rg.r1 && k % MAX_COL >= rg.c0 && k % MAX_COL <= rg.c1
+      const takes = (rg: Merge) => {
+        const before = loose.size
+        if ((rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > before) {
+          for (const k of loose) if (inside(k, rg)) loose.delete(k)
+        } else for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) loose.delete(r * MAX_COL + c)
+        return loose.size < before
+      }
+      for (const [key, rg] of d.arrays) if (d.formulas.has(key) && takes(rg) && !keys.has(key)) cells.push({ sheet, key })
+      // (and the ones left are of a formula that could not be written: it names another file, say)
+      for (const key of loose) lost.push({ sheet, key })
+    }
+    this.calc.invalidate()
+    const out = new Map<string, Map<number, string>>()
+    for (const { sheet, key, text } of this.calc.textsOf(cells, wanted, lost)) {
+      const name = this.sheets[sheet].name
+      let texts = out.get(name)
+      if (!texts) out.set(name, (texts = new Map()))
+      texts.set(key, text)
+    }
+    return out
+  }
   /** told the values of a sheet changed after it was read (computed in the background): the views read its cells again */
   onValues?: (p: SheetProgress) => void
 
