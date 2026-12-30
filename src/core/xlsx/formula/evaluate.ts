@@ -61,6 +61,8 @@ export class Evaluator implements Ev {
   readonly r: number
   readonly c: number
   blanks = false
+  /** the cells a formula names are asked for (see `evaluateRange`), not what it gives: IFERROR keeps a range */
+  naming = false
   private readonly strict: boolean
   private legacy: boolean
   /** arguments that take arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
@@ -940,7 +942,9 @@ export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | und
   let leave: (() => void) | undefined
   try {
     leave = datesBefore()
-    const v = reader(ast, ctx).evaluate(ast, false)
+    const ev = reader(ast, ctx)
+    ev.naming = true
+    const v = ev.evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
   } catch (e) {
     if (e instanceof EvalSignal) throw e

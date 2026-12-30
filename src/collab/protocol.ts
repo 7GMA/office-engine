@@ -311,6 +311,8 @@
  *   give rules back to the cells cut only; a merge that arrives over a table, an array or a PivotTable is dropped, and a
  *   table that arrives on merged cells unmerges them. Numbers under a format with a section for text keep their sign, and
  *   `QUERY` leaves out empty cells: `TEXT()`, filters and results of a copy of before would be others.
+ *   `IF` and `IFERROR` give 0 for an empty cell in an array, `COUNTA` counts every value of one, and a fill goes on with
+ *   values that have empty cells between them.
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
  * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
  *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.

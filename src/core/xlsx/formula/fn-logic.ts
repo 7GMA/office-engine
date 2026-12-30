@@ -106,7 +106,7 @@ function iferror(naOnly: boolean) {
       if (!v.some((row) => row.some(hit))) {
         // (the values of a range, not the range, an error in it or not; one longer than the cells that are read of it stays
         // the range, for its length. Its empty cells are 0, as in `chosen`)
-        const read = raw instanceof RangeV ? raw.h === v.length && raw.w === v[0].length : v.some((row) => row.includes(null))
+        const read = raw instanceof RangeV ? !ev.naming && raw.h === v.length && raw.w === v[0].length : v.some((row) => row.includes(null))
         return read ? new ArrayV(v.map((row) => row.map((x) => x ?? (ev.blanks ? null : 0)))) : raw
       }
       // the value and the other one are spread over one shape, as by IF (past the value's own cells is #N/A)
