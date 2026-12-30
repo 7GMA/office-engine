@@ -256,10 +256,12 @@ const CREOLE_TAG = /^<\/?(?:b|i|u|s|font|color|size|back|code|plain|strike|w|sub
 /** creole / HTML markup out of a label */
 export function pText(s: string): string {
   const text = withoutTags(
-    guillemets(s)
-      .trim()
-      .replace(/^"(.*)"$/s, '$1')
-      .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
+    guillemets(
+      s
+        .trim()
+        .replace(/^"(.*)"$/s, '$1')
+        .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
+    ),
     CREOLE_TAG,
   )
   return labelText(text.replace(/<&[\w-]+>/g, '').replace(/\\t/g, '  '))
@@ -1061,7 +1063,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       }
       const e: GEdge = { from: a, to: z, head, tail, line: line.includes('.') ? 'dashed' : line.includes('=') ? 'thick' : line.includes('~') ? 'dotted' : 'solid' }
       // (a lone `<` or `>` at an end of the label says which way it is read: not drawn)
-      if (label) e.label = pText(label.replace(/\s*(?<![<>])[<>]\s*$|^\s*[<>](?![<>])\s*/g, ''))
+      if (label) e.label = pText(guillemets(label).replace(/(?:^|\s)[<>]\s*$|^\s*[<>](?=\s|$)\s*/g, ''))
       if (tl) e.tailLabel = pText(tl)
       if (hl) e.headLabel = pText(hl)
       b.edge(e)
