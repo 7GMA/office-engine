@@ -81,10 +81,14 @@ export type TextKind = 'mhtml' | 'page' | 'word-xml' | 'excel-xml' | 'flat-opc'
 export function isMhtml(text: string): boolean {
   const start = text.slice(0, 8192).replace(/^\s+/, '')
   if (!/^(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n/i.test(start)) return false
-  // (up to the first empty line: a text that writes about these headers further down is not one. An export written with
-  // little care, which says it is MIME 1.0, may have them anywhere)
+  // (the headers end at the first empty line: a text that writes about these headers further down is not one)
   const headers = start.split(/\r?\n[ \t]*\r?\n/, 1)[0]
-  return /^Content-Type:\s*(?:multipart\/related|text\/html)/im.test(/^MIME-Version:[ \t]*1\.0\s*$/im.test(headers) ? start : headers)
+  const type = /^[ \t]*Content-Type:\s*(multipart\/related|text\/html)/im.exec(headers)
+  if (!type) return false
+  // (nothing but headers and their continuations up to it: an export written with little care may run on into its parts)
+  if (!headers.slice(0, type.index).split(/\r?\n/).every((line) => !line || /^(?:[\w-]+:|[ \t])/.test(line))) return false
+  // (two lines of notes look like headers: a message says it is MIME, or names the parts of a page)
+  return /^MIME-Version:[ \t]*1\.0[ \t]*$/im.test(headers) || (type[1].toLowerCase() === 'multipart/related' && /boundary=/i.test(headers))
 }
 
 /** what may stand before the first element: blank space, comments, the XML declaration and other instructions, a document type */

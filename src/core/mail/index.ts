@@ -38,7 +38,8 @@ export function mailTextFormat(name: string | undefined, type: string | undefine
     throw new Error(`${name ? `“${name}”` : 'The file'} is not an Outlook message (.msg): it is not a compound file, or it is damaged`)
   }
   // (web servers give a page saved as one file the type of a message: its name says which it is)
-  if (/^message\/rfc822\b/i.test(type ?? '') && ext !== 'mht' && ext !== 'mhtml') return 'eml'
+  // (under that name a mail is still one that reads as mail: a page saved as one file does not)
+  if (/^message\/rfc822\b/i.test(type ?? '') && ((ext !== 'mht' && ext !== 'mhtml') || looksLikeEml(head))) return 'eml'
   // a name with another extension is that format (a web page saved as .mht is MIME too)
   if (ext) return null
   return looksLikeEml(head) ? 'eml' : null

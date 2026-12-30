@@ -68,6 +68,19 @@ describe('a name and the bytes under it', () => {
     expect(opens('a.eml', 'chrome', 'message/rfc822')).toBe('mail')
   })
 
+  test('a mail named .mht and served as a message is shown as a mail', () => {
+    expect(opens('a.mht', 'mail', 'message/rfc822')).toBe('mail')
+  })
+
+  test.each([
+    'From: the team\nContent-Type: text/html\n\n- a',
+    'From: x,To: y\nContent-Type: text/html,2\n',
+    'MIME-Version: 1.0\nis how such a file begins.\nContent-Type: text/html is one of its headers.\n',
+    'MIME-Version: 1.0\n\nContent-Type: text/html is one of the headers.\n',
+  ])('what only looks like headers is no page: %j', (text) => {
+    expect(textKind(text)).toBeNull()
+  })
+
   test('a page with a block of Word’s settings is no Word 2003 XML, under any name', () => {
     expect(textKind(BYTES.msoPage)).toBe('page')
     // (also of a name that is read as a package)
