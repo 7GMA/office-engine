@@ -276,10 +276,12 @@ describe('slides drawn', () => {
     expect((flat(castHalf)[0] as Path).fill).toEqual({ t: 'color', color: { r: 0, g: 0, b: 0, a: 0.5 } })
     // the shape itself after its shadow, in its own color
     expect((flat([shape.items[1]])[0] as Path).fill).toEqual({ t: 'color', color: { r: 0x44, g: 0x72, b: 0xc4, a: 1 } })
-    // a text box of no fill: its text is not drawn twice (it would be copied twice out of the PDF)
+    // a text box of no fill: its text casts the shadow, as an echo (it is not copied twice out of the PDF)
     const text = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 100, h: 50 }, geom: 'rect', text: body({}, para('ab')), shadow: { c: '#ff0000', blur: 0, dx: 2, dy: 2 } }]), opts)
-    expect(flat(text.items).filter((i): i is Text => i.t === 'text').map((t) => t.fill.r)).toEqual([0])
-    expect(pageToSvg(text)).not.toContain('fill="rgb(255,0,0)"')
+    expect(flat(text.items).filter((i): i is Text => i.t === 'text').map((t) => [t.fill.r, !!t.echo])).toEqual([[255, true], [0, false]])
+    // (in an SVG too the copy is no text to select or to be read)
+    expect(pageToSvg(text).split('fill="rgb(255,0,0)"')).toHaveLength(2)
+    expect(pageToSvg(text)).toMatch(/<g aria-hidden="true" style="user-select:none"><text [^>]*rgb\(255,0,0\)/)
   })
 
   test('line ends: their kinds and sizes; the line stops under a pointed one', () => {

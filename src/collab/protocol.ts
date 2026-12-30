@@ -308,8 +308,9 @@
  * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
  *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it.
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
+ * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it
  */
-export const OPS_REV = 129
+export const OPS_REV = 130
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
