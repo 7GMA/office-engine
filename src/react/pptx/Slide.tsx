@@ -387,7 +387,12 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
         if (!text.wrap && !cols) Object.assign(ps, { inlineSize: 'max-content', minInlineSize: '100%', alignSelf: p.algn === 'center' ? 'center' : p.algn === 'right' ? 'flex-end' : 'flex-start' })
         const laid = tabbed.has(p)
         const alone = p.runs.length === 1
-        if (!p.runs.length || p.runs.every((x) => !x.text && !x.br)) ps.fontSize = `${p.endSz}pt`
+        // A size and a font of its own: a line is at least as high as the paragraph's say, which would be those of the
+        // page around the slide. Those of the smallest text (not raised or lowered, which is shifted by the size): text
+        // of another font than the line's stands on its baseline and makes it higher
+        const least = p.runs.reduce<TRun | undefined>((m, x) => ((x.br || x.text || x.fld) && !x.baseline && !(m && m.sz <= x.sz) ? x : m), undefined)
+        ps.fontSize = `${least?.sz ?? p.endSz}pt`
+        if (least) ps.fontFamily = runStyle(least).fontFamily
         const hang = p.indent < 0 ? -p.indent : 0
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
