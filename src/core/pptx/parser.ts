@@ -490,14 +490,14 @@ export class PptxPresentation {
   /** the comments (read in `open`) */
   comments = new PptxComments()
   private layouts = new Map<string, Promise<Layout>>()
-  /** charts by part, read once however many slides show them */
+  /** charts by part (and by what was written under its name), read once however many slides show them */
   private charts = new Map<string, Promise<ChartModel | null>>()
   /** the points the presentation's charts may still read together: one read past them keeps its placeholder */
   private chartPoints = pointBudget()
   private chartKey = chartKeys()
   /** the points of the charts each slide shows: the slides together have a budget of them (a chart on a master is on every slide) */
   private shownPoints = new Map<number, PointBudget>()
-  private tableStyles?: Promise<Map<string, XEl>>
+  private tableStyles?: { as: string; read: Promise<Map<string, XEl>> }
   readonly meta: PresentationMeta
 
   private constructor(
@@ -607,17 +607,22 @@ export class PptxPresentation {
     return l
   }
 
-  private getTableStyles(): Promise<Map<string, XEl>> {
-    if (!this.tableStyles) {
-      this.tableStyles = (async () => {
-        const map = new Map<string, XEl>()
-        const rel = relOfType(await this.pkg.rels(this.mainPath), 'tableStyles')
-        const root = rel ? await this.pkg.xml(rel.target) : undefined
-        for (const s of kids(root, 'tblStyle')) map.set(s.a.styleId, s)
-        return map
-      })()
+  private async getTableStyles(): Promise<Map<string, XEl>> {
+    const rel = relOfType(await this.pkg.rels(this.mainPath), 'tableStyles')
+    // (a paste may give the deck a style, or the part itself)
+    const as = rel ? `${rel.target}#${this.pkg.writesOf(rel.target)}` : ''
+    if (this.tableStyles?.as !== as) {
+      this.tableStyles = {
+        as,
+        read: (async () => {
+          const map = new Map<string, XEl>()
+          const root = rel ? await this.pkg.xml(rel.target) : undefined
+          for (const s of kids(root, 'tblStyle')) map.set(s.a.styleId, s)
+          return map
+        })(),
+      }
     }
-    return this.tableStyles
+    return this.tableStyles.read
   }
 
   /**
@@ -754,7 +759,7 @@ export class PptxPresentation {
 
   /** a chart in the colors of the slide that shows it: read once per color map */
   private chart(target: string, theme: Theme, clrMap: Record<string, string>): Promise<ChartModel | null> {
-    const as = `${target} ${Object.entries(clrMap).sort().join(' ')}`
+    const as = `${target}#${this.pkg.writesOf(target)} ${Object.entries(clrMap).sort().join(' ')}`
     let c = this.charts.get(as)
     if (!c) {
       c = (async () => {
@@ -864,11 +869,6 @@ export class PptxPresentation {
     let noted = this.deleted.get(path)
     if (!noted) this.deleted.set(path, (noted = new Set()))
     noted.add(key)
-  }
-
-  /** parts were written anew under names that may have been others': what was read of those is forgotten */
-  forgetParts(paths: Iterable<string>) {
-    for (const p of paths) this.charts.delete(p)
   }
 
   genMap(path: string, sid: number, cell?: [number, number]): GenPara[] | undefined {

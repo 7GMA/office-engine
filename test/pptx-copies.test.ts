@@ -1,0 +1,110 @@
+/**
+ * What is copied, duplicated, moved or deleted is whole, and keeps what belongs to it.
+ */
+import { describe, expect, test } from 'bun:test'
+import { decode, encode } from '../src/collab/codec'
+import type { PresentationMeta, ShapeClip, ShapeOp, SlideModel, SlideOp } from '../src/core/pptx/types'
+import { Engine } from '../src/core/worker/engine'
+import { writeZip, type PartData } from '../src/core/zipwrite'
+import { unzipBlob } from './package-closed'
+import { buildDeck, chart, relsXml, slideXml, type Deck } from './pptx-delete-deck'
+import { assertPresentationValid } from './pptx-valid'
+
+const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+const CT = 'application/vnd.openxmlformats-officedocument.'
+
+async function open(file: Blob | Deck) {
+  if (!(file instanceof Blob)) file = await buildDeck(file)
+  const engine = new Engine(() => {})
+  const info = await engine.open(file, { name: 'a.pptx' })
+  const meta = info.pptx!
+  const d = {
+    engine,
+    file,
+    meta,
+    model: async (i = 0) => (await engine.call('pptx.slide', [i])) as SlideModel,
+    slides: async (op: SlideOp) => Object.assign(meta, (await engine.call('pptx.slides', [op])) as PresentationMeta),
+    shapes: (i: number, ...ops: ShapeOp[]) => engine.call('pptx.shapes', [i, ops]) as Promise<SlideModel>,
+    copy: async (i: number, tops: number[]) => decode<ShapeClip>(encode(await engine.call('pptx.copy', [i, tops]))),
+    paste: (i: number, clip: ShapeClip, dx = 0, dy = 0) => d.shapes(i, { op: 'paste', clip, dx, dy }),
+    undo: (redo = false) => engine.call('pptx.undo', [redo]),
+    /** the file as saved, which is one PowerPoint opens */
+    save: async () => {
+      const out = (await engine.call('save', [])) as Blob
+      await assertPresentationValid(out, file as Blob)
+      return out
+    },
+    part: async (path = 'ppt/slides/slide1.xml') => new TextDecoder().decode((await unzipBlob(await d.save()))[path]),
+  }
+  return d
+}
+
+/** the file with parts written over */
+async function withParts(file: Blob, parts: Record<string, string>): Promise<Blob> {
+  const out = new Map<string, PartData>(Object.entries(await unzipBlob(file)))
+  for (const [path, xml] of Object.entries(parts)) out.set(path, xml)
+  return writeZip(out)
+}
+
+const titled = (title: string, value: number) =>
+  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace xmlns:c="${C}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${R}"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>${value}</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`
+
+describe('#1264: nothing kept of a part by its name outlives it', () => {
+  const deck = (): Deck => ({
+    els: [[2, chart(2, 'rIdC')]],
+    rels: [['rIdC', 'chart', '../charts/chart1.xml']],
+    parts: { 'ppt/charts/chart1.xml': titled('Revenue', 5) },
+    types: { 'ppt/charts/chart1.xml': CT + 'drawingml.chart+xml' },
+  })
+  const chartOf = async (d: Awaited<ReturnType<typeof open>>, i: number) => {
+    const found = (await d.model(i)).els.flatMap((e) => (e.t === 'chart' ? [e.model] : []))
+    return { keys: found.map((m) => m.key), text: JSON.stringify(found.map((m) => m.title)) }
+  }
+
+  /** slide 1 with the revenue chart, slide 2 with the costs chart */
+  const two = async () => {
+    const d = deck()
+    d.parts['ppt/charts/chart2.xml'] = titled('Costs', 90)
+    d.types['ppt/charts/chart2.xml'] = CT + 'drawingml.chart+xml'
+    const file = await buildDeck(d)
+    const rels = new TextDecoder().decode((await unzipBlob(file))['ppt/slides/_rels/slide2.xml.rels'])
+    const layout = /Target="([^"]*slideLayout[^"]*)"/.exec(rels)![1]
+    return open(await withParts(file, {
+      'ppt/slides/slide2.xml': slideXml(chart(2, 'rIdC')),
+      'ppt/slides/_rels/slide2.xml.rels': relsXml([['rIdL', 'slideLayout', layout], ['rIdC', 'chart', '../charts/chart2.xml']]),
+    }))
+  }
+
+  test('a duplicated slide under the freed names of a deleted one shows its own chart', async () => {
+    const d = await two()
+    const costs = await chartOf(d, 1)
+    expect(costs.text).toContain('Costs')
+    await d.slides({ op: 'delete', index: 1 })
+    await d.slides({ op: 'duplicate', index: 0 })
+    const now = await chartOf(d, 1)
+    expect(now.text).toContain('Revenue')
+    // (a view draws one picture for one key)
+    expect(now.keys).not.toEqual(costs.keys)
+  })
+
+  test('the same for a chart duplicated alone', async () => {
+    const d = await two()
+    await chartOf(d, 1)
+    await d.slides({ op: 'delete', index: 1 })
+    await d.shapes(0, { op: 'duplicate', top: 2 })
+    expect((await chartOf(d, 0)).text).not.toContain('Costs')
+  })
+
+  test('the same after Undo and Redo of the steps', async () => {
+    const d = await open(deck())
+    await d.slides({ op: 'duplicate', index: 0 })
+    const first = await chartOf(d, 1)
+    await d.undo()
+    await d.undo(true)
+    expect((await chartOf(d, 1)).text).toContain('Revenue')
+    await d.undo()
+    await d.shapes(0, { op: 'duplicate', top: 2 })
+    expect((await chartOf(d, 0)).text).toBe(JSON.stringify(Array(2).fill(JSON.parse(first.text)[0])))
+  })
+})

@@ -680,7 +680,6 @@ async function applyParts(pres: PptxPresentation, parts: PartPatch[], redo: bool
       if (pkg.paths().some((x) => x.toLowerCase().endsWith('.' + ext.toLowerCase()))) await pkg.ensureDefaultType(ext, type)
     }
   }
-  pres.forgetParts(parts.map((p) => p.path))
 }
 
 export async function addSlideImage(pres: PptxPresentation, index: number, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<string> {
@@ -747,7 +746,6 @@ async function ownParts(pres: PptxPresentation, path: string, nodes: RChild[], s
       pres.pkg.setPart(to, data.replace(/(\brelId\s*=\s*["'])[^"']+/, `$1${renamed.get(drawing)}`))
     }
   }
-  pres.forgetParts(parts.values())
   const rename = (n: RNode) => {
     for (const m of n.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
       const now = prefixes.has(m[1]) ? renamed.get(m[3] ?? m[4] ?? '') : undefined
@@ -1610,7 +1608,6 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       }
       rels = serialize(rn)
       const copy = await insertSlidePart(pres, op.after ?? op.index, xml, rels)
-      pres.forgetParts(made.values())
       // the copy's notes name the copy as their slide
       const notes = relOfType(await pres.pkg.rels(copy), 'notesSlide')?.target
       if (notes && pres.pkg.has(relsPathFor(notes))) {
