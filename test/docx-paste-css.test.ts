@@ -188,9 +188,10 @@ describe('while changes are tracked', () => {
   })
 })
 
-test('mails and files are read as before: without names, sheets and alignment of a paste', () => {
-  const html = '<style>p{color:red}</style><p align=center style="color:red;background:yellow">A&nbsp;&nbsp;B</p>'
-  expect(htmlToParas(html, false, { tables: true })).toEqual([{ runs: [{ t: 'text', text: 'A B', s: {}, d: undefined, href: undefined }], heading: undefined, list: undefined, level: undefined }] as never)
+test('mails and files are read as before: without the sheets and the alignment of a paste, and with the names of colors (#1364)', () => {
+  const html = '<style>p{color:red}</style><p align=center style="background:yellow">A&nbsp;&nbsp;B</p>'
+  const look = { hl: '#ffff00' }
+  expect(htmlToParas(html, false, { tables: true })).toEqual([{ runs: [{ t: 'text', text: 'A B', s: look, d: look, href: undefined }], heading: undefined, list: undefined, level: undefined }] as never)
 })
 
 test('in a room both have the heading, its style and the alignment', async () => {

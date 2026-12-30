@@ -9,7 +9,7 @@ import { sheetName } from '../names'
 import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
-import { copyComments, writeXlsxComments } from './comments'
+import { copyComments, longComments, writeXlsxComments } from './comments'
 import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
   type RChild, type RNode,
@@ -38,7 +38,7 @@ import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit 
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -55,19 +55,20 @@ import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
-import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, outside, followChange, followParts, placedTable, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import { rowSays,
   followColumns,
   followingCells,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
+  withZeros,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, FAULT_MESSAGE, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
-import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
+import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
+import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
 import { replaceInRuns } from './runs'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -113,6 +114,37 @@ interface BookState {
   pivots: XlsxWorkbook['pivots']
 }
 
+/** a table that a cut took along: its part, the sheet it was on and the one it went to */
+export interface TableMove {
+  part: string
+  from: string
+  to: string
+  /** the cells it was over on `from`, and those it is over on `to`; rows and columns inserted or deleted move them */
+  was?: Range
+  is?: Range
+  /** which rows and columns of those are the ones it had: the same ones must be left of each (see `followRecord`) */
+  own?: { was: Spans; is: Spans }
+}
+
+/** runs of rows and of columns, each `[first, last, which of the table's own the first is]` */
+export interface Spans {
+  rows: [number, number, number][]
+  cols: [number, number, number][]
+}
+
+const spansOf = (g: Range): Spans => ({ rows: [[g.r0, g.r1, 0]], cols: [[g.c0, g.c1, 0]] })
+
+/** the columns a table had when a cut's change was recorded, and where the table was */
+export interface ColumnsThen {
+  part: string
+  names: string[]
+  /** the ids its part gives them: a column is that one wherever it stands, and whatever it is called */
+  ids: number[]
+  area: Range
+}
+
+const columnIds = (xml: string): number[] => [...xml.matchAll(/<(?:[\w.-]+:)?tableColumn\s[^>]*?\bid="(\d+)"/g)].map((m) => Number(m[1]))
+
 export interface Change {
   /** its number among the steps of undo made in this workbook */
   step?: number
@@ -152,6 +184,17 @@ export interface Change {
    */
   links?: LinkChange[]
   relinked?: { ref: Extract<RefChange, { kind: 'sections' }>; parts: PartEdit[] }
+  /** the tables a cut took with it: their parts, and the sheets (their parts) they were on and are on */
+  tables?: TableMove[]
+  /**
+   * Of a cut: the columns of the tables it took, as they were called. A formula taken back or made again after somebody
+   * renamed one names it as it is called then.
+   */
+  columns?: ColumnsThen[]
+  /** of a move of tables taken back or made again: header cells written after the rest, on any sheet (`nameHeaders`) */
+  headers?: { sheet: number; cells: CellChange[] }[]
+  /** what relating a table to its new sheet changed: made again from `tables` where a change is taken back as content */
+  hosted?: { ref: Extract<RefChange, { kind: 'sections' }>; parts: PartEdit[] }
   /** of a change that put links in or took them off by themselves: how many the sheet had before it (its Undo brings no more back, see `restored`) */
   entries?: number
   /** what follows the rows of the sheets changed besides what `ref` says: tables gone, or their columns renamed */
@@ -204,6 +247,8 @@ export type XEntry = [type: number, value: unknown, style: number, text?: string
  * their part, and the cells whose format changed in runs (`packRuns`: a column formatted is three numbers).
  */
 export interface XRec {
+  tables?: TableMove[]
+  columns?: ColumnsThen[]
   sheet: string
   range: Range
   sheetwide?: boolean
@@ -1883,8 +1928,11 @@ export class XlsxEditor {
     const within = (r: number, c: number) => (byRow ? r >= at && r < at + n : c >= at && c < at + n)
     // (rows that are all the data a table has by now stay too: it would keep one of them, and Redo put one too many)
     if (byRow && this.wb.tables.some((t) => t.sheet === this.wb.sheets[sheet].name && t.headers && t.r0 === at - 1 && t.r1 - t.totals >= at && t.r1 - t.totals < at + n)) return true
-    for (const key of d.formulas.keys()) if (within(Math.floor(key / MAX_COL), key % MAX_COL)) return true
     const { name, path } = this.wb.sheets[sheet]
+    // (what the insert put in the rows itself, the formulas of calculated columns, is nobody's typing)
+    const calc = byRow ? await this.calculatedIn(name, at, n) : new Map<number, string>()
+    const ours = (key: number) => calc.has(key) && calc.get(key) === d.formulas.get(key)
+    for (const key of d.formulas.keys()) if (within(Math.floor(key / MAX_COL), key % MAX_COL) && !ours(key)) return true
     const heads = byRow ? [] : this.wb.tables.filter((t) => t.sheet === name && t.headers > 0)
     const named = (r: number, c: number, v: unknown) => /^Column\d+$/.test(String(v)) && heads.some((t) => t.r0 === r && c > t.c0 && c <= t.c1)
     for (let r = byRow ? at : 0, end = byRow ? Math.min(at + n, d.rows.length) : d.rows.length; r < end; r++) {
@@ -1892,7 +1940,7 @@ export class XlsxEditor {
       if (!row) continue
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
-        if (row[k + 1] !== T_EMPTY && within(r, c) && !named(r, c, row[k + 2]) && !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return true
+        if (row[k + 1] !== T_EMPTY && within(r, c) && !named(r, c, row[k + 2]) && !ours(r * MAX_COL + c) && !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return true
       }
     }
     return this.wb.comments.threads().some(({ root: { at: a } }) => !!a && 'sheet' in a && a.sheet === path && within(a.r, a.c))
@@ -2029,6 +2077,9 @@ export class XlsxEditor {
       if (ch.prevF || ch.nextF) this.formulaTouched = true
     }
   }
+
+  /** what the last save said of comments too long for Excel (a host may save after every change: said once) */
+  private saidLong?: string
 
   /** says on an action's result what circular references it left without a value (see `XlsxEditResult.circular`) */
   tellCircles(res: XlsxEditResult | null) {
@@ -2628,9 +2679,20 @@ export class XlsxEditor {
     return this.wb.tables.filter((t) => t.sheet === on && t.headers > 0)
   }
 
+  /**
+   * Whether the header row of a table is among the rows of `range`: rows that move there would leave the table over a
+   * header that does not say its columns. A table cut and pasted can come to lie where a sort was, or is to be.
+   */
+  private headedIn(sheet: number, range: Range): boolean {
+    return this.headed(sheet).some((t) => t.r0 >= range.r0 && t.r0 <= range.r1 && t.c0 <= range.c1 && t.c1 >= range.c0)
+  }
+
   /** whether a cell of `sheet` is in the header row of a table (asked of many cells: the tables are looked up once) */
-  private headerCells(sheet: number): (r: number, c: number) => boolean {
-    const tables = this.headed(sheet)
+  private headerCells(sheet: number, moving: { t: TableInfo; to: Range }[] = []): (r: number, c: number) => boolean {
+    const on = this.wb.sheets[sheet]?.name
+    const gone = new Set(moving.map((m) => m.t.part))
+    const came = moving.filter((m) => m.t.headers).map((m) => ({ ...m.t, ...m.to, sheet: on }))
+    const tables = [...this.headed(sheet).filter((t) => !gone.has(t.part)), ...came]
     return (r, c) => tables.some((t) => r === t.r0 && c >= t.c0 && c <= t.c1)
   }
 
@@ -2681,6 +2743,8 @@ export class XlsxEditor {
     const named: [part: string, names: Map<number, string>][] = []
     let touched = false
     for (const t of tables) {
+      // (a table that goes with a cut keeps the names of its columns while its header cells travel)
+      if (ch.tables?.some((x) => x.part === t.part)) continue
       const at = (i: number) => t.r0 * MAX_COL + t.c0 + i
       // (all of them for a table whose part was put back: it may call a column what its cell no longer holds)
       const whole = !!t.part && !!parts?.has(t.part)
@@ -3164,6 +3228,23 @@ export class XlsxEditor {
     return d.formulas.has(r * MAX_COL + c) || (!!e && e[0] !== T_EMPTY && e[1] !== '')
   }
 
+  /**
+   * The formulas that the calculated columns of the tables of `sheet` give the rows of the `n` rows at `at` that are
+   * among their data rows, by cell: what a row inserted into a table gets.
+   */
+  private async calculatedIn(sheet: string, at: number, n: number): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (const t of this.wb.tables) {
+      const first = t.r0 + t.headers
+      if (t.sheet !== sheet || !t.part || at <= t.r0 || at > t.r1 - t.totals || !this.wb.pkg.has(t.part)) continue
+      for (const [i, f] of calculatedColumns(await this.wb.pkg.text(t.part)).entries()) {
+        if (f === undefined) continue
+        for (let r = Math.max(at, first); r < at + n && r <= t.r1 - t.totals; r++) out.set(r * MAX_COL + t.c0 + i, translateFormula(f, r - first, 0))
+      }
+    }
+    return out
+  }
+
   /** the cells of sheet `d` table `t` cannot take in */
   private inWay(d: SheetData, t: TableInfo): Range[] {
     const arrays = [...d.arrays.values()].filter((g) => g.r1 > g.r0 || g.c1 > g.c0)
@@ -3205,7 +3286,8 @@ export class XlsxEditor {
   async growthOfPaste(sheet: number, given: SheetOp): Promise<SheetOp | undefined> {
     await this.ready()
     const op = this.leavingOut(this.sheet(sheet), given)
-    if (op.op !== 'paste') return
+    // (a table cut and pasted comes with its own range: none beside it takes it in)
+    if (op.op !== 'paste' || this.tablesCut(sheet, op).length) return
     const rows = rowsFrom(op.range.r0, op.cells.length, op.skip ?? [])
     return this.growthOf(sheet, op.cells.flatMap((row, i) => row.map((cell, j) => ({ r: rows[i], c: op.range.c0 + j, filled: !!cell && (typeof cell[3] === 'string' || (cell[0] !== T_EMPTY && cell[1] !== '')) }))))
   }
@@ -3533,7 +3615,7 @@ export class XlsxEditor {
     const xml = ed.xml()
     this.wb.pkg.setPart(this.stylesPath!, xml)
     this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
-    return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt }))
+    return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt, ...(x.local ? { local: x.local } : {}) }))
   }
 
   /**
@@ -4135,14 +4217,14 @@ export class XlsxEditor {
     }
     // (an empty text is a part that was not there: the relationships a link brought to a sheet without any)
     // (the links changed after the rest of the change: taken back first)
-    const parts = [...(ch.parts ?? []), ...(ch.relinked?.parts ?? [])]
+    const parts = [...(ch.parts ?? []), ...(ch.hosted?.parts ?? []), ...(ch.relinked?.parts ?? [])]
     if (which === 'prev') parts.reverse()
     for (const p of parts) {
       const text = which === 'prev' ? p.prev : p.next
       this.wb.pkg.setPart(p.path, (p.path === this.wb.mainPath && text ? this.asShown(text) : text) || null)
     }
     if (parts.length) this.bookChanged = true
-    for (const ref of [ch.ref, ch.sections, ch.relinked?.ref]) {
+    for (const ref of [ch.ref, ch.sections, ch.hosted?.ref, ch.relinked?.ref]) {
       if (!ref) continue
       if (which === 'prev') this.unfollow(ref)
       else this.follow(ref)
@@ -4199,7 +4281,10 @@ export class XlsxEditor {
       }
     }
     if (ch.restyle) this.restyle(d, ch.restyle, which)
+    const headed = () => ch.headers?.forEach((h) => this.apply(this.sheet(h.sheet), h.cells, which))
+    if (which === 'prev') headed()
     this.apply(d, ch.cells, which)
+    if (which === 'next') headed()
     if (ch.lay) applyDelta(d, ch.lay, which)
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
     const recalc = all || (this.later?.owed && !this.later.more) ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
@@ -4366,6 +4451,7 @@ export class XlsxEditor {
     // Only the cells that still hold what this change left in them: one somebody changed since is theirs (undoing
     // a change of one's own does not take away what others typed after it).
     const cells: CellChange[] = []
+    const said = await this.renamedSince(ch.columns)
     for (const c of ch.cells) {
       let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
@@ -4373,10 +4459,10 @@ export class XlsxEditor {
       const plain = !this.defaultAt(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] || !plain ? [T_EMPTY, '', cur[2]] : null
       const [left, leftF] = which === 'prev' ? [c.next, c.nextF] : [c.prev, c.prevF]
-      const same = this.sameContent(cur, curF, left, leftF)
+      const same = this.sameContent(cur, curF, left, said(leftF, c.key))
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
-      const nextF = which === 'prev' ? c.prevF : c.nextF
+      const nextF = said(which === 'prev' ? c.prevF : c.nextF, c.key)
       // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: a
       // copy made from the file has none where another has an empty one. Not in a row or column with a format: there the
       // empty cell says that it has none, and is read again.)
@@ -4388,7 +4474,7 @@ export class XlsxEditor {
     }
     // Links as cells are: one that is not what the change left is somebody's since. Nor of a cell left as it is.
     const links: LinkChange[] = []
-    if (ch.links?.length) {
+    if (ch.links?.length && !(ch.sort && this.headedIn(ch.sheet, ch.range))) {
       const now = await this.sheetLinks(ch.sheet, true)
       const read = await this.linkReader(ch.sheet)
       const [written, restored] = [ch.cells, cells].map((list) => new Set(list.map((c) => c.key)))
@@ -4407,9 +4493,11 @@ export class XlsxEditor {
     // thread: two on one would be one thread and its answer in the file, and not what the copies hold).
     // What a sort moves beside the cells (threads, rules, links) is moved by the order the rows go back in, as the cells
     // are: somebody may have changed it since, or put it there.
-    const sort: Change['sort'] = ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort)
+    const sort: Change['sort'] = !ch.sort || this.headedIn(ch.sheet, ch.range) ? undefined : which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort
     const at = sort && inverse(sort.order)
-    const cm = !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
+    // (a sort whose rows stay: nothing that went with them goes back either)
+    const stays = !!ch.sort && !sort
+    const cm = stays ? undefined : !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
     // (the cells as they are formatted now, given the format of then. One beside the range had a side of its border
     // changed only (see `beside`): where somebody gave it another format since, that side alone goes back)
     let looks = ch.restyle
@@ -4438,7 +4526,7 @@ export class XlsxEditor {
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
       // (the cells of the change as they were; what others set on other cells since is theirs, and so are the cells whose
       // rules somebody else changed since: as for a cell somebody typed over, they are left as they left them)
-      rules: at ? this.sortedRules(ch.sheet, d, ch.range, at) : ch.rules?.map((v) => {
+      rules: stays ? undefined : at ? this.sortedRules(ch.sheet, d, ch.range, at) : ch.rules?.map((v) => {
         const now = this.wb.sheetsData.get(v.sheet)?.validations ?? []
         const [left, to] = which === 'prev' ? [v.after, v.before] : [v.before, v.after]
         if (v.byRule) return { ...v, before: now, after: restoreRules(now, left, to) }
@@ -4462,8 +4550,10 @@ export class XlsxEditor {
       grown: ch.grown,
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
       moved: ch.moved && (which === 'prev' ? relocationBack(ch.moved) : ch.moved),
+      tables: ch.tables,
+      columns: ch.columns && (await this.columnsNow(new Set(ch.columns.map((x) => x.part)))),
       // (what follows the rows of the sheets: the entries that still read as the change left them are turned back)
-      ref: at ? await this.sortedTail(ch.sheet, ch.range, at, { edits: ch.ref?.kind === 'sections' ? ch.ref.edits : [], which }) : ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
+      ref: stays ? undefined : at ? await this.sortedTail(ch.sheet, ch.range, at, { edits: ch.ref?.kind === 'sections' ? ch.ref.edits : [], which }) : ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
       sections: ch.sections && { kind: 'sections', edits: turned(ch.sections.edits, which) },
       // (the rows as they are now, put back in the order they had)
       sort,
@@ -4473,8 +4563,28 @@ export class XlsxEditor {
     // (said only where it changes: rolled back, this change turns the order around)
     const dayFirst = ch.dayFirst === (which === 'next')
     if (ch.dayFirst !== undefined && dayFirst !== this.wb.dayFirst && !(await this.datesOpen(d, new Set(cells.map((c) => c.key))))) counter.dayFirst = dayFirst
+    const had = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
     const res = this.step(counter, 'next')
     if (made) res.styles = made
+    // the tables a cut took along go back to their sheet, or to the other one again
+    if (ch.tables) {
+      // (one with columns put beside it at the same moment stays where it is: its part has a list of them)
+      const goes = ch.tables.filter((m) => {
+        const t = this.wb.tables.find((t) => t.part === m.part)
+        const at = which === 'prev' ? m.was : m.is
+        return !t || !at || t.c1 - t.c0 === at.c1 - at.c0
+      })
+      await this.hostTables(counter, goes, which)
+      await this.placeTables(counter, goes, which)
+      await this.nameHeaders(counter, ch.tables)
+      // (rolled back, the tables are on the sheets they are on now, whatever the record taken back says of them: one
+      // carried by an operation says nothing)
+      if (counter.hosted) counter.book = { before: had, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
+      this.wb.calc.namesChanged()
+      res.recalc = this.recalcAll()
+      res.layout = this.layout(ch.sheet)
+      this.tablesElsewhere(res, ch.tables)
+    }
     await this.relink(ch.sheet, counter, links, ch.entries !== undefined)
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
     // nothing of the names comes from the record.
@@ -4622,7 +4732,9 @@ export class XlsxEditor {
     }
     // (a table that grew gains columns and formulas, which no patch of values says: said as what it is, see `regrow`)
     if (ch.grown) out.grown = ch.grown
-    if (ch.parts && !ch.grown) out.parts = ch.parts.map(partPatch).filter((p) => p.edits.length)
+    // (the part of a table a cut took says where it is, which is said by `tables`: see `placeTables`)
+    const placed = new Set(ch.tables?.filter((m) => m.was).map((m) => m.part))
+    if (ch.parts && !ch.grown) out.parts = ch.parts.filter((p) => !placed.has(p.path)).map(partPatch).filter((p) => p.edits.length)
     const tails = [...(ch.ref?.kind === 'sections' ? ch.ref.edits : []), ...(ch.grown ? [] : (ch.sections?.edits ?? []))]
     if (tails.length) out.tails = tails
     if (ch.links) out.links = ch.links
@@ -4630,6 +4742,8 @@ export class XlsxEditor {
     if (ch.renamed) out.renamed = ch.renamed
     if (ch.sort) out.sort = ch.sort
     if (ch.moved) out.moved = ch.moved
+    if (ch.tables) out.tables = ch.tables
+    if (ch.columns) out.columns = ch.columns
     if (ch.cm) out.cm = ch.cm
     if (ch.comment) out.comment = true
     if (ch.filtered) out.filtered = true
@@ -4789,6 +4903,17 @@ export class XlsxEditor {
       const m = x.moved
       if (![m.from, m.to].every((v) => typeof v === 'string') || ![m.dr, m.dc, m.range?.r0, m.range?.c0, m.range?.r1, m.range?.c1].every(Number.isInteger)) return undefined
       ch.moved = m
+    }
+    if (x.tables) {
+      const known = (m: TableMove) => !!m && this.wb.tables.some((t) => t.part === m.part) && index(m.from) >= 0 && index(m.to) >= 0
+      if (!Array.isArray(x.tables) || !x.tables.every(known)) return undefined
+      const box = (g: Range) => ({ r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 })
+      ch.tables = x.tables.map((m) => ({ part: m.part, from: m.from, to: m.to, ...(m.was && m.is && m.own ? { was: box(area(m.was)), is: box(area(m.is)), own: m.own } : {}) }))
+    }
+    if (x.columns) {
+      const known = (e: ColumnsThen) => !!e && typeof e.part === 'string' && Array.isArray(e.names) && e.names.every((n) => typeof n === 'string') && !!e.area && [e.area.r0, e.area.r1].every((n) => int(n, ROWS)) && [e.area.c0, e.area.c1].every((n) => int(n, MAX_COL))
+      if (!Array.isArray(x.columns) || !x.columns.every(known)) return undefined
+      ch.columns = x.columns.map((e) => ({ part: e.part, names: [...e.names], ids: Array.isArray(e.ids) ? e.ids.filter((n) => Number.isInteger(n)) : [], area: { r0: e.area.r0, c0: e.area.c0, r1: e.area.r1, c1: e.area.c1 } }))
     }
     if (x.tails) {
       const entry = (c: unknown) => Array.isArray(c) && Number.isInteger(c[0]) && typeof c[1] === 'string' && Array.isArray(c[2]) && c[2].every((n) => typeof n === 'string' && n.startsWith('<'))
@@ -5030,12 +5155,14 @@ export class XlsxEditor {
             if (pos >= at && pos < at - delta) this.wb.calc.release(sheet, key)
           }
         }
-        const edits = shiftSheet(d, name, axis, at, delta, others)
+        // (rows put right under the header row of a table take the format of its data, not its rules)
+        const heads = axis === 'row' && delta > 0 ? this.wb.tables.filter((t) => t.sheet === name && t.headers && t.r0 === at - 1 && t.r1 >= at).map((t): [number, number] => [t.c0, t.c1]) : []
+        const edits = shiftSheet(d, name, axis, at, delta, others, heads)
         if (delta > 0) dressInserted(d, axis, at, delta, this.wb.tables.filter((t) => t.sheet === name))
         // (the sizes the drawing is written for move with the rows: it is fitted to them as they were and are)
         const was = d.measure
         if (was) d.measure = { ...was, [axis]: was[axis].shifted(at, delta, measureOf(d)[axis]) }
-        const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at, delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}) } }
+        const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at, delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}), ...(heads.length ? { heads } : {}) } }
         const ref: RefChange = { kind: 'shift', path: this.wb.sheets[sheet].path, sheet: name, shift: shift.shift }
         this.follow(ref)
         // what else points at the cells follows them: names, tables, pictures, charts (the sheet's own filters, links… when it is written)
@@ -5045,6 +5172,12 @@ export class XlsxEditor {
         // (the names and tables the formulas know are those of the parts as they are now)
         const book: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
         if (followed.parts.length) await this.wb.loadNames()
+        if (delta > 0 && axis === 'row')
+          for (const [key, f] of await this.calculatedIn(name, at, delta)) {
+            const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+            setEntry(d, r, c, [T_STR, '=' + f, getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)])
+            setFormula(d, key, f)
+          }
         const cm = this.shiftComments(this.wb.sheets[sheet].path, axis, at, delta, kept === undefined ? undefined : { row: kept, has: inEmptied })
         this.formulaTouched = true
         // (`after` is taken once nothing more is to be rewritten)
@@ -5213,8 +5346,9 @@ export class XlsxEditor {
           d.frozen = { rows: op.rows, cols: op.cols }
           d.dirtyView = true
         })
-      case 'clear':
-        return skipping(await this.clear(sheet, d, op.range, op.skip), op.skip)
+      case 'clear': {
+        return skipping(await this.clear(sheet, d, op.range, op.skip, op.cut, op.keeps), op.skip)
+      }
       case 'paste':
         return skipping(await this.paste(sheet, d, op), op.skip)
       case 'fill': {
@@ -5450,7 +5584,8 @@ export class XlsxEditor {
     const others = await this.wb.filterPass(d, f, d.filterCols, col)
     // (nor are the values listed of rows a criterion that is not set here hides)
     const out = await this.keptOut(d, f, d.filterCols)
-    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1)
+    const zeros = new Set<string>()
+    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1, zeros)
     const seen = new Map<string, { text: string; label: string; num: number }>()
     let capped = false
     for (let i = 0; i < text.length; i++) {
@@ -5473,7 +5608,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? crit.shown.slice() : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text, zeros) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */
@@ -5605,12 +5740,20 @@ export class XlsxEditor {
    * the view has not shown yet (a whole column selected, the whole sheet). The rows of `skip` (those the filter hides)
    * keep theirs; none for cells that were cut, which go all.
    */
-  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = []): Promise<XlsxEditResult> {
+  /** the tables of `sheet` that a cut of `block` takes whole (their parts) */
+  wholeIn(sheet: number, block: Range): string[] {
+    return this.headed(sheet).flatMap((t) => (t.part && holdsRange(block, t) ? [t.part] : []))
+  }
+
+  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = [], cut?: Range, keeps?: string[]): Promise<XlsxEditResult> {
+    // (of a cut: the headers of the tables that lie whole in it stay, see `SheetOp`)
+    const kept = cut ? this.headed(sheet).filter((t) => holdsRange(cut, t) || (Array.isArray(keeps) && !!t.part && keeps.includes(t.part))) : []
     const inputs: CellInput[] = []
     const many = () => new Error(`Too many cells to clear at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()}): clear fewer rows or columns at a time, or delete them`)
     await this.cellsIn(d, range, skip, (r, row, k) => {
       const c = row[k] as number
       if (row[k + 1] === T_EMPTY && !d.formulas.has(r * MAX_COL + c)) return
+      if (kept.some((t) => r === t.r0 && c >= t.c0 && c <= t.c1)) return
       if (inputs.push({ r, c, input: '' }) > MAX_CELLS_AT_ONCE) throw many()
     })
     // (links go too: those of cells without a value as well, which may lie past the last cell)
@@ -5619,7 +5762,42 @@ export class XlsxEditor {
     const linked = links?.within(areas, MAX_CELLS_AT_ONCE) ?? []
     if (!inputs.length && !linked.length) return { sheet, range }
     this.asked.add(inputs)
-    return this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas })
+    const steps = this.undoStack.length
+    const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas })
+    const taken = new Set([...kept.map((t) => t.part), ...(Array.isArray(keeps) ? keeps : [])])
+    if (taken.size && this.undoStack.length > steps) this.undoStack.at(-1)!.columns = await this.columnsNow(taken)
+    return res
+  }
+
+  private async columnsNow(parts: Set<string | undefined>): Promise<ColumnsThen[]> {
+    const tables = this.wb.tables.filter((t) => t.part && parts.has(t.part))
+    return Promise.all(tables.map(async (t) => ({ part: t.part!, names: [...t.columns], ids: columnIds(await this.wb.pkg.text(t.part!)), area: { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 } })))
+  }
+
+  /**
+   * A formula of a cut's change (in the cell `key`) as it says it now: the columns renamed since are called by their
+   * new names.
+   */
+  private async renamedSince(columns: ColumnsThen[] = []): Promise<(f: string | undefined, key: number) => string | undefined> {
+    const renames: ColumnRename[] = []
+    const places: [Range, string][] = []
+    for (const x of columns) {
+      const t = this.wb.tables.find((t) => t.part === x.part)
+      if (!t?.part) continue
+      places.push([x.area, t.name])
+      const now = columnIds(await this.wb.pkg.text(t.part))
+      x.names.forEach((from, i) => {
+        const to = t.columns[now.indexOf(x.ids[i]!)]
+        if (to !== undefined && to !== from) renames.push({ table: t.name, from, to })
+      })
+    }
+    if (!renames.length) return (f) => f
+    const rename = columnRenamer(renames)
+    return (f, key) => {
+      if (f === undefined) return f
+      const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+      return rename(f, places.find(([g]) => holdsRange(g, { r0: r, c0: c, r1: r, c1: c }))?.[1])
+    }
   }
 
   /** the block around cells */
@@ -5728,6 +5906,124 @@ export class XlsxEditor {
     return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells, ...(secret.length ? { hidden: secret } : {}), ...(skip.length ? { rows } : {}), ...(size ? { size } : {}) }
   }
 
+  /**
+   * The tables a cut and paste takes with it, and where each goes: those wholly in the block cut, whose cells under the
+   * header the cut has emptied. A part of one stays where it is, as the cells of it do not; so does one that holds
+   * something still (in a room, somebody else cut it first, or typed into it): its cells were not carried away.
+   */
+  private tablesCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>): { t: TableInfo; from: string; to: Range }[] {
+    const src = op.moved ? this.wb.sheets.find((x) => x.path === op.from.sheet) : undefined
+    if (!src || !op.cells.length) return []
+    const [dr, dc] = [op.range.r0 - op.from.r0, op.range.c0 - op.from.c0]
+    if (!dr && !dc && src.path === this.wb.sheets[sheet].path) return []
+    const block = cutBlock(op)
+    const d = this.wb.sheetsData.get(this.wb.sheets.indexOf(src))
+    const holds = (t: TableInfo) => !!d?.rows.some((row, r) => r >= t.r0 + t.headers && r <= t.r1 && !!row && row.some((c, k) => k % 4 === 0 && (c as number) >= t.c0 && (c as number) <= t.c1 && (row[k + 1] !== T_EMPTY || d.formulas.has(r * MAX_COL + (c as number)))))
+    return this.wb.tables
+      .filter((t) => t.sheet === src.name && t.part && holdsRange(block, t) && !holds(t))
+      .map((t) => ({ t, from: src.path, to: { r0: t.r0 + dr, c0: t.c0 + dc, r1: t.r1 + dr, c1: t.c1 + dc } }))
+  }
+
+  /** whether a table that goes with a cut cannot be where it goes: on another table, the sheet's filter or merged cells */
+  private noRoom(sheet: number, d: SheetData, moving: { t: TableInfo; to: Range }[], to: Range): boolean {
+    const on = this.wb.sheets[sheet].name
+    const stays = this.wb.tables.filter((t) => t.sheet === on && !moving.some((m) => m.t.part === t.part))
+    return [...stays, ...d.merges, ...(d.filter ? [d.filter] : [])].some((g) => g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0)
+  }
+
+  /**
+   * Relates the table of `part` to the sheet at `to`, where a cut took it: its relationship and `<tablePart>` go from
+   * the sheet that has them. Adds what that changed to `into`.
+   */
+  private async hostTable(part: string, to: string, into: { parts: PartEdit[]; edits: SectionEdit[] }): Promise<void> {
+    const pkg = this.wb.pkg
+    const dest = this.wb.sheets.find((x) => x.path === to)
+    if (!dest) return
+    for (const s of this.wb.sheets) {
+      const rel = [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])].find((r) => !r.external && r.type.endsWith('/table') && r.target === part)
+      if (!rel || s.path === to) continue
+      const text = (path: string) => (pkg.has(path) ? pkg.text(path) : Promise.resolve(''))
+      const [out, in_] = [relsPathFor(s.path), relsPathFor(to)]
+      const [wasOut, wasIn] = [await text(out), await text(in_)]
+      into.edits.push(...dropTableParts(this.tailEntry(s, await this.tailOf(s.path)), new Set([rel.id])))
+      await pkg.removeRels(s.path, [rel.id])
+      const id = await pkg.addRel(to, rel.type, part)
+      into.parts.push({ path: out, prev: wasOut, next: await text(out) }, { path: in_, prev: wasIn, next: await text(in_) })
+      const tail = await this.tailOf(to)
+      const prefix = prefixOf(/<\/((?:[\w.-]+:)?worksheet)\s*>\s*$/.exec(tail)?.[1] ?? '')
+      const r = [...(await this.rootOf(to))].find(([p, uri]) => p && RELATIONSHIPS.includes(uri))?.[0]
+      const xml = `<${prefix}tablePart${r ? '' : ` xmlns:r="${RELATIONSHIPS[0]}"`} ${r ?? 'r'}:id="${escAttr(id)}"/>`
+      into.edits.push({ path: to, name: 'tableParts', prefix, changes: [[-1, '', [xml]]] })
+      return
+    }
+  }
+
+  /** `hostTable` for the tables of `moves`, recorded on `ch` (`which`: to where they went, or back) */
+  private async hostTables(ch: Change, moves: TableMove[], which: 'prev' | 'next') {
+    const into: { parts: PartEdit[]; edits: SectionEdit[] } = { parts: [], edits: [] }
+    for (const m of moves) if (m.from !== m.to) await this.hostTable(m.part, which === 'prev' ? m.from : m.to, into)
+    if (!into.parts.length) return
+    ch.hosted = { ref: { kind: 'sections', edits: into.edits }, parts: into.parts }
+    this.follow(ch.hosted.ref)
+    this.bookChanged = true
+    await this.wb.loadNames()
+  }
+
+  /** puts the tables of `moves` over the cells they go back to (`prev`) or to again, recorded on `ch` */
+  private async placeTables(ch: Change, moves: TableMove[], which: 'prev' | 'next') {
+    const made: PartEdit[] = []
+    for (const m of moves) {
+      const at = which === 'prev' ? m.was : m.is
+      const t = this.wb.tables.find((t) => t.part === m.part)
+      const [from, to] = (which === 'prev' ? [m.to, m.from] : [m.from, m.to]).map((path) => this.wb.sheets.find((s) => s.path === path)?.name)
+      if (!at || !t?.part || from === undefined || to === undefined) continue
+      const xml = await this.wb.pkg.text(t.part)
+      const next = placedTable(xml, at, from, to)
+      if (next === xml) continue
+      this.wb.pkg.setPart(t.part, next)
+      made.push({ path: t.part, prev: xml, next })
+    }
+    if (!made.length) return
+    ch.hosted ??= { ref: { kind: 'sections', edits: [] }, parts: [] }
+    ch.hosted.parts.push(...made)
+    this.bookChanged = true
+    await this.wb.loadNames()
+  }
+
+  /** says of the other sheets of `moves` which tables they have now, and that their cells look otherwise */
+  private tablesElsewhere(res: XlsxEditResult, moves: TableMove[]) {
+    const others = new Set(moves.flatMap((m) => [m.from, m.to]).map((path) => this.wb.sheets.findIndex((x) => x.path === path)))
+    others.delete(res.sheet)
+    others.delete(-1)
+    if (!others.size) return
+    res.tablesAlso = [...others].map((sheet) => ({ sheet, tableFilters: this.wb.tableFilters(sheet), tableEnds: this.wb.tableEnds(sheet) }))
+    res.recalc = [...new Set([...(res.recalc ?? []), ...others])]
+  }
+
+  /**
+   * Writes the names of the columns of the tables of `moves` into their header cells, where they are now: what a header
+   * cell of a table that was put somewhere says is derived from the table, not from what was there.
+   */
+  private async nameHeaders(ch: Change, moves: TableMove[]) {
+    for (const t of this.wb.tables.filter((t) => t.headers && moves.some((m) => m.part === t.part))) {
+      const sheet = this.wb.sheets.findIndex((x) => x.name === t.sheet)
+      await this.wb.loadSheet(sheet, () => {})
+      const d = this.wb.sheetsData.get(sheet)!
+      // (a formula that an Undo of something else put there goes too)
+      const cells = t.columns.flatMap((name, i): CellChange[] => {
+        const key = t.r0 * MAX_COL + t.c0 + i
+        const prev = getEntry(d, t.r0, t.c0 + i)
+        const prevF = d.formulas.get(key)
+        const said = prev?.[0] === T_STR ? prev[1] : prev?.[0] === T_SST ? this.wb.sst[prev[1] as number] : undefined
+        return said === name && prevF === undefined ? [] : [{ key, prev, prevF, next: [T_STR, name, prev?.[2] ?? 0], nextF: undefined }]
+      })
+      if (!cells.length) continue
+      // (recorded, so that a rebase that takes this back exactly takes these back too)
+      ;(ch.headers ??= []).push({ sheet, cells })
+      this.apply(d, cells, 'next')
+    }
+  }
+
   /** what a paste is refused for besides what it would cut through */
   private async denyPaste(d: SheetData, op: Extract<SheetOp, { op: 'paste' }>) {
     const { r0, c0 } = op.range
@@ -5742,6 +6038,9 @@ export class XlsxEditor {
       await this.denyHidden(d, { r0, c0, r1: end, c1: c0 + block.w - 1 }, HIDDEN_PASTE)
     }
     await this.denyBelow(d, op)
+    const sheet = this.indexOf(d)
+    const moving = this.tablesCut(sheet, op)
+    if (!this.unchecked && moving.some((m) => this.noRoom(sheet, d, moving, m.to))) throw new Error(TABLE_OVERLAP)
   }
 
   /**
@@ -5758,14 +6057,20 @@ export class XlsxEditor {
     const at = this.wb.sheets.findIndex((x) => x.path === from.sheet)
     if (at < 0 || !op.cells.length) return cut?.().then(() => this.sheetOp(sheet, op)) ?? this.sheetOp(sheet, op)
     const redo = this.redoStack
-    const cleared = await this.sheetOp(at, { op: 'clear', range: cutFrom(op), hidden: true })
+    const clear: SheetOp = { op: 'clear', range: cutFrom(op), hidden: true, cut: cutBlock(op) }
+    const cleared = await this.sheetOp(at, clear)
     try {
       const cells = cleared.renamed ? clearedClip(op.cells, from, this.wb.sheets[at].name, cleared.renamed) : op.cells
       await cut?.()
       const res = await this.sheetOp(sheet, { ...op, cells })
       // (cells with nothing in them were cleared by no step)
       if (cleared.step !== undefined) this.undoStack[this.undoStack.length - 1].with = cleared.step as number
-      return withCleared(res, cleared)
+      // (a table went to another sheet: the header cells it left are emptied, now that no table is over them)
+      if (!res.tablesAlso || at === sheet) return withCleared(res, cleared)
+      const pasted = this.undoStack.at(-1)!.step
+      const left = await this.sheetOp(at, clear)
+      if (left.step !== undefined) this.undoStack[this.undoStack.length - 1].with = pasted
+      return withCleared(withCleared(res, cleared), left)
     } catch (e) {
       if (cleared.step !== undefined) this.undo()
       this.redoStack = redo
@@ -5798,7 +6103,7 @@ export class XlsxEditor {
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
-    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...cutFrom(op), dr, dc } : undefined
+    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
     const given = op.styles
@@ -5820,7 +6125,10 @@ export class XlsxEditor {
       return op.kept ? 0 : to[i] - (Number.isInteger(from) && from! >= 0 && from! < MAX_TEXT_ROWS ? from! : op.from.r0 + i)
     }
     const changes: CellChange[] = []
-    const isHeader = this.headerCells(sheet)
+    // the tables that go with the cut: their headers are where they go
+    const cut = this.tablesCut(sheet, op)
+    const moving = cut.filter((m) => !this.noRoom(sheet, d, cut, m.to))
+    const isHeader = this.headerCells(sheet, moving)
     // (a formula the sheet it is cut from hides would be read on one that is not protected: its value goes there)
     const told = !!move && !!this.wb.sheetsData.get(this.wb.sheets.indexOf(src!))?.protection && !d.protection
     // the links the cells bring, by the cell each goes to
@@ -5884,7 +6192,22 @@ export class XlsxEditor {
     const over = rowsLeft({ r0, c0, r1: end, c1: right }, op.skip ?? [])
     // (the move drops the links of what it pastes over: what they said, for an Undo that goes by content)
     const covered = move ? await this.linksIn(sheet, over) : undefined
-    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed)
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed, moving)
+    // A table that goes says at its new place what its columns are called now, and leaves no header behind. (On another
+    // sheet, what it leaves is emptied by the operation after this one: see `pasteCut`.)
+    for (const { t, from, to: g } of moving) {
+      if (!t.headers) continue
+      t.columns.forEach((name, i) => {
+        const key = g.r0 * MAX_COL + g.c0 + i
+        const next: Entry = [T_STR, name, getEntry(d, g.r0, g.c0 + i)?.[2] ?? 0]
+        const ch = changes.find((x) => x.key === key)
+        if (ch) Object.assign(ch, { next, nextF: undefined, nextD: false })
+        const [r, c] = [t.r0, t.c0 + i]
+        const prev = getEntry(d, r, c)
+        if (from !== this.wb.sheets[sheet].path || !prev || (r >= r0 && r <= end && c >= c0 && c <= right)) return
+        changes.push({ key: r * MAX_COL + c, prev, prevF: undefined, next: prev[2] ? [T_EMPTY, '', prev[2]] : null })
+      })
+    }
     // (the links of the block's cells are those the copy brings: asked after a move took the links of its cells along)
     const links = await this.pastedLinks(sheet, over, linked, covered)
     this.apply(d, changes, 'next')
@@ -5895,15 +6218,33 @@ export class XlsxEditor {
     const res = this.record(sheet, changes, { r0, c0, r1: Math.max(last, written?.r1 ?? last), c1: Math.max(c0 + w - 1, written?.c1 ?? 0) })
     if (brought) res.styles = brought
     const ch = this.undoStack[this.undoStack.length - 1]
-    const { rules, parts, book, ref, cm } = followed
-    Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }) })
+    const { rules, parts, book, ref, cm, tables, hosted } = followed
+    Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }), ...(tables && { tables }), ...(hosted && { hosted }) })
     await this.relink(sheet, ch, links)
     if (move && h && w && (move.dr || move.dc || move.from !== move.to)) {
       res.relocated = ch.moved = { kind: 'move', from: src!.path, to: this.wb.sheets[sheet].path, range: { r0: move.r0, c0: move.c0, r1: move.r1, c1: move.c1 }, dr: move.dr, dc: move.dc }
     }
     if (others.length) ch.others = others
     if (others.length || book) res.recalc = this.recalcAll()
+    // (the tables are drawn where they are now)
+    if (tables) {
+      res.layout = this.layout(sheet)
+      this.tablesElsewhere(res, tables)
+    }
     return res
+  }
+
+  /**
+   * The block a cut moves, for what names its cells. What was selected may end in empty cells, which the clipboard does
+   * not carry: they are of the block while they are empty still (a collaborator may have put something there since).
+   */
+  private movedBlock(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, block: { h: number; w: number }): Range {
+    const cells = cutFrom(op)
+    const all = { ...cells, r1: Math.max(cells.r1, cells.r0 + block.h - 1), c1: Math.max(cells.c1, cells.c0 + block.w - 1) }
+    const filled = this.wb.sheetsData.get(sheet)?.rows.some(
+      (row, r) => r >= all.r0 && r <= all.r1 && !!row && row.some((c, k) => k % 4 === 0 && (c as number) >= all.c0 && (c as number) <= all.c1 && (r > cells.r1 || (c as number) > cells.c1)),
+    )
+    return filled ? cells : all
   }
 
   /** what the links of the cells of `areas` say, by cell */
@@ -6290,6 +6631,8 @@ export class XlsxEditor {
    * with them, comments, links, validations and conditional formats with their cells. Hidden rows (by the filter, or by hand) stay where they are.
    */
   private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
+    // (of a room: the sort reaches rows that a table was cut to meanwhile)
+    if (this.unchecked && this.headedIn(sheet, range)) return { sheet, range }
     expandShared(d)
     // (Excel refuses too: "all the merged cells need to be the same size")
     if (d.merges.some((m) => m.r1 >= range.r0 && m.r0 <= range.r1 && m.c1 >= range.c0 && m.c0 <= range.c1)) {
@@ -6355,7 +6698,7 @@ export class XlsxEditor {
         const f = d.formulas.get((range.r0 + i) * MAX_COL + c)
         if (f === undefined) continue
         before.push([(range.r0 + i) * MAX_COL + c, f])
-        after.push([(range.r0 + at[i]) * MAX_COL + c, translateFormula(f, at[i] - i, 0)])
+        after.push([(range.r0 + at[i]) * MAX_COL + c, sortedFormula(f, at[i] - i, this.wb.sheets[sheet].name)])
       }
     }
     const moved = this.sortedComments(this.wb.sheets[sheet].path, range, at)
@@ -6425,7 +6768,7 @@ export class XlsxEditor {
     for (const [key, f] of now) {
       const i = Math.floor(key / MAX_COL) - r0
       moved.drop.push([key, f])
-      moved.put.push([(r0 + at[i]) * MAX_COL + (key % MAX_COL), translateFormula(f, at[i] - i, 0)])
+      moved.put.push([(r0 + at[i]) * MAX_COL + (key % MAX_COL), sortedFormula(f, at[i] - i, this.wb.sheets[sheet].name)])
     }
     // the cells of each row in the columns of the range, as they are
     const cut = (row: unknown[] | undefined): [number, number] => {
@@ -6924,10 +7267,11 @@ export class XlsxEditor {
    * Cells were cut and pasted: everything that says where they are, besides the formulas of cells (the caller's), says
    * where they are now, and what was on the cells pasted over is gone with them. What it records is put on `ch`.
    */
-  private async followMove(move: MoveOp, fromPath: string, toPath: string, ch: Change): Promise<void> {
+  private async followMove(move: MoveOp, fromPath: string, toPath: string, ch: Change, moving: { t: TableInfo; to: Range }[] = []): Promise<void> {
     const t: Transform = { kind: 'move', move }
     const book: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
-    const { parts } = await followParts(this.wb.pkg, t, [{ path: fromPath, name: move.from }], this.wb.mainPath, this.wb.sheets)
+    const carried = new Set(moving.map((m) => m.t.part!))
+    const { parts } = await followParts(this.wb.pkg, t, [{ path: fromPath, name: move.from }], this.wb.mainPath, this.wb.sheets, undefined, carried)
     const links: PartEdit[] = []
     const edits = await followChange(await this.tailsOf(), t, async (from, to, id) => {
       const rel = (await this.wb.pkg.rels(from).catch(() => undefined))?.get(id)
@@ -6951,6 +7295,17 @@ export class XlsxEditor {
     if (edits.length) {
       ch.ref = { kind: 'sections', edits }
       this.follow(ch.ref)
+    }
+    if (carried.size) {
+      ch.tables = moving.map(({ t, to }) => {
+        const was = { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 }
+        return { part: t.part!, from: fromPath, to: toPath, was, is: { r0: to.r0, c0: to.c0, r1: to.r1, c1: to.c1 }, own: { was: spansOf(was), is: spansOf(to) } }
+      })
+      ch.columns = await this.columnsNow(carried)
+      await this.hostTables(ch, ch.tables, 'next')
+      if (ch.hosted) {
+        ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
+      }
     }
     const lists = new Map<string, DataValidation[]>()
     for (const [i, d] of this.wb.sheetsData) if (this.wb.sheets[i]) lists.set(this.wb.sheets[i].name, d.validations)
@@ -7103,10 +7458,13 @@ export class XlsxEditor {
       await pkg.setContentType(chain.target, null)
     }
     // after the sheets: a sheet given comments here links its drawing of them
-    if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    if (this.wb.comments.dirty || (this.wb.comments.longCopies.size && this.dirty)) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     // after the parts the edits made, so that what says them again says what they are now
     await fitQueryTables(pkg, this.wb.sheets)
     await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
+    const long = longComments(this.wb.comments, this.wb.sheets)
+    if (long && long !== this.saidLong) this.onWarning?.(long)
+    this.saidLong = long
     await this.linkStyles(pkg)
     const rels = await pkg.rels(this.wb.mainPath)
     const over = await fitNumberFormats(pkg, stylesPartOf(pkg, rels), rels)
@@ -7379,13 +7737,21 @@ function filterOfXml(xml: string) {
   return ref ? parseRange(ref.replace(/\$/g, '')) : undefined
 }
 
-/** the names local to a sheet (its print area and print titles among them), for the copy of it too */
+/**
+ * The names local to a sheet (its print area and print titles among them), for the copy of it too. As in Excel, a
+ * name of the workbook that points at the sheet or at its tables gets one local to the copy, pointing at the copy.
+ */
 function copyLocalNames(root: RNode, original: RNode, copy: RNode, renamed: (f: string) => string) {
   const list = kidsOf(kidOf(root, 'sheets'), 'sheet')
   const dn = kidOf(root, 'definedNames')
   // (not the filter's: that one says what the sheet's own filter is, and save writes it from there, see `filterNames`)
-  const local = kidsOf(dn, 'definedName').filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
-  for (const n of local) {
+  const all = kidsOf(dn, 'definedName')
+  const local = all.filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
+  const own = new Set(local.map((n) => getAttr(n, 'name')!.toLowerCase()))
+  // (not one of a 3-D reference: the copy is not an end of it)
+  const points = (n: RNode) => !own.has((getAttr(n, 'name') ?? '').toLowerCase()) && renamed(textContent(n)) !== textContent(n) && !refsIn(textContent(n)).some((a) => a.sheet?.includes(':'))
+  const global = all.filter((n) => getAttr(n, 'localSheetId') === undefined && !/^_xl/i.test(getAttr(n, 'name') ?? '') && points(n))
+  for (const n of [...local, ...global]) {
     const made: RNode = { ...n, c: [escText(renamed(textContent(n)))] }
     setAttr(made, 'localSheetId', String(list.indexOf(copy)))
     dn!.c.push(made)
@@ -7499,6 +7865,9 @@ function attrsXml(x: Record<string, string> | undefined): string {
 function xText(s: string): string {
   return s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_').replace(/[\u0000-\u0008\u000b-\u001f\uFFFE\uFFFF]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`)
 }
+
+/** whether all of `g` is in `outer` */
+const holdsRange = (outer: Range, g: Range) => g.r0 >= outer.r0 && g.r1 <= outer.r1 && g.c0 >= outer.c0 && g.c1 <= outer.c1
 
 /** whether `g` is over columns of `t` (to `c1`) only and covers its data rows down to `end` */
 function covers(g: Range, t: TableInfo, c1: number, end: number): boolean {
