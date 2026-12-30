@@ -11,7 +11,7 @@ import { saveHtml } from '../src/core/htmlcheck'
 import { saveMarkdown } from '../src/core/markdown/save'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { docxBodyHtml } from '../src/react/file/text'
-import { bareDocx, item, listParts, para, table } from './docx-builder'
+import { bareDocx, item, listParts, para, table, wordPart } from './docx-builder'
 import { docxRoom } from './docx-room'
 import { problems } from './docx-valid'
 import { closeAll, type Doc, open, textOf, zipOf } from './odt-check'
@@ -324,6 +324,25 @@ describe('a copy of our own, pasted as HTML', () => {
     const d = await open(await bareDocx(item('a') + item('b') + para('t') + item('c') + item('d') + para(''), NUM), {}, 'a.docx')
     await paste(d, copied(d, '1', '4'), '5')
     expect(await both(d)).toBe('1.a 2.b t 3.c 4.d 5.b t 6.c 7.d')
+  })
+  test('from an item in the middle, with another list behind it: it goes on, and that one begins at its own number', async () => {
+    const LISTS = (() => {
+      const level = (n: number, fmt: string) => `<w:lvl w:ilvl="${n}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="%${n + 1}."/><w:pPr><w:ind w:left="${720 * (n + 1)}" w:hanging="360"/></w:pPr></w:lvl>`
+      const { rels, types } = NUM
+      const num = (id: number, more = '') => `<w:num w:numId="${id}"><w:abstractNumId w:val="0"/>${more}</w:num>`
+      return { rels, types, files: { 'word/numbering.xml': wordPart('numbering', `<w:abstractNum w:abstractNumId="0">${level(0, 'decimal')}${level(1, 'lowerRoman')}</w:abstractNum>${num(1)}${[2, 3].map((n) => num(n, '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>')).join('')}`) } }
+    })()
+    const of = (text: string, list = 1, level = 0) => para(text, `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${list}"/></w:numPr>`)
+    const two = await open(await bareDocx(of('a') + of('b') + of('c') + para('u') + of('d', 2) + para('t') + para('') + para('End'), LISTS), {}, 'a.docx')
+    await paste(two, copied(two, '2', '4'), '6')
+    expect(await both(two)).toBe('1.a 2.b 3.c u 1.d t 2.c u 1.d End')
+    const deep = await open(await bareDocx(of('a') + of('b') + of('x', 1, 1) + of('c') + para('') + of('d') + para('End'), LISTS), {}, 'a.docx')
+    await paste(deep, copied(deep, '1', '3'), '4')
+    expect(await both(deep)).toBe('1.a 2.b i.x 3.c 4.b i.x 5.c 6.d End')
+    // (all of such a list: it is one of its own)
+    const all = await open(await bareDocx(of('a', 2) + of('b', 2) + of('x', 2, 1) + of('c', 2) + para('u') + of('d', 3) + para('') + para('End'), LISTS), {}, 'a.docx')
+    await paste(all, copied(all, '0', '5'), '6')
+    expect(await both(all)).toBe('1.a 2.b i.x 3.c u 1.d 1.a 2.b i.x 3.c u 1.d End')
   })
   test('into another document: a whole list from 8 begins at 8, a part of one at 1', async () => {
     const from = await open(await bareDocx(EMPTY), {}, 'a.docx')

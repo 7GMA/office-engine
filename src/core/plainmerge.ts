@@ -1641,11 +1641,14 @@ class Edits {
       // (and only then: a list no deletion reached is not looked at)
       if (m.every((i) => p.of[i] >= 0 && doc[p.of[i]].pid === paras[i].pid)) continue
       let before = -1
+      const seen = new Set<LElement>()
       for (const i of m) {
         const j = p.of[i]
         const li = paras[i].item!
+        const further = paras[i].el !== li && seen.has(li)
+        seen.add(li)
         const num = j >= 0 ? doc[j].num : undefined
-        if (num === undefined || relisted.has(j) || doc[j].unit.list !== 2 || paras[i].el !== li && paras.some((f, k) => k < i && f.item === li)) continue
+        if (num === undefined || relisted.has(j) || doc[j].unit.list !== 2 || further) continue
         // the number it has by itself: the one after the item before, and after the new ones that go on from that
         let at = before >= 0 ? doc[before].num! : (numberIn(list.getAttribute('start')) ?? 1) - 1
         let k = before + 1

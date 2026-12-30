@@ -54,7 +54,8 @@ export function markerNumber(marker: string, before?: { n: number; fmt?: string 
  */
 export function listStarts(paras: PastedPara[], joins: boolean, kinds: boolean, id: () => number): Map<PastedPara, Restart | undefined> | undefined {
   const items = paras.filter((p) => p.list === 'number')
-  const cut = items[0]?.own && !items[0].own.first && (items[0].start ?? 1) > 1
+  const cutOff = (p: PastedPara | undefined) => !!p?.own && !p.own.first && (p.start ?? 1) > 1
+  const cut = cutOff(items[0])
   let made = 0
   /** `own`: none of them goes into the document's list, but for those that join it */
   const run = (own: boolean, joined: boolean) => {
@@ -85,7 +86,9 @@ export function listStarts(paras: PastedPara[], joins: boolean, kinds: boolean, 
       }
       const fits = ({ at }: { at: List }) => next(at) === n && at?.fmts?.[level] === fmt
       const near = [page.list, ...last.slice(0, level).reverse(), last[level], own ? undefined : { at: undefined }]
-      let to = joining ? { at: undefined } : near.find((x) => x && fits(x))
+      let to = joining || (cut && !i) ? { at: undefined } : near.find((x) => x && fits(x))
+      // (one behind a list in that one goes on there too: also where the lists made for the paste are kept apart)
+      if (!to && cut && cutOff(p)) to = { at: undefined }
       // (a list in an item is a level of the list of that item, where it can be: one list, as Word makes it)
       const above = last.slice(0, level).reverse().find((x) => x?.at)
       if (!to && above?.at && fmt && next(above.at) === n && !levels.get(above.at)!.has(level)) {
