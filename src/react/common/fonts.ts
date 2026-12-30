@@ -232,8 +232,9 @@ function watchSet(changed: () => void) {
   const box = document.createElement('de-probe')
   box.setAttribute('aria-hidden', 'true')
   box.style.cssText = 'display:block;position:absolute;left:-99999px;top:0;width:0;height:0;overflow:hidden;visibility:hidden;margin:0;padding:0;border:0'
-  // (in a tree of its own: the lines are no part of the page's `textContent`)
-  const tree = box.attachShadow({ mode: 'open' })
+  // (in a tree of its own, closed: the lines are no part of the page's `textContent`, and nothing that looks for a text in
+  // the page, a host's own tests say, finds them)
+  const tree = box.attachShadow({ mode: 'closed' })
   const probed = new Set<string>()
   const sized = sizeObserver(document.body, () => changed())
   return {
