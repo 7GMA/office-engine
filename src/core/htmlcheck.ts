@@ -25,7 +25,7 @@ function plain(o: object, skip: (k: string, v: unknown) => boolean): string {
 }
 
 /** what a paragraph says, and its spacing where that is its own: of an item of a list (or one that was), it is the list's */
-function paragraph(p: Paragraph): { said: string; spacing?: string; head?: number } {
+function paragraph(p: Paragraph): Omit<Said, 'p'> {
   const h = p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
   const base: Record<string, unknown> = { sz: 11, font: 'calibri', ...(h ? headingRun(h) : {}) }
   const usual = (k: string, v: unknown) => k in base && value(k, base[k]) === value(k, v)
@@ -67,11 +67,13 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
   const rest = plain(p, (k) => PARA.has(k) || k === 'ps') + (p.ilvl ? `;level=${p.ilvl}` : '')
   // (spaces a browser would not show)
   const said = `${rest}|${ps}|${chars.join('')}`
-  return { said, head: said.length - chars.join('').length, ...(listed || thin ? {} : { spacing: plain(p.ps, (k) => !SPACING.has(k)) }) }
+  return { said, head: said.length - chars.join('').length, ...(p.lst === 'number' && p.marker?.num ? { num: `${p.marker.num.n} ${p.marker.num.fmt}` } : {}), ...(listed || thin ? {} : { spacing: plain(p.ps, (k) => !SPACING.has(k)) }) }
 }
 
 interface Said {
   said: string
+  /** the number a numbered item has, and its kind */
+  num?: string
   spacing?: string
   /** where in `said` the characters begin */
   head?: number
@@ -140,7 +142,8 @@ export function unsaved(edited: Block[], reopened: Block[]): Paragraph[] {
     want.map((x) => x.said),
   )
   const spaced = (a: Said, b: Said) => a.spacing === undefined || b.spacing === undefined || a.spacing === b.spacing
-  return want.filter((x, k) => m[k] < 0 || !spaced(x, have[m[k]])).map((x) => x.p)
+  const numbered = (a: Said, b: Said) => a.num === undefined || b.num === undefined || a.num === b.num
+  return want.filter((x, k) => m[k] < 0 || !spaced(x, have[m[k]]) || !numbered(x, have[m[k]])).map((x) => x.p)
 }
 /**
  * Where the empty lines of a document are, among the paragraphs and tables of the page: `unsaved` compares what is said,

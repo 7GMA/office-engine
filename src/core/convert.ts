@@ -702,6 +702,8 @@ export interface ImportPara {
   start?: number
   /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
   listId?: object
+  /** an item of a numbered list: the kind of its number, where it is not the one its level has by itself (a `w:numFmt`) */
+  fmt?: string
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
@@ -728,6 +730,11 @@ export interface DocxOptions {
   fresh?: Fresh
   /** the room its tables and pictures are made for, px (else that of a Letter page): text to stand in another document */
   area?: { w: number; h: number }
+  /**
+   * Made of a web page: its numbered lists count `1.`, `2.` at every level, where nothing says otherwise, as a browser
+   * numbers them. `look`: what the page gives all its text, which what is typed in it has too (the *Normal* style)
+   */
+  page?: { look?: RunSet }
 }
 
 /** One paragraph per line. */
@@ -808,17 +815,20 @@ interface ListNum {
   start?: number
   level?: number
   more?: number[]
-  /** it goes on after another list counted there: with a definition of its own, as the lists of one count together */
+  /** the kinds of number it has, by the level, where its items say one */
+  fmts?: string[]
+  /** it goes on after another list counted there, or has kinds of number of its own: with a definition of its own, as the lists of one count together */
   own?: boolean
 }
 
-function numberingXml(nums: ListNum[]): string {
+/** `decimal`: at every level, as a web page numbers its lists; else `1.`, `a.`, `i.` by the level */
+function numberingXml(nums: ListNum[], decimal = false): string {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const BULLETS = ['•', '◦', '▪']
-  const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman']
-  const lvls = (kind: 'bullet' | 'number') =>
+  const FORMATS = decimal ? ['decimal'] : ['decimal', 'lowerLetter', 'lowerRoman']
+  const lvls = (kind: 'bullet' | 'number', fmts: string[] = []) =>
     Array.from({ length: 9 }, (_, l) => {
-      const fmt = kind === 'bullet' ? 'bullet' : FORMATS[l % 3]
+      const fmt = kind === 'bullet' ? 'bullet' : (fmts[l] ?? FORMATS[l % FORMATS.length])
       const text = kind === 'bullet' ? BULLETS[l % 3] : `%${l + 1}.`
       const font = kind === 'bullet' ? '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>' : ''
       return `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 * (l + 1)}" w:hanging="360"/></w:pPr>${font}</w:lvl>`
@@ -827,7 +837,7 @@ function numberingXml(nums: ListNum[]): string {
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('bullet')}</w:abstractNum>`
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
   let own = 1
-  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number', n.fmts)}</w:abstractNum>`
   own = 1
   // one instance per list, numbered lists restart at 1
   nums.forEach(({ kind, start, level = 0, more = [], own: apart }, k) => {
@@ -922,8 +932,13 @@ class BodyWriter {
   onPara?: (p: ImportPara | null) => void
 
   /** an item of the numbered list `num` at `level` (see `ListNum`) */
-  private counts(num: number, level: number) {
+  private counts(num: number, level: number, fmt?: string) {
     const n = this.nums[num - 1]
+    // (a level has one kind: the one its first item says)
+    if (fmt && !this.turns.has(num) || (fmt && level !== (n.level ?? 0) && !n.more?.includes(level))) {
+      ;(n.fmts ??= [])[level] = fmt!
+      n.own = true
+    }
     const last = this.turns.get(num)
     if (level !== (n.level ?? 0) && !n.more?.includes(level)) (n.more ??= []).push(level)
     if (last !== undefined && this.countedAt.some((x, l) => l <= level && x.num !== num && x.turn > last)) n.own = true
@@ -967,7 +982,7 @@ class BodyWriter {
           if (own) this.listNums.set(own, num)
         }
         prevNum = num
-        if (list === 'number') this.counts(num, level)
+        if (list === 'number') this.counts(num, level, p.fmt)
         pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list
@@ -1145,7 +1160,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const styles =
     `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang ${fresh?.lang ?? 'w:val="en-US"'}/></w:rPr></w:rPrDefault>` +
     '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
-    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${rPrXml(opts.page?.look)}</w:style>` +
     headingStyles() +
     '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="40"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>' +
     '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>' +
@@ -1173,7 +1188,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${spaces(body)}><w:body>${body}${sect}</w:body></w:document>`)
   pack.add('word/_rels/document.xml.rels', rels)
   pack.add('word/styles.xml', styles, `${WML_CT}.styles+xml`)
-  pack.add('word/numbering.xml', numberingXml(nums), `${WML_CT}.numbering+xml`)
+  pack.add('word/numbering.xml', numberingXml(nums, !!opts.page), `${WML_CT}.numbering+xml`)
   if (notes) {
     pack.add('word/footnotes.xml', wmlNotesXml('footnote', notes, `xmlns:w="${W}" xmlns:r="${REL}"${spaces(notes)}`), `${WML_CT}.footnotes+xml`)
     pack.add('word/_rels/footnotes.xml.rels', relsXml(notes, ''))

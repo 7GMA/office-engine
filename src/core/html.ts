@@ -477,7 +477,7 @@ const CSS_KINDS: Record<string, string> = dict({
 })
 
 /** the kind of number an `<ol>` or an `<li>` says its items have */
-function kindOf(el: HElement, look: HStyle): string | undefined {
+export function kindOf(el: HElement, look: HStyle): string | undefined {
   for (const word of (look.listStyleType || look.listStyle || '').toLowerCase().split(/\s+/)) if (CSS_KINDS[word]) return CSS_KINDS[word]
   return KINDS[el.getAttribute('type')?.trim() ?? '']
 }
@@ -570,8 +570,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     out.push(cur)
     return cur
   }
-  /** an `<ol start>` being read: the number of its first item, at the depth of its items */
-  let olStart: { depth: number; n: number } | null = null
+  /** of each `<ol>` being read whose first item is still to come, by the depth of its items: the number that one has */
+  const starts: (number | undefined)[] = []
   /** the kind of number each `<ol>` says, by the `listId` of its items */
   const kinds = new WeakMap<object, string>()
   /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
@@ -747,9 +747,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             item = made
             if (listId) made.listId = listId
           }
-          if (el.tagName === 'LI' && olStart?.depth === depth) {
-            made.start = olStart.n
-            olStart = null
+          if (el.tagName === 'LI' && starts[depth] !== undefined) {
+            made.start = starts[depth]
+            starts[depth] = undefined
           }
           if (made.list === 'number') {
             made.start = numberIn(el.getAttribute('value')) ?? made.start
@@ -763,16 +763,15 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           // (a box of others is a paragraph only for what text is directly in it)
           cur = null
         } else endText()
-        if (el.tagName === 'OL') {
-          // (every one: two lists one after the other are two lists, the second counting from 1 again)
-          olStart = { depth: nextDepth, n: numberIn(el.getAttribute('start')) ?? 1 }
-        }
+        // (every one: two lists one after the other are two lists, the second counting from 1 again)
+        if (el.tagName === 'OL') starts[nextDepth] = numberIn(el.getAttribute('start')) ?? 1
         const inner = isList ? {} : listId
         const kind = el.tagName === 'OL' && kindOf(el, c.look?.(el) ?? el.style)
         if (inner && kind) kinds.set(inner, kind)
         const around = host
         if (c.paste && el.tagName === 'LI') host = made!
         walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), inner)
+        if (el.tagName === 'OL') starts[nextDepth] = undefined
         host = around
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoList(css) : null

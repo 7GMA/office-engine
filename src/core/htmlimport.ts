@@ -47,7 +47,7 @@ export function sizedPicture({ data, ext, own }: PictureBytes, wPt: number, hPt:
  * and pictures are kept when the reader was asked for them (`htmlToParas`).
  */
 export interface Keep {
-  /** how deep a list item is nested: else every list is flat (a file that is saved again writes no levels) */
+  /** how deep a list item is nested, and the kind of number it says: else every list is flat */
   levels?: boolean
   /** the picture of an address, where more than data: URLs are known (`Read.picture`); null: it cannot be drawn */
   picture?: typeof dataPicture
@@ -88,6 +88,7 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
       heading: p.heading,
       list: p.list,
       ...(keep.levels && p.level ? { level: p.level } : {}),
+      ...(keep.levels && p.fmt && p.list === 'number' ? { fmt: p.fmt } : {}),
       ...(p.start !== undefined ? { start: p.start } : {}),
       ...(p.listId ? { listId: p.listId } : {}),
       // (a file's paragraphs; an item's indent is its list's)
