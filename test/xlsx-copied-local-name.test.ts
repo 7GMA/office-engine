@@ -7,6 +7,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import type { Range, XlsxClip } from '../src/core/xlsx/types'
 import { Rng } from './collab-fuzz-lib'
 import { book, openBook, rows, unzip, type Opened } from './xlsx-builder'
+import { sales } from './xlsx-sales'
 
 const NORTH = '<definedName name="Local" localSheetId="0">North!$B$2:$B$3</definedName><definedName name="Twice" localSheetId="0">LAMBDA(x,x*2)</definedName>'
 const file = (names = '', tail = '') =>
@@ -107,6 +108,23 @@ test('a list that names a name of its sheet goes with cells cut to another sheet
   const o = await openBook(await file('', '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="D2"><formula1>Local</formula1></dataValidation></dataValidations>'))
   await carried(o, 'x', { cut: true })
   expect(await (await o.save()).text('xl/worksheets/sheet2.xml')).toMatch(/sqref="D2"[^>]*><(?:\w+:)?formula1>North!Local</)
+})
+
+test('a table that goes with a cut: its column formula goes on using the name, in a new row too', async () => {
+  const spec = sales()
+  const own = (xml: unknown) => String(xml).replaceAll('*Sales[[#This Row],[Price]]', '*Rate')
+  spec.sheets[0].rows = own(spec.sheets[0].rows)
+  spec.parts!['xl/tables/table1.xml'] = own(spec.parts!['xl/tables/table1.xml'])
+  const o = await openBook(await book({ ...spec, names: '<definedName name="Rate" localSheetId="0">2</definedName>' }))
+  const clip = (await o.engine.call('xlsx.copy', [0, at(0, 0, 5, 3), true])) as XlsxClip
+  await o.engine.call('xlsx.sheetOp', [1, { op: 'paste', range: at(9, 0, 14, 3), cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true }])
+  await o.engine.call('xlsx.sheetOp', [1, { op: 'insertRows', at: 12, n: 1 }])
+  await o.set(1, 'B13', '50')
+  expect([await o.shown(1, 10, 3), await o.shown(1, 12, 3)]).toEqual(['4', '100'])
+  expect(await (await o.save()).text('xl/tables/table1.xml')).toContain('<calculatedColumnFormula>Sales[[#This Row],[Qty]]*Data!Rate</calculatedColumnFormula>')
+  for (let i = 0; i < 3; i++) await o.engine.call('xlsx.undo', [])
+  expect(await o.shown(0, 1, 3)).toBe('4')
+  expect(await (await o.save()).text('xl/tables/table1.xml')).toContain('<calculatedColumnFormula>Sales[[#This Row],[Qty]]*Rate</calculatedColumnFormula>')
 })
 
 test('two people cut the cell at once, to two other sheets: both read the name of the sheet it was on', async () => {
