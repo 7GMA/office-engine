@@ -271,7 +271,8 @@
  * - 126: deleting a slide takes its entry out of the outline view (`viewProps.xml`), and text written to a slide takes
  *   no link whose relationship went with a deleted slide: a copy of before would keep both. In a workbook, deleting a
  *   thread of comments deletes its replies, and a reply to a thread that is not there is not kept (a copy of before keeps
- *   them aside); an Undo or Redo of a comment with nothing left to take back goes on to the step before
+ *   them aside); an Undo or Redo of a comment with nothing left to take back goes on to the step before; a number format
+ *   typed or pasted with bare letters (`0 kg`) goes into the style table with them quoted (`quotedFormat`), and shows so
  */
 export const OPS_REV = 126
 

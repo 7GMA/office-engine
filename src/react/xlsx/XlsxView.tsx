@@ -40,7 +40,7 @@ import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
 import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
 import { noteFunctions, recentFunctions } from './recent'
-import { LIST_REFUSED } from '../../core/xlsx/validation'
+import { LIST_REFUSED, LIST_SOURCE_BAD } from '../../core/xlsx/validation'
 import { outlineAlong, outlineLevels, outlineSides, type FoldAsked } from './outline-margin'
 import type { SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
@@ -3554,15 +3554,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** what was said of the last change refused: a dialog that stays open says it too */
+  const refusedText = useRef('')
   /** why an edit was not made, said in the view's language */
   const sayRefused = (e: unknown) => {
     console.error('[office-engine]', e)
     const said = (e as Error).message
     // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`; why inserted rows stay; why one
     // cannot go around the rows a filter hides)
-    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow, [LINK_PART]: str.xlsx.linkPart, [LINKS_FULL]: str.xlsx.linksFull, [LIMIT_MESSAGE.chars]: str.xlsx.limitChars, [LIMIT_MESSAGE.nest]: str.xlsx.limitNest, [LIMIT_MESSAGE.args]: str.xlsx.limitArgs, [LIMIT_MESSAGE.text]: str.xlsx.limitText, [TOO_LARGE]: str.collab.tooLarge }
+    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow, [LINK_PART]: str.xlsx.linkPart, [LINKS_FULL]: str.xlsx.linksFull, [LIST_SOURCE_BAD]: str.xlsx.listSourceBad, [LIMIT_MESSAGE.chars]: str.xlsx.limitChars, [LIMIT_MESSAGE.nest]: str.xlsx.limitNest, [LIMIT_MESSAGE.args]: str.xlsx.limitArgs, [LIMIT_MESSAGE.text]: str.xlsx.limitText, [TOO_LARGE]: str.collab.tooLarge }
     // (the file's own message is said as it is)
-    setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said.endsWith(CELL_TOO_LONG) ? said.slice(0, -CELL_TOO_LONG.length) + str.xlsx.cellTooLong : said)
+    const text = Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said.endsWith(CELL_TOO_LONG) ? said.slice(0, -CELL_TOO_LONG.length) + str.xlsx.cellTooLong : said
+    refusedText.current = text
+    setToast(text)
   }
 
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
@@ -7243,10 +7247,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             setRuleFor(null)
             focusGrid()
           }}
-          onApply={(rule) => {
+          onApply={async (rule) => {
             const ops = stillThere(ruleFor.held)?.map((range): SheetOp => ({ op: 'validate', range, rule }))
-            if (!ops) return setToast(str.xlsx.cellsGone)
-            void (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))
+            if (!ops) return void setToast(str.xlsx.cellsGone)
+            refusedText.current = ''
+            return (await (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))) ? undefined : refusedText.current
           }}
         />
       )}

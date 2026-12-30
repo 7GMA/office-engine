@@ -16,7 +16,7 @@ import {
 } from '../raw'
 import { comparable, searcher } from '../find'
 import { kid, kids, parseXml } from '../xml'
-import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
+import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
 import { dict } from '../dict'
@@ -31,12 +31,12 @@ import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type 
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
 import { CELL_TOO_LONG, MAX_CELL_TEXT } from './limits'
-import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
+import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -46,7 +46,8 @@ import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
-import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
+import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
+import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
@@ -999,8 +1000,11 @@ class StyleEditor {
   /** `own`: the table's own entry of that code first, when it has one (a format as content is the entry it was taken from) */
   private numFmtId(code: string, own = false): number {
     const { byCode, max } = this.numFmts()
+    const filed = byCode.get(code)
+    if (own && filed !== undefined) return filed
+    // (every code a person types or pastes comes through here)
+    code = quotedFormat(code)
     const had = byCode.get(code)
-    if (own && had !== undefined) return had
     // By its number, a format that is the same in every Excel only. The currency and accounting ones (5–8, 41–44)
     // are of the reader's own currency, and 23–36, 50–58 of an East Asian Excel alone: written by number, "$" would
     // show as "€" elsewhere, a Chinese date as m/d/yyyy.
@@ -3336,6 +3340,41 @@ export class XlsxEditor {
     return (await followChange(await this.tailsOf(), by, async () => undefined)).length > 0
   }
 
+  /**
+   * Throws unless `source` names cells for a list: a range, a name the workbook has, or a formula that gives a range.
+   * Excel does not open a file whose list reads anything else: `Pen Book` is the cells two names have in common.
+   */
+  private listSource(sheet: number, source: string): void {
+    const sheets = new Set(this.wb.sheets.map((s) => s.name.toLowerCase()))
+    // (a sheet of another workbook is not for this one to know)
+    const there = (name: string | undefined) => name === undefined || name.startsWith('[') || sheets.has(name.toLowerCase())
+    const cells = (a: Ast): boolean => {
+      switch (a.type) {
+        case 'ref':
+          return there(a.ref.sheet)
+        case 'range':
+          return cells(a.left) && cells(a.right)
+        case 'name': {
+          const own = a.sheet === undefined ? sheet : this.wb.sheets.findIndex((s) => s.name.toLowerCase() === a.sheet!.toLowerCase())
+          if (this.wb.names.get(a.name.toLowerCase())?.some((n) => n.local === undefined || n.local === own)) return true
+          const table = parseStructured(a.name)?.table
+          return table !== undefined && !!this.tableNamed(table)
+        }
+        case 'call':
+          return a.name === INTERSECT ? a.args.every(cells) : LIST_FUNCTIONS.has(a.name)
+        default:
+          return false
+      }
+    }
+    let ast: Ast | undefined
+    try {
+      ast = parseFormula(source.trim().replace(/^=/, ''))
+    } catch {
+      // (said below)
+    }
+    if (!ast || !cells(ast)) throw new Error(LIST_SOURCE_BAD)
+  }
+
   /** the style table grew: stores it, re-derives its css and returns the entries added after the first `before` */
   private restyled(ed: StyleEditor, before: number): NonNullable<XlsxEditResult['styles']> {
     const xml = ed.xml()
@@ -4876,6 +4915,8 @@ export class XlsxEditor {
         const there = this.used(d, R)
         const range: Range = { ...R, r1: Math.max(R.r0, there.r1), c1: Math.max(R.c0, there.c1) }
         const next = withoutRange(d.validations, R)
+        // (an operation of a room is applied as it was where it was made)
+        if (op.rule?.source !== undefined && !this.unchecked) this.listSource(sheet, op.rule.source)
         if (op.rule) {
           // the list these cells all had, edited: its messages are the file's own, and stay
           const had = validationAt(d.validations, R.r0, R.c0)
@@ -6297,6 +6338,8 @@ export class XlsxEditor {
           drawing: (xml) => (sd?.measure ? fitDrawing(xml, sd.measure, measureOf(sd)) : xml),
         }, duplicateXml(source))
         await copyComments(pkg, this.wb.comments, src.path, path)
+        // (the copy's tables are the source's parts, which are fitted to the cells only as a file is written)
+        if (sd && needsWrite(sd)) await this.fitTotalsRows(pkg, path, sd, made.formula)
         lacks = made.lacks
         const xml = made.xml
         this.newSheets.set(path, xml)
@@ -6719,6 +6762,7 @@ export class XlsxEditor {
       pkg.setPart(info.path, () => this.rewrite(info.path, d))
       await this.dropUnusedLinks(pkg, info)
       await this.fitDrawings(pkg, info.path, d)
+      await this.fitTotalsRows(pkg, info.path, d)
     }
     if (any || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
@@ -6742,6 +6786,9 @@ export class XlsxEditor {
     }
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    // after the parts the edits made, so that what says them again says what they are now
+    await fitQueryTables(pkg, this.wb.sheets)
+    await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
     await this.linkStyles(pkg)
     await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)
@@ -6900,6 +6947,29 @@ export class XlsxEditor {
     await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml')
   }
 
+  /**
+   * The tables of the sheet at `path` say of their totals rows what the cells of `d` hold now: typed, pasted, filled,
+   * replaced or sorted, all of it is in the cells when the file is written. `said`: a formula as the sheet at `path` has it.
+   */
+  private async fitTotalsRows(pkg: OpcPackage, path: string, d: SheetData, said: (formula: string) => string = (f) => f): Promise<void> {
+    for (const rel of (await pkg.rels(path)).values()) {
+      if (rel.external || !rel.type.endsWith('/table') || !pkg.has(rel.target)) continue
+      const xml = await pkg.text(rel.target)
+      const row = totalsRow(xml)
+      if (row === undefined) continue
+      await d.pages?.ensure(row, row)
+      const next = fitTotals(xml, (r, c) => {
+        const key = r * MAX_COL + c
+        if (!d.structural && !d.rewrite.has(r) && !d.edited.has(key)) return undefined
+        const formula = d.formulas.get(key)
+        if (formula !== undefined) return { formula: said(formula), array: d.arrays.has(key) }
+        const e = getEntry(d, r, c)
+        return { text: e?.[0] === T_SST ? this.wb.sst[e[1] as number] : e?.[0] === T_STR ? String(e[1]) : undefined }
+      })
+      if (next !== xml) pkg.setPart(rel.target, next)
+    }
+  }
+
   /** Streams the original sheet XML, patching only rows that contain edits. */
   private rewrite(path: string, d: SheetData): ReadableStream<Uint8Array> {
     const pkg = this.wb.pkg
@@ -6909,7 +6979,8 @@ export class XlsxEditor {
     // shared formula groups whose master was overwritten → dependents get explicit formulas
     const fix = new Map<number, string>()
     const broken = new Set<number>()
-    for (const [si, g] of d.shared) if (d.edited.has(g.master)) broken.add(si)
+    // (a row written again from the model has its first cell as a plain formula too: a sort, a format on many cells)
+    for (const [si, g] of d.shared) if (d.edited.has(g.master) || d.rewrite.has(Math.floor(g.master / MAX_COL))) broken.add(si)
     if (broken.size) {
       for (const [key, si] of d.depOf) {
         if (!broken.has(si) || d.edited.has(key)) continue
@@ -7232,6 +7303,9 @@ function setValidations(d: SheetData, list: DataValidation[]) {
   d.dirtyValidations = true
 }
 
+/** the functions that can give the cells of a list */
+const LIST_FUNCTIONS = new Set(['OFFSET', 'INDIRECT', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'IFERROR', 'SWITCH', 'XLOOKUP', 'LET', 'ANCHORARRAY', 'TAKE', 'DROP', 'TRIMRANGE'])
+
 /** values the dropdown of a list holds at most */
 const LIST_VALUES_MAX = 2000
 /** values of a list past which what is typed in its cells is not compared with them (it is let through) */
@@ -7249,7 +7323,7 @@ function listValidation(range: Range, rule: ListRule, had: DataValidation | unde
       if (!f1) throw new Error('empty')
       parseFormula(f1)
     } catch {
-      throw new Error('The cells of the list are not given as a range that reads: write them like $A$1:$A$9 or Sheet2!$A$1:$A$9, or as a defined name.')
+      throw new Error(LIST_SOURCE_BAD)
     }
     f1 = withFunctionPrefixes(f1)
   } else f1 = listFormula(rule.values ?? [])

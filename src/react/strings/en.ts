@@ -762,6 +762,7 @@ export const en = {
     listEmpty: 'The list has no values',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: 'This cell takes a value of its list only.',
+    listSourceBad: 'This is no range of cells and no name of the workbook. Write it like $A$1:$A$9 or Sheet2!$A$1:$A$9, or as a defined name.',
     replaceTooLong: (cells: string, more: number) => `Not replaced, a cell holds at most 32,767 characters: ${cells}${more > 0 ? ` and ${more} more` : ''}.`,
     cellTooLong: 'A cell holds at most 32,767 characters: nothing was entered.',
     limitChars: 'A formula can be 8,192 characters long at most, Excel’s limit.',
