@@ -5,6 +5,9 @@ import { FIELD_FORMATS } from '../src/core/convert'
 import { badFormat, problems } from './xlsx-valid'
 import { at, book, openBook, rows, type BookSpec, type Opened } from './xlsx-builder'
 
+const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main'
+const XM = 'http://schemas.microsoft.com/office/excel/2006/main'
+const SHEET = 'xl/worksheets/sheet1.xml'
 
 
 /** opens a workbook that the check takes as it is */
@@ -20,6 +23,7 @@ async function saved(o: Opened) {
   return out
 }
 const call = (o: Opened, method: string, ...args: unknown[]) => o.engine.call(method as never, args as never) as Promise<any>
+const op = (o: Opened, x: unknown, sheet = 0) => call(o, 'xlsx.sheetOp', sheet, x)
 const range = (a: string, b = a) => ({ r0: at(a).r, c0: at(a).c, r1: at(b).r, c1: at(b).c })
 
 describe('number formats with bare letters (#1204)', () => {
@@ -56,5 +60,43 @@ describe('number formats with bare letters (#1204)', () => {
     }
     // the letters show the same quoted
     for (const code of ['0 kg', '#,##0 đ']) expect(formatValue(12.5, quotedFormat(code)).text).toBe(formatValue(12.5, code).text)
+  })
+})
+
+describe('a sparkline whose cells are gone (#1208)', () => {
+  const line = (f: string, cell: string) => `<x14:sparkline><xm:f>${f}</xm:f><xm:sqref>${cell}</xm:sqref></x14:sparkline>`
+  const make = (group = '', attrs = '') =>
+    open({
+      sheets: [
+        { name: 'Report', rows: rows([['a', 'b']]), tail: `<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="${X14}"><x14:sparklineGroups xmlns:xm="${XM}"><x14:sparklineGroup${attrs}>${group}<x14:sparklines>${line('Data!A1:C1', 'B1')}${line('Data!A2:C2', 'B2')}</x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>` },
+        { name: 'Data', rows: rows([[1, 2, 3], [4, 5, 6], [7, 8, 9]]) },
+      ],
+    })
+
+  test('its rows deleted: no formula, as Excel writes it; Undo gives it back', async () => {
+    const o = await make()
+    await o.load(1)
+    await op(o, { op: 'deleteRows', at: 0, n: 1 }, 1)
+    expect(await (await saved(o)).text(SHEET)).toContain('<x14:sparkline><xm:sqref>B1</xm:sqref></x14:sparkline>')
+    expect((await call(o, 'xlsx.sparklines', 0)).list.map((s: any) => [s.r, s.values])).toEqual([[1, [4, 5, 6]]])
+    await call(o, 'xlsx.undo')
+    expect(await (await saved(o)).text(SHEET)).toContain('<xm:f>Data!A1:C1</xm:f>')
+  })
+
+  test('its columns deleted, and the dates of a date axis', async () => {
+    const o = await make('<xm:f>Data!A3:C3</xm:f>', ' dateAxis="1"')
+    await o.load(1)
+    await op(o, { op: 'deleteRows', at: 2, n: 1 }, 1)
+    const xml = await (await saved(o)).text(SHEET)
+    expect(xml).not.toContain('dateAxis')
+    expect(xml).toContain('<xm:f>Data!A1:C1</xm:f>')
+    await op(o, { op: 'deleteCols', at: 0, n: 3 }, 1)
+    expect(await (await saved(o)).text(SHEET)).not.toContain('<xm:f>')
+  })
+
+  test('the sheet of the dates deleted', async () => {
+    const o = await make('<xm:f>Data!A3:C3</xm:f>', ' dateAxis="1"')
+    await call(o, 'xlsx.bookOp', { op: 'delete', index: 1 })
+    await saved(o)
   })
 })
