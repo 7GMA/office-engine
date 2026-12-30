@@ -1,7 +1,7 @@
 /** numbers of the clipboard: read back from what is shown, and written with the signs they have there (#1223, #1226, #1232) */
 import { describe, expect, test } from 'bun:test'
 import { formatValue, numberShown, type ShownSigns } from '../src/core/xlsx/numfmt'
-import { copyHtml, SHORT_DATE, writtenIn } from '../src/react/xlsx/html'
+import { copyHtml, serialFrom1900, SHORT_DATE, writtenIn } from '../src/react/xlsx/html'
 
 const COMMA: ShownSigns = { decimal: ',', group: '.' }
 const SPACE: ShownSigns = { decimal: ',', group: '\u00a0' }
@@ -77,5 +77,25 @@ describe('a cell of a program that says its signs', () => {
   })
   test('what is left open is read as if typed', () => {
     for (const [text, code] of [['TRUE', undefined], ['#N/A', undefined], ['', undefined], ['9-Dez', 'd-mmm'], ['Wort', '#,##0']]) expect([text, writtenIn(text!, code, COMMA)]).toEqual([text, undefined])
+  })
+})
+
+describe('what a cell shows does not say its value', () => {
+  test('words or digits that a format writes for every number', () => {
+    for (const [text, fmt] of [['ok', '"ok"'], ['low', '[<1]"low";"high"'], ['-', '"-"'], ['Q1', '"Q1"'], ['Q1', '[<5]"Q1";0'], ['low 1', '[<1]"low 1";"high 2"']]) expect([fmt, numberShown(text, fmt)]).toEqual([fmt, undefined])
+    expect(numberShown('-', '0;-0;"-"')).toBe(0)
+    for (const [text, fmt, v] of [['Q1 7', '"Q1" 0', 7], ['1.5E+03', '0.0E+00', 1500], ['150 k', '#,##0, "k"', 150000], ['12.5%', '0.0%', 0.125], ['0', '0', 0], ['999999999999999', '0', 999999999999999]] as const) expect([fmt, numberShown(text, fmt)]).toEqual([fmt, v])
+  })
+  test('a date that cannot be read is not the number its digits make, nor a point that groups nothing', () => {
+    for (const [text, fmt] of [['01.02.', 'dd\\.mm\\.'], ['02.2026', 'mm\\.yyyy'], ['1.2', 'd\\.m'], ['1.25', '#,##0.00'], ['1.2.3', '0']]) expect([text, fmt, typeof writtenIn(text, fmt, COMMA)]).not.toEqual([text, fmt, 'number'])
+    expect(writtenIn('1,50,000', '#,##0', POINT)).toBe(150000)
+  })
+  test('a time and a duration of a 1904 book are not moved by four years', () => {
+    expect(serialFrom1900(0.5, 'h:mm', true)).toBe(0.5)
+    expect(serialFrom1900(1.5, '[h]:mm', true)).toBe(1.5)
+    expect(serialFrom1900(44592, 'm/d/yyyy', true)).toBe(46054)
+    expect(serialFrom1900(44592.5, 'h:mm', true)).toBe(46054.5)
+    expect(serialFrom1900(0.25, '[Red]m/d/yyyy h:mm', true)).toBe(1462.25)
+    expect(serialFrom1900(0.25, '[Red]h:mm', true)).toBe(0.25)
   })
 })

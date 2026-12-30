@@ -311,3 +311,46 @@ test('an Undo of a sort that a cut table has moved into leaves the rows, and wha
   await same([a, b])
   expect(await where()).toEqual(before)
 })
+
+describe('Undo of a step of several operations is taken in its turn', () => {
+  test('two presses at once, the step on top a cut: the older one comes after it', async () => {
+    const { a, b } = await two()
+    const start = await same([a, b])
+    await a.client.call('xlsx.set', 0, [{ ...at('H9'), input: 'typed' }])
+    await cutPaste(a, 'H9', 'H12')
+    await same([a, b])
+    await Promise.all([a.client.call('xlsx.undo'), a.client.call('xlsx.undo')])
+    expect(await same([a, b])).toEqual(start)
+  }, 30000)
+
+  test('a column put into the table arrives while the step is asked about: none of it is taken back', async () => {
+    const { a, b } = await two()
+    await cutPaste(a, 'A1:D6', 'B3', 0, 1)
+    await same([a, b])
+    const direct = a.client.direct.bind(a.client)
+    let asked = false
+    ;(a.client as any).direct = async (m: string, ...args: any[]) => {
+      const r = await (direct as any)(m, ...args)
+      if (m === 'collab.xlsx.whole' && !asked) {
+        asked = true
+        await b.client.call('xlsx.sheetOp', 1, { op: 'insertCols', at: 2, n: 1 })
+        await sleep(100)
+      }
+      return r
+    }
+    await a.client.call('xlsx.undo')
+    await same([a, b])
+    expect((await b.client.call('xlsx.cell', 0, 1, 0))?.value ?? '').not.toBe('pen')
+  }, 30000)
+
+  test('a filter put where the table was: the table stays where it was cut to', async () => {
+    const { a, b } = await two()
+    await cutPaste(a, 'A1:D6', 'H1')
+    await same([a, b])
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filter', range: range('A1:D6') })
+    await same([a, b])
+    await a.client.call('xlsx.undo')
+    await same([a, b])
+    expect((await header(b)).at).toBe('0:0,7')
+  }, 30000)
+})

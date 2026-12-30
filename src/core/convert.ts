@@ -400,12 +400,14 @@ function writesPoint(sample: string, cut: boolean): boolean {
   // (`25.000` cut after `25.00` would say the opposite)
   if (cut || sample.length > SIGNS_SAMPLE) fields.pop()
   let points = 0
-  // One number that only a decimal point can be in (`1.25`) says it for all, however many `3.140` are beside it, where
-  // none has a decimal comma and none is grouped twice (`1.250.000`; what begins `0.` says it beside those too).
+  // One number that only a decimal point can be in (`1.25`) says it for all, however many `3.141` are beside it, where
+  // none has a decimal comma and none is grouped twice (`1.250.000`; what begins `0.` says it beside those too). Not
+  // beside round ones alone (`1.500`, `12.000`): those are thousands, and `2.10` a version, a time or a chapter.
   let point = false
   let below = false
   let comma = false
   let twice = false
+  let round = true
   for (const raw of fields) {
     // (by steps: a pattern for spaces at the end is tried from every one of them, over a run of them quadratic)
     let f = raw.trim()
@@ -418,6 +420,7 @@ function writesPoint(sample: string, cut: boolean): boolean {
     } else if (GROUPED_BY_POINTS.test(f)) {
       if (ADDRESS.test(f)) continue
       twice ||= f.indexOf('.') !== f.lastIndexOf('.')
+      round &&= f.endsWith('0')
       points--
     } else if (SAYS_POINT.test(f)) {
       point = true
@@ -425,7 +428,7 @@ function writesPoint(sample: string, cut: boolean): boolean {
       points++
     }
   }
-  return points > 0 || (!comma && (below || (point && !twice)))
+  return points > 0 || (!comma && (below || (point && !twice && !round)))
 }
 
 /** the currency signs a number may begin with, and those it may end with after a space */

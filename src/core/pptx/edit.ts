@@ -636,7 +636,8 @@ function fillXml(A: string, color: string | null) {
   return hex ? el(A + 'solidFill', {}, [el(A + 'srgbClr', { val: hex })]) : el(A + 'noFill')
 }
 
-function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text?: string, rid?: string, svg?: string): string {
+/** `lang`: the language of its text */
+function shapeXml(kind: string, id: number, box: Box, A: string, P: string, lang: string, text?: string, rid?: string, svg?: string): string {
   const off = `<${A}off x="${emu(box.x)}" y="${emu(box.y)}"/><${A}ext cx="${emu(box.w)}" cy="${emu(box.h)}"/>`
   if (kind === 'image') {
     return (
@@ -645,7 +646,7 @@ function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text
       `<${P}spPr><${A}xfrm>${off}</${A}xfrm><${A}prstGeom prst="rect"><${A}avLst/></${A}prstGeom></${P}spPr></${P}pic>`
     )
   }
-  const para = (t: string) => `<${A}p><${A}r><${A}rPr lang="en-US" dirty="0"/><${A}t>${escText(t)}</${A}t></${A}r></${A}p>`
+  const para = (t: string) => `<${A}p><${A}r><${A}rPr lang="${lang}" dirty="0"/><${A}t>${escText(t)}</${A}t></${A}r></${A}p>`
   if (kind === 'text') {
     return (
       `<${P}sp><${P}nvSpPr><${P}cNvPr id="${id}" name="TextBox ${id}"/><${P}cNvSpPr txBox="1"/><${P}nvPr/></${P}nvSpPr>` +
@@ -665,7 +666,7 @@ function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text
     `<${P}spPr><${A}xfrm>${off}</${A}xfrm><${A}prstGeom prst="${escAttr(String(kind))}"><${A}avLst/></${A}prstGeom></${P}spPr>` +
     `<${P}style><${A}lnRef idx="2"><${A}schemeClr val="accent1"><${A}shade val="50000"/></${A}schemeClr></${A}lnRef><${A}fillRef idx="1"><${A}schemeClr val="accent1"/></${A}fillRef>` +
     `<${A}effectRef idx="0"><${A}schemeClr val="accent1"/></${A}effectRef><${A}fontRef idx="minor"><${A}schemeClr val="lt1"/></${A}fontRef></${P}style>` +
-    `<${P}txBody><${A}bodyPr rtlCol="0" anchor="ctr"/><${A}lstStyle/><${A}p><${A}pPr algn="ctr"/>${text ? `<${A}r><${A}rPr lang="en-US" dirty="0"/><${A}t>${escText(text)}</${A}t></${A}r>` : ''}<${A}endParaRPr lang="en-US" dirty="0"/></${A}p></${P}txBody></${P}sp>`
+    `<${P}txBody><${A}bodyPr rtlCol="0" anchor="ctr"/><${A}lstStyle/><${A}p><${A}pPr algn="ctr"/>${text ? `<${A}r><${A}rPr lang="${lang}" dirty="0"/><${A}t>${escText(text)}</${A}t></${A}r>` : ''}<${A}endParaRPr lang="${lang}" dirty="0"/></${A}p></${P}txBody></${P}sp>`
   )
 }
 
@@ -1073,7 +1074,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         const [id] = allocIds(nodes, op.id, 1, taken())
         const media = op.rid ? (await pres.pkg.rels(path)).get(op.rid)?.target : undefined
         const svg = media ? pres.svgOf.get(media) : undefined
-        const xml = shapeXml(op.kind, id, op.box, A, P, op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
+        const xml = shapeXml(op.kind, id, op.box, A, P, await textLang(pres, relOfType(rels, 'slideLayout')?.target), op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
         tree.c.push(parseRaw(xml)[0])
         continue
       }
@@ -1320,17 +1321,32 @@ async function layoutHolders(pres: PptxPresentation, layoutPath: string): Promis
   })
 }
 
-/** an empty placeholder of a slide for the layout's `ph`; `name` as the layout writes it */
-const emptyHolder = (ph: Placeholder & { name?: string }, id: number, A: string, P: string) =>
+/**
+ * The language new text gets on a slide with the layout `layoutPath`: that of the layout's own text, else of its master's.
+ * (Not that of the slides: every copy of a shared document has the same layouts at any moment, but not the same text.)
+ */
+async function textLang(pres: PptxPresentation, layoutPath: string | undefined): Promise<string> {
+  const master = layoutPath && relOfType(await pres.pkg.rels(layoutPath), 'slideMaster')?.target
+  for (const path of [layoutPath, master]) {
+    if (!path || !pres.pkg.has(path)) continue
+    const lang = /<(?:[\w.-]+:)?(?:rPr|endParaRPr)\s(?:[^>]*\s)?lang="([\w-]+)"/.exec(await pres.pkg.text(path))?.[1]
+    if (lang) return lang
+  }
+  return 'en-US'
+}
+
+/** an empty placeholder of a slide for the layout's `ph`; `name` as the layout writes it, `lang`: the language of its text */
+const emptyHolder = (ph: Placeholder & { name?: string }, id: number, A: string, P: string, lang: string) =>
   `<${P}sp><${P}nvSpPr><${P}cNvPr id="${id}" name="${escAttr(ph.name ?? `Placeholder ${id}`)}"/><${P}cNvSpPr><${A}spLocks noGrp="1"/></${P}cNvSpPr>` +
   `<${P}nvPr><${P}ph${ph.type ? ` type="${escAttr(ph.type)}"` : ''}${ph.idx ? ` idx="${escAttr(ph.idx)}"` : ''}/></${P}nvPr></${P}nvSpPr>` +
-  `<${P}spPr/><${P}txBody><${A}bodyPr/><${A}lstStyle/><${A}p><${A}endParaRPr lang="en-US" dirty="0"/></${A}p></${P}txBody></${P}sp>`
+  `<${P}spPr/><${P}txBody><${A}bodyPr/><${A}lstStyle/><${A}p><${A}endParaRPr lang="${lang}" dirty="0"/></${A}p></${P}txBody></${P}sp>`
 
 async function newSlideXml(pres: PptxPresentation, layoutPath: string | undefined): Promise<string> {
   let shapes = ''
   if (layoutPath) {
     let id = 2
-    for (const ph of await layoutHolders(pres, layoutPath)) if (!FOOTERS.includes(ph.type ?? '')) shapes += emptyHolder(ph, id++, 'a:', 'p:')
+    const lang = await textLang(pres, layoutPath)
+    for (const ph of await layoutHolders(pres, layoutPath)) if (!FOOTERS.includes(ph.type ?? '')) shapes += emptyHolder(ph, id++, 'a:', 'p:', lang)
   }
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:spTree>` +
@@ -1416,7 +1432,8 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   const add = free.filter((f) => !FOOTERS.includes(f.type ?? ''))
   if (add.length) {
     const ids = allocIds(nodes, want, add.length, deletedIds(pres.deleted.get(path)))
-    const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P))[0])
+    const lang = await textLang(pres, layout)
+    const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P, lang))[0])
     const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
     tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
     tree.self = false

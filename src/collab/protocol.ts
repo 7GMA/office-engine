@@ -288,6 +288,7 @@
  *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
  *   edit's `lines` which paragraph went where when the words do not say it). A paste
  *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
+ *   The text of a new slide, shape or placeholder is in the language of the slide's layout, not in US English.
  *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
  *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them.
  *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell

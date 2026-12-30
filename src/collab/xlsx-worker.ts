@@ -476,7 +476,9 @@ export class XlsxCollabWorker {
       const g = then.at
       const over = (o: Range) => o.r0 <= g.r1 && o.r1 >= g.r0 && o.c0 <= g.c1 && o.c1 >= g.c0
       if (tables.some((o) => o.sheet === sheets[on]!.name && !moves.some((x) => x.part === o.part) && over(o))) return null
-      if (sheetsData.get(on)?.merges.some(over)) return null
+      const d = sheetsData.get(on)
+      // (nor over the filter of the sheet: a table pasted there is refused)
+      if (d && (d.merges.some(over) || (d.filter && over(d.filter)))) return null
     }
     return recs.map((x, i): Peer | null => {
       if (!x) return null

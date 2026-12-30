@@ -49,9 +49,9 @@ export interface PastedPara {
   align?: Align
   /** a paragraph that is not read from text: a diagram's drawing (see `htmlParas`) */
   atom?: ImportPara
-  /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has */
   /** the `<br>` of a file that ends the block it stands in, left out of the runs */
   br?: LElement
+  /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has. Of a cell of a file: the look the cell gives its text */
   blank?: RunSet
   /** a paste: what our own clipboard says of the paragraph (see docx/own-para.ts) */
   own?: OwnPara
@@ -63,7 +63,7 @@ export interface Read {
   /** an element read as a whole, in place of what it holds: its paragraphs, or null to read it as usual */
   special?: (el: LElement) => PastedPara[] | null
   /** set by the reading: what of the page is not shown, and where the table cell being read stands */
-  hidden?: (el: HElement) => boolean
+  hidden?: (el: HElement) => boolean | 'unseen'
   place?: Place
   /** a mail's: whether the message carries a picture of this address (`cid:…`), which then comes out with it as `target` */
   picture?: (src: string) => boolean
@@ -347,7 +347,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   // (a page's or a table's is behind the text, not of it; a cell and a row of cells are filled with theirs, see `tableOf`)
   if (!base.paste && BACKED.test(el.tagName)) {
     const back = attrHex(el.getAttribute('bgcolor'))
-    if (back) s.box = CELLS.test(el.tagName) ? undefined : back
+    if (back) s.box = back
   }
   const st = base.look?.(el) ?? el.style
   if (st.fontWeight) s.b = st.fontWeight === 'bold' || st.fontWeight === 'bolder' || Number(st.fontWeight) >= 600
@@ -404,7 +404,7 @@ function light(color: string | undefined): boolean {
 }
 
 /** the background text is given: its own, or, light text in a dark box, that of the box: without it, it would not be seen */
-export const backOf = (c: Ctx): string | undefined => c.hl ?? (c.box && light(c.color) && !light(c.box) ? c.box : undefined)
+export const backOf = (c: Ctx): string | undefined => (c.box && light(c.color) && !light(c.box) && (!c.hl || light(c.hl)) ? c.box : c.hl)
 
 function toRun(text: string, c0: Ctx): Inline {
   const hl = backOf(c0)
@@ -973,7 +973,7 @@ function widthOf(el: HElement): PastedWidth {
 }
 
 /** the widths of the columns of `table`, read as `rows`: those of its `<col>`, else of the first cell in each that is of this column alone and has one */
-function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement) => boolean): PastedWidth[] {
+function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement) => boolean | 'unseen'): PastedWidth[] {
   // (what no cell of so many rows says, none of a long table does)
   rows = rows.slice(0, 1000)
   const cols: PastedWidth[] = []
@@ -997,7 +997,7 @@ function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement
   const taken: boolean[][] = []
   const out: PastedWidth[] = []
   // (what `rows` was read from)
-  const all = shownRows(table, (el) => !hidden?.(el))
+  const all = shownRows(table, (el) => inTable(el, hidden?.(el)))
   rows.forEach((row, r) => {
     let g = 0
     row.forEach((c, i) => {
@@ -1010,6 +1010,9 @@ function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement
   })
   return Array.from(out, (w) => w ?? {})
 }
+
+/** whether a row or a cell of a paste is one of its table: a cell that is only not visible keeps its place, empty */
+const inTable = (el: HElement, hidden: boolean | 'unseen' | undefined) => !hidden || (hidden === 'unseen' && el.tagName !== 'TR' && !/^T(?:HEAD|BODY|FOOT)$/.test(el.tagName))
 
 interface ShownRow {
   tr: HElement
@@ -1027,7 +1030,11 @@ function even(rows: ShownRow[]): boolean {
     let g = 0
     for (const c of row.cells) {
       while (ends[g] > y) g++
-      for (const to = g + c.colSpan; g < to; g++) ends[g] = y + c.rowSpan
+      for (const to = g + c.colSpan; g < to; g++) {
+        // (a span that runs into a cell from above is not one of this table)
+        if (ends[g] > y) return false
+        ends[g] = y + c.rowSpan
+      }
     }
     const n = ends.filter((end) => end > y).length
     return (width ??= n) === n
@@ -1087,8 +1094,12 @@ const background = (el: HElement, look: HStyle) => hex(look.backgroundColor) ?? 
 export function lookIn(el: HElement, base: Ctx): Ctx {
   const s = styleOf(el, base)
   if (!/^T(?:ABLE|R|D|H|HEAD|BODY|FOOT)$/.test(el.tagName)) return s
-  if (background(el, base.look?.(el) ?? el.style)) {
-    delete s.hl
+  const fill = background(el, base.look?.(el) ?? el.style)
+  if (fill) {
+    // (over a background that is behind the table, the text of a file has that of the cells: the page's is in the
+    // document's *Normal* style, which would show in the cells where the text has none of its own)
+    if (base.hl && !base.paste) s.hl = fill
+    else delete s.hl
     delete s.box
   }
   return s
@@ -1116,7 +1127,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     return is
   }
   // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
-  const shown = (el: HElement) => !(file || c.paste) || !read.hidden!(el)
+  const shown = (el: HElement) => (c.paste ? inTable(el, read.hidden!(el)) : !file || !read.hidden!(el))
   // (those of a file are as written: a save goes back to its cells)
   return shownRows(table, shown, !c.paste).map(({ tr, part, cells }) => {
     const of = partOf(part)
@@ -1131,8 +1142,13 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
       const cc = within(el, rc)
       if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
-      if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
+      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
+      if (file) {
+        if (!paras.length) paras.push({ runs: [], el: el as LElement })
+        // (what is typed in it, or in a cell made like it, has the look the cell gives its text)
+        const look = (toRun('', cc) as { d?: RunSet }).d
+        if (look) for (const p of paras) p.blank ??= look
+      }
       return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })

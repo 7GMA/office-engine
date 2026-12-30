@@ -160,7 +160,7 @@ export interface XlsxLocalSel {
 
 export class XlsxCollab implements Adapter<XOp> {
   submit?: (op: XOp) => Promise<unknown>
-  submitAll?: (ops: XOp[]) => Promise<unknown[]>
+  submitAll?: (ops: XOp[], check?: () => Promise<boolean>) => Promise<unknown[] | null>
   nextId?: () => string
   onPresence?: (p: XlsxPresence) => void
   /** the revision of the editor that made what is applied (see `Adapter.madeAt`) */
@@ -542,7 +542,7 @@ export class XlsxCollab implements Adapter<XOp> {
       if (this.redoStack === cleared && !cleared.length && !entries.some((e) => e && !of.includes(e))) this.redoStack = redo
       this.publishHistory()
     }
-    return this.submitAll!(ops).then(
+    return (this.submitAll!(ops) as Promise<unknown[]>).then(
       (all) => {
         // (only now: one that is refused takes the place of none)
         while (this.undoStack.length > 200) {
@@ -677,21 +677,23 @@ export class XlsxCollab implements Adapter<XOp> {
    */
   private async back(steps: Own[], which: 'prev' | 'next', only = false): Promise<unknown> {
     const done = this.done
-    // of a step of several, all or nothing: asked before any is taken
-    let whole: (Peer | null)[] | null | undefined
-    if (steps.length > 1) {
-      whole = await this.whole(steps, which)
-      if (!whole) {
+    const ops = this.reverts(steps, which)
+    // of a step of several, all or nothing: asked when its turn comes, right before it is taken
+    const check = async () => {
+      const whole = await this.whole(steps, which)
+      this.withPeers(ops, steps, whole).forEach((op, i) => (ops[i].peers = op.peers))
+      return !!whole
+    }
+    let all: (XlsxEditResult | null)[]
+    try {
+      const made = (await this.submitAll!(ops, steps.length > 1 ? check : undefined)) as (XlsxEditResult | null)[] | null
+      if (!made) {
         this.pass(...steps)
         this.client.notify('collab:left', which === 'prev' ? 'undo' : 'redo')
         if (only || this.done !== done) return null
         return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
       }
-    }
-    const ops = this.withPeers(this.reverts(steps, which), steps, whole)
-    let all: (XlsxEditResult | null)[]
-    try {
-      all = (await this.submitAll!(ops)) as (XlsxEditResult | null)[]
+      all = made
     } catch (err) {
       // (too large to share, and it stays so)
       if ((err as Error).message === TOO_LARGE) this.pass(...steps)

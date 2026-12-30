@@ -410,7 +410,8 @@ export function pageLook(root: LElement): RunSet {
 
 function htmlDocx(html: string): Promise<Blob> {
   const { root, paras } = readPage(html)
-  return parasToDocx(importParas(paras, { levels: true }), { page: { look: pageLook(root) } })
+  const look = pageLook(root)
+  return parasToDocx(importParas(paras, { levels: true, look }), { page: { look } })
 }
 
 /** HTML: the page's text, its lists with their levels, its tables, its diagram blocks as drawings */

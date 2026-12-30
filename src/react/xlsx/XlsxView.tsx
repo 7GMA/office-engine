@@ -30,7 +30,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { dateOf, formatValue, isDateFormat, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
+import { dateOf, formatValue, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
 import { shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
@@ -62,7 +62,7 @@ import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth, runCss } from './measure'
 import { useDocFonts } from '../common/fonts'
-import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, SHORT_DATE, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
+import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, serialFrom1900, SHORT_DATE, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
@@ -5121,7 +5121,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       for (let y = 0; y <= m.r1 - m.r0; y++) for (let x = 0; x <= m.c1 - m.c0; x++) spans.set(`${i + y},${m.c0 - c0 + x}`, x || y ? 'covered' : { span: [m.r1 - m.r0 + 1, m.c1 - m.c0 + 1] })
     }
     // (other programs count their days from 1900)
-    const from1900 = (v: number | boolean | undefined, fmt: string | undefined) => (typeof v === 'number' && meta.date1904 && isDateFormat(fmt ?? '') ? v + 1462 : v)
+    const from1900 = (v: number | boolean | undefined, fmt: string | undefined) => (typeof v === 'number' ? serialFrom1900(v, fmt, !!meta.date1904) : v)
     return (i: number, j: number): CopiedCell | 'covered' | undefined => {
       const merged = spans.get(`${i},${j}`)
       if (merged === 'covered') return merged
