@@ -316,8 +316,13 @@
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
  * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
  *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.
+ * - 135: text of a slide is put together by paragraph and within it: a text edit says what it was made of (`was`), and a
+ *   copy whose text another has changed since keeps both, as does a shared undo of it. A copy of before writes the
+ *   edit over the other's. A border set or cleared on an edge of a sheet is that of both cells beside it. A formula pasted
+ *   on another sheet names the sheet of the names it uses. A row put in below the header rows of a table says that it is
+ *   none of them (`header: false`).
  */
-export const OPS_REV = 130
+export const OPS_REV = 135
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

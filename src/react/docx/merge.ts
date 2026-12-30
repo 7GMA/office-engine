@@ -399,9 +399,9 @@ interface Row {
  * `a` moved past `b`: the change that makes of the paragraphs as `b` left them those with both changes in them (the same
  * as `b` moved past `a` makes). Of a look both gave the same text, that of `a` stays, or that of `b` with `earlier`.
  * Null: nothing of `a` is left to do; undefined: they are not of the same paragraphs, or what each is of the others is
- * not known.
+ * not known. `once`: `a` brings back what was deleted, and what `b` brought back in the same place is not put in again.
  */
-export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit | null | undefined {
+export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false, once = false): ParaEdit | null | undefined {
   // the paragraphs of both in a row
   const inB = b.before.indexOf(a.before[0])
   const inA = inB < 0 ? a.before.indexOf(b.before[0]) : 0
@@ -522,7 +522,7 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit 
       const pa = putIn(A, ax!, x[2])
       const pb = putIn(B, by!, y[2])
       // the same paragraphs brought back by both (each undid the same join): once
-      if (pa.pids.length && pa.text === pb.text && pa.pids.every((p, k) => p === pb.pids[k])) theirs()
+      if ((pa.pids.length && pa.text === pb.text && pa.pids.every((p, k) => p === pb.pids[k])) || (once && x[1] === y[1] && pa.text === pb.text)) theirs()
       else if (isFirst(A, pa, x[1], B, pb, y[1])) mine(), theirs()
       else theirs(), mine()
     } else mine(), theirs()

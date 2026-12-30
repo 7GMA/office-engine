@@ -1,4 +1,5 @@
 import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
+import { NO_PLACE } from './holders'
 import { linkedFrame } from './linked'
 import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
@@ -1140,7 +1141,7 @@ export class PptxPresentation {
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
    * references they were built from (see `intern`). `size`: what the text takes, for a shape that grows to it.
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves }, step: boolean, size?: TextSize): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves; merged?: true }, step: boolean, size?: TextSize): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1159,7 +1160,7 @@ export class PptxPresentation {
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     dropDeadLinks(origShape, await this.pkg.rels(p))
-    const { nodes, map, lines } = make(key, origShape, shape)
+    const { nodes, map, lines, merged } = make(key, origShape, shape)
     await this.linkRels(p, nodes)
     // (given as XML by a copy that made them before a slide they link to went)
     const rels = await this.pkg.rels(p)
@@ -1185,7 +1186,7 @@ export class PptxPresentation {
       const now = paragraphsOf(shape)
       retime(curNodes, sid, movesOf(lines, said, now), now.length)
     }
-    const read = size && !cell ? await this.slide(index) : undefined
+    const read = size && !cell && !merged ? await this.slide(index) : undefined
     const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
@@ -1203,7 +1204,8 @@ export class PptxPresentation {
       }
       this.redoStack = []
     }
-    return this.slide(index)
+    const model = await this.slide(index)
+    return merged ? { ...model, merged } : model
   }
 
   /**
@@ -1292,9 +1294,13 @@ export class PptxPresentation {
    * into them, so every copy that holds the shape writes the same. `map`: the references they were built from here,
    * when they were (the copy that made the edit). `lines`: where the paragraphs went, as that copy saw it.
    */
-  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize, lines?: ParaMoves): Promise<SlideModel> {
+  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize, lines?: ParaMoves, combine?: (cur: RNode[], nodes: RNode[]) => { paras: RNode[]; to: number[] } | undefined): Promise<SlideModel> {
     const nodes = xml.map(paraNode)
-    return this.writeParas(index, sid, cell, () => ({ nodes, map, lines }), step, size)
+    return this.writeParas(index, sid, cell, (_key, _orig, shape) => {
+      const both = combine?.(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes)
+      // (what was measured, and where the lines went as its author saw them, was of its text alone)
+      return both ? { nodes: both.paras, merged: true as const, lines: { was: markOfLines(paragraphsOf(shape)), to: both.to } } : { nodes, map, lines }
+    }, step, size)
   }
 
   /**
@@ -2202,7 +2208,8 @@ class SlideRenderer {
     const chain: XEl[] = []
     const t = masterType(ph.type)
     if (part === this.slide) {
-      const lph = this.layout ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
+      // (one the layout has no place for takes its look from the master alone)
+      const lph = this.layout && ph.idx !== NO_PLACE ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
       const lt = lph ? phOf(lph)?.type ?? t : t
       const mph = this.master?.byType.get(masterType(lt)) ?? this.master?.byType.get(t)
       if (mph) chain.push(mph)

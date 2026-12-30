@@ -359,7 +359,9 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (deco.includes('line-through')) s.strike = true
   if (st.textDecoration === 'none' && el.tagName !== 'A') s.u = undefined
   const c = hex(st.color)
-  if (c) s.color = c
+  // (PowerPoint and Word also write out what a text color of their theme looks like: where it is pasted, the text has
+  // that theme's own. A light one is there for the fill behind it, which is pasted too, and stays)
+  if (c && !(base.paste && THEME_TEXT.test(el.getAttribute('style') ?? ''))) s.color = c
   const bg = hex(st.backgroundColor)
   if (bg && bg !== '#ffffff') s.hl = bg
   // (white is the page's own, so none: but over another one, which it covers. A cell is filled with it)
@@ -493,6 +495,12 @@ function lengthPt(v: string | null | undefined): number {
   return m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'pt' ? 1 : 0.75) * 10) / 10 : 0
 }
 
+/** an outline level of PowerPoint's clipboard: `O` the first, `O1` the one under it */
+const OUTLINE = /(?:^|\s)O([1-8])?(?=\s|$)/
+/** the bullet or number PowerPoint writes as text of its own, in front of a paragraph */
+const PPT_MARKER = /(?:^|;)\s*mso-special-format:\s*["']?(?:num)?bullet/i
+const THEME_TEXT = /mso-style-textfill-fill-themecolor:\s*(?:text|tx|dark|dk)\d/i
+
 /** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`) and what names its list, looked for once in each declaration */
 function msoList(css: string): { level: number; list: string } | null {
   for (const decl of css.split(';')) {
@@ -618,6 +626,26 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const kinds = new WeakMap<object, string>()
   /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
   const wordLists = new Map<string, { id: object; last: { n: number; fmt?: string }[] }>()
+  /** the level of the block being read, where PowerPoint says it */
+  let outline = 0
+  /** makes `p` the item of a list at `level` that `marker` stands in front of; `of`: what is known of that list */
+  const asItem = (p: PastedPara, level: number, marker: string, key: string) => {
+    let of = wordLists.get(key)
+    if (!of) wordLists.set(key, (of = { id: {}, last: [] }))
+    const before = of.last[level]
+    // (one that numbers, but as no document does ("1a."), is the next one of its list)
+    const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
+    p.list = said ? 'number' : 'bullet'
+    if (level) p.level = level
+    if (said) {
+      p.listId = of.id
+      if (said.fmt) p.fmt = said.fmt
+      // (one that goes on, or begins at 1, need not say it)
+      if (said.n !== (before?.n ?? 0) + 1) p.start = said.n
+      of.last[level] = said
+    }
+    of.last.length = Math.min(of.last.length, level + 1)
+  }
   /** the paragraph of the list item opened last */
   let item: PastedPara | null = null
   const waits = (p: PastedPara | null) => (p?.runs.every((r) => r.t === 'text' && r.text === ' ') ? p : null)
@@ -683,6 +711,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       // Word writes the list marker as text of its own, in an element it marks to be ignored: the paragraph is the item
       if (/mso-list:\s*ignore/i.test(css)) {
         if (cur) markers.set(cur, textOf(el).replace(/\s+/g, ''))
+        continue
+      }
+      if (c.paste && PPT_MARKER.test(css)) {
+        const p: PastedPara = cur ?? para()
+        if (!p.list && !p.heading) asItem(p, outline, textOf(el).replace(/\s+/g, ''), 'PowerPoint')
         continue
       }
       const tabs = c.paste ? msoTabs(el, css) : 0
@@ -818,30 +851,16 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         if (inner && kind) kinds.set(inner, kind)
         const around = host
         if (c.paste && el.tagName === 'LI') host = made!
+        const outerOutline = outline
+        const said = c.paste ? OUTLINE.exec(el.getAttribute('class') ?? '') : null
+        if (said) outline = Number(said[1] ?? 0)
         walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), inner)
+        outline = outerOutline
         if (el.tagName === 'OL') starts[nextDepth] = undefined
         host = around
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoList(css) : null
-        if (made && mso) {
-          const { level } = mso
-          let of = wordLists.get(mso.list)
-          if (!of) wordLists.set(mso.list, (of = { id: {}, last: [] }))
-          const marker = markers.get(made) ?? ''
-          const before = of.last[level]
-          // (one that numbers, but as no document does ("1a."), is the next one of its list)
-          const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
-          made.list = said ? 'number' : 'bullet'
-          if (level) made.level = level
-          if (said) {
-            made.listId = of.id
-            if (said.fmt) made.fmt = said.fmt
-            // (one that goes on, or begins at 1, need not say it)
-            if (said.n !== (before?.n ?? 0) + 1) made.start = said.n
-            of.last[level] = said
-          }
-          of.last.length = Math.min(of.last.length, level + 1)
-        }
+        if (made && mso) asItem(made, mso.level, markers.get(made) ?? '', mso.list)
         // (an empty first block leaves the item waiting for its text)
         cur = own && cur === own ? waits(own) : null
         place = outer

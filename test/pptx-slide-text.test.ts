@@ -921,7 +921,7 @@ describe('in a room, only what a person typed and undid again, with nobody else 
     }, 30_000)
 
   // each person's history against the rule of one that passes nothing over: every write is a step, but those of an
-  // entry that was all undone while nobody else wrote the text
+  // entry that was all undone while nobody else wrote the text (an entry begins anew where the box took another's text)
   async function play(r: Room, seed: number) {
     let x = seed
     const pick = (n: number) => (x = (x * 48271) % 2147483647) % n
@@ -954,6 +954,11 @@ describe('in a room, only what a person typed and undid again, with nobody else 
         p.steps++
         p.writes++
         p.wrote++
+        // a write that found another's text in the box's: the box takes it, and is entered anew from here
+        if (!box.editor.typed) {
+          p.wrote = 0
+          p.others = o.writes
+        }
       } else {
         const undo = does < 5 && box.editor.typed
         if (undo) {

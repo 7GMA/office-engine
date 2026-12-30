@@ -5,6 +5,8 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
+import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
+import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
   clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
@@ -1298,17 +1300,11 @@ async function pickLayout(pres: PptxPresentation, refSlide: string | undefined, 
   return layouts.find((l) => LAYOUT_TYPES[want!].includes(l.type))?.path ?? current ?? layouts[0]?.path
 }
 
-interface Placeholder {
-  type?: string
-  idx?: string
-}
 const phElement = (shape: RNode): RNode | undefined => {
   const nv = shape.c.find((c): c is RNode => isNode(c) && /^nv.*Pr$/.test(local(c.q)))
   return kidOf(kidOf(nv, 'nvPr'), 'ph')
 }
 const holderOf = (ph: RNode): Placeholder => ({ type: getAttr(ph, 'type'), idx: getAttr(ph, 'idx') })
-/** which placeholders may stand for one another: the two titles; text and content of any kind, a subtitle among them */
-const phClass = (p: Placeholder) => (p.type === 'title' || p.type === 'ctrTitle' ? 'title' : !p.type || ['body', 'obj', 'subTitle'].includes(p.type) ? 'body' : p.type)
 /** those a new slide does not get, and a change of layout does not add */
 const FOOTERS = ['dt', 'ftr', 'sldNum']
 
@@ -1369,10 +1365,44 @@ function emptyShape(shape: RNode): boolean {
   return !held
 }
 
+/** the `a:blipFill` of a shape that shows a picture */
+const pictureFill = (shape: RNode) => (local(shape.q) === 'pic' ? kidOf(shape, 'blipFill') : kidOf(kidOf(shape, 'spPr'), 'blipFill'))
+
+/** (a picture as the fill of a shape with text, or of a title, is its look: such a shape holds text) */
+const holdsOf = (shape: RNode, ph: Placeholder): Holds => {
+  const filled = () => !!pictureFill(shape) && ph.type !== 'title' && ph.type !== 'ctrTitle' && !kidsOf(kidOf(shape, 'txBody'), 'p').some((p) => rawItems(p).length)
+  return local(shape.q) === 'pic' || ph.type === 'pic' || filled() ? 'picture' : local(shape.q) === 'graphicFrame' ? 'object' : 'text'
+}
+
+/**
+ * Crops the picture of `shape`, in the frame `from` until now, for the frame `to` (see `cropFor`). Its own width over
+ * height is read from its file, else told by the frame it was in.
+ */
+async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, from: Box, to: Box, A: string): Promise<void> {
+  const fill = pictureFill(shape)
+  if (!fill || kidOf(fill, 'tile') || !(from.w > 0 && from.h > 0 && to.w > 0 && to.h > 0)) return
+  if (Math.abs(from.w / from.h - to.w / to.h) < 1e-3) return
+  let rect = kidOf(fill, 'srcRect')
+  const crop = ['l', 't', 'r', 'b'].map((k) => (Number(rect && getAttr(rect, k)) || 0) / 100000) as Crop
+  const blip = kidOf(fill, 'blip')
+  const part = blip && (await pres.pkg.rels(path)).get(getAttr(blip, 'r:embed') ?? '')?.target
+  const file = part && pres.pkg.has(part) ? pictureInfo(new Uint8Array(await (await pres.pkg.blob(part)).arrayBuffer())) : null
+  const picture = file?.w && file.h ? file.w / file.h : (from.w / (1 - crop[0] - crop[2])) / (from.h / (1 - crop[1] - crop[3]))
+  const next = cropFor(crop, picture, to.w / to.h)
+  if (!rect) {
+    rect = el(A + 'srcRect')
+    const at = fill.c.findIndex((c) => isNode(c) && local(c.q) === 'blip')
+    fill.c.splice(at + 1, 0, rect)
+    fill.self = false
+  }
+  ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
+}
+
 /**
  * Gives slide `index` the layout `layout`, as PowerPoint's *Layout* does: its placeholders take the types and numbers of
- * the layout's that match them (and with them their places, where they say none of their own); one with no match keeps
- * its place and what it holds, an empty one goes; the layout's others are added, empty.
+ * the layout's that match them (`matchHolders`), and with them their places, where they say none of their own, a picture
+ * cropped for its new one; one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
+ * an empty one goes; the layout's others are added, empty.
  */
 async function changeLayout(pres: PptxPresentation, index: number, layout: string, want?: unknown): Promise<SlideModel> {
   const info = pres.meta.slides[index]
@@ -1392,20 +1422,13 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), to: undefined as Placeholder | undefined }] : []
+    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
   })
-  const free = await layoutHolders(pres, layout)
-  const match = (fits: (a: Placeholder, b: Placeholder) => boolean) => {
-    for (const s of slide) {
-      if (s.to) continue
-      const i = free.findIndex((f) => fits(s.ph, f))
-      if (i >= 0) [s.to] = free.splice(i, 1)
-    }
-  }
-  match((a, b) => phClass(a) === phClass(b) && (a.idx ?? '0') === (b.idx ?? '0'))
-  match((a, b) => phClass(a) === phClass(b))
-  // (a picture, table or chart goes into a place for content)
-  match((a, b) => phClass(b) === 'body' && ['pic', 'chart', 'tbl', 'dgm', 'media', 'clipArt'].includes(a.type ?? ''))
+  const places = await layoutHolders(pres, layout)
+  matchHolders(slide, places).forEach((to, i) => (slide[i].to = to))
+  const free = places.filter((f) => !slide.some((s) => s.to === f))
+  // (the frames the pictures are in, before the layout is another)
+  for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
 
   let prefixes: Set<string> | undefined
   const rels = await pres.pkg.rels(path)
@@ -1429,6 +1452,8 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
         const box = await pres.placeOf(index, idOf(s.top)!)
         if (box) setXfrm(b, box, A, P)
       }
+      // (and takes nothing from a place of the new one that happens to have its number)
+      if (s.ph.type !== 'title' && s.ph.type !== 'ctrTitle') for (const b of s.all) if (phElement(b)) setAttr(phElement(b)!, 'idx', NO_PLACE)
     }
   }
   const add = free.filter((f) => !FOOTERS.includes(f.type ?? ''))
@@ -1445,13 +1470,24 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   pres.pkg.setPart(path, gen)
   await setLayoutRel(pres, path, layout)
   pres.touched = true
+  // the frames of the new layout are known now: a picture that takes one is cropped for it
+  let after = gen
+  const moved = slide.filter((s) => s.from)
+  if (moved.length) {
+    for (const s of moved) {
+      const to = await pres.placeOf(index, idOf(s.top)!)
+      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A)
+    }
+    after = serialize(nodes)
+    pres.pkg.setPart(path, after)
+  }
   await pres.syncText(path)
   // (the slide's relationships change with it: taken back as a change of the slide list is, both parts)
   pres.undoStack.push({
     path: '',
     before: '',
     after: '',
-    parts: [{ path, before, after: gen }, { path: rp, before: relsBefore, after: await pres.pkg.text(rp) }],
+    parts: [{ path, before, after }, { path: rp, before: relsBefore, after: await pres.pkg.text(rp) }],
     focus: [index, index],
   })
   if (pres.undoStack.length > 200) pres.undoStack.shift()
