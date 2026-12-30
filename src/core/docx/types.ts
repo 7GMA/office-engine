@@ -677,9 +677,9 @@ export interface TableSpec {
   cols: number[]
   /**
    * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`, `tc`: as `TableRow`
-   * (no `tc`: as the file has it); `hidden`: false where the row `src` is hidden and this one is not
+   * (no `tc`: as the file has it); `hidden`, `header`: false where the row `src` is hidden, or a header row, and this one is not
    */
-  rows: { src?: number; made?: boolean; before?: number; hidden?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
+  rows: { src?: number; made?: boolean; before?: number; hidden?: false; header?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
 }
 
 /**
@@ -926,6 +926,7 @@ export interface TableRow {
   made?: boolean
   h?: number
   exact?: boolean
+  /** repeated at the top of each page (w:tblHeader); false: the row `src` is, and this one is not (see `insertRow` of react/docx/tables) */
   header?: boolean
   /** the row was put in or deleted as a tracked change (w:trPr/w:ins, w:del); null: it was, and that is decided */
   tc?: TrackMark | null

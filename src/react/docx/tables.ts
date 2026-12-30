@@ -1,3 +1,4 @@
+import { headerRows } from '../../core/docx/structure'
 import { isHidden } from '../../core/docx/table-look'
 import type { Block, Paragraph, Table, TableCell, TableRow } from '../../core/docx/types'
 
@@ -145,6 +146,8 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, tc: undefined, made: true }
   // (nor a hidden one: one that is shown for its merged cell, see `isHidden`)
   if (row.hidden) row.hidden = false
+  // (nor a header row, put in below them all: it is the first one of what they are the header of)
+  if (row.header && target >= headerRows(t.rows)) row.header = false
   rows.splice(target, 0, row)
   return { ...t, rows }
 }

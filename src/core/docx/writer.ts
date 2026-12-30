@@ -3854,7 +3854,7 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
  * save. `paras` receives them, in document order, and `all` their ids with those of the other paragraphs in the table and
  * its text boxes, as they stand.
  */
-async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode }> {
+async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode; heads: number }> {
   let orig: RNode | undefined
   if (spec.item !== undefined) {
     const { item, nth } = placeOfTable(spec.item)
@@ -4144,6 +4144,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** the rows of the file that are written as themselves */
   const usedRows = new Set<RNode>()
   const trs: Unit[] = []
+  /** the header rows at the top (see `headerRows`) */
+  let heads = 0
   // the merged cells by the column they start at, `end` the row after their last one
   const cont = new Map<number, { end: number; span: number; cell: CellSpec; tc?: RNode }>()
   for (const [ri, row] of spec.rows.entries()) {
@@ -4165,6 +4167,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (trPr) setChange(trPr, row.tc, ['ins', 'del'])
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
+    if (trPr && row.header === false) removeKids(trPr, 'tblHeader')
+    const repeats = kidOf(trPr, 'tblHeader')
+    if (repeats && heads === ri && !/^(0|false|off|none)$/.test(getAttr(repeats, 'val', true) ?? '')) heads++
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
@@ -4315,7 +4320,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shifted) at.add(spec.item)
     else at.delete(spec.item)
   }
-  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr }
+  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr, heads }
 }
 
 /**
@@ -4340,7 +4345,7 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
     const { rows } = op.spec!
     const cols = columnsOf(op.spec!.cols.length, rows)
     placeCells(rows, (cell, ri, _ci, g) => {
-      const layer = doc.styles.tableLayer(styleId, partsAt(look, ri, g, cell.colSpan, rows.length, cols).map((p) => p[0]))
+      const layer = doc.styles.tableLayer(styleId, partsAt(look, ri, g, cell.colSpan, rows.length, cols, written.heads).map((p) => p[0]))
       for (const p of cell.paras) layers.set(p.pid, layer)
     })
   }
