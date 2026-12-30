@@ -825,6 +825,8 @@ export const de: Strings = {
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',
     cellsGone: 'Es wurde nichts geändert: Die ausgewählten Zellen sind nicht mehr da',
     notUndone: 'Rückgängig wurde nicht ausgeführt',
+    offlineStructure: 'Zeilen, Spalten und Blätter lassen sich nur bei bestehender Verbindung ändern. Es wurde nichts geändert.',
+    lostBehind: 'Die Verbindung ging verloren: Was Sie nach der Änderung an Zeilen oder Spalten eingegeben haben, wurde nicht übernommen.',
     stepLeftUndo: 'Nicht rückgängig gemacht: Andere haben die Zellen dieses Ausschneidens inzwischen geändert. Erneutes Rückgängig nimmt den Schritt davor zurück.',
     stepLeftRedo: 'Nicht wiederholt: Andere haben die Zellen dieses Ausschneidens inzwischen geändert.',
     notEntered: (text: string) => `Nicht eingegeben: ${text}`,

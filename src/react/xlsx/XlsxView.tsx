@@ -11,7 +11,7 @@ import { translateFormula } from '../../core/xlsx/formula'
 import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
+import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory, type LocalHistory } from '../../collab/hosts'
 import { TOO_LARGE } from '../../collab/protocol'
 import { claimFocus, isTextEntry, useForceUpdate, useSize } from '../common/hooks'
 import { Finder, type FindState } from './finder'
@@ -342,6 +342,8 @@ interface Clip extends CopyOnClipboard {
 }
 
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
+/** the commands that move cells: in a room they are applied only once the hub has ordered them */
+const SHIFTS = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols'])
 const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'outline', 'gridlines', 'colWidth', 'widen', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
 
 /** how long a key waits for an edit on its way, see `afterEdits` */
@@ -462,9 +464,9 @@ class XlsxStore {
   /** edit results applied (here or a collaborator's): charts read their cells again */
   edits = 0
   /** edits that undo / redo can still take back (counted here: the worker's history says nothing until asked) */
-  private standaloneHistory = { undo: 0, redo: 0 }
+  private standaloneHistory: LocalHistory = { undo: 0, redo: 0 }
   get history() { return getLocalHistory(this.client) ?? this.standaloneHistory }
-  set history(history: { undo: number; redo: number }) {
+  set history(history: LocalHistory) {
     if (!getLocalHistory(this.client)) this.standaloneHistory = history
   }
   private listeners = new Set<() => void>()
@@ -1006,6 +1008,17 @@ function tabLook(color: string | undefined): { className: string; style?: CSSPro
   return { className: 'de-tab de-tab-colored', style: { '--xlsx-tab': color, '--xlsx-tab-ink': ink } as CSSProperties }
 }
 
+/**
+ * Whether a command that every copy of a room has to apply in the same order (rows, columns, sheets, a file imported)
+ * cannot be given now: the room is not connected, and the command would wait without a word while what is typed next
+ * goes into cells that will have moved. Said.
+ */
+function unlinked(client: DocumentClient, say: (text: string) => void, text: string) {
+  if (!client.link || client.link.live()) return false
+  say(text)
+  return true
+}
+
 /** The row under the grid: the sheets' tabs and the selection's figures, which have a line of their own in a narrow viewer. */
 function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) {
   const [ref, size] = useSize<HTMLDivElement>()
@@ -1122,6 +1135,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       // the others are sent its cells, and this answers once they are in
       // The sheet is shown once, as soon as it is in the list (by its path: the one it was put after may be gone, and so
       // may it), but not to somebody who is typing in a cell by then: what comes next would go into another sheet.
+      if (unlinked(client, store.say, str.xlsx.offlineStructure)) return
       let shown = false
       const reveal = (res: XlsxEditResult) => {
         const at = shown || !res.added ? -1 : meta.sheets.findIndex((x) => x.path === res.added)
@@ -1171,6 +1185,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   /** `goTo`: the sheet to show after it, asked for once the list has changed */
   const bookOp = (op: BookOp, goTo?: () => string) => store.carry(changeBook(op, goTo))
   const changeBook = async (op: BookOp, goTo?: () => string) => {
+    if (unlinked(client, setSaid, str.xlsx.offlineStructure)) return
     const gone = op.op === 'delete' ? store.idOf(op.index) : ''
     try {
       const res = await client.call('xlsx.bookOp', op)
@@ -2678,7 +2693,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /** one command on each of several ranges: done all or none, one step of Undo (in a room too) */
   const onEach = async (ops: SheetOp[]) =>
-    fewEnough(ops.length) && run(client.call('xlsx.sheetOps', place(), ops, true), 'edit', ops.every((op) => CELLS_KEPT.has(op.op)) ? 'carries' : 'forgets')
+    fewEnough(ops.length) && (ops.some((op) => SHIFTS.has(op.op)) ? inTurn(sendEach(ops)) : sendEach(ops)())
+  const sendEach = (ops: SheetOp[]) => () => run(client.call('xlsx.sheetOps', place(), ops, true), 'edit', ops.every((op) => CELLS_KEPT.has(op.op)) ? 'carries' : 'forgets')
   /** the cells a command on `a` is meant for (see `meantRange`) */
   const meantOf = (a: Area) => meantRange(a, selectedCells(a, s.merges))
 
@@ -4915,13 +4931,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       })
     }
     // (the selection moved on meanwhile, where the room made this wait: it stays where it is by then)
+    const shifts = store.history.waits?.[kind]
+    const off = shifts ? whenLost(w, () => release()) : undefined
     const done = stepBack(kind, grid, w, () => released && s.sel !== on)
-    // (rows or columns in a room: taken back when the hub has ordered it, however long that is)
-    void localAnswer(done).then((held) => held && release())
+    // (another step the room holds back is taken when the hub has ordered it, however long that is: nothing typed waits
+    // for it, as it moves no cells)
+    if (!shifts) void localAnswer(done).then((held) => held && release())
     let at: { r: number; c: number } | undefined
     try {
       at = await done
     } finally {
+      off?.()
       release(at)
     }
   }
@@ -4955,6 +4975,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /** Undo or Redo, by a button too: behind what is kept for something under way */
   const takeBack = (kind: 'undo' | 'redo') => {
+    if (store.history.waits?.[kind] && unlinked(client, store.say, str.xlsx.offlineStructure)) return
     if (!draining.current && store.walk) return gather({ back: kind })
     store.taking++
     void step(kind).finally(() => store.taking--)
@@ -5796,7 +5817,44 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   })
 
-  const sheetOp = (op: SheetOp) => run(client.call('xlsx.sheetOp', place(), op), 'edit', CELLS_KEPT.has(op.op) ? 'carries' : 'forgets', VIEW_OPS.has(op.op) || ('joins' in op && !!op.joins))
+  const sheetOp = (op: SheetOp) => {
+    const send = () => run(client.call('xlsx.sheetOp', place(), op), 'edit', CELLS_KEPT.has(op.op) ? 'carries' : 'forgets', VIEW_OPS.has(op.op) || ('joins' in op && !!op.joins))
+    return SHIFTS.has(op.op) ? inTurn(send) : send()
+  }
+  /** what is typed behind rows or columns sent to a room waits for them; when the connection is lost first, it is said and not entered */
+  const whenLost = (w: Walk, release: () => void) =>
+    client.link?.watch((live) => {
+      if (live || store.walk !== w) return
+      const typed = w.queue.some((g) => !moves(g))
+      w.queue.splice(0)
+      setSinkText('')
+      if (typed) store.say(str.xlsx.lostBehind)
+      release()
+    })
+  /** `send` moves rows or columns: in a room, what is typed until the hub has ordered it goes in behind it */
+  const inTurn = async <T,>(send: () => Promise<T>): Promise<T | false> => {
+    if (!client.link) return send()
+    if (unlinked(client, store.say, str.xlsx.offlineStructure)) return false
+    const w = startWalk()
+    w.steps++
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      off?.()
+      // (a turn later: the grid has drawn its selection)
+      setTimeout(() => {
+        w.steps--
+        walkOver(w)
+      })
+    }
+    const off = whenLost(w, release)
+    try {
+      return await send()
+    } finally {
+      release()
+    }
+  }
   /** the selected columns or rows as wide or high as a command gave them */
   const sizePicked = (axis: 'col' | 'row', px: number) => {
     const lines = linesFor(axis)
@@ -5917,7 +5975,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!editableNow.current) return endLink()
     const had = links?.find((l) => l.from === 'file')
     const from = had ?? links?.find((l) => l.from === 'text')
-    const initial = from && (from.href ?? `#${from.location}`)
+    let initial = from && (from.href ?? `#${from.location}`)
     setLinkAsk({
       title: had ? str.edit.editLink : str.edit.link,
       placeholder: str.edit.linkPlaceholder,

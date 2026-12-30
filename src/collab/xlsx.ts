@@ -209,7 +209,8 @@ export class XlsxCollab implements Adapter<XOp> {
 
   private publishHistory() {
     const count = (stack: UndoEntry[]) => stack.length - stack.filter((x) => x.kind === 'op' && x.with !== undefined && stack.some((y) => y.kind === 'op' && y.id === x.with)).length
-    setLocalHistory(this.client, { undo: count(this.undoStack), redo: count(this.redoStack) })
+    const waits = (stack: UndoEntry[]) => stack[stack.length - 1]?.kind === 'inverse'
+    setLocalHistory(this.client, { undo: count(this.undoStack), redo: count(this.redoStack), waits: { undo: waits(this.undoStack), redo: waits(this.redoStack) } })
   }
 
   private get meta() {
