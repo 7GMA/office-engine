@@ -136,9 +136,12 @@ test('a key for a shape, pressed on the way, does nothing to another one: the ne
   const v = await open(700)
   await edit(v)
   const others = () => v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').evaluateAll((els) => JSON.stringify(els.slice(0, 2).map((el) => [el.outerHTML.replace(/\u200B/g, ''), el.getBoundingClientRect().toJSON()])))
+  // (a key of the text or of a shape is not left to the browser, whose Ctrl+L or Ctrl+D is another thing)
+  await v.page.evaluate(() => document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey || e.key === 'F3') && /^([bdgeljk=]|F3)$/i.test(e.key) && !e.defaultPrevented) (window as unknown as { __left: string[] }).__left.push(e.key) }))
+  await v.page.evaluate(() => void ((window as unknown as { __left: string[] }).__left = []))
   let old = OLD
   let was = ''
-  for (const keys of [['Tab'], ['Shift+Tab'], ['ControlOrMeta+a', 'ControlOrMeta+c', 'ControlOrMeta+x', 'Delete', 'Backspace'], ['ControlOrMeta+d', 'ControlOrMeta+g', 'ControlOrMeta+b', 'ControlOrMeta+y', 'F2', 'F4'], ['Home', 'End', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Shift+ArrowRight', 'ControlOrMeta+ArrowDown', 'Escape']]) {
+  for (const keys of [['Tab'], ['Shift+Tab'], ['ControlOrMeta+a', 'ControlOrMeta+c', 'ControlOrMeta+x', 'Delete', 'Backspace'], ['ControlOrMeta+d', 'ControlOrMeta+g', 'ControlOrMeta+b', 'ControlOrMeta+y', 'F2', 'F4'], ['ControlOrMeta+e', 'ControlOrMeta+l', 'ControlOrMeta+j', 'ControlOrMeta+k', 'ControlOrMeta+=', 'Shift+F3'], ['Home', 'End', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Shift+ArrowRight', 'ControlOrMeta+ArrowDown', 'Escape']]) {
     for (const typed of ['', 'one']) {
       await v.pick('Insert', 'Rectangle')
       if (typed) await v.page.keyboard.type(typed)
@@ -158,9 +161,42 @@ test('a key for a shape, pressed on the way, does nothing to another one: the ne
       expect(await others()).toBe(was)
     }
   }
+  expect(await v.page.evaluate(() => (window as unknown as { __left: string[] }).__left)).toEqual([])
   expect(await saved(v)).toEqual(old)
   expect(v.errors).toEqual([])
 }, 120_000)
+
+test('Undo clicked on the way takes back what is typed, then the shape: the file has what the slide shows', async () => {
+  const v = await open(700)
+  await edit(v)
+  await v.page.keyboard.press('Escape')
+  const undo = v.page.locator('button[aria-label^="Undo"]').first()
+  await v.page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('button[aria-label^="Undo"]')?.disabled)
+  await v.pick('Insert', 'Rectangle')
+  await v.page.keyboard.type('one')
+  await undo.click()
+  await until(v, [...OLD, ''])
+  await v.page.locator('.de-shape-sel').waitFor()
+  await v.page.waitForTimeout(1500)
+  expect(await texts(v)).toEqual([...OLD, ''])
+  expect(await saved(v)).toEqual([...OLD, ''])
+  await undo.click()
+  await until(v, OLD)
+  expect(await saved(v)).toEqual(OLD)
+  expect(v.errors).toEqual([])
+})
+
+test('the slide list clicked on the way has the keyboard: the new shape is not selected beside it', async () => {
+  const v = await open(700)
+  await edit(v)
+  await v.pick('Insert', 'Rectangle')
+  await v.page.keyboard.type('Our')
+  await v.page.locator('.de-thumb').first().click()
+  await until(v, [...OLD, 'Our'])
+  await v.page.waitForTimeout(500)
+  expect(await v.page.evaluate(() => [document.querySelectorAll('.de-shape-sel, .de-shape-type, .de-txt-edit').length, !!document.activeElement?.closest('.de-thumbs')])).toEqual([0, true])
+  expect(v.errors).toEqual([])
+})
 
 test('Save clicked while a word is composed in the new shape: the word is in the file, and typing goes on behind it', async () => {
   const v = await open(700)
@@ -168,10 +204,14 @@ test('Save clicked while a word is composed in the new shape: the word is in the
   await v.pick('Insert', 'Rectangle')
   const ime = await v.page.context().newCDPSession(v.page)
   await ime.send('Input.imeSetComposition', { text: 'Việt', selectionStart: 4, selectionEnd: 4 })
+  // (no new slide in the middle of a word)
+  const slides = await v.page.locator('.de-thumb').count()
+  await v.page.keyboard.press('ControlOrMeta+m')
   await until(v, [...OLD, ''])
   const { engine } = await openFile((await v.save()).bytes)
   const model = (await engine.call('pptx.slide', [0])) as { els: { text?: { paras: { runs: { text: string }[] }[] } }[] }
   expect(model.els.at(-1)?.text?.paras[0].runs[0]?.text).toBe('Việt')
+  expect(await v.page.locator('.de-thumb').count()).toBe(slides)
   await v.page.keyboard.type(' Nam')
   await until(v, [...OLD, 'Việt Nam'])
   expect(await saved(v)).toEqual([...OLD, 'Việt Nam'])

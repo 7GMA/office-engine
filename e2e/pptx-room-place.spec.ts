@@ -215,3 +215,27 @@ test('the slide, and the sheet, another is on has a mark in the list', async () 
   }
   for (const v of [ann, bob, cat, dan]) expect(v.errors).toEqual([])
 })
+
+test('a word composed in a new shape while the slide is moved is in that shape', async () => {
+  const [a, b] = await pair()
+  const ime = await a.page.context().newCDPSession(a.page)
+  // (the shape comes while the word is composed, and the moved slide is read after the word has ended)
+  await a.page.evaluate(() => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, m: unknown, ...more: never[]) {
+      const s = (JSON.stringify(m) ?? '').slice(0, 300)
+      if (/"pptx\.slide"|"pptx\.shapes"/.test(s)) setTimeout(() => post.call(this, m, ...more), 1500)
+      else post.call(this, m, ...more)
+    }
+  })
+  const there = (v: Viewer, slide: number) => v.page.locator(`.de-slide-frame[data-slide="${slide}"] [data-top]`)
+  const n = await there(b, 1).count()
+  await a.pick('Insert', 'Rectangle')
+  await ime.send('Input.imeSetComposition', { text: 'Việt', selectionStart: 4, selectionEnd: 4 })
+  for (const v of [a, b]) await there(v, 1).nth(n).waitFor()
+  await command(b, 1, en.pptx.moveDown)
+  await a.page.waitForFunction(() => document.querySelector('.de-thumb[aria-current="true"] .de-thumb-n')?.textContent === '2')
+  await ime.send('Input.insertText', { text: 'Việt' })
+  for (const v of [a, b]) await there(v, 2).getByText('Việt', { exact: true }).waitFor()
+  expect(a.errors).toEqual([])
+})
