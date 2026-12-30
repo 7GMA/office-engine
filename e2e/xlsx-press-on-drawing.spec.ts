@@ -26,6 +26,14 @@ const settled = async (v: Viewer, ref: string, total: string) => {
   await v.waitShown('A1', total)
 }
 
+/** an address typed in the Name box, and the keyboard back in the grid: what is pressed before is the field's */
+const goTo = async (v: Viewer, ref: string) => {
+  await v.page.locator('.de-fx-ref input').click()
+  await v.page.keyboard.type(ref)
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForFunction(() => document.activeElement?.classList.contains('de-cell-sink'))
+}
+
 test('a chart, a picture, an oval, a text box: Delete, typing, F2, Backspace, cut, paste and the keys that fill do nothing, and it is said', async () => {
   const v = await open(await overBook())
   await drawn(v)
@@ -73,17 +81,22 @@ test('the keys are the cells’ again once one is chosen: a click, an arrow, the
   await v.waitShown('A1', '288')
   // a hidden cell can be gone to by name, and then it is meant
   await v.clickCell('D5')
-  await v.page.locator('.de-fx-ref input').click()
-  await v.page.keyboard.type('D5')
-  await keys(v, 'Enter', 'Delete')
+  await goTo(v, 'D5')
+  await keys(v, 'Delete')
   await v.waitShown('A1', '287')
+  // so is the one that is selected already
+  await v.clickCell('P5')
+  await v.clickCell('D13')
+  await goTo(v, 'P5')
+  await keys(v, 'Delete')
+  await v.waitShown('A1', '286')
   // the formula bar is of the cell that is selected
   await v.clickCell('P6')
   await v.clickCell('D5')
   await v.page.locator('.de-fx-input').click()
   await v.page.keyboard.type('0')
   await keys(v, 'Enter')
-  await v.waitShown('A1', '296')
+  await v.waitShown('A1', '295')
   expect(v.errors).toEqual([])
 })
 
@@ -181,4 +194,28 @@ test('in a room: another takes the chart away while it is pressed, and the keys 
   await keys(ben, 'Delete')
   await ben.waitShown('A1', '167')
   expect([...ann.errors, ...ben.errors]).toEqual([])
+})
+
+test('the grid has the keyboard after the Name box only with the cell gone to: a Delete at once empties that one', async () => {
+  const v = await open(await overBook())
+  await drawn(v)
+  await v.typeCell('P4', '7')
+  await v.waitShown('A1', '286')
+  await v.clickCell('P4')
+  await v.clickCell('D5')
+  // (as soon as the keyboard is in the grid: no key of a test is as quick)
+  await v.page.evaluate(() => {
+    const once = (e: FocusEvent) => {
+      const el = e.target as HTMLElement
+      if (!el.classList.contains('de-cell-sink')) return
+      document.removeEventListener('focusin', once)
+      queueMicrotask(() => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', bubbles: true, cancelable: true })))
+    }
+    document.addEventListener('focusin', once)
+  })
+  await goTo(v, 'D5')
+  // (279: P4 emptied)
+  await v.waitShown('A1', '285')
+  await v.waitShown('P4', '7')
+  expect(v.errors).toEqual([])
 })

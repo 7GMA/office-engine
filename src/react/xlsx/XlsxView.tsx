@@ -3337,6 +3337,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!g || !sized) return
     // (done once: the sheet shown again later keeps the selection it had)
     s.goto = undefined
+    // (also where that cell is selected already: it is chosen again)
+    aside.current = null
     // (whole columns / rows are selected as a header selects them: down to the last row there is)
     const areaAt = (r0: number, c0: number, r1: number, c1: number): Area => {
       const all = { col: r0 === 0 && r1 >= MAX_ROW, row: c0 === 0 && c1 >= MAX_COL }
@@ -3348,10 +3350,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (g.more?.length) setSel(ofAreas([area, ...g.more.map((m) => areaAt(m.r0, m.c0, m.r1, m.c1))], 0))
     // (selected already: the active cell stays)
     else if (many || rect.r0 !== g.r || rect.c0 !== g.c || rect.r1 !== to.r || rect.c1 !== to.c || sel.whole !== area.whole) setSel(area)
+    else land()
     // (past the end of the sheet as it is drawn: the grid is as large as that only once the cell is selected)
     if (g.r >= rowAxis.count || g.c >= colAxis.count) far.current = { r: g.r, c: g.c }
     else if (!g.to || !inView(g.r, g.c, to.r, to.c)) scrollIntoView(g.r, g.c)
   }, [going, sized]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the keyboard is on its way from the Name box: the grid gets it with the new selection, not before. A Delete in
+  // between would empty the cell that was selected until then
+  const landing = useRef(false)
+  const land = () => {
+    if (!landing.current) return
+    landing.current = false
+    focusGrid()
+  }
+  useLayoutEffect(land, [picked]) // eslint-disable-line react-hooks/exhaustive-deps
   const far = useRef<{ r: number; c: number } | null>(null)
   useLayoutEffect(() => {
     const at = far.current
@@ -3392,8 +3404,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (gone to with the keyboard: its note shows, as after an arrow key)
     byKey.current = true
     if (to.sheet === place()) {
+      landing.current = true
       store.emit()
-      focusGrid()
     } else {
       store.focusGrid = true
       onSheet(to.sheet)
