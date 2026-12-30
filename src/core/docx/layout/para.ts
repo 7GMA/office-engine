@@ -211,6 +211,8 @@ export interface MPara {
   decimal?: string
   /** a justified line that ends with a line break is not stretched (`Env.breakShort`) */
   breakShort?: boolean
+  /** the spaces of a justified line may be made narrower for one more word (`Env.tighten`) */
+  tighten?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -251,11 +253,15 @@ export interface Line {
   h: number
   /** the baseline, from the line's top */
   base: number
+  /** the space its spacing adds under the text: it may go past the foot of a page */
+  below?: number
   /** where its text starts (px from the text margin) and the room it has */
   x: number
   w: number
   /** the width of what is drawn, trailing spaces left out */
   inked: number
+  /** it is that much wider than its room, which its spaces are made narrower for (`TIGHT`) */
+  tight?: boolean
   /** the tabs of the line: their widths and leaders by `s:i` */
   tabs: Map<string, TabW>
   /** the paragraph ends on it, or a line break: not stretched when justified (one that ends with a break is, unless the document says not to) */
@@ -955,6 +961,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
     decimal: env.decimal,
     breakShort: env.breakShort,
+    tighten: env.tighten,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
     ...(soft.size ? { soft } : {}),
@@ -1008,8 +1015,11 @@ function linkOf(href: string | undefined): string | undefined {
   return openHref(href)
 }
 
-/** the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule */
-function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; base: number } {
+/**
+ * the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule (`below`: what of the
+ * height the spacing adds under the text)
+ */
+function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; base: number; below?: number } {
   let asc = 0
   let desc = 0
   let gap = 0
@@ -1020,12 +1030,13 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
         if (s.text) {
-          const rise = exact ? s.text.rise - s.text.pos : s.text.rise
+          const rise = exact ? 0 : s.text.pos
           ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise)), Math.max(desc, s.text.desc - Math.min(0, rise)), Math.max(gap, s.text.gap)]
         }
       } else if (b > a || s.text.length === 0) {
-        // (in a line of an exact height marks and raised or lowered text leave the other text where it is)
-        const rise = exact ? s.rise - (s.pos ?? 0) : s.rise
+        // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
+        // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
+        const rise = exact ? 0 : (s.pos ?? 0)
         asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise))
         desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) - Math.min(0, rise))
         gap = Math.max(gap, s.gap)
@@ -1040,8 +1051,14 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   if (!ps.line) h = Math.max(natural, obj + desc)
   else if (rule === 'exact') h = ps.line * PX
   else if (rule === 'atLeast') h = Math.max(ps.line * PX, natural, obj + desc)
-  else h = Math.max(natural * ps.line, obj + desc)
-  // the text stands at the bottom of its line: what the spacing adds is above it (Word)
+  else {
+    h = Math.max(natural * ps.line, obj + desc)
+    // a multiple of the text's height adds its space below the text (Word): the first line of a page stands at its top
+    const base = Math.max(natural - desc, obj)
+    if (ps.line > 1 && h - base - desc > 0.001) return { h, base, below: h - base - desc }
+  }
+  // else the text stands at the bottom of its line: what a height in points adds is above it, and what a multiple below 1
+  // takes away as well
   return { h, base: h - desc }
 }
 
@@ -1094,8 +1111,8 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   // (a paragraph of nothing but objects that float is one empty line)
   if (!segs.length) {
     const r = room?.(0, lineH0, true) ?? { x: 0, w: full, top: 0 }
-    const { h, base } = lineHeight(m, start, end, true)
-    return [{ from: start, to: end, top: r.top, h, base, x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
+    const { h, base, below } = lineHeight(m, start, end, true)
+    return [{ from: start, to: end, top: r.top, h, base, ...(below ? { below } : {}), x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
   }
   // the note of the last mark met (lines broken again from inside a mark have it from the line before)
   const inside = from?.i ? m.segs[from.s] : undefined
@@ -1118,13 +1135,13 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
     // (not past a float; the stops of a right-to-left paragraph are not measured from its side)
     const ln = fill(m, start, pen, avail, first, own, rtl ? 0 : (r0.x + r0.w < full ? r0.x + r0.w : Math.max(full, width + past)) - left)
-    const { h, base } = lineHeight(m, start, ln.to, false)
+    const { h, base, below } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {
       // (a mark broken over two lines, or set in two fonts, calls its note once)
       if (s.k === 'text' && s.note && b > a && s.note !== called) notes.push((called = s.note))
     })
-    lines.push({ from: start, to: ln.to, top, h, base, x: left, w: avail, inked: ln.inked, tabs: ln.tabs, last: ln.last, ...(ln.hyphen ? { hyphen: ln.hyphen } : {}), notes })
+    lines.push({ from: start, to: ln.to, top, h, base, ...(below ? { below } : {}), x: left, w: avail, inked: ln.inked, ...(ln.tight ? { tight: true } : {}), tabs: ln.tabs, last: ln.last, ...(ln.hyphen ? { hyphen: ln.hyphen } : {}), notes })
     top += h
     start = ln.next
   }
@@ -1181,13 +1198,20 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 }
 
 /**
+ * How much narrower the spaces of a justified line may get for one more word to go into it: in PDFs of Word measured for
+ * LibreOffice (its bug 119908) a word that asks for 19.2 % is taken and one that asks for 20.5 % is not, in one measured
+ * for us one of 16.3 % is and one of 30.2 % is not.
+ */
+const TIGHT = 0.2
+
+/**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
  * worked out as the pen reaches them. The text at a right, centre or decimal stop past the line's end, up to the next tab,
  * stays on the line (the page number of a contents line whose text ends before it), where it ends within `most`. A word
  * right after the number of a list item that is longer than a line (`own`) is cut beside the number, not below it.
- * `cut`: the line ends inside a word.
+ * `cut`: the line ends inside a word. `tight`: see `Line`.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail, most = 0): { cut?: boolean; to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail, most = 0): { cut?: boolean; to: Pos; next: Pos; inked: number; tight?: boolean; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
   const segs = m.segs
   let x = 0
   let inked = 0
@@ -1198,12 +1222,16 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   let any = false
   /** where the line ends: further out for the text at such a stop */
   let end = avail
+  /** the spaces since the last tab: what they can be made narrower by, for more text on the line */
+  const tighten = !!m.tighten && m.p.ps.align === 'justify'
+  let slack = 0
+  const tight = (inked: number) => (inked > avail + 0.01 && inked <= avail + slack + 0.01 ? { tight: true } : {})
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
       if (any && x + s.w > end + 0.01) {
         const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
-        return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += s.w
       inked = x
@@ -1215,7 +1243,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     let ptabUsed = false
     for (let i = k === start.s ? start.i : 0; i < t.length; i++) {
       const c = t[i]
-      if (c === '\n' || c === '\r') return { to: { s: k, i }, next: { s: k, i: i + 1 }, inked, tabs: new Map(tabs), last: true }
+      if (c === '\n' || c === '\r') return { to: { s: k, i }, next: { s: k, i: i + 1 }, inked, ...tight(inked), tabs: new Map(tabs), last: true }
       // (inside a cluster: no break)
       if (i > 0 && !s.starts[i] && c !== '\t') {
         x += s.adv[i]
@@ -1225,6 +1253,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       if (c === '\t') {
         const ptab = !ptabUsed && s.ptab ? s.ptab : undefined
         ptabUsed = true
+        // (only spaces after the last tab give way: text that is past the end for them ends the line before a tab)
+        if (brk && slack && end === avail && inked > avail + 0.01) return { to: brk.pos, next: brk.pos, inked: brk.inked, ...tight(brk.inked), tabs: new Map(tabs.slice(0, brk.tabs)), last: false, hyphen: brk.hyphen }
         const pen = left + x
         const stop = tabStop(m, pen, first, avail, left, ptab)
         // (more than the spaces a full line ends with is past its end)
@@ -1241,9 +1271,10 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
           const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
-          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
+        slack = 0
         x += w
         inked = x
         any = true
@@ -1257,23 +1288,26 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       if (isSpace(c)) {
         x += w
         any = true
+        if (tighten && c === ' ') slack += w * TIGHT
         const next = t[i + 1]
         if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
-      if (x + w > end + 0.01 && any) {
+      // (ideographs are not set by the width of spaces)
+      const over = end === avail && !isCjk(cp) ? slack : 0
+      if (x + w > end + over + 0.01 && any) {
         const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
         const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
-        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
       inked = x
       any = true
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
-      if (soft && x + soft.w <= end + 0.01) {
+      if (soft && x + soft.w <= end + over + 0.01) {
         const to = clusterEnd(s, i, t.length)
         if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
       }
@@ -1286,7 +1320,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     }
   }
   const to: Pos = { s: segs.length, i: 0 }
-  return { to, next: to, inked, tabs: new Map(tabs), last: true }
+  return { to, next: to, inked, ...tight(inked), tabs: new Map(tabs), last: true }
 }
 
 function prevChar(segs: PSeg[], k: number, i: number): string {
@@ -1327,7 +1361,7 @@ const cmp = (a: Pos, b: Pos) => a.s - b.s || a.i - b.i
 /**
  * Draws a line: (x0, y0) is the paragraph's text margin at its content top, the alignment the paragraph's. A justified
  * line (not the paragraph's last, nor one before a line break where the document says so) gives the room left to its
- * spaces after its last tab, not to those that end it.
+ * spaces after its last tab, not to those that end it. Where it is too wide for its room (`tight`), they give that much.
  */
 export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[], tags?: ParaTags) {
   const rtl = !!m.p.ps.bidi
@@ -1348,12 +1382,15 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
   let spaces = 0
   // (a distributed paragraph stretches its last line too, as the viewer's `text-align-last: justify`)
-  if (align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
+  let wide = 0
+  if (ln.tight || align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
     forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
-      if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++
+      if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++, (wide += s.adv[i])
     })
   }
   const stretch = spaces ? extra / spaces : 0
+  /** by how much of its width each space is narrower */
+  const less = ln.tight && wide ? Math.min(TIGHT, (ln.inked - ln.w) / wide) : 0
   // (a line of a justified right-to-left paragraph that is not stretched begins at the right too)
   let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
   // the line's runs in the order they are drawn: a right-to-left paragraph's from its end (its runs' own order kept)
@@ -1415,7 +1452,7 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       continue
     }
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
-    x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si, si < inkEnd.s || si < lastTab.s)
+    x = emit(out, s, a, b, x, baseline, (i) => ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0), ln, si, si < inkEnd.s || si < lastTab.s)
     if (tags) Tagger.mark(tags, out, from, s)
   }
   close(x)

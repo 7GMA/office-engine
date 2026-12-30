@@ -380,6 +380,7 @@ export const zhCn: Strings = {
     originalSize: '原始大小',
     replaceImage: '替换图片',
     replaceImageMenu: '替换图片…',
+    selectBehind: '选择文字下方的对象',
     downloadImage: '下载图片',
     deleteImage: '删除图片',
     imageHead: '图片',
@@ -700,6 +701,7 @@ export const zhCn: Strings = {
     arrayMerge: '这些单元格包含数组公式，无法合并。',
     tableMerge: '这些单元格属于一个表格，表格中的单元格无法合并。',
     tableHeader: '表格的标题行与表格不可分开：请删除整个表格，或在删除、排序时不包含标题行。',
+    tableOverlap: '表格不能移动到另一个表格、工作表的筛选区域或合并单元格上：请选择其他位置。',
     pivotPart: '这些单元格属于数据透视表，其内容由源数据生成：此处无法覆盖输入、合并、排序、拆分或移除。',
     insertKept: '您插入的行或列中已有之后输入的数据，因此予以保留。如不需要，请将其删除。',
     linkPart: '某个链接覆盖的单元格过多，无法拆分：请更改它所在的全部单元格，或者一个都不改。',
@@ -828,6 +830,7 @@ export const zhCn: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `共 ${total.toLocaleString(locale)} 页，仅打印前 ${n.toLocaleString(locale)} 页。要打印其余页面，请设置打印区域或隐藏已打印的行；如果应用提供了字体，“PDF 文档”生成的文件包含更多页面。`,
+    overCells: '您点击的对象位于单元格上方。请点击单元格后再输入。',
     cellLocked: '此单元格已锁定，工作表受保护。请先（在 Excel 中）撤消工作表保护，再进行更改。',
     sheetLoading: '工作表仍在加载中——请稍后重试',
     fitGivenUp: '自动调整未完成：测量期间行或列发生了移动。请重试。',
@@ -952,6 +955,7 @@ export const zhCn: Strings = {
   },
 
   pptx: {
+    noSlides: '没有幻灯片',
     show: '幻灯片放映',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? slide.toLocaleString(locale) : slide} 张，共 ${locale ? count.toLocaleString(locale) : count} 张`,
     slides: '幻灯片',
@@ -1097,6 +1101,7 @@ export const zhCn: Strings = {
     deleteThreadTitle: '删除此对话？',
     deleteCommentText: '该回复将对所有人删除。',
     deleteThreadText: '该批注及其回复将对所有人删除。',
+    tooLong: (most: number, now: number) => `一条批注最多容纳 ${most.toLocaleString('zh-CN')} 个字符，此批注有 ${now.toLocaleString('zh-CN')} 个：未保存。`,
     saveFailed: (message: string) => `无法保存批注：${message}`,
     textGone: '被批注的文本已不存在',
     openDraft: '打开草稿',

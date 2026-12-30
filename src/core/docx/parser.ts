@@ -2173,6 +2173,7 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.tighten = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2226,6 +2227,8 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
+  tighten = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2503,6 +2506,7 @@ export class DocxDocument {
       ...(this.ulTrail ? { ulTrail: true } : {}),
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
+      ...(this.tighten ? { tighten: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []
@@ -2531,6 +2535,7 @@ export class DocxDocument {
         if (el.n === 'sectPr') finalSect = el
         else conv.blocks(el, pending)
       }
+      if (capture!.items[index].includes('sdtContent')) this.stampControls(index, els, ords, pending.slice(before))
       // (all an item gives at once: an mc:AlternateContent is read as the elements of its branch)
       const made = pending.slice(before)
       if (made.length === 1 && made[0].t === 'tbl') this.tableItems.add(index)
@@ -2676,8 +2681,35 @@ export class DocxDocument {
     const lists = this.numbering.counted()
     const out: Block[] = []
     for (const el of root.c) conv.blocks(el, out)
+    this.stampControls(i, root.c, ords, out)
     this.numbering.recount(lists)
     return out
+  }
+
+  /** says on each paragraph of body item `i` which content controls stand around it (see `Paragraph.cc`) */
+  private stampControls(i: number, els: XEl[], ords: Map<XEl, number>, blocks: Block[]): void {
+    const chains = new Map<number, string>()
+    let nth = 0
+    const walk = (el: XEl, chain: string) => {
+      if (el.n === 'p') {
+        const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
+        if (pid !== undefined && chain) chains.set(pid, chain)
+        return
+      }
+      const pr = el.n === 'sdt' ? kid(el, 'sdtPr') : undefined
+      // (one that shows its prompt is not marked: Enter beside the prompt puts an empty line there, as anywhere)
+      const inside = el.n === 'sdt' ? `${chain}${chain ? ' ' : ''}${i}.${nth++}${kid(pr, 'text') && !kid(pr, 'showingPlcHdr') ? '!' : ''}` : chain
+      for (const c of el.c) if (typeof c !== 'string') walk(c, inside)
+    }
+    for (const el of els) walk(el, '')
+    if (!chains.size) return
+    const stamp = (list: Block[]) => {
+      for (const b of list) {
+        if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) stamp(c.blocks)
+        else if (b.t === 'p' && b.pid !== undefined && chains.has(b.pid)) b.cc = chains.get(b.pid)
+      }
+    }
+    stamp(blocks)
   }
 
   /**

@@ -69,7 +69,7 @@ interface AnyAdapter extends Adapter<unknown> {
   captures(method: keyof Methods): boolean
   intercept(method: keyof Methods, args: unknown[]): Promise<unknown> | undefined
   submit?: (op: never) => Promise<unknown>
-  submitAll?: (ops: never[]) => Promise<unknown[]>
+  submitAll?: (ops: never[], check?: () => Promise<boolean>) => Promise<unknown[] | null>
   push?: (op: never, undo: never) => void
   nextId?: () => string
   onPresence?: (p: never) => void
@@ -193,7 +193,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const session: CollabSession<unknown> = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
   prior?.session.followedBy(session)
   adapter.submit = (op) => session.submit(op)
-  adapter.submitAll = (ops) => session.submitAll(ops)
+  adapter.submitAll = (ops, check) => session.submitAll(ops, check)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)

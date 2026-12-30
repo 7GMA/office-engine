@@ -8,7 +8,8 @@
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sepDirective, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
-import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
+import type { RunSet } from './docx/types'
+import { fileParas, htmlToSheets, parseHtml, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
@@ -398,9 +399,24 @@ export function readPage(html: string, from?: Read['from']): { root: LElement; p
   return { root, paras: fileParas(root, { from, special: diagramBlock }) }
 }
 
-/** HTML: the page's text, its diagram blocks as drawings (no levels, tables or pictures) */
+/** what a page gives all its text by its `<html>` and `<body>`: a font, a size, a color, a background */
+export function pageLook(root: LElement): RunSet {
+  const kid = (el: LElement, tag: string) => el.childNodes.find((k) => k.nodeType === 1 && (k as LElement).tagName === tag) as LElement | undefined
+  const html = kid(root, 'HTML')
+  const body = kid(html ?? root, 'BODY')
+  const { fontName, sz, color, hl } = [html, body].reduce<Ctx>((c, el) => (el ? styleOf(el, c) : c), {})
+  return { ...(fontName ? { font: fontName } : {}), ...(sz ? { sz } : {}), ...(color ? { color } : {}), ...(hl ? { hl } : {}) }
+}
+
+function htmlDocx(html: string): Promise<Blob> {
+  const { root, paras } = readPage(html)
+  const look = pageLook(root)
+  return parasToDocx(importParas(paras, { levels: true, look }), { page: { look } })
+}
+
+/** HTML: the page's text, its lists with their levels, its tables, its diagram blocks as drawings */
 export function htmlParas(html: string): ImportPara[] {
-  return importParas(readPage(html).paras)
+  return importParas(readPage(html).paras, { levels: true })
 }
 
 /** an SVG file's picture, or (when it has no <svg> element) why, and its text */
@@ -447,7 +463,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
         }
         return sheetsToXlsx(sheets)
       }
-      return parasToDocx(htmlParas(text))
+      return htmlDocx(text)
     case 'svg':
       return pictureDocx(svgParas(text, undrawn))
     case 'mermaid':

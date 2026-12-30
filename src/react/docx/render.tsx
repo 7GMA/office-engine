@@ -27,6 +27,7 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
 import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
+import { takesNoRoom } from '../../core/docx/layout/place'
 import { WordArtView } from './wordart'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -56,6 +57,11 @@ export interface RenderCtx {
   inHeading?: boolean
   /** a header or footer: it is on every page, its headings are none of the document's */
   edge?: boolean
+  /**
+   * the blocks are on a page (or measured for one), in its body or in its header or footer: floats that take no room
+   * are drawn where the file puts them (see `takesNoRoom`). Absent: in the line (notes, text boxes, turned cells)
+   */
+  float?: 'body' | 'hf'
   /** the notes are shown: a mark leads to its own (read only) */
   notes?: boolean
   /** before the id of the note a mark leads to */
@@ -80,6 +86,7 @@ const tcTitle = (ctx: RenderCtx, tc: TrackMark, date: boolean) => {
 }
 
 const pt = (v: number | undefined) => (v ? `${+v.toFixed(2)}pt` : undefined)
+const PX = 96 / 72
 
 const UNDERLINE_STYLE: Record<string, CSSProperties['textDecorationStyle']> = dict({
   double: 'double', dotted: 'dotted', dottedHeavy: 'dotted', dash: 'dashed', dashedHeavy: 'dashed', dashLong: 'dashed',
@@ -292,6 +299,7 @@ function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
   let low = high(ctx.sz, usual)
   let out: CSSProperties | undefined
   for (const x of p.runs) {
+    if (ctx.float && takesNoRoom(x, ctx.float === 'hf')) continue
     // (what else stands in a paragraph has a size of its own, or sets its text by the paragraph's)
     if (x.t !== 'text' && x.t !== 'field' && x.t !== 'ref') return undefined
     if (x.t !== 'field' && !x.text) continue
@@ -547,11 +555,42 @@ function ShapeView({ x, ctx }: { x: Extract<Inline, { t: 'shape' }>; ctx: Render
   )
 }
 
+/** the context of what a float holds: in its own box, not in a cell that would cut it, and nothing of it floats again */
+const held = new WeakMap<RenderCtx, RenderCtx>()
+function heldIn(ctx: RenderCtx): RenderCtx {
+  let c = held.get(ctx)
+  if (!c) held.set(ctx, (c = { ...ctx, float: undefined, cell: false }))
+  return c
+}
+
 /**
- * A shape that floats over or behind the text is shown where the PDF has it, and takes no room in the line. One the text
- * goes around or above and below is shown in the line, as a floating picture with that wrapping is.
+ * The character of an object that takes no room (see `takesNoRoom`), with what is drawn of it at its place on the page.
+ * While measuring, and in
+ * a part of its paragraph after the first (`mark`), it is nothing but the character.
  */
-const floating = (x: Extract<Inline, { t: 'shape' }>): x is Extract<Inline, { t: 'shape' }> & { fl: Float } => !!(x.diagram || x.wm) && !x.label && x.fl?.wrap === 'none'
+function Floating({ x, ctx, o, obj, mark }: { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; ctx: RenderCtx; o: number; obj: Record<string, unknown>; mark?: boolean }) {
+  if (ctx.measuring || mark) return <span {...obj} className="de-float de-float-mark" />
+  // (the size the PDF draws it in)
+  let w = x.w * PX
+  let h = x.h * PX
+  let lean: [number, number] | undefined
+  if (x.t === 'img') {
+    const room = turnedSize(w, h, x.group ? undefined : x.look?.rot)
+    if (room.w !== w || room.h !== h) lean = [(room.w - w) / 2, (room.h - h) / 2]
+    ;[w, h] = [room.w, room.h]
+    if (x.beside) {
+      const all = [x.beside.before?.box, x.hidden ? undefined : room, x.beside.after?.box].filter((b) => !!b)
+      w = all.reduce((n, b) => n + b.w, 0)
+      h = Math.max(0, ...all.map((b) => b.h))
+    }
+  }
+  const style: CSSProperties = { fontSize: pt(ctx.sz), fontFamily: ctx.font }
+  return (
+    <FloatOnPage fl={x.fl} w={w} h={h} lean={lean} grows={x.t === 'box'} edge={ctx.float === 'hf'} obj={obj} label={x.t === 'shape' ? x.alt : undefined} className={x.t === 'img' ? (x.beside ? 'de-float-row' : 'de-float-pic') : undefined} style={style}>
+      <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+    </FloatOnPage>
+  )
+}
 
 /**
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
@@ -690,10 +729,10 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
-  const obj = {
+  const obj = bare ? {} : {
     'data-o': o,
     'data-obj': '',
     // (a picture, a text box or a drawn shape, not an object that reads as text: see `onDrawn` in edit/input.ts)
@@ -702,6 +741,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
     ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
+  if (!bare && ctx.float && takesNoRoom(x, ctx.float === 'hf')) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
   switch (x.t) {
     case 'text': {
       const tc = x.tc
@@ -792,14 +832,6 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
       if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
-      if (floating(x))
-        return ctx.measuring ? (
-          <span {...obj} />
-        ) : (
-          <FloatOnPage fl={x.fl} w={x.w} h={x.h} obj={obj} label={x.alt}>
-            <ShapeView x={x} ctx={ctx} />
-          </FloatOnPage>
-        )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram || (x.wm && x.w && x.h))
         return (
@@ -884,14 +916,18 @@ function endsInBreak(p: Paragraph): boolean {
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
 function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string }) {
-  const visible = p.runs.length > 0
+  // (a paragraph that holds nothing but what takes no room has the line of an empty one)
+  const floats = ctx.float ? p.runs.filter((x) => takesNoRoom(x, ctx.float === 'hf')) : []
+  const onlyFloats = floats.length > 0 && floats.length === p.runs.length
+  const visible = p.runs.length > 0 && !onlyFloats
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) Object.assign(style, { fontFamily: p.markFont, '--docx-ratio': lineRatio(p.markFont) })
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
-  const boxed = frame && !markOnly(p) ? (p.ps.shd ? (p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
+  // (nor is a float kept inside it: it goes over and under what its own place says)
+  const boxed = frame && !markOnly(p) ? (p.ps.shd ? (floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
   if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined))
   // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
   if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
@@ -909,7 +945,6 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   Object.assign(style, strut ?? low)
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
-  // (a shape over or behind the text is placed from its paragraph)
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
   const end = last ? p.end : undefined
   if (end) (style as Record<string, unknown>)['--docx-end'] = authorColor(end.author)
@@ -941,7 +976,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
       const box = boxOf(x) && boxSides(p.runs, i)
-      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} />)
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} later={!first} />)
       else {
         // (one link around them, not one each)
         const href = shown.t === 'text' ? shown.href : undefined
@@ -957,6 +992,9 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         else runs.push(...views)
       }
     }
+    // (the floats of a paragraph a page cuts are on the page it starts on, wherever their characters are)
+    else if (first && !last && o >= (to ?? 0) && ctx.float && !ctx.measuring && takesNoRoom(x, ctx.float === 'hf'))
+      runs.push(<span key={i} className="de-float-of" data-float={o} data-drawn="" contentEditable={ctx.editable ? false : undefined}><Floating x={x} ctx={inner} o={o} obj={{}} /></span>)
     o += n
   })
   return (
@@ -976,6 +1014,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
       data-from={first ? undefined : from}
       data-to={to}
+      data-above={floats.length ? space.above : undefined}
       data-end={end?.k}
       title={end ? tcTitle(ctx, end, false) : undefined}
       data-tabs={tabs ? tabsAttr(p.ps.tabs) : undefined}
@@ -988,7 +1027,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       )}
       {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
-      {!visible &&
+      {!p.runs.length &&
         (editable ? (
           <span data-o={0} data-empty="">
             {'\u200B'}
@@ -996,7 +1035,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         ) : (
           '\u200B'
         ))}
-      {last && endsInBreak(p) && (
+      {last && (onlyFloats || endsInBreak(p)) && (
         <span data-o={o} data-empty="" style={{ ...(exact ? EXACT : {}), fontSize: pt(p.markSz) ?? (exact ? EXACT.fontSize : undefined), fontFamily: p.markFont ?? (exact ? EXACT.fontFamily : undefined) }}>
           {'\u200B'}
         </span>
@@ -1113,7 +1152,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
           key={b.t === 'p' ? `${i}:${b.ver ?? 0}:${part.from ?? ''}:${part.to ?? ''}` : `${i}:${part.from ?? ''}:${part.to ?? ''}`}
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
-          ctx={copy ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
+          // (turned text: its floats stay in the line)
+          ctx={{ ...ctx, cell: true, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
           frame={frameOf(blocks, i)}

@@ -7,7 +7,7 @@ import type { DocComment } from '../comments'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
-import type { XOp } from '../../collab/xlsx-ops'
+import type { Peer, XOp } from '../../collab/xlsx-ops'
 import type { XRec } from '../xlsx/editor'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
@@ -235,7 +235,8 @@ export interface Methods {
   'comments.list'(): DocComment[]
   /**
    * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
-   * `kept`: the text and mentions of the comment stay as they are (`keptText`)
+   * `kept`: the text and mentions of the comment stay as they are (`keptText`). In a workbook a text longer than Excel
+   * reads (32,767 characters) is refused, here and by `xlsx.comment`, but where the comment has it already
    */
   'comments.set'(id: string, c: DocComment | null, kept?: boolean): DocComment | null
   /**
@@ -429,6 +430,8 @@ export interface Methods {
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
+  /** whether a step of several operations can be taken whole (see `XlsxCollabWorker.whole`) */
+  'collab.xlsx.whole'(ops: string[], which: 'prev' | 'next', cut?: string): (Peer | null)[] | null
   /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
   'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null

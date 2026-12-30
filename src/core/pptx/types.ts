@@ -294,6 +294,18 @@ export interface ShapeClip {
   /** by the relationship id the shapes name */
   rels: Record<string, ClipRel>
   parts: ClipPart[]
+  /** the animations of the shapes (a `p:timing` of theirs alone, see `timing.ts`) */
+  timing?: string
+  /** how many effects of theirs also need another shape, and are not in `timing` */
+  effectsLeft?: number
+  /** by id, a mark of each shape not copied a click on which starts some of `timing` */
+  triggers?: Record<string, string>
+  /** a mark of all the slide's animations said of the shapes: a cut pasted back on it takes them all up again */
+  said?: string
+  /** the definitions (`a:tblStyle`) of the styles the shapes' tables name */
+  styles?: string[]
+  /** the names of the custom shows the shapes open, by number */
+  shows?: Record<string, string>
   /** of the copying deck: the shapes (index in `shapes`, id on the slide) a paste could not bring back whole */
   stays?: [number, number][]
 }
