@@ -255,3 +255,33 @@ describe('in a room', () => {
     }
   })
 })
+
+test('a value a formula spilled is not moved into the first cell as a constant', async () => {
+  const o = await open([[null, null]])
+  await o.set(0, 'B1', '=SEQUENCE(3)')
+  await op(o, merge('A2:B2'))
+  expect(await shown(o, 'A2')).toEqual([''])
+  expect(await o.formula(0, 1, 0)).toBeUndefined()
+})
+
+test('in a room: a merge over a spilled value, taken back and made again, ends the same on both sides', async () => {
+  const file = await book({ styles, sheets: [{ name: 'S', rows: '' }] })
+  const hub = new CollabHub()
+  const join = async (name: string, delay: number) => {
+    const client = await DocumentClient.open(file, { worker: false })
+    await client.call('xlsx.load', 0)
+    const collab = startCollab(client, { transport: new MemoryTransport(hub, () => delay), room: 'r', user: { name }, digestDelay: 1e6 })
+    while (collab.status !== 'live') await new Promise((r) => setTimeout(r, 2))
+    return { client, collab }
+  }
+  const [a, b] = [await join('Ann', 40), await join('Bo', 1)]
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  await a.client.call('xlsx.set', 0, [{ ...at('B1'), input: '=SEQUENCE(3)' }])
+  await wait(400)
+  await b.client.call('xlsx.set', 0, [{ ...at('F9'), input: 'Bo' }])
+  await wait(5)
+  await a.client.call('xlsx.sheetOp', 0, merge('A2:B2'))
+  await wait(800)
+  expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+  for (const x of [a, b]) (x.collab.close(), x.client.destroy())
+})

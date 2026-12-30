@@ -5091,7 +5091,10 @@ export class XlsxEditor {
             const shows = row[k + 1] !== T_EMPTY && row[k + 2] !== ''
             const to = (op.mode === 'across' ? r : R.r0) * MAX_COL + (op.mode === 'down' ? c : R.c0)
             const free = !have.has(block) && !covered(r, c)
-            if (free && (shows || (formula && stays(r, c)))) {
+            // (a value a formula spilled here is not the cell's own: it stays the formula's, and is not moved as a constant.
+            // Nor may the outcome hang on it: in a room, a copy whose merge was taken back may not have spilled again yet)
+            const spilled = !formula && d.dynamic.size > 0 && this.wb.calc.spilledAt(sheet, r * MAX_COL + c)
+            if (free && !spilled && (shows || (formula && stays(r, c)))) {
               if (op.mode === 'across') have.clear()
               have.add(block)
               blank.delete(block)
