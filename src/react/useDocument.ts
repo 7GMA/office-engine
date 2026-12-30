@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { HandoffContext } from './documentHandoff'
 import { passwordError, PasswordError } from '../core/filetype'
 import { extOf, PLAIN_EXT, unpackedName } from '../core/plain'
 import { CODE_EXT } from '../core/syntax'
@@ -69,6 +70,8 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
   const mailKey = options.mail ? JSON.stringify(options.mail) : ''
   const shown = useRef<DocumentClient | null>(null)
+  const handoff = useContext(HandoffContext)
+  const adopted = handoff?.current && { client: handoff.current.client, loading: false, error: null, progress: null }
   // what the next document is opened with is what these are by then: a new one opens nothing again
   const latest = useRef({ name, worker, credentials, language, headersKey, dateOrder, own })
   latest.current = { name, worker, credentials, language, headersKey, dateOrder, own }
@@ -95,8 +98,17 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
     if (shown.current && shown.current !== c) shown.current.destroy()
     shown.current = c
   }
-  useEffect(() => () => show(null), [])
+  useEffect(() => () => {
+    if (handoff?.current?.client !== shown.current) show(null)
+  }, [])
   useEffect(() => {
+    if (handoff && adopted) {
+      handoff.current = undefined
+      show(adopted.client)
+      attempt.current.ext = extOf(latest.current.name ?? '')
+      setState(adopted)
+      return
+    }
     if (!src) {
       show(null)
       setState({ client: null, error: null, loading: false, progress: null })
@@ -197,5 +209,6 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   const retry = useCallback(() => {
     if (attempt.current.failed) setAgain((n) => n + 1)
   }, [])
-  return { ...state, retry }
+  // The first render already belongs to the document being adopted, before its effects have run.
+  return { ...(adopted ?? state), retry }
 }
