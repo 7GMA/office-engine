@@ -2530,7 +2530,8 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
-          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect)
+          const date = !!form.quotedDates && number !== undefined && this.kindOf(this.styles.xfs[c[2]]?.numFmt ?? '').date
+          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect, date)
         })
         lines.push(line.join(form.sep))
         next++

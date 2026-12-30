@@ -307,8 +307,9 @@
  *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
  * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
  *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it.
+ * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
  */
-export const OPS_REV = 128
+export const OPS_REV = 129
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -335,9 +336,15 @@ export const HTML_REV = 80
  */
 export const CSV_REV = 107
 
+/**
+ * The same for a CSV or TSV file with columns of dates (`OpenResult.dateColumns`), which were text: a replacement, a
+ * fill or a removal of duplicate rows made over the texts would do something else over the dates.
+ */
+export const DATES_REV = 129
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean } | undefined): number =>
-  info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; dateColumns?: string } | undefined): number =>
+  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

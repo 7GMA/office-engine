@@ -1,0 +1,392 @@
+/** a column of dates of a text file holds dates, written as the file has them (#1249) */
+import { describe, expect, test } from 'bun:test'
+import { CSV_REV, DATES_REV, startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { needsRev, OPS_REV } from '../src/collab/protocol'
+import { MemoryTransport } from '../src/collab/transport'
+import { parseCsv, rowsToXlsx } from '../src/core/convert'
+import { DocumentClient } from '../src/core/worker/client'
+import { Engine } from '../src/core/worker/engine'
+import { book, rows } from './xlsx-builder'
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const enc = (s: string) => new TextEncoder().encode(s)
+
+const DAY = 86400000
+/** the serial number of a day, and of a time on it */
+const serial = (y: number, m: number, d: number, h = 0, mi = 0, s = 0) => (Date.UTC(y, m - 1, d, h, mi, s) - Date.UTC(1899, 11, 30)) / DAY
+
+type Order = 'dmy' | 'mdy'
+
+async function opened(src: string, params: Record<string, unknown> = {}, name = 't.csv') {
+  const e = new Engine(() => {})
+  const info = await e.open(enc(src), { name, ...params })
+  await loaded(e, 0)
+  return Object.assign(e, { info })
+}
+async function loaded(e: Engine, sheet: number) {
+  await e.call('xlsx.load', [sheet])
+  const wb = (e as any).xlsx
+  for (let i = 0; i < 300 && !wb.sheetsData.get(sheet)?.done; i++) await sleep(10)
+}
+/** what the cells hold: a number of a date column is its serial, a text its text */
+function values(e: Engine, sheet: number): unknown[][] {
+  const d = (e as any).xlsx.sheetsData.get(sheet)
+  return d.rows.map((row: unknown[]) => row.filter((_, i) => i % 4 === 2))
+}
+async function shown(e: Engine, sheet = 0, r0 = 0, r1 = 40): Promise<string[][]> {
+  const block: any = await e.call('xlsx.block', [sheet, r0, r1])
+  return block.rows.map((r: any) => r.cells.map((c: any) => c[1]))
+}
+const saved = async (e: Engine, sheet = 0, kind = 'csv') => (await (await ((await e.call('xlsx.text', [sheet, kind])) as Blob).text())).replace(/^﻿/, '')
+
+/** the file opened, imported into a workbook, converted as a whole, and as a room's import sends it: each as cells */
+async function every(src: string, dateOrder?: Order) {
+  const open = await opened(src, { dateOrder })
+  const imported = new Engine(() => {})
+  await imported.open(await book({ sheets: [{ name: 'S', rows: rows([['a']]) }] }), { name: 'b.xlsx' })
+  await imported.call('xlsx.import', [0, new Blob([src]), { name: 'imp', dateOrder }])
+  await loaded(imported, 1)
+  const sep = src.split('\n')[0].includes(';') ? ';' : ','
+  const converted = new Engine(() => {})
+  await converted.open(await rowsToXlsx(parseCsv(src, sep), 'S', sep === ';', { order: dateOrder }), { name: 'c.xlsx' })
+  await loaded(converted, 0)
+  const sent: any = await imported.call('collab.xlsx.fields', [new Blob([src]), { name: 'f', dateOrder }])
+  const fields: unknown[][] = []
+  for (const part of sent.parts) {
+    for (const x of part) (fields[x.r] ??= []).push(x.read[0] === 'n' ? x.read[1] : x.input)
+  }
+  const all = [
+    { values: values(open, 0), shown: await shown(open) },
+    { values: values(imported, 1), shown: await shown(imported, 1) },
+    { values: values(converted, 0), shown: await shown(converted, 0) },
+  ]
+  for (const other of all.slice(1)) expect(other).toEqual(all[0])
+  expect(fields).toEqual(all[0].values)
+  return { ...all[0], open }
+}
+
+/** the second column of a file under a heading, its values and how they show */
+async function column(fields: string[], opts: { order?: Order; sep?: string; rest?: string[][] } = {}) {
+  const sep = opts.sep ?? ','
+  const src = [['n', 'when', ...(opts.rest ? ['more'] : [])], ...fields.map((f, i) => [`r${i}`, f, ...(opts.rest ? [opts.rest[i]?.[0] ?? ''] : [])])].map((r) => r.join(sep)).join('\n') + '\n'
+  const got = await every(src, opts.order)
+  // (the file as it was)
+  expect(await saved(got.open)).toBe(src)
+  expect(got.shown.slice(1).map((r) => r[1])).toEqual(fields.filter((f) => f !== ''))
+  return got.values.slice(1).map((r) => r[1])
+}
+
+describe('the form of a column', () => {
+  const day = serial(2026, 1, 15)
+  const time = serial(2026, 1, 15, 9, 5)
+  const timeS = serial(2026, 1, 15, 9, 5, 7)
+
+  test('year first, with each sign and padding, with and without a time', async () => {
+    for (const s of ['-', '/', '.']) {
+      for (const [f, v] of [[`2026${s}01${s}15`, day], [`2026${s}1${s}15`, day], [`2026${s}01${s}15 09:05`, time], [`2026${s}1${s}15 9:05:07`, timeS]] as const) {
+        expect([f, await column([f, f])]).toEqual([f, [v, v]])
+      }
+    }
+  })
+
+  test('the year last, in the order a value above 12 says', async () => {
+    for (const s of ['-', '/']) {
+      for (const [f, v] of [[`15${s}01${s}2026`, day], [`15${s}1${s}2026`, day], [`01${s}15${s}2026`, day], [`1${s}15${s}2026`, day], [`15${s}01${s}2026 09:05`, time], [`1${s}15${s}2026 9:05:07`, timeS]] as const) {
+        expect([f, await column([f, f])]).toEqual([f, [v, v]])
+        // (whatever the reader's)
+        for (const order of ['dmy', 'mdy'] as const) expect([f, order, await column([f, f], { order })]).toEqual([f, order, [v, v]])
+      }
+    }
+    expect(await column(['15.01.2026', '05.12.2026'], { order: 'mdy' })).toEqual([day, serial(2026, 12, 5)])
+  })
+
+  test('two digits of a year, where the column itself says the order', async () => {
+    expect(await column(['15/01/26', '1/2/30'])).toEqual([day, serial(1930, 2, 1)])
+    expect(await column(['1/15/26', '12/5/29'])).toEqual([day, serial(2029, 12, 5)])
+    expect(await column(['15.01.26', '05.02.26'])).toEqual([day, serial(2026, 2, 5)])
+    for (const order of [undefined, 'dmy', 'mdy'] as const) expect(await column(['05/12/26', '01/02/26'], { order })).toEqual(['05/12/26', '01/02/26'])
+    // (not by another column of the file either)
+    expect(await column(['05/12/26', '01/02/26'], { rest: [['15/01/2026'], ['16/01/2026']] })).toEqual(['05/12/26', '01/02/26'])
+  })
+
+  test('mixed zeros: each value shows and saves what it had', async () => {
+    expect(await column(['5/12/2026', '15/01/2026', '05/1/2026', '5/02/2026'])).toEqual([serial(2026, 12, 5), day, serial(2026, 1, 5), serial(2026, 2, 5)])
+  })
+
+  test('words for none, empty fields, and a single row', async () => {
+    // (`-` itself is downloaded as `'-`, as every text that begins with one is)
+    expect((await every('n,when\n1,15/01/2026\n2,-\n3,16/01/2026\n')).values.slice(1).map((r) => r[1])).toEqual([day, '-', day + 1])
+    expect(await column(['15/01/2026', 'n/a', 'N/A', '#N/A', 'NULL', 'null', '16/01/2026'])).toEqual([day, 'n/a', 'N/A', '#N/A', 'NULL', 'null', day + 1])
+    expect(await column(['15/01/2026'])).toEqual([day])
+    // (one date among several rows of data is no column of dates)
+    expect(await column(['15/01/2026', 'n/a', 'NULL'])).toEqual(['15/01/2026', 'n/a', 'NULL'])
+  })
+
+  test('a heading that is a date of the form, a file without a heading, titles above the heading', async () => {
+    expect((await every('15/01/2026,1\n16/01/2026,2\n')).values).toEqual([[day, 1], [day + 1, 2]])
+    expect((await every('Orders of the year\n\nwhen,n\n15/01/2026,1\n16/01/2026,2\n')).values.filter(Boolean)).toEqual([['Orders of the year'], ['when', 'n'], [day, 1], [day + 1, 2]])
+  })
+
+  test('the values of the sample decide; a later field that is none stays text', async () => {
+    const src = 'n,when\n' + Array.from({ length: 6000 }, (_, i) => `${i},15/01/2026\n`).join('') + 'x,31/02/2026\ny,TBD\nz,2026-01-15\nw,15/01/2026 10:00\nv,15-01-2026\nu," 15/01/2026"\nt,5/1/2026\n'
+    const e = await opened(src)
+    expect(values(e, 0).slice(-7).map((r) => r[1])).toEqual(['31/02/2026', 'TBD', '2026-01-15', '15/01/2026 10:00', '15-01-2026', ' 15/01/2026', serial(2026, 1, 5)])
+    expect(await saved(e)).toBe(src)
+  })
+
+  test('days the calendar does not have, and those before March 1900', async () => {
+    for (const fields of [['31/02/2026', '15/01/2026'], ['29/02/2025', '15/01/2026'], ['29/02/1900', '15/01/2026'], ['28/02/1900', '15/01/2026'], ['15/01/1899', '15/01/2026'], ['13/13/2026', '15/01/2026']]) {
+      expect(await column(fields)).toEqual(fields)
+    }
+    expect(await column(['29/02/2028', '01/03/1900', '31/12/9999'])).toEqual([serial(2028, 2, 29), 61, serial(9999, 12, 31)])
+  })
+})
+
+describe('which comes first, the day or the month', () => {
+  const amb = ['05/12/2026', '01/02/2026']
+  const dmy = [serial(2026, 12, 5), serial(2026, 2, 1)]
+  const mdy = [serial(2026, 5, 12), serial(2026, 1, 2)]
+
+  test('nothing says it: the reader, else it stays text', async () => {
+    expect(await column(amb)).toEqual(amb)
+    expect(await column(amb, { order: 'dmy' })).toEqual(dmy)
+    expect(await column(amb, { order: 'mdy' })).toEqual(mdy)
+  })
+
+  test('both kinds in one column: text', async () => {
+    for (const order of [undefined, 'dmy', 'mdy'] as const) expect(await column(['15/01/2026', '01/15/2026'], { order })).toEqual(['15/01/2026', '01/15/2026'])
+  })
+
+  test('another column says it, before the signs and the reader', async () => {
+    expect(await column(amb, { order: 'dmy', rest: [['01/15/2026'], ['01/16/2026']] })).toEqual(mdy)
+    expect(await column(amb, { sep: ';', rest: [['01/15/2026'], ['01/16/2026']] })).toEqual(mdy)
+    // (two that contradict each other say nothing)
+    const src = 'a,b,c\n05/12/2026,15/01/2026,01/15/2026\n01/02/2026,16/01/2026,01/16/2026\n'
+    expect((await every(src)).values[1]).toEqual(['05/12/2026', serial(2026, 1, 15), serial(2026, 1, 15)])
+    expect((await every(src, 'mdy')).values[1]).toEqual([mdy[0], serial(2026, 1, 15), serial(2026, 1, 15)])
+  })
+
+  test('points, and a semicolon file with a decimal comma, are of countries that write the day first', async () => {
+    expect(await column(['05.12.2026', '01.02.2026'], { order: 'mdy' })).toEqual(dmy)
+    expect(await column(amb, { sep: ';', order: 'mdy' })).toEqual(dmy)
+    // (a semicolon file whose numbers have the point says nothing)
+    expect(await column(amb, { sep: ';', rest: [['1.5'], ['2.25']] })).toEqual(amb)
+    expect(await column(amb, { sep: ';', order: 'mdy', rest: [['1.5'], ['2.25']] })).toEqual(mdy)
+  })
+})
+
+test('what is no date stays text', async () => {
+  const texts = [
+    '+84912345678', '0912345678', '090-123-4567', '1.2.3', '10.0.19041.1', '2.15.24', '1.2.24', '192.168.100.101', '10-20-30', '28-11-26', '1/2', '3/4', '12/2026', '2026-12', '05/12',
+    '12-05-2026-A', 'A12-05-2026', '1-2', '3-1', '12:30', '24/12', '2026-13-01', '2026-02-30', '123/45/2026', '2026/1234', '1/2/3', '20261205', '05 12 2026', '5 Dec 2026', 'Dec 5 2026',
+    '05.12.2026.', '2026-12-05T10:00', '2026-12-05 10:00Z', '2026-12-05 25:00', '2026-12-05 10:60', '2026-12-05 10', '05/12/2026 10:00 PM', '05-12/2026', '2026年12月5日', '05/12/202', '005/012/2026', '1-2-2026-3',
+  ]
+  for (const t of texts) {
+    // (two of a kind, so that only the form keeps them text)
+    for (const order of ['dmy', 'mdy'] as const) {
+      const e = await opened(`h,v\na,${t}\nb,${t}\n`, { dateOrder: order })
+      const got = values(e, 0).slice(1).map((r) => r[1])
+      expect([t, got.every((v) => typeof v === 'string' || t === '20261205')]).toEqual([t, true])
+      expect([t, await saved(e)]).toEqual([t, `h,v\na,${t}\nb,${t}\n`])
+    }
+  }
+}, 60_000)
+
+test('the file of the issue: MONTH, a sort, Find, SUMIFS and COUNTIF with a text', async () => {
+  const src = 'order,date,sum\nA1,28/11/2026,1\nA2,05/12/2026,2\nA3,11/06/2026,4\nA4,15/01/2026,8\nA5,02/12/2026,16\nA6,30/10/2025,32\n'
+  const e = await opened(src)
+  await e.call('xlsx.set', [0, ['=MONTH(B6)', '=ISNUMBER(B2)', '=SUMIFS(C:C,B:B,"05/12/2026")', '=COUNTIF(B:B,">=01/12/2026")'].map((input, r) => ({ r, c: 4, input })), { locale: 'en-GB' }])
+  expect((await shown(e)).slice(0, 4).map((r) => r.at(-1))).toEqual(['12', 'TRUE', '2', '2'])
+  const found = await (e as any).xlsx.find(0, '28/11', {})
+  expect(found.matches.map((m: any) => [m.r, m.c])).toEqual([[1, 1]])
+  await e.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 1, c0: 0, r1: 6, c1: 2 }, col: 1 }])
+  expect((await shown(e)).slice(1).map((r) => r[1])).toEqual(['30/10/2025', '15/01/2026', '11/06/2026', '28/11/2026', '02/12/2026', '05/12/2026'])
+})
+
+test('a date typed into the column is written in its form, and an edit leaves the other bytes', async () => {
+  for (const [src, typed, locale, out] of [
+    ['a,b\n1,28/11/2026\n2,05/12/2026\n', '1/2/2027', 'en-GB', 'a,b\n1,28/11/2026\n2,01/02/2027\n'],
+    ['a,b\n1,11/28/2026\n2,12/05/2026\n', '1/2/2027', 'en-US', 'a,b\n1,11/28/2026\n2,01/02/2027\n'],
+    ['a,b\n1,2026-11-28\n2,2026-12-05\n', '2 Jan 2027', 'en-GB', 'a,b\n1,2026-11-28\n2,2027-01-02\n'],
+    ['a;b\n1;28.11.2026\n2;5.12.2026\n', '2.1.2027', 'de-DE', 'a;b\n1;28.11.2026\n2;2.01.2027\n'],
+    ['a,b\n1,11/28/26\n2,12/5/26\n', '1/2/2027', 'en-US', 'a,b\n1,11/28/26\n2,01/2/27\n'],
+  ] as const) {
+    const e = await opened(src)
+    expect(await saved(e)).toBe(src)
+    await e.call('xlsx.set', [0, [{ r: 2, c: 1, input: typed }], { locale }])
+    expect([src, await saved(e)]).toEqual([src, out])
+  }
+})
+
+test('quoted dates stay quoted, among numbers and texts that are not', async () => {
+  for (const src of ['a,b,c\nx,"28/11/2026",5\ny,"05/12/2026",6\n', '"a","b","c"\n"x","28/11/2026","5"\n"y","05/12/2026","6"\n', '"a","b","c"\n"x",28/11/2026,5\n"y",05/12/2026,6\n']) {
+    const e = await opened(src)
+    expect(typeof values(e, 0)[1][1]).toBe('number')
+    expect(await saved(e)).toBe(src)
+  }
+})
+
+test('saved as a workbook, the cells are dates with formats of their own, not the short date of the computer', async () => {
+  const e = await opened('d,t\n28/11/2026,2026-01-02 9:05\n05/12/2026,2026-01-03 10:05\n')
+  const file = (await e.call('save', [])) as Blob
+  const again = new Engine(() => {})
+  await again.open(new Uint8Array(await file.arrayBuffer()), { name: 'x.xlsx' })
+  await loaded(again, 0)
+  expect(await shown(again)).toEqual(await shown(e))
+  const styles = (again as any).xlsx.styles.xfs
+  expect(styles.some((x: any) => x.local)).toBe(false)
+  expect(styles.map((x: any) => x.numFmt)).toContain('dd\\/mm\\/yyyy')
+})
+
+test('a replacement reads a date in the column’s own order', async () => {
+  const e = await opened('a,b\n1,11/28/2026\n2,12/05/2026\n')
+  await e.call('xlsx.replace', [0, '12/05/2026', '01/02/2027', {}])
+  expect(values(e, 0)[2][1]).toBe(serial(2027, 1, 2))
+  await e.call('xlsx.replace', [0, '2026', '2027', {}])
+  expect(values(e, 0)[1][1]).toBe(serial(2027, 11, 28))
+  expect(await saved(e)).toBe('a,b\n1,11/28/2027\n2,01/02/2027\n')
+})
+
+test('imported into a workbook that counts from 1904', async () => {
+  const e = new Engine(() => {})
+  await e.open(await book({ pr: 'date1904="1"', sheets: [{ name: 'S', rows: rows([['a']]) }] }), { name: 'b.xlsx' })
+  await e.call('xlsx.import', [0, new Blob(['a,b\n1,28/11/2026\n2,05/12/2026\n']), { name: 'imp' }])
+  await loaded(e, 1)
+  expect((await shown(e, 1)).map((r) => r[1])).toEqual(['b', '28/11/2026', '05/12/2026'])
+  expect(values(e, 1)[1][1]).toBe(serial(2026, 11, 28) - 1462)
+})
+
+test('pages of a big file read their rows later, and have the same dates', async () => {
+  const two = (n: number) => String(n).padStart(2, '0')
+  const src = 'n,when,made\n' + Array.from({ length: 80_000 }, (_, i) => `${i},${two((i % 28) + 1)}/${two((i % 12) + 1)}/2026,2026-01-02 ${two(i % 24)}:05\n`).join('')
+  const whole = await opened(src)
+  const paged = await opened(src, { residentCells: 600, pageRows: 256 })
+  expect((paged as any).xlsx.sheetsData.get(0).pages).toBeDefined()
+  for (const r of [79_000, 40_000, 1]) expect(await shown(paged, 0, r, r + 3)).toEqual(await shown(whole, 0, r, r + 3))
+  expect(await saved(paged)).toBe(src)
+}, 30_000)
+
+test('random files of columns of all kinds: the same bytes, and the dates a slow reader finds', async () => {
+  let seed = 1249
+  const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  const two = (x: number, pad: boolean) => (pad ? String(x).padStart(2, '0') : String(x))
+  type Kind = { make: () => string; dates?: 'ymd' | 'dmy' | 'mdy'; time?: boolean }
+  const date = (order: 'ymd' | 'dmy' | 'mdy', s: string, pad: boolean, time: boolean): Kind => ({
+    dates: order,
+    time,
+    make: () => {
+      const [y, m, d] = [1990 + rnd(60), 1 + rnd(12), 1 + rnd(28)]
+      const [M, D] = [two(m, pad), two(d, pad)]
+      return (order === 'ymd' ? [y, M, D] : order === 'dmy' ? [D, M, y] : [M, D, y]).join(s) + (time ? ` ${two(rnd(24), pad)}:${two(rnd(60), true)}` : '')
+    },
+  })
+  const plain: Kind[] = [
+    { make: () => String(rnd(100000)) },
+    { make: () => `w${rnd(100)}` },
+    { make: () => `1.${rnd(9)}.${rnd(9)}` },
+    { make: () => `${rnd(9)}-${rnd(9)}` },
+    { make: () => `${1 + rnd(9)}/${1 + rnd(9)}` },
+  ]
+  for (let file = 0; file < 150; file++) {
+    const reader = [undefined, 'dmy', 'mdy'][rnd(3)] as Order | undefined
+    const kinds = Array.from({ length: 1 + rnd(5) }, () => (rnd(2) ? plain[rnd(plain.length)] : date((['ymd', 'dmy', 'mdy'] as const)[rnd(3)], ['-', '/', '.'][rnd(3)], !rnd(3), !rnd(3))))
+    // (a `.` date with the month first is no form at all)
+    const n = 2 + rnd(8)
+    // (a last row of nothing is not written again)
+    const table = Array.from({ length: n }, (_, r) => kinds.map((k) => (rnd(8) || r === n - 1 ? k.make() : '')))
+    const src = [kinds.map((_, c) => `h${c}`), ...table].map((r) => r.join(',')).join('\n') + '\n'
+    const e = await opened(src, { dateOrder: reader })
+    expect([src, await saved(e)]).toEqual([src, src])
+
+    // the slow reader
+    const cols = kinds.map((_, c) => table.map((r) => r[c]).filter((v) => v !== ''))
+    const parts = (v: string) => /^(\d+)([-/.])(\d+)\2(\d+)(?: (\d+):(\d+))?$/.exec(v)
+    const isColumn = (c: number) => kinds[c].dates && (cols[c].length > 1 || (n === 1 && cols[c].length === 1))
+    const says = (c: number) => {
+      if (kinds[c].dates === 'ymd') return undefined
+      const found = cols[c].map((v) => parts(v)!)
+      return found.some((m) => +m[1] > 12) ? 'dmy' : found.some((m) => +m[3] > 12) ? 'mdy' : undefined
+    }
+    const point = (c: number) => parts(cols[c][0])![2] === '.'
+    const others = new Set(kinds.flatMap((_, c) => (isColumn(c) && says(c) && !(point(c) && says(c) === 'mdy') ? [says(c)!] : [])))
+    const got = values(e, 0)
+    for (let c = 0; c < kinds.length; c++) {
+      let order: string | undefined
+      if (isColumn(c)) order = kinds[c].dates === 'ymd' ? 'ymd' : (says(c) ?? (point(c) ? 'dmy' : others.size === 1 ? [...others][0] : reader))
+      if (order === 'mdy' && point(c)) order = undefined
+      for (let r = 0; r < n; r++) {
+        const v = table[r][c]
+        if (v === '' || !kinds[c].dates) continue
+        const cell = (e as any).xlsx.sheetsData.get(0).rows[r + 1]
+        const at = cell.findIndex((x: unknown, i: number) => i % 4 === 0 && x === c)
+        const m = parts(v)!
+        const [a, b, x] = [+m[1], +m[3], +m[4]]
+        const want = !order ? v : serial(order === 'ymd' ? a : x, order === 'dmy' ? b : order === 'mdy' ? a : b, order === 'dmy' ? a : order === 'mdy' ? b : x, +(m[5] ?? 0), +(m[6] ?? 0))
+        const value = cell[at + 2]
+        if (typeof want === 'number') expect([src, reader, r, c, Math.abs((value as number) - want) < 1e-8]).toEqual([src, reader, r, c, true])
+        else expect([src, reader, r, c, value]).toEqual([src, reader, r, c, v])
+      }
+    }
+    expect(got.length).toBe(n + 1)
+  }
+}, 120_000)
+
+describe('rooms', () => {
+  const src = 'n,when\n1,05/12/2026\n2,01/02/2026\n'
+
+  test('copies opened with what the host gives read alike, and an edit of one is the other’s', async () => {
+    for (const dateOrder of [undefined, 'dmy', 'mdy'] as const) {
+      const hub = new CollabHub()
+      const open = async (name: string) => {
+        const client = await DocumentClient.open(new Blob([src]), { worker: false, name: 't.csv', dateOrder })
+        await client.call('xlsx.load', 0)
+        await sleep(30)
+        return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 2), room: 't', user: { name } }) }
+      }
+      const [a, b] = [await open('Ann'), await open('Bo')]
+      await sleep(100)
+      await a.client.call('xlsx.set', 0, [{ r: 1, c: 1, input: '3/4/2026' }], { locale: 'en-GB' })
+      for (let i = 0; i < 100 && a.collab.pending; i++) await sleep(10)
+      await sleep(200)
+      const of = async (x: typeof a) => (await x.client.call('xlsx.block', 0, 0, 3)).rows.map((r) => r.cells.map((c) => c[1]))
+      expect(await of(b)).toEqual(await of(a))
+      expect([a.collab.status, b.collab.status]).toEqual(['live', 'live'])
+      for (const x of [a, b]) x.collab.close(), x.client.destroy()
+    }
+  })
+
+  test('a copy read in the reader’s own order does not join a room', async () => {
+    const client = await DocumentClient.open(new Blob([src]), { worker: false, name: 't.csv', dateOrder: 'dmy' })
+    client.readerDateOrder = true
+    expect(client.info.dateColumns).toBe('order')
+    expect(() => startCollab(client, { transport: new MemoryTransport(new CollabHub(), () => 1), room: 't', user: { name: 'A' } })).toThrow(/reopen/)
+    client.destroy()
+  })
+
+  test('a room made before dates were read does not go on with such a file', async () => {
+    const of = async (text: string, dateOrder?: Order) => {
+      const e = new Engine(() => {})
+      return e.open(enc(text), { name: 't.csv', dateOrder })
+    }
+    expect(needsRev(await of(src))).toBe(0)
+    expect(needsRev(await of(src, 'dmy'))).toBe(DATES_REV)
+    expect(needsRev(await of('a\n2026-01-02\n2026-01-03\n'))).toBe(DATES_REV)
+    expect(needsRev(await of('sep=;\na;b\n'))).toBe(CSV_REV)
+    expect(DATES_REV).toBe(OPS_REV)
+    // a client that needs it is refused by a room whose history is older
+    const hub = new CollabHub()
+    const said: any[] = []
+    const join = (hello: Record<string, unknown>) => {
+      const link = hub.connect((m) => said.push(m))
+      link.receive({ t: 'hello', room: 'old', user: { name: 'x' }, have: 0, site: undefined, key: undefined, ...hello } as never)
+      return link
+    }
+    const first = join({ rev: 127, init: true })
+    first.receive({ t: 'ops', id: 'a', base: 0, ops: [{ t: 'x' }] } as never)
+    await sleep(20)
+    join({ rev: OPS_REV, needs: DATES_REV, init: true })
+    await sleep(20)
+    expect(said.at(-1).t).toBe('error')
+  })
+})

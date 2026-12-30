@@ -35,7 +35,7 @@ import { serialFrom1900, shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
 import { seriesNames } from '../../core/xlsx/series'
-import { dateEditText, readDateTime } from '../../core/xlsx/typed-date'
+import { dateEditText, dateOrderOf, readDateTime } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
 import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
@@ -1131,7 +1131,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       }
       const off = client.on('collab:xlsx', (res) => !res.remote && reveal(res))
       try {
-        const res = await client.call('xlsx.import', cur, file, { name, sep })
+        // (the importer reads the file, and in a room sends its cells: their own order of day and month will do)
+        const res = await client.call('xlsx.import', cur, file, { name, sep, dateOrder: client.dateOrder ?? dateOrderOf(viewLocale) })
         store.applied(res, meta)
         store.lastCommand.forget()
         historyCleared()

@@ -101,6 +101,9 @@ function syntaxOf(tag: string): DateSyntax {
   return { dayFirst, sep, short, tail, months, monthFirstNames: lang === 'en' || !dayFirst, cjk, twelveHour: lang === 'en' && (hour === 'h12' || hour === 'h11') }
 }
 
+/** which of day and month comes first where `locale` writes a date (`OpenParams.dateOrder`); undefined: no locale */
+export const dateOrderOf = (locale?: string): 'dmy' | 'mdy' | undefined => (inputLocale(locale) ? (dateSyntax(locale).dayFirst ? 'dmy' : 'mdy') : undefined)
+
 /** the signs cells are shown with in `locale`: those what is typed there is read with. Undefined: no locale */
 export function shownSigns(locale?: string | null): ShownSigns | undefined {
   const tag = inputLocale(locale)

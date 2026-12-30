@@ -2,7 +2,6 @@
  * XLSX editing: cell values/formats live in the worker's SheetData; on save each
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
-import { FIELD_FORMATS } from '../convert'
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
 import { sheetName } from '../names'
@@ -7224,16 +7223,17 @@ export class XlsxEditor {
     // shared session makes them). A file that may hold more cells than stay in memory is read once before, for its
     // formats alone: the rows left in the file are read only later.
     const lazy = imp.source.size < (imp.budget ?? RESIDENT_CELLS)
-    const used = new Set<number>()
+    const used = new Map<number, string>()
+    imp = { ...imp, date1904: this.wb.date1904 }
     if (!lazy) await loadDelimited(new SheetData(), { ...imp, formats: used, onWarning: undefined }, { chunk: async () => {}, reset: () => used.clear() })
     await this.ready()
     let ed: StyleEditor | undefined
     if (lazy || used.size) ed = await this.styles()
     const before = this.wb.styles.xfs.length
     let made = false
-    const styleOf = (f: number) => ((made = true), ed!.derive(0, { numFmt: FIELD_FORMATS[f - 1] }))
+    const styleOf = (numFmt: string) => ((made = true), ed!.derive(0, { numFmt }))
     const styles: number[] = []
-    for (const f of used) styles[f - 1] = styleOf(f)
+    for (const [f, code] of used) styles[f - 1] = styleOf(code)
     let added: NonNullable<XlsxEditResult['styles']> = []
     const restyle = () => {
       if (made) added = this.restyled(ed!, before)

@@ -7,6 +7,7 @@
  */
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sepDirective, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import type { DateColumns } from './date-columns'
 import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import type { RunSet } from './docx/types'
 import { fileParas, htmlToSheets, parseHtml, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
@@ -443,12 +444,12 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void, dates?: DateColumns): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
       const sep = format === 'tsv' ? '\t' : detectSeparator(text)
-      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';')
+      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';', dates)
     }
     case 'text':
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)

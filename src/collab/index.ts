@@ -182,6 +182,8 @@ function leave(client: DocumentClient, adapter: AnyAdapter, session: CollabSessi
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
   // (what such a file is edited as is not the document the others of the room, or its server, have of it)
   if (client.info?.ext === 'odt') throw new Error('An OpenDocument file opened to be saved in its own format (nativeOdf) cannot be edited in a room: open it without that option')
+  // (the others of a room read the file with what the host gives all of them)
+  if (client.readerDateOrder && client.info?.dateColumns === 'order') throw new Error('The dates of this file were read in the order of day and month of the viewer, which others in a shared document may not have: reopen the document')
   const transport = typeof opts.transport === 'string' ? new WebSocketTransport(opts.transport) : opts.transport
   const docx = client.kind === 'docx' ? new DocxCollab(client) : undefined
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
@@ -262,5 +264,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { CSV_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
+export { CSV_REV, DATES_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

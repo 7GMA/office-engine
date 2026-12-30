@@ -440,7 +440,7 @@ export class XlsxCollab implements Adapter<XOp> {
    * A delimited text file as a new sheet after sheet `near`. The worker of a document of one's own streams the file into
    * it; here the others have no file, and receive its cells: what the same reader made of them, never read as typing.
    */
-  private async importFile(near: string, src: Blob | ArrayBuffer | string, params: { name?: string; sep?: string; encoding?: string }): Promise<XlsxEditResult> {
+  private async importFile(near: string, src: Blob | ArrayBuffer | string, params: { name?: string; sep?: string; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): Promise<XlsxEditResult> {
     // (a file that cannot be read, or fits no sheet, fails here: before a sheet is added for everybody)
     const { name, parts, cols } = await this.client.direct('collab.xlsx.fields', src, params)
     const show = (r: unknown) => void (r && this.client.notify('collab:xlsx', { ...(r as XlsxEditResult), imported: true }))

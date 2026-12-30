@@ -118,6 +118,12 @@ export interface OpenParams {
    */
   encoding?: string
   /**
+   * CSV / TSV: which comes first in dates such as `05/12/2026`, where the file does not say it itself (by a value with a
+   * number above 12, by points between the parts, or by semicolons and a decimal comma). Without it such a column stays
+   * text. In a room every copy reads the file for itself: give all of them, and the server that compacts it, the same.
+   */
+  dateOrder?: 'dmy' | 'mdy'
+  /**
    * The file is source code in this language ("typescript", "py", "c++"…): a text file opens in the code view,
    * colored in it, whatever its name and type say. Without it, the name (main.ts) or MIME type tells a source file.
    */
@@ -158,6 +164,11 @@ export interface OpenResult {
   imported?: PlainFormat
   /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
   readAnew?: true
+  /**
+   * A CSV / TSV file with columns read as dates: 'file' where the file itself says how, 'order' where
+   * `OpenParams.dateOrder` decided for one of them (see `DATES_REV`)
+   */
+  dateColumns?: 'file' | 'order'
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
@@ -354,7 +365,7 @@ export interface Methods {
    * a new sheet after `after` holding the rows of a delimited text file (CSV / TSV), streamed in when the sheet is
    * loaded; `sep` is detected from the first line when missing, `name` defaults to the file's
    */
-  'xlsx.import'(after: number, src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }): XlsxEditResult
+  'xlsx.import'(after: number, src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): XlsxEditResult
   /** `only`: that step (`XlsxEditResult.step`) or nothing */
   'xlsx.undo'(only?: number | string): XlsxEditResult | null
   'xlsx.redo'(): XlsxEditResult | null
@@ -425,7 +436,7 @@ export interface Methods {
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind, before?: boolean): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
   /** what `xlsx.import` would put in the new sheet, for the room; nothing is changed */
-  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string }): FileFields
+  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): FileFields
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
