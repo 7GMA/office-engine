@@ -1050,7 +1050,7 @@ describe('columns and an axis that ends before their values (#1380)', () => {
       draw(chart(`<c:areaChart><c:grouping val="standard"/>${ser(0, 'Sales', values, { cats })}${IDS}</c:areaChart>` + ends(o)), 480, h)
     /** what is seen of it, and the shape itself */
     const cutOf = (svg: string) => {
-      const tag = /<clipPath id="de-area">(<rect [^>]*>)/.exec(svg)![1]
+      const tag = /<clipPath id="de-area0">(<rect [^>]*>)/.exec(svg)![1]
       const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((a) => attr(tag, a))
       const at = [.../<polygon points="([^"]+)"/.exec(svg)![1].matchAll(/([-\d.]+),([-\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])])
       const [xs, ys] = [at.map((q) => q[0]), at.map((q) => q[1])]
@@ -1074,6 +1074,19 @@ describe('columns and an axis that ends before their values (#1380)', () => {
       const turned = cutOf(await area([30, 60, 25], { reverse: true }))
       expect(turned.floor - turned.top).toBeCloseTo(6, 1)
       expect(Math.max(...turned.ys) - turned.bottom).toBeCloseTo(((turned.bottom - turned.floor) * 15) / 25, 0)
+    })
+
+    test('of a second axis is cut at the ends of that one', async () => {
+      const group = (i: number, values: number[], ids: string) => `<c:areaChart><c:grouping val="standard"/>${ser(i, `S${i}`, values, { cats })}${ids}</c:areaChart>`
+      const second = ends().replaceAll(/<c:(axId|crossAx) val="([12])"/g, (_, n: string, id: string) => `<c:${n} val="${Number(id) + 2}"`)
+      const svg = await draw(chart(group(0, [30, 60, 25], IDS) + group(1, [5, 30, 40], IDS.replace('"1"', '"3"').replace('"2"', '"4"')) + ends() + second))
+      const cuts = [...svg.matchAll(/<clipPath id="([^"]+)">(<rect [^>]*>)/g)].filter((m) => m[1].startsWith('de-area')).map((m) => ({ id: m[1], y: attr(m[2], 'y'), h: attr(m[2], 'height') }))
+      const p = plotOf(svg)
+      // (the first is past the end of its axis, the other below the start)
+      const near = cuts.map((c) => [c.y - p.y, c.y + c.h - p.bottom].map((v) => Math.round(v / 6) * 6 + 0))
+      expect(near).toEqual([[0, 6], [-6, 0]])
+      expect(new Set(cuts.map((c) => c.id)).size).toBe(2)
+      expect([...svg.matchAll(/url\(#(de-area[^)]*)\)/g)].map((m) => m[1])).toEqual(cuts.map((c) => c.id))
     })
 
     test('within its axis is drawn as it was', async () => {

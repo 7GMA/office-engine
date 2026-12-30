@@ -1388,13 +1388,15 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   // axis. Its outline has the margin on the other sides.
   const ends = new Set(g.series.flatMap((s) => (isStacked(g) ? cumulative(g, s) : s.values).map((v) => past(p.scale, v ?? 0))))
   const cut = ends.has(-1) || ends.has(1)
+  // (the areas of a second axis end where that one does)
+  const clip = `de-area${m.groups.indexOf(g)}`
   if (cut) {
     const [from, to] = [valPos(p, p.scale.min), valPos(p, p.scale.max)]
     const down = from < to
     const y0 = ends.has(down ? -1 : 1) ? plot.y : plot.y - CLIP_MARGIN
     const y1 = ends.has(down ? 1 : -1) ? plot.y + plot.h : plot.y + plot.h + CLIP_MARGIN
     const [x, y, w, h] = [plot.x - CLIP_MARGIN, y0, plot.w + 2 * CLIP_MARGIN, y1 - y0].map((v) => v.toFixed(2))
-    svg.raw(`<defs><clipPath id="de-area"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath></defs>`)
+    svg.raw(`<defs><clipPath id="${clip}"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath></defs>`)
   }
   for (const s of g.series) {
     const vals = isStacked(g) ? cumulative(g, s).map((v) => v ?? 0) : s.values.map((v) => v ?? 0)
@@ -1402,7 +1404,7 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
     const top = joined(vals, geo.seq).map(at)
     const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq).map(at).reverse()
     const fill = fillPaint(svg, s.fill, s.look)
-    if (cut) svg.raw('<g clip-path="url(#de-area)">')
+    if (cut) svg.raw(`<g clip-path="url(#${clip})">`)
     svg.poly([...top, ...floor], { fill, ...(s.line ? linePaint(s.line) : {}) })
     if (cut) svg.raw('</g>')
     below = vals
