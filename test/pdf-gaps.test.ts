@@ -207,7 +207,7 @@ describe('slides drawn', () => {
     expect(at.map((t) => t.text)).toEqual(['a', 'b', 'c', 'd'])
     expect(at.map((t) => t.x)).toEqual([0, 0, 60, 60])
     expect(at[2].y).toBeCloseTo(at[0].y)
-    // the first paragraph's space before stays at the top of the first column
+    // the space before the first paragraph is left out, in columns too
     const spaced = { ...para('a'), spcBef: 20 }
     const one = placed((await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 100, h: 200 }, geom: 'rect', text: body({ cols: { n: 2, spc: 20 } }, spaced) }]), opts)).items)
     const plain = placed((await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 100, h: 200 }, geom: 'rect', text: body({}, spaced) }]), opts)).items)

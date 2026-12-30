@@ -18,7 +18,7 @@ import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps,
 import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
-import { frameOfText, heightFor, type Margins } from './textframe'
+import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -512,11 +512,11 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const p of t.paras) out.push(await this.para(p))
+    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
     return out
   }
 
-  private async para(p: TextBody['paras'][number]): Promise<ParaSpec> {
+  private async para(p: TextBody['paras'][number], i: number): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
     const style = (r: Omit<TRun, 'text'>): RunStyle => ({
       // (a symbol font after the text's own: for the pictures that have no Unicode character)
@@ -588,7 +588,7 @@ class SlideDrawer {
       marL: p.marL,
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
-      before: p.spcBef,
+      before: spaceAbove(p, i),
       after: p.spcAft,
       ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK }, ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
@@ -826,7 +826,6 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   const flow = (tall: number) => {
     const at: { col: number; top: number }[] = []
     let col = 0
-    // (the first column from the text's top: the first paragraph's space before stays)
     let top = 0
     let height = 0
     for (let i = 0; i < lines.length; i++) {

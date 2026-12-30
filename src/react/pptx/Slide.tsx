@@ -4,7 +4,7 @@ import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../
 import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
-import { frameOfText, type Margins } from '../../core/pptx/textframe'
+import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -309,7 +309,7 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
 }
 
 /** the look of a list's mark: as wide as the hanging indent at least */
-const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font, ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}) })
+const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minInlineSize: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font, ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}) })
 
 /**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
@@ -381,11 +381,11 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           textAlign: p.algn,
           // (`marL` is from the side the paragraph begins at)
           direction: p.rtl ? 'rtl' : undefined,
-          paddingLeft: (!p.rtl && p.marL) || undefined,
-          paddingRight: (p.rtl && p.marL) || undefined,
+          paddingInlineStart: p.marL || undefined,
           textIndent: p.indent || undefined,
-          paddingTop: p.spcBef || undefined,
-          paddingBottom: p.spcAft || undefined,
+          // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
+          [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
+          paddingBlockEnd: p.spcAft || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,
