@@ -885,7 +885,7 @@ export interface TableLook {
   own: Pick<TableRegion, 'borders' | 'mar'>
   /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
   gap?: number
-  /** the marks (see marks.ts) its style gives the text of some part of it, when it does */
+  /** the marks (see marks.ts) its style says something of, on or off, for the text of some part of it, when it does */
   marks?: string
 }
 
@@ -1053,7 +1053,7 @@ export interface DocxMeta {
   moveTexts?: string[]
   /** quick paragraph styles for the style picker */
   styles?: StyleInfo[]
-  /** the marks (see marks.ts) text has from its paragraph style alone, by the style's id; '': without one */
+  /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */
   marks?: Record<string, string>
   header?: Block[]
   footer?: Block[]

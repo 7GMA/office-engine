@@ -72,10 +72,14 @@ async function open(src: Blob) {
     const one = (l: string[]) => l.map((x) => x.split('|').reduce((out: string[], r) => { const k = /(<.*)?$/.exec(r)![0]; const last = out.at(-1); if (last !== undefined && /(<.*)?$/.exec(last)![0] === k) out[out.length - 1] = last.slice(0, last.length - k.length) + r; else out.push(r); return out }, []).join('|'))
     expect(one(now)).toEqual(want)
     expect(one(again.looks())).toEqual(want)
-    // (the look each letter is kept with, "not bold" said or not: another copy in a room has that of the file. A style
-    // that says "not bold" itself, Light, is all that says it there)
-    const kept = (st: DocState) => st.blocks.flatMap((b) => (b.t === 'p' ? b.runs.flatMap((r) => (r.t === 'text' ? Array(r.text.length).fill(JSON.stringify(Object.entries(r.s).filter(([, v]) => v !== undefined && !(b.sid === 'Light' && v === false)).sort())) : [])) : []))
-    expect(kept(st)).toEqual(kept(again.st))
+    // (the look each letter is kept with, "not bold" said or not: another copy in a room has that of the file.)
+    const kept = (blocks: Block[]): string[] =>
+      blocks.flatMap((b) => {
+        if (b.t === 'tbl') return b.rows.flatMap((r) => r.cells.flatMap((c) => kept(c.blocks)))
+        const look = (s: object) => JSON.stringify(Object.entries(s).filter(([, v]) => v !== undefined).sort())
+        return b.t === 'p' ? b.runs.flatMap((r) => (r.t === 'text' ? Array<string>(r.text.length).fill(look(r.s)) : [])) : []
+      })
+    expect(kept(st.blocks)).toEqual(kept(again.st.blocks))
     expect((again.xml.match(/<w:(b|i|strike) w:val="0"\/>|<w:u w:val="none"\/>|w:val="baseline"/g) ?? []).length).toBe(n)
     return again
   }
@@ -201,6 +205,26 @@ describe('where a style has the mark, "off" is said', () => {
     t.ed.toggle('i')
     t.ed.toggle('i')
     await t.same(['Head', 'body', ''], 1)
+  })
+
+  test('a style that switches a mark off itself, on a bold one: "off" is in the look, as the file has it', async () => {
+    const d = await docx(p('Off', run('Selected')) + p('Off', run('Typed')), { styles: STYLES + style('paragraph', 'Off', '<w:b w:val="0"/><w:iCs w:val="0"/><w:u w:val="none"/><w:strike w:val="0"/>', '<w:basedOn w:val="H2"/>') })
+    d.select('0', 0, 8)
+    for (const k of ['b', 'b', 'i', 'i', 'u', 'u', 'strike', 'strike'] as const) d.ed.toggle(k)
+    await d.same(['Selected', 'Typed'])
+    d.select('1', 5)
+    for (const k of ['b', 'b', 'i', 'i', 'u', 'u', 'strike', 'strike'] as const) d.ed.toggle(k)
+    d.type(' more')
+    await d.same(['Selected', 'Typed more'])
+  })
+
+  test('a table style that says "not bold"', async () => {
+    const tbl = `<w:tbl><w:tblPr><w:tblStyle w:val="Thin"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${p('', run('cell'))}</w:tc></w:tr></w:tbl>`
+    const d = await docx(tbl + p(''), { styles: STYLES + style('table', 'Thin', '<w:b w:val="0"/>') })
+    d.select('0.0.0.0', 0, 4)
+    d.ed.toggle('b')
+    d.ed.toggle('b')
+    await d.same(['cell', ''], 1)
   })
 
   test('a style whose look is changed here', async () => {

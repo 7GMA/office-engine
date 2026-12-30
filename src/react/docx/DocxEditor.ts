@@ -2945,7 +2945,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = this.input.placed(sel).a
       const p = this.para(at.pa)
       const less = p ? this.unmarked(at.pa, p, lookTyped(this, at) ?? (p.caret && (this.defaultRun(p) as RRun)), d) : d
-      this.pend = { s: { ...(this.pend?.s ?? {}), ...unseen(s, d, less) }, d: { ...(this.pend?.d ?? {}), ...less }, at }
+      this.pend = { s: { ...(this.pend?.s ?? {}), ...unseen(s, d, less, ofKey(this.marks, p?.sid ?? '')) }, d: { ...(this.pend?.d ?? {}), ...less }, at }
       // (chosen for what is typed next: nothing is edited, and F4 has nothing older to do)
       this.forgetCommand()
       this.input.restore(sel)
@@ -2960,7 +2960,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
       const said = (run: RRun) => (opts.fit ? opts.fit(run, d) : d)
       const fit = (run: RRun) => this.unmarked(pa, p, run, said(run))
-      const look = (run: RRun) => unseen(opts.look ? opts.look(p, run, s) : s, said(run), fit(run))
+      const look = (run: RRun) => unseen(opts.look ? opts.look(p, run, s) : s, said(run), fit(run), ofKey(this.marks, p.sid ?? ''))
       return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, fit, look))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })

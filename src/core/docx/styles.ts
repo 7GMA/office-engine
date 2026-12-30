@@ -4,7 +4,7 @@ import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict, own } from '../dict'
-import { marksOn, marksSaid } from './marks'
+import { marksSaid, marksStyled } from './marks'
 import { overStyles } from './toggle'
 
 export const HIGHLIGHT: Record<string, string> = dict({
@@ -562,7 +562,7 @@ export class StyleSheet {
 
   /** see `DocxMeta.marks` */
   marks(): Record<string, string> {
-    const of = (id: string | undefined) => marksOn(overStyles(this.docRs, this.para(id).rs, this.docRs))
+    const of = (id: string | undefined) => marksStyled(overStyles(this.docRs, this.para(id).rs, this.docRs))
     const out: Record<string, string> = dict({ '': of(undefined) })
     for (const d of this.defs.values()) if (d.type === 'paragraph') out[d.id] = of(d.id)
     return out
@@ -650,7 +650,7 @@ export class StyleSheet {
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
     const gap = cellGap(tblPr) ?? ts.gap
-    const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksOn(rs).split(' ')))].filter(Boolean)
+    const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksSaid(rs).split(' ')))].filter(Boolean)
     return {
       style,
       band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
