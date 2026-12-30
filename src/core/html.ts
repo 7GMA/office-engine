@@ -6,13 +6,13 @@ import { awayWords, cleanAlt, outsidePicture, webAddress } from './docx/away'
 import { readOwnPara, type OwnPara } from './docx/own-para'
 import type { ImportPara } from './convert'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
-import { hslToRgb, namedColor, rgbToHex } from './color'
+import { namedColor } from './color'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
-import { hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
+import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
 const MAX_HTML_DEPTH = 512
@@ -166,35 +166,12 @@ function msoTabs(el: HElement, css: string): number {
   return m && TAB_FILL.test(textOf(el)) ? Number(m[1]) : 0
 }
 
-/** a number of `rgb()` or `hsl()`: a percentage is so many hundredths of `whole`, a bare one counts in steps of `one` */
-function amount(v: string, whole: number, one = 1): number {
-  const m = /^([-+]?(?:\d+\.?\d*|\.\d+))(%|deg)?$/.exec(v)
-  return !m ? NaN : m[2] === '%' ? (Number(m[1]) / 100) * whole : Number(m[1]) * one
-}
-
-/** `rgb()` and `hsl()` as CSS lets them be written (`rgb(100% 0% 0%)`, `hsl(0, 100%, 50%)`), when nothing shows through */
-function functionColor(css: string): string | undefined {
-  const m = /^(rgb|hsl)a?\(([^()]*)\)$/.exec(css)
-  const v = m?.[2].trim().split(/\s*[,/]\s*|\s+/)
-  // (one that is partly see-through is not said: what is behind it would count)
-  if (!v || (v.length !== 3 && !(v.length === 4 && amount(v[3], 1) >= 1))) return undefined
-  const [x, y, z] = m![1] === 'rgb' ? v.slice(0, 3).map((n) => amount(n, 255)) : [amount(v[0], NaN), amount(v[1], 1, 0.01), amount(v[2], 1, 0.01)]
-  if (![x, y, z].every(Number.isFinite)) return undefined
-  const part = (n: number) => Math.max(0, Math.min(1, n))
-  return rgbToHex(m![1] === 'rgb' ? [x, y, z] : hslToRgb([(((x % 360) + 360) % 360) / 360, part(y), part(z)]))
-}
-
 /** a color of CSS as '#rrggbb', a name too (`yellow`); undefined for what is none (`inherit`) or shows nothing (`transparent`) */
 export function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
   const c = color.trim().toLowerCase()
   if (/^#[0-9a-f]{6}(?:ff)?$/.test(c)) return c.slice(0, 7)
   if (/^#[0-9a-f]{3}f?$/.test(c)) return '#' + [...c.slice(1, 4)].map((x) => x + x).join('')
-  const m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(c)
-  if (m) {
-    if (m[4] !== undefined && Number(m[4]) === 0) return undefined
-    return rgbToHex([Number(m[1]), Number(m[2]), Number(m[3])])
-  }
   return namedColor(c) ?? functionColor(c)
 }
 
