@@ -318,7 +318,22 @@ function movedPoint(at: Sel['a'], was: EPara[], now: EPara[]): Sel['a'] {
   while (head < most && a[head] === b[head]) head++
   let tail = 0
   while (tail < most - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
-  return pointAt(now, off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail)
+  const by = b.length - a.length
+  // (whole lines put in above the line it is at the start of: it stays in its own. In an empty line it cannot be told
+  // whether the new one is above or below)
+  const starts = (!off || a[off - 1] === '\n') && off < a.length && a[off] !== '\n'
+  if (by > 0 && starts && off <= head && b[off + by - 1] === '\n' && b.endsWith(a.slice(off))) return pointAt(now, off + by)
+  return pointAt(now, off <= head ? off : off >= a.length - tail ? off + by : b.length - tail)
+}
+
+/** a selection of the paragraphs `was` in the paragraphs `now` (see `movedText`); nothing left of it: a caret where it began */
+function movedSel(sel: Sel, was: EPara[], now: EPara[]): Sel {
+  const back = placeIn(was, sel.a) > placeIn(was, sel.f)
+  const [a, f] = back ? [sel.f, sel.a] : [sel.a, sel.f]
+  const to = collapsed(sel) ? undefined : movedText({ a, f }, was, now, true)
+  if (to) return back ? { a: to.f, f: to.a } : to
+  const at = movedPoint(a, was, now)
+  return { a: at, f: at }
 }
 
 /** a point as its place in the text of all paragraphs, and back */
@@ -331,11 +346,13 @@ function pointAt(paras: EPara[], to: number): Sel['a'] {
 
 /**
  * The text from `a` to `f` of the paragraphs `was` in the paragraphs `now`: what is put in before or after it is no part
- * of it, what is put in within it is. Undefined: none of it is left.
+ * of it, what is put in within it is. Undefined: none of it is left. `any`: it can be line breaks alone, and be written
+ * over in part (a selection; text held for a dialog is given up then).
  */
-function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
+function movedText({ a, f }: Sel, was: EPara[], now: EPara[], any = false): Sel | undefined {
   const [x, y] = [flat(was), flat(now)]
   const [from, to] = [placeIn(was, a), placeIn(was, f)]
+  const range = (start: number, end: number) => (start < end && (any || y.slice(start, end).replaceAll('\n', '')) ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined)
   const most = Math.min(x.length, y.length)
   let head = 0
   while (head < most && x[head] === y[head]) head++
@@ -343,7 +360,8 @@ function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
   while (tail < most && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
   const by = y.length - x.length
   const kept = Math.min(tail, most - head)
-  if (from >= head && to <= x.length - kept) {
+  // (of a selection each end by itself: a line put in above it and a word changed in it, at once)
+  if (any ? (from >= head && from < x.length - tail) || (to > head && to <= x.length - kept) : from >= head && to <= x.length - kept) {
     // Two or more edits (e.g. one before and one after the selection) shrink head and tail past the selection even
     // though the selected text is still there; trace the range through each word/character diff instead.
     const cuts: { at: number; del: number; ins: number }[] = []
@@ -375,26 +393,26 @@ function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
         end += ins - del
       } else if (at >= to) {
         break
-      } else if ((at <= from && at + del >= to) || (del > 0 && ins > 0)) {
+      } else if ((at <= from && at + del >= to) || (del > 0 && ins > 0 && !any)) {
         // Written over (whole held text deleted, or letters taken out and others put in inside it)
         return undefined
-      } else if (at <= from) {
+      } else if (at < from || (at === from && !ins)) {
         start = at + shift + ins
         end += ins - del
-      } else if (at + del >= to) {
+      } else if (at + del > to || (at + del === to && !ins)) {
         end = at + shift
       } else {
         end += ins - del
       }
       shift += ins - del
     }
-    return start < end && y.slice(start, end).replaceAll('\n', '') ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined
+    return range(start, end)
   }
   // what reads the same from there to the end, or from the start to there, is the same text
   const start = from >= x.length - tail ? from + by : from <= head ? from : y.length - kept
   // (all of it reads the same both ways, among equal letters: one of the two, for both ends)
   const end = from >= x.length - tail && to <= head ? to + by : to <= head ? to : to >= x.length - tail ? to + by : head
-  return start < end && y.slice(start, end).replaceAll('\n', '') ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined
+  return range(start, end)
 }
 
 /**
@@ -732,7 +750,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.step = true
     this.stamp = Promise.resolve(this.client.call('pptx.stamp')).catch(() => 0)
     if (sel) {
-      const to = { a: movedPoint(sel.a, was, this.paras), f: movedPoint(sel.f, was, this.paras) }
+      const to = movedSel(sel, was, this.paras)
       if (this.pend) this.pend = { ...this.pend, at: movedPoint(this.pend.at, was, this.paras) }
       this.pendingSel = this.input.lastSel = to
       this.pendingNoRefocus = true
@@ -741,7 +759,7 @@ export class PptxEditor implements RichHost<EPara> {
       const { sel: was0, text } = this.held
       const now = text && movedText(text, was, this.paras)
       if (text && !now) this.letGo(true)
-      else this.held = { sel: collapsed(was0) || !now ? { a: movedPoint(was0.a, was, this.paras), f: movedPoint(was0.f, was, this.paras) } : now, text: now }
+      else this.held = { sel: collapsed(was0) || !now ? movedSel(was0, was, this.paras) : now, text: now }
     }
     this.onChange?.()
     this.emitState(this.state())
