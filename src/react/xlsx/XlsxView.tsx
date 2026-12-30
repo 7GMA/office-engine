@@ -6328,7 +6328,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         setToast(str.xlsx.pasteAsText)
         return pasteText(raw, undefined, null, 0, meant)
       }
-      const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '' } : pasteCopy(clip.from.now!.cells)
+      const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '', names: undefined } : pasteCopy(clip.from.now!.cells)
       const { range } = clip.data
       const copied = moving?.at ? clip.data.cells : copy.cells
       const h = copied.length
@@ -6374,7 +6374,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // where its rows go: cells cut stay one block
       const goes = moved ? cells.map((_, i) => at.r + i) : shownRows(at.r, cells.length)
       if (cells.length * wide > 1 && mergedHit(goes, dest.c0, dest.c1, (i, j) => !!cells[i]?.[j] && cells[i][j]![1] !== '')) return setToast(MERGED_PASTE)
-      const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: copy.sheet, r0: copy.rows[0] ?? range.r0, c0: copy.c0, ...(rows ? { rows } : {}) }
+      const names = moved ? pending?.names : copy.names
+      const from = { ...(names !== undefined ? { names } : {}), ...(moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: copy.sheet, r0: copy.rows[0] ?? range.r0, c0: copy.c0, ...(rows ? { rows } : {}) }) }
       // (made after a newer copy or cut: that one is not this paste's to forget)
       const newer = !!store.clip && store.clip.id !== clip.id
       if (newer && moved) clip.from.pending = null

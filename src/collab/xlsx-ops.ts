@@ -388,17 +388,18 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
   const said = prior.t === 'sheet' ? prior.name : undefined
   const name = op.from.name ?? (prior.t === 'sheet' && prior.sheet === cut.sheet ? said : undefined) ?? '?'
   const nameOf = (path: string) => (prior.t === 'sheet' && path === prior.sheet ? said : undefined)
-  const at = carryCut(pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), change, nameOf)
+  const at = carryCut({ ...pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), ...(op.from.names !== undefined ? { names: op.from.names } : {}) }, change, nameOf)
   if (at.at) {
     const cells = pasteCut(at, at.at, at.name)
     const { sheet, r0, c0 } = at.at
     // (the same op where nothing of it changed: nothing to apply again then)
     if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
-    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}) } } }
+    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}), ...(at.names !== undefined ? { names: at.names } : {}) } } }
   }
   const { moved: _, ...plain } = op
+  const names = at.names ?? (at.sheet === op.from.sheet ? undefined : at.sheet)
   // (a name no sheet has stands for the sheet pasted on, where that is not the one cut from)
-  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), kept: true } }
+  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), ...(names !== undefined ? { from: { ...op.from, names } } : {}), kept: true } }
 }
 
 /** the columns `op` renamed; none where a peer sent something else in their place */

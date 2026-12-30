@@ -29,7 +29,7 @@ import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
 import { EditRanges, unlockedCells } from './unlocked'
-import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, supportedFunctions, wholeColumns, withFunctionPrefixes, type LocalName, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
@@ -1377,6 +1377,10 @@ function inColumns(runs: [number, number][], c: number): boolean {
   return false
 }
 
+let functions: Set<string> | undefined
+/** the names of the functions formulas have */
+const functionNames = () => (functions ??= new Set(supportedFunctions()))
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1433,6 +1437,23 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+      callable: this.callable,
+    }
+  }
+  /** whether a name belongs to the sheet written before it and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
+  readonly callable = (sheet: string, name: string): boolean => {
+    const defs = this.names.get(name.toLowerCase())
+    if (!defs || functionNames().has(name.toUpperCase())) return false
+    const at = this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
+    return at >= 0 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
+  }
+  /** which names are local to sheet `from`; `on`: but those a formula on that sheet finds there, its own or the workbook's */
+  localNames(from: number, on?: number): LocalName {
+    return (name, call) => {
+      const defs = this.names.get(name)
+      if (!defs?.some((d) => d.local === from) || (on !== undefined && defs.some((d) => d.local === undefined || d.local === on))) return false
+      // (a function of that name comes before it where it is called)
+      return !call || this.callable(this.sheets[from].name, name)
     }
   }
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */

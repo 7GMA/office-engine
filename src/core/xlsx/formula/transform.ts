@@ -6,6 +6,9 @@ import { parseFormula, type Ast, type WrittenOut } from './parser'
 import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type CellRef, type RangeRef } from './types'
 
+/** a formula that is one already: what it calls was asked about when it was entered or read */
+const ANY_NAME = () => true
+
 /** Re-emit `text`, replacing tokens for which `map` returns a string. Unlexable text is returned unchanged. */
 function rewrite(text: string, map: (t: Token) => string | undefined): string {
   const lead = text.startsWith('=') ? '=' : ''
@@ -227,6 +230,37 @@ export interface MoveOp {
   dc: number
   /** only the fixed (`$`) rows / columns go along (see `ShiftOp.fixed`) */
   fixed?: boolean
+  /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
+  own?: LocalName
+}
+
+/** whether a name (lower case) belongs to a sheet alone; `call`: it is called as a function */
+export type LocalName = (name: string, call: boolean) => boolean
+
+/**
+ * `text` with `sheet` written before the names `own` says are that sheet's own: a formula taken to another sheet finds
+ * them only so. A name that LET or LAMBDA gives in the formula is none of them.
+ */
+export function nameSheets(text: string, sheet: string, own: LocalName): string {
+  const lead = text.startsWith('=') ? 1 : 0
+  const of = (t: Token) => (t.t === 'func' || (t.t === 'name' && t.sheet === undefined) ? text.slice(t.s + lead, t.e + lead) : undefined)
+  const is = (t: Token) => {
+    const word = of(t)
+    return word !== undefined && own(word.toLowerCase(), t.t === 'func')
+  }
+  let params: Set<string> | undefined
+  return rewrite(text, (t) => {
+    if (!is(t)) return undefined
+    if (!params) {
+      try {
+        params = parameters(parseFormula(text, undefined, ANY_NAME))
+      } catch {
+        params = new Set()
+      }
+    }
+    const word = of(t)!
+    return params.has(word.toLowerCase()) ? undefined : `${quoteSheet(sheet)}!${word}`
+  })
 }
 
 /** how far the cells a formula is read for are from the one it is written for: the first and last of them */
@@ -261,7 +295,7 @@ export function refsIn(text: string): RefAddr[] {
  * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`).
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
-  return rewrite(text, (t) => {
+  return rewrite(op.own && !sameSheet(was, home) && sameSheet(was, op.from) ? nameSheets(text, op.from, op.own) : text, (t) => {
     if (t.t !== 'ref' || (only && !only(t.ref))) return undefined
     const a = t.ref
     const sheet = a.sheet ?? was
@@ -634,7 +668,7 @@ function withoutAt(text: string): string {
   try {
     // (an @ or # inside the brackets of a structured reference is part of its name, not an operator: not worth reading for)
     if (!tokenize(text.slice(lead)).some((t) => t.t === 'op' && (t.v === '@' || t.v === '#'))) return text
-    parseFormula(text, written)
+    parseFormula(text, written, ANY_NAME)
   } catch {
     return text
   }
@@ -697,7 +731,7 @@ function withParameterPrefixes(text: string): string {
   if (!/\b(?:LET|LAMBDA)\s*\(/i.test(text)) return text
   let params: Set<string>
   try {
-    params = parameters(parseFormula(text))
+    params = parameters(parseFormula(text, undefined, ANY_NAME))
   } catch {
     return text
   }
@@ -727,7 +761,7 @@ function withThisRow(text: string, table: string | undefined): string {
   let params: Set<string> | undefined
   if (/\bLAMBDA\s*\(/i.test(text)) {
     try {
-      params = parameters(parseFormula(text))
+      params = parameters(parseFormula(text, undefined, ANY_NAME))
     } catch {
       return text
     }

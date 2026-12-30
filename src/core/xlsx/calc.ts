@@ -27,6 +27,7 @@ import {
   type RangeRef,
   type TableInfo,
   type Value,
+  nameSheets,
 } from './formula'
 import { Cells, keep, work } from './formula/kept'
 import { isoToSerial } from './formula/dates'
@@ -555,12 +556,15 @@ export class Calc {
     const id = `${def.local ?? -1}:${name.toLowerCase()}`
     let a = this.nameAsts.get(id)
     if (a === undefined) {
+      // (the names a sheet's own name uses are that sheet's, wherever it is read from: written with it)
+      const home = def.local === undefined ? undefined : this.wb.sheets[def.local]?.name
+      const text = home === undefined ? def.text : nameSheets(def.text, home, this.wb.localNames(def.local!))
       try {
-        a = parseFormula(def.text)
+        a = parseFormula(text, undefined, this.wb.callable)
       } catch {
         // several areas (`S!$B$1,S!$B$2`) are a union, which only parses inside parentheses
         try {
-          a = parseFormula(`(${def.text})`)
+          a = parseFormula(`(${text})`, undefined, this.wb.callable)
         } catch {
           a = null
         }
@@ -649,7 +653,7 @@ export class Calc {
     if (a === undefined) {
       const f = this.wb.sheetsData.get(sheet)?.formulas.get(key)
       try {
-        a = f ? parseFormula(f) : null
+        a = f ? parseFormula(f, undefined, this.wb.callable) : null
       } catch {
         a = null
       }
@@ -720,7 +724,7 @@ export class Calc {
     if (f !== undefined && (was || !d.arrays.has(key))) {
       if (dynamic !== undefined) now = dynamic
       else try {
-        now = spills(parseFormula(f), (name, on) => this.defined(name, on !== undefined ? this.sheetIndex(on, sheet) : sheet))
+        now = spills(parseFormula(f, undefined, this.wb.callable), (name, on) => this.defined(name, on !== undefined ? this.sheetIndex(on, sheet) : sheet))
       } catch {
         now = false
       }
@@ -2231,7 +2235,7 @@ export class Calc {
     const collect = (a: Ast, self: number, key: number) => this.collect(a, self, key, out)
     for (const f of added) {
       try {
-        collect(parseFormula(f.text), f.sheet, f.key)
+        collect(parseFormula(f.text, undefined, this.wb.callable), f.sheet, f.key)
       } catch {
         // not a formula after all: nothing read
       }

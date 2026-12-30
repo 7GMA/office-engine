@@ -38,7 +38,7 @@ import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -589,7 +589,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   let text = plainSigns(f, book)
   for (let closed = 0; closed <= 64; closed++) {
     try {
-      parseFormula(text)
+      parseFormula(text, undefined, book?.callable)
       return renameCellNames(text)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
@@ -685,7 +685,7 @@ function overExcelLimit(input: string, f: string | undefined): string | undefine
   if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
   const text = f ?? input.slice(1)
   try {
-    const r = excelLimits(parseFormula(text))
+    const r = excelLimits(parseFormula(text, undefined, () => f !== undefined))
     return r.over ?? (r.nest > EXCEL_NEST ? LIMIT_MESSAGE.nest : undefined)
   } catch (e) {
     // (what does not read is no formula yet, but a text; or it is nested deeper than is read, or than is closed for who typed it)
@@ -6052,6 +6052,12 @@ export class XlsxEditor {
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
+    // The names that are the other sheet's own are not found from this one: written with their sheet. A formula cut goes
+    // on using them; one copied uses the name of this sheet, or of the workbook, where there is one.
+    const home = op.from.names === undefined ? src : this.wb.sheets.find((x) => x.path === op.from.names)
+    const ownOf = (x: typeof src) => (x && x.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(x), op.moved ? undefined : sheet) : undefined)
+    const own = ownOf(home)
+    const named = (f: string) => (own ? nameSheets(f, home!.name, own) : f)
     const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
@@ -6104,7 +6110,7 @@ export class XlsxEditor {
         if (!cell && !prev && prevF === undefined) continue
         // (a header takes the value of a formula pasted into it, not the formula)
         const f = cell && !isHeader(r, c) && typeof cell[3] === 'string' && !(told && this.wb.styles.xfs[cell[2]]?.hidden) ? cell[3] : undefined
-        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : translateFormula(f, rowsMoved(i), dc)
+        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(named(f), move, here, move.from) : named(translateFormula(f, rowsMoved(i), dc))
         const st = cell ? styleOf(cell[2]) : 0
         const next: Entry | null = !cell ? null : nextF !== undefined ? [T_STR, '=' + nextF, st] : clipEntry(cell, st)
         // (a formula copied is a dynamic array formula when the one it was copied from is)
@@ -6147,7 +6153,7 @@ export class XlsxEditor {
     const over = rowsLeft({ r0, c0, r1: end, c1: right }, op.skip ?? [])
     // (the move drops the links of what it pastes over: what they said, for an Undo that goes by content)
     const covered = move ? await this.linksIn(sheet, over) : undefined
-    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed, moving)
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove({ ...move, own: ownOf(src) }, src!.path, this.wb.sheets[sheet].path, followed, moving)
     // A table that goes says at its new place what its columns are called now, and leaves no header behind. (On another
     // sheet, what it leaves is emptied by the operation after this one: see `pasteCut`.)
     for (const { t, from, to: g } of moving) {
