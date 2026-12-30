@@ -177,13 +177,25 @@ function pointAt(a: Pt, s: Drawn, t: number): Pt {
   return { x: e.x, y: e.y }
 }
 
+/** whether the way from `p` over `a` to `b` turns at `a` (a curve before `a` comes from its last control point) */
+function turns(before: Drawn, a: Drawn, b: Pt): boolean {
+  const p = a.k === 'C' ? { x: a.x2, y: a.y2 } : before
+  const [ux, uy, vx, vy] = [a.x - p.x, a.y - p.y, b.x - a.x, b.y - a.y]
+  return Math.abs(ux * vy - uy * vx) > 0.2 * Math.hypot(ux, uy) * Math.hypot(vx, vy)
+}
+
 /** an open subpath stopped where it is `dist` from its end, measured straight: what is nearer is under the head */
 function stopShort(segs: Drawn[], dist: number): Drawn[] {
   const tip = segs[segs.length - 1]
   const far = (p: Pt) => Math.hypot(p.x - tip.x, p.y - tip.y) > dist
   for (let i = segs.length - 1; i > 0; i--) {
     const a = segs[i - 1]
-    if (!far(a)) continue
+    if (!far(a)) {
+      // (a last straight leg shorter than the cut goes, up to its corner: cut into the leg before the corner, the line
+      // would end away from its head)
+      if (i > 1 && segs[i].k === 'L' && turns(segs[i - 2], a, segs[i])) return segs.slice(0, i)
+      continue
+    }
     // (a straight last part needs no search, and most arrows are on one)
     if (i === segs.length - 1 && segs[i].k === 'L') return [...segs.slice(0, i), upTo(a, segs[i], 1 - dist / Math.hypot(a.x - tip.x, a.y - tip.y))]
     // where this segment comes within `dist` of the tip, by halving

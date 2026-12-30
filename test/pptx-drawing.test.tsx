@@ -114,10 +114,9 @@ describe('lines', () => {
     const s = { c: '#000000', w: 10, ...heads } as Stroke
     // (a triangle of the middle size is 3 widths long: the line stops at nine tenths of that)
     expect(ends(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 200, y: 0 }], s).line)).toEqual([[27, 0], [173, 0]])
-    // a bent connector whose last piece is shorter than the head: what is left of it is under the head, and goes
+    // a bent connector whose last piece is shorter than the head: it goes, and the line runs on to the corner
     const bent = withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 100, y: 0 }, { k: 'L', x: 100, y: 100 }, { k: 'L', x: 110, y: 100 }], s)
-    expect(ends(bent.line).at(-1)![0]).toBe(100)
-    expect(Math.hypot(110 - 100, 100 - ends(bent.line).at(-1)![1])).toBeCloseTo(27, 3)
+    expect(ends(bent.line).at(-1)).toEqual([100, 100])
     // a curve: stopped on itself, 27 from its tip
     const curve = withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'C', x1: 100, y1: 0, x2: 100, y2: 100, x: 200, y: 100 }], s)
     const [a, b] = ends(curve.line)
@@ -302,5 +301,19 @@ describe('speech bubbles', () => {
     for (const [geom, body, x, y] of tails) expect(bubble(geom, x, y)).not.toBe(plain(body))
     // the formulas of the file are untouched: its default tail is drawn
     expect(plain('wedgeRectCallout')).not.toBe(plain('rect'))
+  })
+})
+
+describe('found in review', () => {
+  test('a last leg shorter than the arrow is left out: the line does not end away from its head', () => {
+    const d: Seg[] = [{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 190, y: 0 }, { k: 'L', x: 190, y: 200 }, { k: 'L', x: 200, y: 200 }]
+    const { line } = withEnds(d, { c: '#000000', w: 8, tail: 'triangle' })
+    expect(line[line.length - 1]).toEqual({ k: 'L', x: 190, y: 200 })
+  })
+
+  test('the shadow of a see-through shape is see-through too', async () => {
+    const sh = '<a:effectLst><a:outerShdw dist="95250" dir="2700000" sy="50000" algn="bl"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>'
+    const m = await slide(sp(2, xfrm(10, 10, 100, 50) + prst('rect') + solid('0000FF', '<a:alpha val="20000"/>') + sh))
+    expect(html(m)).toContain('fill="rgba(0,0,0,0.2)"')
   })
 })

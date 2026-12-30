@@ -546,6 +546,15 @@ function CastShadow({ shadow: sh, box, pad, children }: { shadow: Shadow; box: B
   )
 }
 
+/** black, as see-through as `color`: of the copy a shadow is made of */
+const castInk = (color: string | undefined) => `rgba(0,0,0,${(color && parseColor(color)?.a) ?? 1})`
+
+/** the same for a fill (a gradient as its most opaque stop, as a PDF has it) */
+function fillInk(fill: Fill): string {
+  const colors = fill.t === 'solid' ? [fill.c] : fill.t === 'grad' ? (fill.css.match(/#[0-9a-f]{6}\b|rgba\([\d.,]+\)/gi) ?? []) : []
+  return `rgba(0,0,0,${colors.length ? Math.max(...colors.map((c) => parseColor(c)?.a ?? 1)) : 1})`
+}
+
 /** an outer shadow as CSS: of what the element draws (its transparent pixels cast none), turned with it */
 function shadowCss(sh: Shadow | undefined): CSSProperties {
   const c = sh && !slanted(sh) && cssColor(sh.c)
@@ -710,8 +719,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               const tail = !!line?.tail && p === ends.tail
               return (
                 <Fragment key={i}>
-                  <path d={p.d} transform={flip} fill={filled ? '#000' : 'none'} fillRule="evenodd" {...(line && !head && !tail ? strokeProps(line, '#000') : { stroke: 'none' })} />
-                  {(head || tail) && <EndedLine d={p.d} line={{ ...line!, c: '#000000' }} head={head} tail={tail} transform={flip} />}
+                  <path d={p.d} transform={flip} fill={filled ? fillInk(fill!) : 'none'} fillRule="evenodd" {...(line && !head && !tail ? strokeProps(line, castInk(line.c)) : { stroke: 'none' })} />
+                  {(head || tail) && <EndedLine d={p.d} line={{ ...line!, c: castInk(line!.c) }} head={head} tail={tail} transform={flip} />}
                 </Fragment>
               )
             })}
@@ -863,7 +872,8 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
       {cast && url && url !== 'unsupported' && (
         <CastShadow shadow={el.shadow!} box={box} pad={el.stroke?.w ?? 0}>
           <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline!.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline!.areas[0]), transform: flipCss(box) }}>
-            <img src={url} alt="" style={img} draggable={false} />
+            {/* (not an <img>: a copy of the slide's pictures would take it too) */}
+            <div style={{ ...img, background: `url("${url}") 0 0 / 100% 100% no-repeat` }} />
           </div>
         </CastShadow>
       )}
