@@ -648,7 +648,7 @@ function follow(u: DocUnit, addresses: Addresses, table: Table): DocUnit {
 /** whether the unit is as the file has it, what its text stands for too */
 const asWas = (u: Unit, o: Unit) => same(u, o, false) && marksKey(u) === marksKey(o)
 
-// ---------------------------------------------------------------- line breaks in a block of HTML
+// ---------------------------------------------------------------- the line breaks of the source
 
 /** stands in a run's text for a line break of the source, which the document shows as a space */
 const SOFT = '\u2028'
@@ -787,7 +787,8 @@ function body(u: Unit, pictures: Known, html = false): string[] {
  * A table with only the changed cells written into its rows, or null when its shape changed. `way` as a unit's level:
  * the changed characters into the cell's source (0, 1), else the cell anew. `anew`: a cell was.
  */
-function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Level, html: boolean): { lines: string[]; anew: boolean } | null {
+function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Level, how: Forms): { lines: string[]; anew: boolean } | null {
+  const html = !!how.html
   if (o.k !== 'table' || u.k !== 'table' || o.align.join() !== u.align.join() || o.rows[0].length !== u.rows[0].length) return null
   const lines = file.lines.slice(o.from, o.to + 1)
   const out = lines.slice(0, 2)
@@ -877,8 +878,17 @@ function blocksOf(u: DocUnit, o: SourceUnit | undefined): DocUnit[] {
 const behind = (file: File, u: DocUnit, o: SourceUnit): boolean =>
   !o.shares && u.k === o.k && u.q === o.q && u.depth === o.depth && (u.k !== 'text' || (o.k === 'text' && u.list === o.list)) && o.k !== 'table' && file.cut[o.from] >= 0
 
+/** the other forms a unit is written in when it is read back as something else in the usual one */
+interface Forms {
+  /** it stands in a block of HTML, where marks are tags */
+  html?: boolean
+  /** a paragraph on one line: the source's line breaks do not fit it any more */
+  flat?: boolean
+}
+
 /** the unit's lines, and the item it opens */
-function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined, level: Level, pictures: Known, from: SourceUnit | undefined, html: boolean): Written {
+function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined, level: Level, pictures: Known, from: SourceUnit | undefined, how: Forms): Written {
+  const html = !!how.html
   /** the item as its own lines have it */
   const had = (first: string): Item | undefined => {
     if (u.k !== 'text' || !u.list) return undefined
@@ -892,7 +902,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
   if (o && level < 3 && !o.shares) {
     if (asWas(u, o)) return { lines: file.lines.slice(o.from, o.to + 1), item: had(marksOf(o.from)), anew: false }
     if (u.k === 'table') {
-      const table = cells(file, o, u, pictures, level, html)
+      const table = cells(file, o, u, pictures, level, how)
       if (table) return table
     } else if (level < 2 && u.k === o.k) {
       const placed = u.q === o.q && u.depth === o.depth && (u.k !== 'text' || (o.k === 'text' && u.h === o.h && u.list === o.list))
@@ -926,9 +936,10 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
     const [, typed] = blocksOf(u, o)
     return typed ? { lines: [...lines, marks.rest.trimEnd(), ...body(typed, pictures, html).map((l) => marks.rest + l)], item: marks.item, anew: true } : { lines, item: marks.item, anew: false }
   }
-  // in a block of HTML the lines stay the source's: GitHub shows them, in a `<pre>` as they are
+  // the lines of a paragraph stay the source's where its words stay: a diff shows what was edited, and GitHub, in a
+  // `<pre>` of a block of HTML, shows the lines as they are
   const source = o ?? from
-  const soft = html && u.k === 'text' && !u.h && source?.k === 'text' && !source.h && u.q === source.q && u.depth === source.depth ? breaksOf(file, source, u).breaks : []
+  const soft = !how.flat && u.k === 'text' && !u.h && source?.k === 'text' && !source.h && u.q === source.q && u.depth === source.depth ? breaksOf(file, source, u).breaks : []
   const written = body(soft.length ? broken(u as DocUnit & { k: 'text' }, soft) : u, pictures, html)
   const prefixes: (string | undefined)[] = []
   const ends: (string | undefined)[] = []
@@ -970,7 +981,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
 const blank = (s: string) => /^[ \t>]*$/.test(s)
 
 /** the saved text, and the lines [first, after the last] each unit of the document has in it, those of footnotes that are text now */
-function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: Level[], pictures: Known, from: (u: DocUnit) => SourceUnit | undefined, html: boolean[]): { text: string; ranges: [number, number][]; texts: Set<number> } {
+function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: Level[], pictures: Known, from: (u: DocUnit) => SourceUnit | undefined, forms: Forms[]): { text: string; ranges: [number, number][]; texts: Set<number> } {
   const out: Line[] = []
   const ranges: [number, number][] = []
   const w: Writing = { items: [] }
@@ -1015,7 +1026,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     const joins = i > 0 && together(i - 1)
     // (lines two drawings of one block share are written once)
     const again = !!o?.image && prevK !== undefined && !!file.units[prevK].image && o.from === file.units[prevK].from
-    let { lines, item, anew } = unitLines(file, w, u, o, levels[i], pictures, from(u), html[i])
+    let { lines, item, anew } = unitLines(file, w, u, o, levels[i], pictures, from(u), forms[i])
     if (!anew && o && !joins && i > 0 && tie[i - 1] !== undefined && unit(i - 1)!.shares && unit(i - 1)!.from === o.from) {
       // (the item above stands on a line of its own now)
       lines = unmarked(lines, file.cut[o.from])
@@ -1453,9 +1464,9 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   // the units that stand in a block of HTML as CommonMark reads the text, which this reader shows as any other
   const sourceHtml = htmlBlockLines(source, true)
   // (one that stood in such a block is written so from the start: written as any other it might leave it)
-  const html: boolean[] = doc.map((u, i) => {
+  const forms: Forms[] = doc.map((u, i) => {
     const src = tie[i] === undefined ? madeFrom(u) : units[tie[i]!]
-    return !!src && lines.slice(src.from, src.to + 1).some((_, k) => sourceHtml.has(src.from + k))
+    return { html: !!src && lines.slice(src.from, src.to + 1).some((_, k) => sourceHtml.has(src.from + k)) }
   })
   let htmlLines = new Set<number>()
   const inHtml = ([a, b]: [number, number]) => Array.from({ length: b - a }, (_, k) => a + k).filter((k) => htmlLines.has(k))
@@ -1466,7 +1477,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   const large = source.length > 1_000_000
   const rounds = large ? 2 : 8
   for (let round = 0; ; round++) {
-    ;({ text, ranges, texts } = write(file, doc, tie, levels, pictures, madeFrom, html))
+    ;({ text, ranges, texts } = write(file, doc, tie, levels, pictures, madeFrom, forms))
     text = bom + text
     result = check(text, ranges, texts)
     htmlLines = htmlBlockLines(text, true)
@@ -1477,13 +1488,15 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
     // (a unit that another writing took out of the block is written as any other again)
     ranges.forEach((range, i) => {
       const now = inHtml(range).length > 0
-      if (now === html[i]) return
-      html[i] = now
+      if (now === forms[i].html) return
+      forms[i].html = now
       moved = true
     })
     if (moved) continue
     const up = (i: number) => {
-      if (i < 0 || i >= doc.length || levels[i] === 3) return false
+      if (i < 0 || i >= doc.length) return false
+      // (written anew it has one more form: without the line breaks of its source)
+      if (levels[i] === 3) return !forms[i].flat && doc[i].k === 'text' ? (moved = forms[i].flat = true) : false
       // (a unit kept as it was goes to being written anew only when the units beside it cannot help it)
       levels[i] = (large ? Math.max(levels[i] + 1, 2) : levels[i] + 1) as Level
       return (moved = true)
@@ -1507,7 +1520,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   // (what did not help is as it was: a unit no writing can say takes nothing with it)
   if (helped.size && result.wrong.some(Boolean)) {
     for (const [k, level] of helped) levels[k] = level
-    ;({ text, ranges, texts } = write(file, doc, tie, levels, pictures, madeFrom, html))
+    ;({ text, ranges, texts } = write(file, doc, tie, levels, pictures, madeFrom, forms))
     text = bom + text
     result = check(text, ranges, texts)
     htmlLines = htmlBlockLines(text, true)

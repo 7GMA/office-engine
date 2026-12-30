@@ -1323,11 +1323,12 @@ describe('text typed stays text', () => {
     expect(out.lost).toContain('html')
   })
 
-  test('outside HTML a paragraph written anew is one line, and nothing in it starts a block or stops being text', async () => {
+  // (one line before #1408, which asks for the lines of the source wherever the words stay)
+  test('outside HTML a paragraph written anew keeps its lines, and nothing in it starts a block or stops being text', async () => {
     const md = 'alpha one\n2. two\n#tag\n-x\n=y\n| z\nomega\n'
     const out = await formatted(md, 'omega', { i: true })
     expect(out.lost).toEqual([])
-    expect(out.text.trimEnd().split('\n')).toHaveLength(1)
+    expect(out.text).toBe(md.replace('omega', '*omega*'))
     expect(shown(out.text)).toHaveLength(1)
   })
 
@@ -1597,6 +1598,19 @@ describe('a rule is never the first line of a file that had no front matter (#12
   test('a file with front matter keeps it, and its rule', async () => {
     const out = await after(`---\nt: 1\n---\n\n${MD}`, (d) => opDelete(d.ed, whole(d, 'Draft')))
     expect(out).toEqual({ text: '---\nt: 1\n---\n\n---\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+  })
+})
+
+describe('the lines of a paragraph stay as they were (#1408)', () => {
+  const MD = 'Chairs are delivered in two days\nin the city and in three days\nin other towns.\n'
+  test('a mark added', async () => {
+    expect(await after(MD, (d) => (part(d, 'Chairs', 'two days'), d.ed.toggle('b')))).toEqual({ text: MD.replace('two days', '**two days**'), lost: [] })
+  })
+  test('a mark over a line’s end, in a quote and in an item', async () => {
+    for (const lead of [['> ', '> '], ['- ', '  ']]) {
+      const md = `${lead[0]}one two\n${lead[1]}three four\n`
+      expect(await after(md, (d) => (part(d, 'one', 'two', 'three'), d.ed.toggle('b')))).toEqual({ text: `${lead[0]}one **two\n${lead[1]}three** four\n`, lost: [] })
+    }
   })
 })
 
