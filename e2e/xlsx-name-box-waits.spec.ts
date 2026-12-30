@@ -323,6 +323,33 @@ test('what is typed behind a command that opens a field, a dialog or a menu is i
   expect(v.errors).toEqual([])
 })
 
+test('text composed while the answer comes is in the cell named, and not before what is typed next', async () => {
+  const v = await open()
+  const ime = await v.page.context().newCDPSession(v.page)
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await ime.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 })
+  await answer(v)
+  await says(v, 'Rates')
+  await v.page.waitForTimeout(200)
+  await ime.send('Input.insertText', { text: '你' })
+  await v.page.keyboard.press('Enter')
+  await v.page.keyboard.type('x')
+  await v.page.keyboard.press('Enter')
+  await v.page.keyboard.type('y')
+  await v.page.keyboard.press('Enter')
+  await v.clickCell('D6')
+  await v.page.keyboard.type('z')
+  await v.page.keyboard.press('Enter')
+  const want = ['B2=你', 'B3=x', 'B4=y', 'D6=z']
+  await becomes(v, [], want)
+  const { bytes } = await v.save()
+  const again = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(bytes).toString('base64')}`, type: 'xlsx' }, { viewport: { width: 1100, height: 600 } })
+  await again.waitShown('B2', '你')
+  await becomes(again, [], want)
+  expect(v.errors).toEqual([])
+})
+
 test('a menu and the formula bar opened meanwhile are of the cells they are for', async () => {
   const v = await open()
   await v.clickCell('A5')

@@ -3949,9 +3949,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** it is done: what was kept for it is played, once the grid is drawn with the selection there */
   const walkOver = (w: Walk) => {
     if (store.walk !== w || --w.busy) return
-    if (!w.queue.length) store.walk = null
+    // (text still being composed is in the hidden field, not kept yet: `drainWalk` gives it to the cell)
+    const more = w.queue.length > 0 || composing.current
+    if (!more) store.walk = null
     // (the grid that is there now draws, an Undo's may be of another sheet)
-    if (w.queue.length || store.held) store.emit()
+    if (more || store.held) store.emit()
   }
   /** something the worker is asked for, which what is typed and pressed next waits for */
   const inStep = async <T,>(run: (w: Walk) => Promise<T>): Promise<T> => {
