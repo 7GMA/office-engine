@@ -451,7 +451,10 @@ function Viewer(props: DocViewerProps) {
   // Markdown / HTML / SVG files are saved in their own format; Markdown and HTML are built again from an edited document
   const saveFormat = client?.kind !== 'xlsx' && srcFormat && SAVES_SOURCE.has(srcFormat) ? srcFormat : null
   const rebuilds = saveFormat === 'markdown' || saveFormat === 'html'
-  /** what was edited last: the document (its source is stale) or the source (the document is built from it) */
+  /**
+   * What was edited last: the document (it is ahead of its source, which lacks what an edit of it would take away) or
+   * the source (the document is built from it). Null: nothing was, or the source was built from the document.
+   */
   const lastEdit = useRef<'doc' | 'source' | null>(null)
   const fileOps = useRef<FileOps | null>(null)
   const [code, setCode] = useState<string | null>(null)
@@ -462,7 +465,6 @@ function Viewer(props: DocViewerProps) {
   const [builtFrom] = useState(() => new WeakMap<object, number>())
   /** whether the document shown is not the one of the source as it is now: its preview is still to come */
   const previewStale = () => !!client && saveSession.source !== (builtFrom.get(openedFrom.get(client) as object) ?? 0)
-  const sourceEdited = useRef(false)
   /** the file whose text is saved, as it was opened: what is saved of it is written over these bytes */
   const textFile = useRef<Promise<TextFile | null> | null>(null)
   const saidUtf8 = useRef(false)
@@ -484,7 +486,6 @@ function Viewer(props: DocViewerProps) {
     if (opened?.live) return
     clearTimeout(reloadTimer.current)
     setSource(null)
-    sourceEdited.current = false
     lastEdit.current = null
   }, [src, opened])
   // the source shown: the file's text, or (Markdown / HTML edited as a document) the text built from the document
@@ -506,13 +507,13 @@ function Viewer(props: DocViewerProps) {
             .catch(() => null)
         : Promise.resolve(null)
     built
-      .then(async (t) => (typeof t === 'string' ? t : ((await client.call('plain.source')) as string | null)))
+      .then(async (t) => ({ made: typeof t === 'string', text: typeof t === 'string' ? t : ((await client.call('plain.source')) as string | null) }))
       .then(
-        (t) => {
+        ({ made, text }) => {
           if (!live) return
-          // (edited meanwhile: still to be built from the document)
-          if (stale && saveSession.revision === at) lastEdit.current = null
-          setSource(t ?? '')
+          // (edited meanwhile, or no text could be made of the document: still to be built from it)
+          if (made && saveSession.revision === at) lastEdit.current = null
+          setSource(text ?? '')
         },
         () => {},
       )
@@ -548,7 +549,8 @@ function Viewer(props: DocViewerProps) {
     cmCtl.opts = cmOpts
     cmCtl.t = t
     cmCtl.me = cmOpts.user ?? props.collab?.user ?? { name: 'Me' }
-    cmCtl.canComment = !readOnly && (!locked || commentsOnly) && (cmOpts.canComment ?? (editing && (commentsOnly ? allowEdit && joined : canEdit)))
+    // (not on a document older than its source: the preview to come would take the comment away)
+    cmCtl.canComment = !readOnly && (!locked || commentsOnly) && !(hasSource && previewStale()) && (cmOpts.canComment ?? (editing && (commentsOnly ? allowEdit && joined : canEdit)))
   }
   const cmState = useCommentsState(cmCtl)
   const cmOpenAtLoad = !!cmOpts.open
@@ -627,14 +629,22 @@ function Viewer(props: DocViewerProps) {
     },
     [publish, saveSession],
   )
+  // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
+  const setDocDirty = useCallback(
+    (d: boolean) => {
+      if (d) lastEdit.current = 'doc'
+      setDirty(d)
+    },
+    [setDirty],
+  )
   // a comment is part of the file: unsaved like an edit, in every editor
   useEffect(() => {
     if (!cmCtl) return
-    cmCtl.onWrite = () => setDirty(true)
+    cmCtl.onWrite = () => setDocDirty(true)
     return () => {
       cmCtl.onWrite = null
     }
-  }, [cmCtl, setDirty])
+  }, [cmCtl, setDocDirty])
   // ---- work that is stored nowhere else ----
   // a cell being typed in is not an edit of the document yet, and is lost like one; so is a slide's text not yet written
   const [, setTypingState] = useState(false)
@@ -852,14 +862,6 @@ function Viewer(props: DocViewerProps) {
   const saveLatest = useLatest(saveFile)
   /** the viewer's own buttons and keys: a failure is said by the toast and the `error` event, not thrown at the page */
   const save = useCallback(() => saveLatest.current().catch(() => {}), [saveLatest])
-  // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
-  const setDocDirty = useCallback(
-    (d: boolean) => {
-      if (d) lastEdit.current = 'doc'
-      setDirty(d)
-    },
-    [setDirty],
-  )
   const selectAll = useRef<((fromPage: boolean) => void) | null>(null)
   const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
@@ -878,7 +880,6 @@ function Viewer(props: DocViewerProps) {
   const editSource = (text: string) => {
     setSource(text)
     saveSession.source++
-    sourceEdited.current = true
     lastEdit.current = 'source'
     // (each time: saved since the last one, the source is unsaved again. Last: a host may save as it is told)
     setDirty(true)
@@ -1532,12 +1533,7 @@ function Viewer(props: DocViewerProps) {
                 label={SOURCE_LANG[srcFormat!]?.[1]}
                 onChange={editSource}
                 readOnly={!allowEdit || !!props.collab}
-                notice={
-                  held?.why ??
-                  (dirty && !sourceEdited.current && !rebuilds
-                    ? t.bar.sourceStale
-                    : undefined)
-                }
+                notice={held?.why ?? (lastEdit.current === 'doc' ? t.bar.sourceStale : undefined)}
                 onCopy={() =>
                   navigator.clipboard?.writeText(code).then(
                     () => setToast(t.bar.sourceCopied),
