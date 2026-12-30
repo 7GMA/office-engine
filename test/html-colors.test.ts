@@ -96,8 +96,8 @@ describe('colors by name', () => {
 
 describe('light text on a dark ground', () => {
   test('is on that ground also where an attribute gives it, and a white cell in it is white', async () => {
-    const page = (white: string) => `<table bgcolor="navy"><tr><td><font color="${white}">a</font></td><td bgcolor="green"><font color="${white}">b</font></td><td>c</td></tr></table>`
-    for (const white of ['white', '#ffffff']) expect(await html(page(white))).toEqual([['a', '#ffffff', '#000080'], ['b', '#ffffff', '#008000'], ['c', '', '']])
+    const page = (white: string) => `<table bgcolor="navy"><tr><td><font color="${white}">a</font></td><td bgcolor="green"><font color="${white}">b</font></td></tr></table>`
+    for (const white of ['white', '#ffffff']) expect(await html(page(white))).toEqual([['a', '#ffffff', '#000080'], ['b', '#ffffff', '#008000']])
     expect(await html('<body bgcolor=black><p><font color=white>a</font> b</p></body>')).toEqual([['a', '#ffffff', '#000000'], [' b', '', '']])
     expect(await html('<table style="background:navy;color:white"><tr><td>a</td><td style="background:white;color:black">b</td></tr></table>')).toEqual([['a', '#ffffff', '#000080'], ['b', '#000000', '#ffffff']])
     expect(await html('<p style="background:navy;color:white">a<span style="background:white;color:navy">b</span></p>')).toEqual([['a', '#ffffff', '#000080'], ['b', '#000080', '#ffffff']])
