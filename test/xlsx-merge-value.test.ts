@@ -63,6 +63,22 @@ describe('the first value of cells merged goes into the merged cell', () => {
     expect(await o.formula(0, 1, 0)).toBe('=""')
   })
 
+  test('a formula that shows nothing does not stay under the merged cell, and gives way to a value that is seen', async () => {
+    const none = { f: 'IF(D9="","",D9)', v: '' }
+    // (covered: gone, and not said to be, as nobody saw it)
+    const o = await open([['x', none], [null, none, 'seen'], [null, none, none]])
+    expect((await op(o, merge('A1:B1'))).dropped).toBeUndefined()
+    expect((await op(o, merge('A2:C2'))).dropped).toBeUndefined()
+    // (nothing is seen: the first formula goes along)
+    expect((await op(o, merge('A3:C3'))).dropped).toBeUndefined()
+    const formulas = () => Promise.all([[0, 0], [0, 1], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]].map(async ([r, c]) => (await o.formula(0, r, c)) ?? '-'))
+    expect(await formulas()).toEqual(['-', '-', '-', '-', '-', '=IF(D9="","",D9)', '-', '-'])
+    await o.set(0, 'D9', '7')
+    expect(await shown(o, 'A1', 'B1', 'A2', 'B2', 'A3', 'B3', 'C3')).toEqual(['x', '', 'seen', '', '7', '', ''])
+    for (let i = 0; i < 4; i++) await o.engine.call('xlsx.undo', [])
+    expect((await formulas()).filter((f) => f !== '-').length).toBe(4)
+  })
+
   test('a formula goes as it is, and what reads the merged cell is computed', async () => {
     const o = await open([[null, { f: 'C3*2', v: 8 }], [{ f: 'A1+1', v: 1 }], [null, null, 4]])
     const res = await op(o, merge('A1:B1'))
@@ -140,7 +156,7 @@ test('made-up sheets: what is shown is what a plain count of the cells gives; Un
     const rnd = mulberry(seed)
     const int = (n: number) => Math.floor(rnd() * n)
     const [H, W] = [5, 5]
-    const grid: Grid = Array.from({ length: H }, (_, r) => Array.from({ length: W }, (_, c) => [null, null, null, { s: 3 }, { s: 2, v: `t${r}${c}` }, r * 10 + c, { f: 'Z1&"f"', v: 'f' }, { s: 1, v: 46000 + r }, 'x y'][int(9)]))
+    const grid: Grid = Array.from({ length: H }, (_, r) => Array.from({ length: W }, (_, c) => [null, null, null, { s: 3 }, { s: 2, v: `t${r}${c}` }, r * 10 + c, { f: 'Z1&"f"', v: 'f' }, { s: 1, v: 46000 + r }, 'x y', { f: '""', v: '' }][int(10)]))
     const o = await open(grid)
     const all = Array.from({ length: H * W }, (_, i) => [Math.floor(i / W), i % W] as const)
     const see = (x: Opened) => Promise.all(all.map(([r, c]) => x.shown(0, r, c)))
@@ -157,7 +173,8 @@ test('made-up sheets: what is shown is what a plain count of the cells gives; Un
       const first = (mode === 'across' ? r : R.r0) * W + (mode === 'down' ? c : R.c0)
       if (k === first) continue
       want[k] = ''
-      if (want[first]) dropped++
+      // (a first cell whose formula shows nothing keeps it)
+      if (want[first] || (await o.formula(0, Math.floor(first / W), first % W))) dropped++
       else {
         want[first] = before[k]
         moved++
@@ -165,6 +182,8 @@ test('made-up sheets: what is shown is what a plain count of the cells gives; Un
     }
     const res = await op(o, { op: 'merge', range: R, mode })
     expect([seed, await see(o), res.dropped ?? 0]).toEqual([seed, want, dropped])
+    // (no formula is left under a merged cell)
+    for (const [r, c] of all) if (r >= R.r0 && r <= R.r1 && c >= R.c0 && c <= R.c1 && (mode === 'across' || r > R.r0) && (mode === 'down' || c > R.c0)) expect([seed, r, c, await o.formula(0, r, c)]).toEqual([seed, r, c, undefined])
     expect([seed, await see(await reopened(o))]).toEqual([seed, want])
     await o.engine.call('xlsx.undo', [])
     expect([seed, await see(o)]).toEqual([seed, before])
@@ -172,7 +191,7 @@ test('made-up sheets: what is shown is what a plain count of the cells gives; Un
     expect([seed, await see(o)]).toEqual([seed, want])
   }
   expect(seen.size).toBe(N)
-  expect(moved).toBeGreaterThan(N / 4)
+  expect(moved).toBeGreaterThan(N / 5)
 }, 120_000)
 
 describe('in a room', () => {

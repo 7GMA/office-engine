@@ -4924,23 +4924,27 @@ export class XlsxEditor {
           const covered = (r: number, c: number) => [over(r, c)].some((m) => m && (m.r0 !== r || m.c0 !== c))
           /** the blocks that have their value, by their row or column (rows come in order: of those merged each by itself, only the one at hand) */
           const have = new Set<number>()
+          /** the first formula that shows nothing (`=""`) of a block without a value so far: it goes along where none comes */
+          const blank = new Map<number, [to: number, from: number]>()
           // (read off the file where the rows are not in memory: those that lose nothing need no room there)
           await this.cellsIn(d, R, [], (r, row, k) => {
             const c = row[k] as number
             const block = op.mode === 'across' ? r : op.mode === 'down' ? c : 0
-            const holds = (row[k + 1] !== T_EMPTY && row[k + 2] !== '') || d.formulas.has(r * MAX_COL + c)
-            if (holds && !have.has(block) && !covered(r, c)) {
+            const formula = d.formulas.has(r * MAX_COL + c)
+            const shows = row[k + 1] !== T_EMPTY && row[k + 2] !== ''
+            const to = (op.mode === 'across' ? r : R.r0) * MAX_COL + (op.mode === 'down' ? c : R.c0)
+            const free = !have.has(block) && !covered(r, c)
+            if (free && (shows || (formula && stays(r, c)))) {
               if (op.mode === 'across') have.clear()
               have.add(block)
-              if (stays(r, c)) return
-              const to = { r: op.mode === 'across' ? r : R.r0, c: op.mode === 'down' ? c : R.c0 }
-              moved.set(to.r * MAX_COL + to.c, r * MAX_COL + c)
-              clear.push({ ...to, input: '' }, { r, c, input: '' })
-            } else if (row[k + 2] !== '' && !stays(r, c)) {
-              clear.push({ r, c, input: '' })
-              if (!covered(r, c)) dropped++
-            }
+              blank.delete(block)
+              if (!stays(r, c)) moved.set(to, r * MAX_COL + c)
+            } else if (shows && !stays(r, c) && !covered(r, c)) dropped++
+            else if (free && formula && !blank.has(block)) blank.set(block, [to, r * MAX_COL + c])
+            if ((shows || formula || row[k + 2] !== '') && !stays(r, c)) clear.push({ r, c, input: '' })
           })
+          for (const [to, from] of blank.values()) moved.set(to, from)
+          for (const to of moved.keys()) clear.push({ r: Math.floor(to / MAX_COL), c: to % MAX_COL, input: '' })
         }
         const redo = this.redoStack
         const res = lay(() => {
