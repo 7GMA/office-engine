@@ -4036,9 +4036,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const play = (g: Gathered) => {
     const insert = (v: string) =>
       setEdit((p) => (p ? { ...p, value: p.value.slice(0, p.caret) + v + p.value.slice(p.caretEnd), caret: p.caret + v.length, caretEnd: p.caret + v.length, sync: p.sync + 1, point: undefined } : p))
-    if ('text' in g) return edit ? insert(g.text) : void startEdit(g.text)
-    if ('paste' in g) return edit ? insert(g.paste) : pasteText(g.paste, g.html)
-    if ('copy' in g) return oneRange() ? takeCopy(g.copy, g.later) : g.later.drop()
+    if ('text' in g) return edit ? insert(g.text) : void (!refuseAside() && startEdit(g.text))
+    if ('paste' in g) return edit ? insert(g.paste) : void (!refuseAside() && pasteText(g.paste, g.html))
+    if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
     if ('press' in g) return void (g.press.isConnected && g.press.click())
@@ -5568,8 +5568,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if ((e.target as HTMLElement).closest('[data-fill],[data-grip-col],[data-grip-row]')) return
       const el = e.currentTarget as HTMLElement
       const at = cellAt(e.clientX, e.clientY, el)
-      gather({ pick: { ...at, shift: e.shiftKey, add: addsRange(e, isApple()) } })
+      const hides = editable && at.r >= 0 && at.c >= 0 ? coveredBy(e.clientX, e.clientY, el) : undefined
+      gather({ pick: { ...at, shift: e.shiftKey, add: addsRange(e, isApple()), over: hides && like(hides) } })
       focusGrid()
+      if (hides) return
       // (dragged: the range reaches to where the button is let go, taken in its turn or, nothing waiting by then, now)
       winOf(el).addEventListener('mouseup', (up) => {
         const to = cellAt(up.clientX, up.clientY, el)
@@ -5676,10 +5678,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** a press that waited its turn: what was being typed is entered, and the cell is selected */
-  const pressedCell = ({ r, c, shift, add }: Pick) => {
+  const pressedCell = ({ r, c, shift, add, over }: Pick) => {
     if (edit) commit()
     tabStart.current = null
     byKey.current = false
+    if (over) return void (aside.current = { like: over, count: alike(over) })
     if (r < 0 && c < 0) return selectSheet()
     if (r < 0 || c < 0) {
       const from = sel.from ?? { r: sel.ar, c: sel.ac }

@@ -165,6 +165,28 @@ test('a link in a text box over the cells opens; a picture with a link is a pict
   expect(v.errors).toEqual([])
 })
 
+test('a press on the chart while an Undo is under way chooses no cell either, and what is typed or pressed after it is refused', async () => {
+  const v = await open(await overBook())
+  await drawn(v)
+  await v.typeCell('P4', '7')
+  await v.waitShown('A1', '286')
+  await v.clickCell('B5')
+  const p = await v.cellPoint('D5')
+  // (all in one turn of the page: the Undo is not done before the press)
+  await v.page.evaluate(({ x, y }) => {
+    const key = (key: string, code: string, metaKey = false, ctrlKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code, metaKey, ctrlKey, bubbles: true, cancelable: true }))
+    const mac = /Mac/.test(navigator.platform)
+    key('z', 'KeyZ', mac, !mac)
+    const t = document.elementFromPoint(x, y)!
+    for (const type of ['mousedown', 'mouseup']) t.dispatchEvent(new MouseEvent(type, { clientX: x, clientY: y, button: 0, buttons: type === 'mousedown' ? 1 : 0, bubbles: true, cancelable: true }))
+    key('Delete', 'Delete')
+  }, p)
+  await v.waitShown('A1', '280')
+  await settled(v, 'P19', '280')
+  expect(await at(v)).not.toBe('D5')
+  expect(v.errors).toEqual([])
+})
+
 let server: ReturnType<typeof Bun.spawn> | undefined
 afterAll(() => server?.kill())
 

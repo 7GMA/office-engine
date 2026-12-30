@@ -22,6 +22,8 @@ export interface Pick {
   c: number
   shift: boolean
   add: boolean
+  /** pressed on a drawing that hides the cells: no cell is chosen */
+  over?: string
 }
 
 export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement }
