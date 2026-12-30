@@ -220,7 +220,8 @@ class Parser {
       case 'ref':
         return { type: 'ref', ref: t.ref }
       case 'name':
-        return t.sheet === undefined ? { type: 'name', name: t.v } : { type: 'name', name: t.v, sheet: t.sheet }
+        // (a function that is a name of another sheet: `North!Twice(4)`)
+        return t.sheet === undefined ? { type: 'name', name: t.v } : this.called({ type: 'name', name: t.v, sheet: t.sheet })
       case 'func': {
         this.expectPunc('(')
         return this.called({ type: 'call', name: t.v, args: this.args() })

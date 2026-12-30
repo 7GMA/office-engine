@@ -218,6 +218,37 @@ export interface MoveOp {
   dc: number
   /** only the fixed (`$`) rows / columns go along (see `ShiftOp.fixed`) */
   fixed?: boolean
+  /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
+  own?: LocalName
+}
+
+/** whether a name (lower case) belongs to a sheet alone; `call`: it is called as a function */
+export type LocalName = (name: string, call: boolean) => boolean
+
+/**
+ * `text` with `sheet` written before the names `own` says are that sheet's own: a formula taken to another sheet finds
+ * them only so. A name that LET or LAMBDA gives in the formula is none of them.
+ */
+export function nameSheets(text: string, sheet: string, own: LocalName): string {
+  const lead = text.startsWith('=') ? 1 : 0
+  const of = (t: Token) => (t.t === 'func' || (t.t === 'name' && t.sheet === undefined) ? text.slice(t.s + lead, t.e + lead) : undefined)
+  const is = (t: Token) => {
+    const word = of(t)
+    return word !== undefined && own(word.toLowerCase(), t.t === 'func')
+  }
+  let params: Set<string> | undefined
+  return rewrite(text, (t) => {
+    if (!is(t)) return undefined
+    if (!params) {
+      try {
+        params = parameters(parseFormula(text))
+      } catch {
+        params = new Set()
+      }
+    }
+    const word = of(t)!
+    return params.has(word.toLowerCase()) ? undefined : `${quoteSheet(sheet)}!${word}`
+  })
 }
 
 /** how far the cells a formula is read for are from the one it is written for: the first and last of them */
@@ -251,7 +282,7 @@ export function refsIn(text: string): RefAddr[] {
  * sweep), and follows only when all of those are in the block.
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
-  return rewrite(text, (t) => {
+  return rewrite(op.own && !sameSheet(was, home) && sameSheet(was, op.from) ? nameSheets(text, op.from, op.own) : text, (t) => {
     if (t.t !== 'ref' || (only && !only(t.ref))) return undefined
     const a = t.ref
     const sheet = a.sheet ?? was

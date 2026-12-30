@@ -1,0 +1,135 @@
+import { expect, test } from 'bun:test'
+import { startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { DocumentClient } from '../src/core/worker/client'
+import type { Range, XlsxClip } from '../src/core/xlsx/types'
+import { Rng } from './collab-fuzz-lib'
+import { book, openBook, rows, unzip, type Opened } from './xlsx-builder'
+
+const NORTH = '<definedName name="Local" localSheetId="0">North!$B$2:$B$3</definedName><definedName name="Twice" localSheetId="0">LAMBDA(x,x*2)</definedName>'
+const file = (names = '', tail = '') =>
+  book({
+    sheets: [
+      { name: 'North', rows: rows([['', 'n', '', 'sum'], ['', 100], ['', 100]]), tail },
+      { name: 'South', rows: rows([['', 'n', '', 'sum'], ['', 1], ['', 2]]) },
+      { name: "It's far", rows: '' },
+    ],
+    names: NORTH + names,
+  })
+const at = (r: number, c: number, r1 = r, c1 = c): Range => ({ r0: r, c0: c, r1, c1 })
+
+const formula = async (o: Opened, sheet: number) => ((await o.engine.call('xlsx.cell', [sheet, 1, 3])) as { formula?: string } | null)?.formula
+
+/** what `input` in D2 of North says once it is copied (or cut) and pasted in D2 of another sheet: its formula and what it shows */
+async function carried(o: Opened, input: string, { cut = false, from = 0, to = 1 } = {}) {
+  await o.set(from, 'D2', input)
+  const clip = (await o.engine.call('xlsx.copy', [from, at(1, 3)])) as XlsxClip
+  await o.engine.call('xlsx.sheetOp', [to, { op: 'paste', range: at(1, 3), cells: clip.cells, from: { sheet: clip.sheet, r0: 1, c0: 3 }, ...(cut ? { moved: true, clears: true } : {}) }])
+  return [await formula(o, to), await o.shown(to, 1, 3)]
+}
+
+test('a formula that uses a name of its own sheet goes on reading it from another sheet, copied or cut', async () => {
+  const o = await openBook(await file())
+  expect(await carried(o, '=SUM(Local)')).toEqual(['=SUM(North!Local)', '200'])
+  expect(await carried(o, '=SUM(Local)', { cut: true })).toEqual(['=SUM(North!Local)', '200'])
+  expect(await carried(o, '=sum( LOCAL )+B2')).toEqual(['=sum( North!LOCAL )+B2', '201'])
+  expect(await carried(o, '=SUM(Local)+B2', { cut: true })).toEqual(['=SUM(North!Local)+North!B2', '300'])
+  expect(await carried(o, '=Twice(4)')).toEqual(['=North!Twice(4)', '8'])
+  // (a text is a text, and on its own sheet nothing is to be said)
+  expect(await carried(o, '="Local"&COUNT(Local)')).toEqual(['="Local"&COUNT(North!Local)', 'Local2'])
+  expect(await carried(o, '=SUM(Local)', { to: 0 })).toEqual(['=SUM(Local)', '200'])
+  const z = await o.save()
+  expect(await z.text('xl/worksheets/sheet2.xml')).toContain('<f>"Local"&amp;COUNT(North!Local)</f>')
+  // (cut, then undone: it is back where it was, as it was)
+  await carried(o, '=COUNT(Local)', { cut: true })
+  await o.engine.call('xlsx.undo', [])
+  expect([await formula(o, 0), await formula(o, 1)]).toEqual(['=COUNT(Local)', '="Local"&COUNT(North!Local)'])
+})
+
+test('a copied formula takes the name of the sheet it comes to, or of the workbook, where there is one; a cut one does not', async () => {
+  for (const [names, sum] of [
+    ['<definedName name="local" localSheetId="1">South!$B$2:$B$3</definedName>', '3'],
+    ['<definedName name="Local">South!$B$3</definedName>', '2'],
+  ]) {
+    const o = await openBook(await file(names))
+    expect(await carried(o, '=SUM(Local)')).toEqual(['=SUM(Local)', sum])
+    expect(await carried(o, '=SUM(Local)', { cut: true })).toEqual(['=SUM(North!Local)', '200'])
+    // (a name of the workbook is no name of a sheet)
+    expect(await carried(o, '=SUM(Local)', { from: 1, to: 2, cut: true })).toEqual([sum === '3' ? '=SUM(South!Local)' : '=SUM(Local)', sum])
+  }
+})
+
+test('a name that LET or LAMBDA gives in the formula is no name of the sheet', async () => {
+  const o = await openBook(await file())
+  for (const [typed, pasted, shown] of [
+    ['=LET(Local,5,Local+1)', '=LET(Local,5,Local+1)', '6'],
+    ['=LET(a,1,b,SUM(Local),a+b)', '=LET(a,1,b,SUM(North!Local),a+b)', '201'],
+    ['=LAMBDA(Local,Local*3)(2)', '=LAMBDA(Local,Local*3)(2)', '6'],
+    ['=SUM(MAP(Local,LAMBDA(twice,twice+1)))', '=SUM(MAP(North!Local,LAMBDA(twice,twice+1)))', '202'],
+    ['=LET(Twice,LAMBDA(x,x*5),Twice(2))', '=LET(Twice,LAMBDA(x,x*5),Twice(2))', '10'],
+  ]) expect(await carried(o, typed)).toEqual([pasted, shown])
+})
+
+test('a list that names a name of its sheet goes with cells cut to another sheet', async () => {
+  const o = await openBook(await file('', '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="D2"><formula1>Local</formula1></dataValidation></dataValidations>'))
+  await carried(o, 'x', { cut: true })
+  expect(await (await o.save()).text('xl/worksheets/sheet2.xml')).toMatch(/sqref="D2"[^>]*><(?:\w+:)?formula1>North!Local</)
+})
+
+const ROUNDS = Number(process.env.OE_ROUNDS ?? 6)
+test('random rooms: formulas with names copied, cut, undone while sheets are renamed end alike in every copy', async () => {
+  let ran = 0
+  let pasted = 0
+  for (let seed = 1; seed <= ROUNDS; seed++) {
+    const g = new Rng(seed * 7919)
+    const src = await file(g.chance(0.5) ? '<definedName name="Local" localSheetId="2">North!$B$2</definedName>' : '')
+    const hub = new CollabHub()
+    const people = await Promise.all(['Ann', 'Ben', 'Cem'].map(async (name) => {
+      const client = await DocumentClient.open(src, { worker: false })
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => g.int(4)), room: 'r', user: { name } }) }
+    }))
+    const settle = async () => {
+      for (let i = 0, still = 0; still < 4; i++) {
+        if (i > 4000) throw new Error('not settled')
+        await new Promise((r) => setTimeout(r, 2))
+        still = people.every((p) => p.collab.status === 'live' && p.collab.pending === 0) && new Set(people.map((p) => p.collab.session.rev)).size === 1 ? still + 1 : 0
+      }
+    }
+    await settle()
+    for (let k = 0; k < 5; k++) {
+      await Promise.all(people.map(async ({ client: c }) => {
+        const [a, b, w] = [g.int(3), g.int(3), g.next()]
+        const [p, q] = [at(g.int(3), 3), at(g.int(3), 3)]
+        const input = g.pick(['=SUM(Local)', '=Twice(3)', '=LET(a,2,a)+COUNT(Local)', '7'])
+        const [cut, name, i] = [g.chance(0.4), g.pick(['Hills', 'Far off', 'North']), g.int(4)]
+        try {
+          // (the names are those of the first sheet: only there a formula is typed with them)
+          if (w < 0.35) await c.call('xlsx.set', 0, [{ r: p.r0, c: 3, input }])
+          else if (w < 0.7) {
+            const clip = await c.call('xlsx.copy', a, p)
+            await c.call('xlsx.sheetOp', b, { op: 'paste', range: q, cells: clip.cells, from: { sheet: clip.sheet, r0: p.r0, c0: 3 }, ...(cut ? { moved: true, clears: true } : {}) })
+            pasted++
+          } else if (w < 0.78) await c.call('xlsx.bookOp', { op: 'rename', index: a, name })
+          else if (w < 0.84) await c.call('xlsx.sheetOp', a, { op: 'insertRows', at: i, n: 1 })
+          else if (w < 0.94) await c.call('xlsx.undo')
+          else await c.call('xlsx.redo')
+        } catch (e) {
+          // (a name of a sheet that is taken)
+          if (!/already|name/i.test(String(e))) throw e
+        }
+      }))
+      if (g.chance(0.5)) await settle()
+    }
+    await settle()
+    const digests = await Promise.all(people.map((p) => p.client.direct('collab.digest')))
+    expect([seed, new Set(digests).size]).toEqual([seed, 1])
+    const z = await unzip((await people[0].client.call('save')) as Blob)
+    const saved = await Promise.all([1, 2, 3].map((n) => z.text(`xl/worksheets/sheet${n}.xml`)))
+    expect([seed, saved.join('').match(/<f>[^<]*<\/f><v>#[^<]*/g)]).toEqual([seed, null])
+    for (const p of people) p.collab.close()
+    ran++
+  }
+  expect(ran).toBeGreaterThan(0)
+  expect(pasted).toBeGreaterThan(0)
+}, 60000)
