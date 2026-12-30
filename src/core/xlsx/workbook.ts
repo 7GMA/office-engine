@@ -2677,12 +2677,18 @@ export class XlsxWorkbook {
     const text = theirs ? value.replace('.', signs!.decimal) : value
     yield { text, read }
     const shown = this.formatted(serial, xf, signs).text
-    const plain = shown !== text ? replacedNumber(shown, signs ?? { decimal: '.', group: ',' }) : null
+    const by = signs ?? { decimal: '.', group: ',' }
+    // (a format such as `0,000` writes 250 as "0,250": there, and only there, what is replaced is read so too)
+    const asShown = (t: string) => {
+      const n = replacedNumber(t, by, true)
+      return n === null || replacedNumber(t, by) !== null || this.formatted(0, xf, signs).text.includes(`0${by.group}0`) ? n : null
+    }
+    const plain = shown !== text ? asShown(shown) : null
     if (plain && (plain.endsWith('%') ? Number((Number(plain.slice(0, -1)) / 100).toPrecision(15)) : Number(plain)) === serial) {
       yield {
         text: shown,
         read: (next) => {
-          const n = replacedNumber(next, signs ?? { decimal: '.', group: ',' })
+          const n = asShown(next)
           return { input: n ?? next, text: theirs && n === null }
         },
       }
