@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { element, isBlock, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { element, isBlock, lookIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -1027,7 +1027,14 @@ function plan(file: File, doc: DocPara[]): Plan {
 function ctxOf(el: LElement): Ctx {
   const up: LElement[] = []
   for (let a: LElement | undefined = el; a?.parent; a = a.parent) up.push(a)
-  return up.reduceRight<Ctx>((c, a) => styleOf(a, c), {})
+  let c: Ctx = {}
+  let inCell = false
+  for (const a of up.reverse()) {
+    // (a table inside a cell is read as lines of text)
+    c = inCell ? styleOf(a, c) : lookIn(a, c)
+    inCell ||= a.tagName === 'TD' || a.tagName === 'TH'
+  }
+  return c
 }
 
 /** where the elements around `el` stand what it holds */

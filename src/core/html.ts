@@ -920,38 +920,58 @@ function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
   return Array.from(out, (w) => w ?? {})
 }
 
+const background = (el: HElement, look: HStyle, named?: boolean) => hex(look.backgroundColor, named) ?? hex(el.getAttribute('bgcolor'), named)
+
+/** `styleOf` in a table that is made as one: the background of the table, a part of it, a row or a cell fills the cells, and is not the text's (nor is what is around the table) */
+export function lookIn(el: HElement, base: Ctx): Ctx {
+  const s = styleOf(el, base)
+  if (!/^T(?:ABLE|R|D|H|HEAD|BODY|FOOT)$/.test(el.tagName)) return s
+  if (background(el, base.look?.(el) ?? el.style, base.paste)) {
+    delete s.hl
+    delete s.box
+  }
+  return s
+}
+
 /** `read`: a file's, whose rows and cells that are not shown are left out and whose empty cells have a paragraph */
 function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: Read): PastedCell[][] {
   const file = !!(read.from || read.special)
   const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
   const own = !!read.cells
-  /** the look text takes from a part of the table; its background is the cell's */
-  const within = (el: HElement, base: Ctx): Ctx => (own ? { ...styleIn(el, base, true), box: base.box } : styleIn(el, base, layout))
-  const back = (el: HElement | undefined) => el && (hex((c.look?.(el) ?? el.style).backgroundColor, c.paste) ?? hex(el.getAttribute('bgcolor'), c.paste))
-  // (asked once: a browser reads a style anew each time)
-  const whole = own ? back(table) : undefined
-  const fills = new Map<HElement, string | undefined>()
-  const partBack = (el: HElement | undefined) => {
-    if (el && !fills.has(el)) fills.set(el, back(el))
-    return el && fills.get(el)
+  /** a paste's cells that come without what fills them (into cells of a document): the text keeps the background its cell or table says as CSS, and any other where it would not be read without */
+  const bare = !!c.paste && !own
+  const back = (el: HElement) => background(el, c.look?.(el) ?? el.style, c.paste)
+  /** what an element of the table gives the text in it */
+  const within = (el: HElement, base: Ctx): Ctx => {
+    if (layout) return styleIn(el, base, true)
+    return bare && /^T(?:ABLE|D|H)$/.test(el.tagName) ? styleOf(el, back(el) ? { ...base, hl: undefined } : base) : lookIn(el, base)
   }
+  // (a mail's table may be there for the layout: its background is told by `box`, where the text needs it)
   const tc = within(table, c)
+  /** the table, and each part of it: its background, the look its rows take, and where their text stands (asked once: a browser reads a style anew each time) */
+  const said = new Map<HElement | undefined, { fill?: string; look: Ctx; place?: Place }>([[undefined, { fill: layout ? undefined : back(table), look: tc, place: read.place }]])
+  const partOf = (el: HElement | undefined) => {
+    let is = said.get(el)
+    if (!is) said.set(el, (is = { fill: back(el!) ?? said.get(undefined)!.fill, look: within(el!, tc), place: read.place && placeOf(el!, read.place) }))
+    return is
+  }
   // (a file's rows and cells that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => !file || !read.hidden!(el)
   const parts = new Map<HElement, HElement>()
   return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
     const part = parts.get(tr)
-    const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
-    const around = back(tr) ?? (own ? partBack(part) ?? whole : undefined)
+    const of = partOf(part)
+    const rc = within(tr, of.look)
+    const around = back(tr) ?? of.fill
+    const place = of.place && placeOf(tr, of.place)
     return cellsOf(tr).filter(shown).map((el) => {
       const says = (x: HElement | undefined) => x && c.look && alignIn(x, c.look(x))
       const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || undefined
       const fill = back(el) ?? around
       const cc = within(el, rc)
-      // (what is around the table is not behind the text of a cell with a color of its own)
-      if (own && fill) cc.hl = cc.box = undefined
+      if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
+      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
       return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
