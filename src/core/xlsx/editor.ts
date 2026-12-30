@@ -4250,7 +4250,8 @@ export class XlsxEditor {
         if (exists && row![k + 1] === T_EMPTY) {
           row!.splice(k, 4)
           if (!row!.length) d.rows[r] = undefined
-        } else if (exists) row![k + 3] = 0
+          // (what was typed keeps the format an empty place shows there: its row's, else its column's)
+        } else if (exists) row![k + 3] = this.defaultAt(d, r, c)
       } else if (exists) row![k + 3] = to[i]
       else {
         if (!row) d.rows[r] = row = []

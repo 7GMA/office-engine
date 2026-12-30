@@ -20,7 +20,7 @@ export interface Written {
 function totals(formula: string, t: TableInfo, c: number, first: number, end: number): boolean {
   let ast: Ast
   try {
-    ast = parseFormula(formula)
+    ast = parseFormula(formula, undefined, () => true)
   } catch {
     return false
   }
@@ -150,7 +150,8 @@ export function readableGrowth(op: Extract<SheetOp, { op: 'table' }>): boolean {
   if (x === undefined) return true
   if (!x || !at(x.r, MAX_ROWS) || !at(x.c, MAX_COL) || typeof x.f !== 'string' || x.f.length > MAX_FORMULA) return false
   try {
-    parseFormula(x.f)
+    // (`Data!Twice(B2)`: whether that is a LAMBDA of the sheet, the cell says that took it)
+    parseFormula(x.f, undefined, () => true)
     return true
   } catch {
     return false

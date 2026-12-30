@@ -74,7 +74,8 @@ class Formula {
   readonly ast: Ast
 
   constructor(private text: string) {
-    this.ast = parseFormula(text)
+    // (`North!Twice(D2)` calls a LAMBDA of that sheet; where it is none, it is an error, and the rule does not apply)
+    this.ast = parseFormula(text, undefined, () => true)
     this.shift = translator(text)
   }
 
@@ -89,7 +90,7 @@ class Formula {
     let a = this.asts.get(text)
     if (a === undefined) {
       try {
-        a = parseFormula(text)
+        a = parseFormula(text, undefined, () => true)
       } catch {
         a = null
       }

@@ -4,7 +4,7 @@ import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { carryCut, copiedBlock, pendingCut } from '../src/core/xlsx/clip'
 import { DocumentClient } from '../src/core/worker/client'
-import type { Range, XlsxClip } from '../src/core/xlsx/types'
+import type { BlockOut, Range, XlsxClip } from '../src/core/xlsx/types'
 import { Rng } from './collab-fuzz-lib'
 import { book, openBook, rows, unzip, type Opened } from './xlsx-builder'
 import { sales } from './xlsx-sales'
@@ -125,6 +125,32 @@ test('a table that goes with a cut: its column formula goes on using the name, i
   for (let i = 0; i < 3; i++) await o.engine.call('xlsx.undo', [])
   expect(await o.shown(0, 1, 3)).toBe('4')
   expect(await (await o.save()).text('xl/tables/table1.xml')).toContain('<calculatedColumnFormula>Sales[[#This Row],[Qty]]*Rate</calculatedColumnFormula>')
+})
+
+test('a LAMBDA of the sheet, called with its sheet, fills a column of a table', async () => {
+  const o = await openBook(await book({ ...sales(), names: '<definedName name="Twice" localSheetId="0">LAMBDA(x,x*2)</definedName>' }))
+  await o.engine.call('xlsx.set', [0, [{ r: 0, c: 4, input: 'Double' }], { grow: true }])
+  await o.engine.call('xlsx.set', [0, [{ r: 1, c: 4, input: '=Data!Twice(B2)' }], { grow: true }])
+  expect(await Promise.all([1, 2, 5].map((r) => o.shown(0, r, 4)))).toEqual(['4', '6', '12'])
+})
+
+test('a conditional format that calls a LAMBDA of its sheet goes on applying when its cells are cut to another sheet', async () => {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const o = await openBook(
+    await book({
+      sheets: [
+        { name: 'North', rows: rows([[30, 70]]), tail: '<conditionalFormatting sqref="A1:B1"><cfRule type="expression" priority="1" dxfId="0"><formula>Twice(A1)&gt;100</formula></cfRule></conditionalFormatting>' },
+        { name: 'South', rows: '' },
+      ],
+      names: '<definedName name="Twice" localSheetId="0">LAMBDA(x,x*2)</definedName>',
+      styles: `<styleSheet xmlns="${NS}"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs></styleSheet>`,
+    }),
+  )
+  const filled = async (sheet: number) => ((await o.engine.call('xlsx.block', [sheet, 0, 5, true])) as BlockOut).rows.flatMap((r) => (r.cf ?? []).filter((x) => x[2].css?.background).map((x) => [r.r, x[0], x[1]]))
+  expect(await filled(0)).toEqual([[0, 1, 1]])
+  const clip = (await o.engine.call('xlsx.copy', [0, at(0, 0, 0, 1), true])) as XlsxClip
+  await o.engine.call('xlsx.sheetOp', [1, { op: 'paste', range: at(2, 0, 2, 1), cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true }])
+  expect(await filled(1)).toEqual([[2, 1, 1]])
 })
 
 test('two people cut the cell at once, to two other sheets: both read the name of the sheet it was on', async () => {
