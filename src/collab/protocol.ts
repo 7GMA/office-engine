@@ -306,7 +306,11 @@
  *   paste that moves the table empties them. The
  *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
  * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
- *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it.
+ *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it. Undo and Redo of cells cut are made
+ *   whole or not at all, decided by every copy from what the operations say of each other (`revert.move`, `Peer.op`), and
+ *   give rules back to the cells cut only; a merge that arrives over a table, an array or a PivotTable is dropped, and a
+ *   table that arrives on merged cells unmerges them. Numbers under a format with a section for text keep their sign, and
+ *   `QUERY` leaves out empty cells: `TEXT()`, filters and results of a copy of before would be others.
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
  * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
  *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.

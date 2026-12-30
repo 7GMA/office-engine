@@ -590,6 +590,14 @@ export type Relocation =
 /** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
+/** how what is typed and not entered follows an operation of somebody else in a room (`collab/xlsx-typed.ts`) */
+export interface TextFollows {
+  /** `f`, a formula or a reference without its `=`, of a cell or a box of the sheet at `home`; `at`: that cell */
+  text: (f: string, home: string, at?: { r: number; c: number }) => string
+  /** where a cell of the sheet at `path` is now; null: it is gone */
+  cell: (path: string, r: number, c: number) => { path: string; r: number; c: number } | null
+}
+
 /** what a copy of a sheet is made without */
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
@@ -618,12 +626,16 @@ export interface XlsxEditResult {
   rebased?: boolean
   /** in a room: someone else's edit */
   remote?: boolean
+  /** with `remote`: how what is being typed here follows it */
+  follows?: TextFollows
   /** in a room: a part of a file imported here. It fills a sheet of its own: a pending cut stays, but for cells it writes */
   imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
   /** in a room: an Undo or Redo of a comment with nothing left to take back (others deleted or answered it) */
   stale?: boolean
+  /** with `stale`: the step is of cells cut and pasted, which have been changed since: none of it was taken back */
+  left?: true
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */

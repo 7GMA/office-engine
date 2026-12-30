@@ -839,6 +839,10 @@ export const zhCn: Strings = {
     cellGone: '正在编辑的单元格已被其他人删除',
     cellsGone: '未作任何更改：所选单元格已不存在',
     notUndone: '撤销未执行',
+    offlineStructure: '只有在连接状态下才能更改行、列和工作表。未做任何更改。',
+    lostBehind: '连接已断开：您在更改行或列之后输入的内容未被写入。',
+    stepLeftUndo: '某次剪切未被撤销：其他人已更改了它涉及的单元格。',
+    stepLeftRedo: '某次剪切未被重做：其他人已更改了它涉及的单元格。',
     notEntered: (text: string) => `未录入：${text}`,
     sheetGone: (text: string) => `正在编辑的工作表已被其他人删除。未输入的内容：${text}`,
     drawings: {
