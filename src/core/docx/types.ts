@@ -918,6 +918,8 @@ export interface TableCell {
 
 export interface TableRow {
   cells: TableCell[]
+  /** what names it once rows or columns were put in or taken out: see `named` of react/docx/tables */
+  id?: number
   /** columns of the grid the row leaves out before its first cell (w:gridBefore) */
   before?: number
   /** original row index */
@@ -960,6 +962,8 @@ export interface Table {
   nest?: [number, number, number]
   /** the columns of the file's grid (pt) */
   cols: number[]
+  /** what names each column, as `TableRow.id` */
+  ids?: number[]
   /** the widths to go by instead of `cols`, where the grid of the file holds only placeholders (see `tableFit`) */
   fit?: TableFit
   rows: TableRow[]

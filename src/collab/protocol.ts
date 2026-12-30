@@ -320,6 +320,8 @@
  *   show: of formulas and of what is typed, and anew when a format changes. A copy of before keeps every digit. And a
  *   `clear` by the Delete key (`checks`) unticks checkboxes, or takes them away with their format: a copy of before
  *   empties the cells and keeps the boxes.
+ * - 134: a change of a table says what it found (`was` of `blocks`, see docx.ts), and is put together with what others changed
+ *   of the table meanwhile: a copy of before takes the whole table as the change left it.
  * - 135: text of a slide is put together by paragraph and within it: a text edit says what it was made of (`was`), and a
  *   copy whose text another has changed since keeps both, as does a shared undo of it. A copy of before writes the
  *   edit over the other's. A border set or cleared on an edge of a sheet is that of both cells beside it. A formula pasted
