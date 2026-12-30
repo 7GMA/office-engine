@@ -21,7 +21,7 @@ import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type 
 import { monthSeries, nameIndex, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
-import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns } from './typed-date'
+import { countsOn, dateSyntax, DURATION, readDateTime, serialFrom1904, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
@@ -3087,7 +3087,8 @@ export class XlsxEditor {
         } else if (typeof x.v === 'boolean') e = [T_BOOL, x.v ? 1 : 0, st]
         // (a value nothing says how to show, whose text is not that number, would show as a bare one: a date of another
         // program's signs as `46027`. Its text is typed then.)
-        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
+        // (so is that of a day before 1904 in a workbook that counts from there)
+        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(ctx.date1904 && serialFrom1904(x.v, ctx.fmt) === undefined) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
           let v = x.v
           // the format its text suggests, where the clipboard names none: what typing that text would give it, else by
           // the signs in it (the sender's numbers may be written another way than the reader's)
@@ -3097,7 +3098,7 @@ export class XlsxEditor {
             const want = same ? typed.want : shownAs(x.text, v)
             if (want) st = styles.derive(st, { numFmt: want })
             if (same && want && isDateFormat(want)) v = typed.e![1] as number
-          } else if (ctx.date1904 && isDateFormat(ctx.fmt) && v >= 1462) v -= 1462
+          } else if (ctx.date1904) v = serialFrom1904(v, ctx.fmt)!
           e = [T_NUM, v, st]
         } else {
           const p = x.text === '' ? { e: null } : await this.typedInput(sheet, d, r, c, x.text, st, ctx, lists)

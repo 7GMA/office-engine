@@ -3,7 +3,6 @@ import { declaredBy, type Declared } from '../../core/htmlcss'
 import { safeHref } from '../../core/url'
 import { parseTsv, tsvCell } from '../../core/xlsx/clip'
 import { isDateFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
-import { countsOn } from '../../core/xlsx/typed-date'
 import type { CellCss, PastedSheetCell } from '../../core/xlsx/types'
 
 /** the attribute of the HTML a copy puts on the clipboard: which copy it is */
@@ -27,16 +26,6 @@ export interface CopiedCell {
   value?: number | boolean
   /** [rows, columns] of the copy it is merged over */
   span?: [number, number]
-}
-
-/**
- * A number of a workbook counting from 1904 as other programs count it, from 1900. A time of day and a duration are no
- * day of either calendar, and stay.
- */
-export function serialFrom1900(v: number, fmt: string | undefined, date1904: boolean): number {
-  if (!date1904 || !fmt || !isDateFormat(fmt)) return v
-  const dated = /[yd]/i.test(fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, ''))
-  return countsOn(fmt) || (v < 1 && !dated) ? v : v + 1462
 }
 
 /** in place of a format's code: a date as the settings of whoever reads it have it (the built-in format 14) */
