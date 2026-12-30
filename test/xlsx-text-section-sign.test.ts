@@ -28,6 +28,7 @@ describe('a number format with a section for text', () => {
       [-2, '[<0]"a"General', 'a2'],
       [-2, '[<0][$-409]General', '2'],
       [-2, '[<0]""General', '2'],
+      [-0.5, '[Red];@', '-0.5'],
       [-1, '[<0]"p"0;"m"0;"z"0;"t"@', 'p1'],
       [-1, '"p"0;"m"0;"z"0;"t"@', 'm1'],
       [-1.5, '0.00;"neg";@', 'neg'],
@@ -52,7 +53,10 @@ describe('a number format with a section for text', () => {
   test('an empty section hides its numbers, one of a color alone shows them', () => {
     for (const fmt of [';@', ';;@', ';;;@']) expect([fmt, ...[3, 0, -3].map((v) => f(v, fmt)), formatText('n/a', fmt)]).toEqual([fmt, '', '', '', 'n/a'])
     expect([f(3, '0;;@'), f(-3, '0;;@')]).toEqual(['3', ''])
+    // ("a section of only a color shows the number as General": the record has -0.5 in this format and 0.5 in `[Red];0`)
     expect([f(-0.5, '[Red];@'), f(0.5, '[Red];@')]).toEqual(['-0.5', '0.5'])
+    // (a fill before the word: not known, as it was)
+    expect(f(-2, '[<0]* General')).toBe('2')
   })
 
   test('random formats: with a section for text behind it a format shows numbers as without', () => {

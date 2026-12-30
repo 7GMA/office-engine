@@ -1141,14 +1141,15 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
 /**
  * Whether section `sec` of a format with conditions is for negative numbers alone: by its own condition, or as what is
  * left after `[>=0]`. It writes the sign itself then, as the second section of a plain format does. (Not what is left
- * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is. Nor does
- * the first section where none but one for text follows (`[<0]0;@`), or it is the word General and nothing else
- * (`[<0]General`): recorded in Excel 16, https://github.com/XLibur/ExcelNumberFormat/pull/33.
+ * after two conditions, nor after `[>0]`: the minus is put there.) A number shown by `@` is shown as it is.
+ *
+ * The first section keeps the minus where none but one for text follows it (`[<0]0;@`), and where it is the word General
+ * and nothing else (`[<0]General`): both recorded in Excel 16, https://github.com/XLibur/ExcelNumberFormat/pull/33.
  */
 function negativeAlone(sec: Section, secs: Section[]): boolean {
   if (sec.toks.some((t) => t.k === 'text')) return false
   const [first, second] = secs
-  if (sec === first && forNumbers(secs) === 1 && (second || (sec.toks.length === 1 && sec.toks[0].k === 'general' && sec.lcid === undefined))) return false
+  if (sec === first && forNumbers(secs) === 1 && (second || (sec.toks.length === 1 && sec.toks[0].k === 'general' && sec.toks[0].fill === undefined && sec.lcid === undefined))) return false
   const { cond } = sec
   if (cond) return cond.op === '<' ? cond.v <= 0 : (cond.op === '<=' || cond.op === '=') && cond.v < 0
   return sec === second && first.cond?.op === '>=' && first.cond.v === 0
@@ -1175,7 +1176,8 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
   } else {
     const count = forNumbers(secs)
     const idx = pickSection(v, count, (i) => !secs[i].toks.length)
-    // (`;@` hides a number too; `[Red];@` shows it, in red)
+    // (`;@` hides a number too; a section of a color alone, `[Red];@`, shows it as General does: recorded in Excel 16,
+    // ConditionTests of the project named below)
     if (idx === null || (count === 1 && secs.length > 1 && !secs[0].toks.length && !secs[0].color)) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
