@@ -1,6 +1,6 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, shiftFormulaBy, translateFormula, type MoveOp, type ShiftOp } from './formula'
-import { MAX_COL } from './limits'
+import { MAX_COL, MAX_TEXT_ROWS } from './limits'
 import type { ClipCell, HeaderRename, Range, Relocation, XlsxClip, XlsxEditResult } from './types'
 
 /** the block of cells a cut is to move when it is pasted: its sheet (part path), top left cell and size */
@@ -337,6 +337,13 @@ export function* carriedCopy(copy: PendingCut, changes: readonly CopyChange[]): 
 /** the cells that a paste of cells cut takes away: from where they are, as large as the block it carries */
 export function cutFrom({ from, cells }: { from: { r0: number; c0: number }; cells: ClipCell[][] }): Range {
   return { r0: from.r0, c0: from.c0, r1: from.r0 + cells.length - 1, c1: from.c0 + cells.reduce((m, row) => Math.max(m, row.length), 0) - 1 }
+}
+
+/** `cutFrom` with the empty rows and columns the selection ended in (`size`): a table with an empty last row lies whole in it */
+export function cutBlock(op: { from: { r0: number; c0: number }; cells: ClipCell[][]; size?: unknown }): Range {
+  const g = cutFrom(op)
+  const { h, w } = blockSize(op.cells, op.size, g.r0, g.c0, MAX_TEXT_ROWS)
+  return { r0: g.r0, c0: g.c0, r1: Math.max(g.r1, g.r0 + h - 1), c1: Math.max(g.c1, g.c0 + w - 1) }
 }
 
 /** cells cut from the sheet at path `sheet`, named `name`, once clearing them there renamed columns of a table (its header cells were among them) */

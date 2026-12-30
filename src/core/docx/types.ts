@@ -131,6 +131,14 @@ export interface ParaStyle {
 export type SrcRef = [pid: number, run: number, obj?: number]
 
 /**
+ * The marks between the runs of paragraph `pid` of the file: all of them (the number), or those between two places in it,
+ * as `pid:from-to`. A place is a number of runs before it, and a half is in the run after those: `12:-3` is what stands in
+ * paragraph 12 before its fourth run, `12:3.5-` what stands after a cut in that run.
+ * The part with the beginning stands behind the number of its paragraph (`12`, `12:-3`): an editor that knows no parts reads that.
+ */
+export type Carried = number | string
+
+/**
  * run children that become an object of their own in the model (local names). A field's marks and instruction are among
  * them: one that shares its run with text or with another has its own piece all the same, so that there is one form of a
  * field for all that reads the model
@@ -554,8 +562,13 @@ export interface Paragraph {
   // ---- editor bookkeeping (main thread) ----
   /** template paragraph (original pid) */
   from?: number
-  /** original paragraphs whose bookmarks/comments this one carries */
-  orig?: number[]
+  /**
+   * The content controls around a paragraph of the file, among its blocks, outermost first: a name for each, ending in
+   * `!` for one of plain text. A join, a delete or Enter must know where their edges are (see `control-edges.ts`).
+   */
+  cc?: string
+  /** what this one has of the paragraphs of the file beside their text: their bookmarks and other marks between the runs */
+  orig?: Carried[]
   /** paragraph-level changes */
   pd?: ParaDirty
   /** changed since load */
@@ -624,7 +637,7 @@ type SpecContent =
 export interface ParaSpec {
   pid: number
   from: number
-  orig?: number[]
+  orig?: Carried[]
   pd?: ParaDirty
   /** page-break separated parts */
   parts: SpecRun[][]
@@ -1062,6 +1075,8 @@ export interface DocxMeta {
   addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
+  /** the PDF makes the spaces of a justified line a little narrower for one more word, as Word does from 2013 on (compatibilityMode 15) */
+  tighten?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */
