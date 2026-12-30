@@ -136,9 +136,10 @@ const ERRORS = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/
 
 /**
  * An OpenFormula formula in Excel syntax (no leading "="); undefined when it isn't one we can read.
- * `sheetName` maps sheet names (some are renamed to fit Excel's rules).
+ * `sheetName` maps sheet names (some are renamed to fit Excel's rules); `block` says whether a name of the workbook
+ * stands for cells of several rows and columns.
  */
-export function excelFormula(src: string, sheetName?: (s: string) => string): string | undefined {
+export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false): string | undefined {
   let f = src.trim()
   const ns = /^([a-z][\w-]*):(?==)/i.exec(f)
   if (ns) {
@@ -221,7 +222,7 @@ export function excelFormula(src: string, sheetName?: (s: string) => string): st
       if (args.length > 1) args.pop()
       const call = calls.pop()
       // the whole row, which OpenFormula gives for a row number alone: Excel wants the column number said, 0 for all
-      if (call?.name === 'INDEX' && call.ends.length === 1 && severalOfBoth(out.slice(call.from, call.ends[0]))) out += ',0'
+      if (call?.name === 'INDEX' && call.ends.length === 1 && indexesBlock(out.slice(call.from, call.ends[0]), block)) out += ',0'
       out += c
       i++
     } else if (c === ' ' || c === '\n' || c === '\r' || c === '\t' || c === '\u00a0') {
@@ -263,10 +264,21 @@ export function excelFormula(src: string, sheetName?: (s: string) => string): st
   return out
 }
 
-/** whether an argument is a range of several rows and several columns, as written */
-function severalOfBoth(arg: string): boolean {
+/** whether a reference in Excel syntax is a range of several rows and several columns */
+export function isBlock(arg: string): boolean {
   const m = /^(?:.*!)?\$?([A-Z]*)\$?(\d*):\$?([A-Z]*)\$?(\d*)$/.exec(arg)
   return !!m && (m[1] !== m[3] || !m[1]) && (m[2] !== m[4] || !m[2])
+}
+
+const AREA = "(?:(?:'(?:[^']|'')+'|[\\w.:\\u00c0-\\uffff]+)!)?[$\\w.\\\\\\u00c0-\\uffff]+(?::[$\\w]+)?"
+const AREAS = new RegExp(`^(${AREA})(?:,${AREA})*$`)
+
+/** whether an argument of INDEX, as written, is cells of several rows and columns: a range or a name, also in brackets; of several areas the first counts */
+function indexesBlock(arg: string, block: (name: string) => boolean): boolean {
+  let s = arg
+  while (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1)
+  const first = AREAS.exec(s)?.[1]
+  return first !== undefined && (isBlock(first) || block(first))
 }
 
 /** "a\u0001AND\u0001b\u0001AND\u0001c" → "AND(a,b,c)" (mixed operators nest from the left) */

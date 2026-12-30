@@ -435,6 +435,10 @@ describe('ods → xlsx: formulas and number formats', () => {
       ["of:=SUM(INDEX([$'My; Sheet'.$A$1:.$C$3];MATCH([.E1];[.A1:.A3];0)))", "SUM(INDEX('My; Sheet'!$A$1:$C$3,MATCH(E1,A1:A3,0),0))"],
       ['of:=INDEX([.A:.C];2)+index([.2:.9];1)', 'INDEX(A:C,2,0)+INDEX(2:9,1,0)'],
       ['of:=INDEX([.A1:.C3];([.E1]=1)AND([.E2]=2))', 'INDEX(A1:C3,AND((E1=1),(E2=2)),0)'],
+      ['of:=INDEX(([.A1:.C3]);2)+INDEX((([$S.A1:.C3]));2)', 'INDEX((A1:C3),2,0)+INDEX(((S!A1:C3)),2,0)'],
+      ["of:=INDEX((['a, (b)'.A1:.C3]~[.A1:.A3]);2)&INDEX(([.A1:.A3]~[.A1:.C3]);2)", "INDEX(('a, (b)'!A1:C3,A1:A3),2,0)&INDEX((A1:A3,A1:C3),2)"],
+      ['of:=INDEX(([.A1:.C3]~[.A1:.A3])*([.A1:.A3]~[.A1]);2)', 'INDEX((A1:C3,A1:A3)*(A1:A3,A1),2)'],
+      ['of:=INDEX(OFFSET([.A1];0;0;2;2);2)', 'INDEX(OFFSET(A1,0,0,2,2),2)'],
       ['of:=INDEX([.A1:.C3];2;1)', 'INDEX(A1:C3,2,1)'],
       ['of:=INDEX([.A1:.C3];2;)', 'INDEX(A1:C3,2,)'],
       ['of:=INDEX([.A1:.A3];2)&INDEX([.A1:.C1];2)&INDEX([.A1];1)', 'INDEX(A1:A3,2)&INDEX(A1:C1,2)&INDEX(A1,1)'],
@@ -463,6 +467,21 @@ describe('ods → xlsx: formulas and number formats', () => {
     expect([after.text(0, 2), after.text(1, 2), after.text(1, 3)]).toEqual(['34', '30', '4'])
     const saved = await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))
     expect(await saved.text('xl/worksheets/sheet1.xml')).toContain('SUM(INDEX(A1:B2,2,0))')
+  })
+
+  test('INDEX with a row number alone of a named range (#1406)', async () => {
+    const range = (name: string, addr: string) => `<table:named-range table:name="${name}" table:base-cell-address="$S.$A$1" table:cell-range-address="${addr}"/>`
+    const c = (x: string) => `<table:table-cell table:formula="of:=${x}" office:value-type="float" office:value="0"/>`
+    const part = await converted(
+      await ods(
+        `<table:table table:name="S"><table:table-row>${['SUM(INDEX(Prices;2))', 'SUM(INDEX(prices;2;1))', 'INDEX(Line;2)', 'INDEX(Both;2)', 'INDEX(Unknown;2)', 'INDEX((Prices);2)', 'INDEX((Line~Prices);2)', 'INDEX(Areas;2)'].map(c).join('')}</table:table-row>` +
+          `<table:named-expressions>${range('Both', '$S.$A$1:.$C$1')}</table:named-expressions></table:table>` +
+          `<table:named-expressions>${range('Prices', '$S.$A$1:.$B$2')}${range('Line', '$S.$A$1:.$C$1')}${range('Both', '$S.$A$1:.$B$2')}${range('Areas', '$S.$A$1:.$B$2 $S.$D$1:.$D$2')}` +
+          `<table:named-expression table:name="Second" table:base-cell-address="$S.$A$1" table:expression="INDEX(Prices;2)"/></table:named-expressions>`,
+      ),
+    )
+    expect([...(await part('xl/worksheets/sheet1.xml'))!.matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(['SUM(INDEX(Prices,2,0))', 'SUM(INDEX(prices,2,1))', 'INDEX(Line,2)', 'INDEX(Both,2)', 'INDEX(Unknown,2)', 'INDEX((Prices),2,0)', 'INDEX((Line,Prices),2)', 'INDEX(Areas,2,0)'])
+    expect(await part('xl/workbook.xml')).toContain('>INDEX(Prices,2,0)</definedName>')
   })
 
   test('data styles to Excel number formats', () => {
