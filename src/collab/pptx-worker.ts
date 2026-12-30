@@ -188,12 +188,13 @@ function diffTableCells(key: string, beforeXml: string, afterXml: string): CellD
 }
 
 /**
- * The animations go back with the shapes: all of them, when they are as the operation left them. Changed by others
- * since, they stay, and only the paragraph numbers follow the texts that are put back.
+ * The animations go back with the shapes: all of them, when they and the shapes are as the operation left them.
+ * Changed by others since, they stay, and only the paragraph numbers follow the texts that are put back.
  */
 function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 'before' | 'after', done: Set<string>) {
   const timing = timingOf(nodes)
-  if (rec.timing && (timing ? serialize([timing]) : null) === rec.timing[from]) {
+  // (a shape left as someone else made it keeps what is said of it)
+  if (rec.timing && [...rec.shapes.keys()].every((k) => done.has(k)) && (timing ? serialize([timing]) : null) === rec.timing[from]) {
     const root = rootEl(nodes)!
     const back = rec.timing[to]
     const node = back === null ? undefined : (parseRaw(back)[0] as RNode)

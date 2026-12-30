@@ -206,7 +206,7 @@ describe('#1396: a connector moved or resized away lets go', () => {
     })
   }
 
-  test('named where it stands already (an alignment) it stays joined, and a group moved keeps its own joined', async () => {
+  test('named where it stands already it stays joined, and a group moved keeps its own joined', async () => {
     const d = await open(joined(false))
     const px = (emu: number) => emu / 9525
     await d.shapes(0, { op: 'xfrm', top: 4, box: { x: px(400000), y: px(360000), w: px(900000), h: px(600000) } })

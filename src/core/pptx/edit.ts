@@ -17,7 +17,7 @@ import { throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
 import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
-import { addAnimations, animationsOf, retarget, saidOf, timingOf } from './timing'
+import { addAnimations, aims, animationsOf, retarget, saidOf, timingOf } from './timing'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -528,7 +528,8 @@ async function pasteAnimations(
     const present = new Set<number>()
     for (const n of nodes) if (isNode(n)) idsIn(n, present)
     const gone = new Set(taken.filter((id) => !present.has(id)))
-    if ([...was].every((id) => gone.has(id) || !saidOf(held, new Set([id]))) && markOf(saidOf(held, was)) === clip.said) {
+    const named = aims(held)
+    if ([...was].every((id) => gone.has(id) || !named.has(id)) && markOf(saidOf(held, was)) === clip.said) {
       retarget(held, now)
       noteAnimated(pres, path, held, now)
       return true

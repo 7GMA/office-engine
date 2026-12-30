@@ -71,7 +71,7 @@ export function idsIn(n: RNode, out = new Set<number>()): Set<number> {
 /**
  * Shapes were moved or resized, `moved` (with what their groups hold): a connector among them lets go of every shape
  * that was not moved with it, as PowerPoint's does when it is dragged away. `changed`: whether its place or size is
- * other than it was (an alignment names shapes that stand where they are to be).
+ * other than it was (an operation may name a shape and leave it where it stands).
  */
 export function letGo(moved: RNode[], changed: (shape: RNode) => boolean) {
   const along = new Set<number>()

@@ -26,7 +26,7 @@ export function timingOf(nodes: RChild[]): RNode | undefined {
 }
 
 /** the shapes `x` and what is below it aim at */
-function aims(x: RNode | undefined, out = new Set<number>()): Set<number> {
+export function aims(x: RNode | undefined, out = new Set<number>()): Set<number> {
   if (x) each(x, (n) => getAttr(n, 'spid') !== undefined && out.add(Number(getAttr(n, 'spid'))))
   return out
 }
@@ -330,50 +330,72 @@ export function retime(nodes: RChild[], sid: number, was: string[], now: string[
       each(copy, (n) => void (local(n.q) === 'cTn' && setAttr(n, 'id', String(++max))))
       return copy
     }
-    for (let i = 0; i < now.length; i++) {
-      if (had.has(i)) continue
-      for (const t of tops) copyFor(t, sid, i, fresh)
-    }
+    for (const t of tops) copyFor(t, sid, now.length, had, fresh)
   }
   settle()
 }
 
-/** gives paragraph `i` of shape `sid` what the sequence steps `steps` give the paragraph next to it */
-function copyFor(steps: RNode, sid: number, i: number, fresh: (x: RNode) => RNode) {
-  const of = (effect: RNode, p: number) => rangesOf(effect, sid)?.every((r) => Number(getAttr(r, 'st')) === p && Number(getAttr(r, 'end')) === p)
+/** `par` (a click, or what starts together in it) holding `only` in place of all it holds */
+function holding(par: RNode, only: RNode): RNode {
+  const tn = kidOf(par, 'cTn')!
+  const list = kidOf(tn, 'childTnLst')!
+  const swap = (n: RNode, of: RNode, to: RNode) => ({ ...n, c: n.c.map((c) => (c === of ? to : c)) })
+  return swap(par, tn, swap(tn, list, { ...list, c: [only] }))
+}
+
+/** a step like `click` with `effect` alone in a group like `group`, its time nodes numbered anew */
+function stepOf(click: RNode, group: RNode, effect: RNode, fresh: (x: RNode) => RNode): { click: RNode; group: RNode } {
+  const g = fresh(holding(group, el('held')))
+  childList(g)!.c = [effect]
+  const made = fresh(holding(click, el('held')))
+  childList(made)!.c = [g]
+  return { click: made, group: g }
+}
+
+/**
+ * Gives each paragraph of shape `sid` that is new (none of `had`, of `count`) what the sequence steps `steps` give the
+ * paragraph next to it.
+ */
+function copyFor(steps: RNode, sid: number, count: number, had: ReadonlySet<number>, fresh: (x: RNode) => RNode) {
   interface Found { click: RNode; group: RNode; effect: RNode }
-  const all = (p: number): Found[] =>
-    elements(steps).flatMap((click) => elements(childList(click)).flatMap((group) => elements(childList(group)).filter((e) => of(e, p)).map((effect) => ({ click, group, effect }))))
-  const before = i > 0 ? all(i - 1) : []
-  const near = before.length ? before : all(i + 1)
-  const after = before.length > 0
-  // (a paragraph before the first: in front of it, the first effect first)
-  for (const f of after ? near : [...near].reverse()) {
-    const point = (x: RNode) =>
-      each(x, (n) => {
-        const rg = local(n.q) === 'pRg' ? n : undefined
-        if (rg) (setAttr(rg, 'st', String(i)), setAttr(rg, 'end', String(i)))
-      })
-    const list = childList(f.group)!
-    if (nodeType(f.effect) === 'clickEffect') {
-      // a click of its own, with this effect alone
-      const click = clone(f.click)
-      const groups = childList(click)!
-      const g = clone(f.group)
-      childList(g)!.c = [clone(f.effect)]
-      groups.c = [g]
-      const made = fresh(click)
-      point(made)
-      // (the step of the slide's start is the first one's alone)
-      if (!after) steps.c.splice(steps.c.indexOf(f.click), 0, made)
-      else {
-        onClick(made)
-        steps.c.splice(steps.c.indexOf(f.click) + 1, 0, made)
+  // the effects of one paragraph each, looked up once: a long list may get many new lines at a time
+  const byPara = new Map<number, Found[]>()
+  const found = (p: number, f: Found) => void (byPara.get(p)?.push(f) ?? byPara.set(p, [f]))
+  for (const click of elements(steps)) {
+    for (const group of elements(childList(click))) {
+      for (const effect of elements(childList(group))) {
+        const at = rangesOf(effect, sid)?.flatMap((r) => [Number(getAttr(r, 'st')), Number(getAttr(r, 'end'))])
+        if (at && at.every((p) => p === at[0])) found(at[0], { click, group, effect })
       }
-    } else {
-      const made = fresh(f.effect)
-      point(made)
-      list.c.splice(list.c.indexOf(f.effect) + (after ? 1 : 0), 0, made)
+    }
+  }
+  for (let i = 0; i < count; i++) {
+    if (had.has(i)) continue
+    const before = i > 0 ? (byPara.get(i - 1) ?? []) : []
+    const near = before.length ? before : (byPara.get(i + 1) ?? [])
+    const after = before.length > 0
+    // (a paragraph before the first: in front of it, the first effect first)
+    for (const f of after ? near : [...near].reverse()) {
+      const point = (x: RNode) =>
+        each(x, (n) => {
+          if (local(n.q) === 'pRg') (setAttr(n, 'st', String(i)), setAttr(n, 'end', String(i)))
+        })
+      const list = childList(f.group)!
+      if (nodeType(f.effect) === 'clickEffect') {
+        // a click of its own, with this effect alone
+        const effect = fresh(f.effect)
+        point(effect)
+        const made = stepOf(f.click, f.group, effect, fresh)
+        // (the step of the slide's start is the first one's alone)
+        if (after) onClick(made.click)
+        steps.c.splice(steps.c.indexOf(f.click) + (after ? 1 : 0), 0, made.click)
+        found(i, { ...made, effect })
+      } else {
+        const made = fresh(f.effect)
+        point(made)
+        list.c.splice(list.c.indexOf(f.effect) + (after ? 1 : 0), 0, made)
+        found(i, { click: f.click, group: f.group, effect: made })
+      }
     }
   }
 }
