@@ -891,8 +891,16 @@ export class DocxCollab implements Adapter<DocxOp> {
     const calls = ops.filter((op): op is CallOp => op.t === 'call' && op.method !== 'docx.style' && op.method !== 'docx.styleSet')
     const again = calls.length ? later.filter(isSettle) : []
     const shows: [CallOp, unknown][] = []
-    // (a comment op taken over from the session before: what the comment is has to be known before it is taken back)
-    for (const op of later) if (op.t === 'comment') await this.fetchRes(op).catch(() => {})
+    // (one taken over from the session before: what the comment is, or which link or picture of the file it stands for, has
+    // to be known before it is taken back; what is asked in the middle of a merge lets a key in, see `prepare`)
+    for (const op of later) {
+      if (op.t === 'comment' || op.t === 'link' || op.t === 'image') await this.fetchRes(op).catch(() => {})
+      else if (isSettle(op) && !calls.length && !this.results.has(op)) {
+        await this.fetchRes(op).catch(() => {})
+        // (it is done already, and stays so where nothing is taken back)
+        this.loose.delete(op)
+      }
+    }
     for (const op of [...again].reverse()) shows.push([op, await this.opposite(op)])
     try {
       // (one that is refused is so again when it is applied, which says it)
