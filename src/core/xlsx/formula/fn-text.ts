@@ -327,7 +327,7 @@ function numberValue(text: string, dec: string, grp: string): number {
  * The options a pattern begins with, as PCRE2 and RE2 write them (`(?i)`, `(?s)`, `(?m)`, `(?is)`, `(?-i)`, or several
  * one after another): a RegExp takes them as flags only. Gives the pattern without them, and `flags` changed by them.
  */
-function leadingOptions(pattern: string, flags: string): [string, string] {
+export function leadingOptions(pattern: string, flags: string): [string, string] {
   for (;;) {
     const m = /^\(\?(?=-?[ims])([ims]*)(?:-([ims]+))?\)/.exec(pattern)
     if (!m) return [pattern, flags]

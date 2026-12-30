@@ -278,9 +278,9 @@ const seen = new Map<string, ReturnType<typeof parse> | 'safe' | 'unmodeled'>()
 
 /**
  * Would running `re` (a pattern already accepted by the native engine) over `text` take unreasonably long? `all`: the
- * caller goes through every match, not only the first one.
+ * caller goes through every match, not only the first one. `unread`: the answer for a pattern this file does not model.
  */
-export function regexTooCostly(re: RegExp, text: string, all: boolean): boolean {
+export function regexTooCostly(re: RegExp, text: string, all: boolean, unread = text.length > UNMODELED_TEXT_LIMIT): boolean {
   // (a column of cells asks for the same pattern again and again: it is read once)
   const flags = re.flags.replace(/[gy]/g, '')
   const key = flags + '/' + re.source
@@ -295,7 +295,7 @@ export function regexTooCostly(re: RegExp, text: string, all: boolean): boolean 
     if (seen.size >= 256) seen.clear()
     seen.set(key, parsed)
   }
-  if (parsed === 'unmodeled') return text.length > UNMODELED_TEXT_LIMIT
+  if (parsed === 'unmodeled') return unread
   if (parsed === 'safe') return false
   const steps = { n: 0 }
   try {
