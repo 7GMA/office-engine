@@ -2236,7 +2236,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   }
 
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+    <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
       <div
         ref={scrollRef}
         className="de-scroll"
