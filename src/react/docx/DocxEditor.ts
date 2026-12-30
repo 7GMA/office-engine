@@ -1175,11 +1175,15 @@ export class DocxEditor implements RichHost<Paragraph> {
       const kept = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
       let head: Paragraph | undefined = this.withRuns(first, normalize([...splitRuns(first.runs as RRun[], from)[0], ...kept]))
       let tail: Paragraph | undefined = this.withRuns(last, splitRuns(last.runs as RRun[], to)[1])
-      if (!from && !kept.length) head = undefined
+      if (!from && !kept.length && !first.br) head = undefined
       if (toEnd) tail = undefined
       // (all of it: one empty line is left, outside the controls where it can be)
       if (!head && !tail) head = this.withRuns(chains[0].length <= chains[chains.length - 1].length ? first : last, [])
       if (!head) at = { pa: list[0], o: 0 }
+      // (an end that goes whole leaves what it carries, bookmarks and comments, with the other, as a join does)
+      const orig = [...new Set([...this.origOf(first), ...this.origOf(last)])]
+      if (!head) tail = { ...tail!, orig }
+      else if (!tail) head = { ...head, orig }
       const left = lone && head && tail ? [this.join(head, tail, normalize([...head.runs, ...tail.runs] as RRun[]) as Inline[])] : [head, tail].filter((p): p is Paragraph => !!p)
       this.replace(list, left, { a: at, f: at }, { label: 'delete' })
     }

@@ -580,6 +580,19 @@ export function opInsertRuns(
   opts: ReplaceOpts & { lone?: boolean; dress?: (run: RRun, typed: RRun | undefined) => RRun } = {},
   props?: ((p: RichPara) => RichPara)[],
 ) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opInsertRunsHere(host, sel, lines, opts, props)
+  host.together(() => opInsertRunsHere(host, sel, lines, opts, props))
+}
+
+function opInsertRunsHere(
+  host: RichHost,
+  sel: Sel,
+  lines: RRun[][],
+  // (`dress`: what becomes of a pasted run, given the run that typed text would be like)
+  opts: ReplaceOpts & { lone?: boolean; dress?: (run: RRun, typed: RRun | undefined) => RRun } = {},
+  props?: ((p: RichPara) => RichPara)[],
+) {
   const over = typedOver(host, sel)
   sel = over.sel
   // (what is pasted ends with a line break: the paragraph after it is there already, and the caret goes to it)
@@ -682,6 +695,12 @@ function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string
 
 /** `again`: the text is written in place of letters taken back (see `newIn`) */
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opInsertHere(host, sel, text, opts, again)
+  host.together(() => opInsertHere(host, sel, text, opts, again))
+}
+
+function opInsertHere(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
   const chosen = sel
   if (text) sel = typedOver(host, sel).sel
   const within = again ? again.within : opts?.link ?? linkIn(host, sel, text)
@@ -724,6 +743,12 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opEnterHere(host, sel)
+  host.together(() => opEnterHere(host, sel))
+}
+
+function opEnterHere(host: RichHost, sel: Sel) {
   const at = host.para(sel.a.pa)
   if (host.inPlainControl?.(sel.a.pa)) return opInsert(host, sel, '\n', { label: 'linebreak' })
   // (in a code block Enter is a new line of the same paragraph)

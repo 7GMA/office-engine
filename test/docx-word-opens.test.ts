@@ -1,7 +1,7 @@
 /** What an edit saves is a file Word opens without a question: tracked changes and content controls (#1213 #1214 #1258 #1259 #1333 #1386). */
 import { afterEach, describe, expect, test } from 'bun:test'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
-import type { RRun } from '../src/react/edit/rich'
+import type { RRun, Sel } from '../src/react/edit/rich'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
 import { PNG } from './docx-tracks-only'
 import { assertPackageClosed, unzipBlob } from './package-closed'
@@ -341,6 +341,58 @@ describe('an edit over the edge of a content control leaves the text in it (#133
     expect(body).toMatch(/Name:<\/w:t><\/w:r><w:sdt>/)
     expect(body).toContain('<w:alias w:val="Inner"/>')
     expect(body).toContain('third</w:t></w:r></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt><w:p>')
+  })
+
+  // what a second look at this found: each was right before it
+  test('a line with a note, an equation or a field joined over the edge with changes tracked: Reject all gives the file back', async () => {
+    for (const [name, object] of Object.entries(OBJECTS)) {
+      const d = await load(P(r('before')) + sdt('Held', P(r('in ') + object)) + P(r('after')), NOTES)
+      d.ed.setTracking(true)
+      const was = await saved(d)
+      for (const edit of [() => back(d, 'after'), () => forward(d, 'before')]) {
+        edit()
+        const objects = (x: string) => x.match(/<w:(?:footnote|endnote)Reference|<m:oMath>|<w:instrText/g)?.length
+        expect([name, objects(await saved(d))]).toEqual([name, objects(was)])
+        d.ed.review(false, true)
+        expect([name, await saved(d)]).toEqual([name, was])
+      }
+    }
+  })
+  test('typed, Enter or two lines put in over a selection that crosses the edge: one Undo', async () => {
+    const edits: ((d: Doc, sel: Sel) => void)[] = [
+      (d, sel) => opInsert(d.ed, sel, 'X'),
+      (d, sel) => opEnter(d.ed, sel),
+      (d, sel) => opInsertRuns(d.ed, sel, [[{ t: 'text', text: 'X', s: {} }], [{ t: 'text', text: 'Y', s: {} }]]),
+    ]
+    for (const tracked of [false, true])
+      for (const edit of edits) {
+        const d = await load(P(r('head')) + sdt('Held', P(r('One'))) + P(r('Two')))
+        const was = await saved(d)
+        d.ed.setTracking(tracked)
+        edit(d, (d.ed.input.lastSel = { a: { pa: d.at('One'), o: 1 }, f: { pa: d.at('Two'), o: 1 } }))
+        expect(await saved(d)).not.toBe(was)
+        d.ed.undo()
+        expect(await saved(d)).toBe(was)
+      }
+  })
+  test('from right behind a page break in a control to outside it: what is before the break stays before what is left', async () => {
+    const d = await load(sdt('Held', P(`${r('ab')}<w:r><w:br w:type="page"/></w:r>${r('cd')}`)) + P(r('efgh')))
+    opDelete(d.ed, (d.ed.input.lastSel = { a: { pa: d.at('cd'), o: 0 }, f: { pa: d.at('efgh'), o: 3 } }))
+    const body = await saved(d)
+    expect(controlled(body).Held.join('')).toBe('ab')
+    expect(body.replace(/<w:br w:type="page"\/>/g, '|').replace(/<[^>]*>/g, '')).toBe('ab|h')
+  })
+  test('a control that holds another one and nothing else stays around it', async () => {
+    const d = await load(P(r('x')) + sdt('Outer', sdt('Inner', P(r('One')))) + P(r('Two')))
+    back(d, 'Two')
+    const body = await saved(d)
+    expect(body).toContain('<w:alias w:val="Outer"/>')
+    expect(body).toContain('<w:alias w:val="Inner"/>')
+  })
+  test('a bookmark that begins in a line deleted whole begins at what is left', async () => {
+    const d = await load(P(r('keep')) + P(`<w:bookmarkStart w:id="1" w:name="b"/>${r('abc')}`) + sdt('Held', P(`${r('def')}<w:bookmarkEnd w:id="1"/>${r('ghi')}`) + P(r('z'))))
+    opDelete(d.ed, (d.ed.input.lastSel = { a: { pa: d.at('abc'), o: 0 }, f: { pa: d.at('def'), o: 2 } }))
+    expect(await saved(d)).toMatch(/<w:bookmarkStart w:name="b"\/>.*f<\/w:t><\/w:r><w:bookmarkEnd\/>/)
   })
 })
 

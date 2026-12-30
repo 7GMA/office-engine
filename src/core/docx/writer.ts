@@ -294,6 +294,9 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
+/** whether control `n` is around paragraphs: its own, or those of a control that is all it holds */
+const holdsParas = (n: RNode): boolean => kidsOf(kidOf(n, 'sdtContent')).some((c) => local(c.q) === 'p' || (local(c.q) === 'sdt' && holdsParas(c)))
+
 /** the content controls around paragraphs of each paragraph asked about, outermost first (see `controlsLeft`) */
 const holding = new WeakMap<DocxDocument, Map<number, RNode[]>>()
 function controlsHolding(doc: DocxDocument, pid: number): RNode[] {
@@ -310,7 +313,7 @@ function controlsHolding(doc: DocxDocument, pid: number): RNode[] {
       list.some((n) => {
         if (!isNode(n)) return false
         if (n === target) return !!(found = around)
-        const holds = local(n.q) === 'sdt' && kidsOf(kidOf(n, 'sdtContent')).some((c) => local(c.q) === 'p')
+        const holds = local(n.q) === 'sdt' && holdsParas(n)
         return walk(n.c, holds ? [...around, n] : around)
       })
     walk(nodes, [])
@@ -2919,7 +2922,8 @@ async function ownFrameParts(pkg: OpcPackage, doc: DocxDocument, xml: string): P
     return into
   }
   const had = new Map<string, number>()
-  for (const item of doc.items) count(item, had)
+  // (as `met` does below: a fallback says its choice again)
+  for (const item of doc.items) count(item.replace(/<((?:[\w.-]+:)?Fallback)[ >][^]*?<\/\1>/g, ''), had)
   const now = count(xml, new Map())
   const allowed = (id: string) => Math.max(1, had.get(id) ?? 0)
   if (![...now].some(([id, n]) => n > allowed(id))) return xml

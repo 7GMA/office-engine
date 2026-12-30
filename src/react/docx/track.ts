@@ -45,7 +45,9 @@ function flatten(paras: Paragraph[]): Tok[] {
 export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
 
 const alike = (a: Tok, b: Tok) => (a.b || b.b ? !!a.b && !!b.b : a.ch === b.ch)
-const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || (a as { run?: Inline }).run === (b as { run?: Inline }).run)
+/** an object is the same one also where a join has since said of it which file run it stands for (`in`, see `DocxEditor.join`) */
+const sameRun = (a: Inline, b: Inline) => a === b || (!a.in && !!b.in && said([a]) === said([{ ...b, in: undefined }]))
+const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || sameRun((a as { run: Inline }).run, (b as { run: Inline }).run))
 /** the reference of a note whose mark is the text after it: it is deleted as that text is */
 const marked = (t: Tok | undefined) => !!t && isText(t) && t.run.t === 'ref' && t.run.own !== undefined
 const high = (t: Tok | undefined) => !!t && isText(t) && /[\uD800-\uDBFF]/.test(t.ch)
