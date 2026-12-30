@@ -16,8 +16,8 @@
  * elements. Comments, which are the editor's, move with their cells there.
  *
  * Left as the file has it, on purpose: the references of other workbooks (`xl/externalLinks`: they name cells of
- * files we do not hold), scenarios' `inputCells` and consolidation `dataRef`s (rare, and a deleted cell cannot be
- * told from a moved one without the scenario's own sheet).
+ * files we do not hold) and consolidation `dataRef`s (rare). Scenarios follow rows and columns inserted and deleted,
+ * not a range moved.
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
@@ -125,7 +125,7 @@ const HOLDERS: Record<string, Kind> = {
 /** elements naming the cells they apply to, by the attribute that does */
 const REF_ATTR: Record<string, string> = {
   autoFilter: 'ref', sortState: 'ref', sortCondition: 'ref', hyperlink: 'ref', dataValidation: 'sqref', conditionalFormatting: 'sqref', protectedRange: 'sqref',
-  ignoredError: 'sqref', cellWatch: 'r',
+  ignoredError: 'sqref', cellWatch: 'r', inputCells: 'r',
 }
 /**
  * lists that go when their last entry does (a list without one is not valid), and the attribute counting the entries.
@@ -133,7 +133,7 @@ const REF_ATTR: Record<string, string> = {
  */
 const LISTS: Record<string, string | undefined> = {
   hyperlinks: undefined, dataValidations: 'count', protectedRanges: undefined, ignoredErrors: undefined, rowBreaks: 'count', colBreaks: 'count',
-  cellWatches: undefined, conditionalFormattings: undefined, sparklines: undefined, sparklineGroups: undefined,
+  cellWatches: undefined, scenarios: undefined, scenario: 'count', conditionalFormattings: undefined, sparklines: undefined, sparklineGroups: undefined,
 }
 /**
  * elements whose text is a formula. In the extension list (x14) a formula is `<xm:f>`, also inside `<x14:formula1>` and
@@ -644,6 +644,20 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
     if (name === 'id' && n.c.length && !n.c.some(isNode)) n.c = [escText(renew(textContent(n)))]
     for (const k of n.c) if (isNode(k)) rename(k, renew)
   }
+  /**
+   * What the list of scenarios says of them, some of `were` being gone with all the cells they set: which is the current
+   * one and which was shown last, by their places in it, and the cells of the summary (`sqref`), without which the list stays.
+   */
+  const scenarios = (n: RNode, were: RNode[]) => {
+    const areas = getAttr(n, 'sqref')
+    if (areas !== undefined) setAttr(n, 'sqref', rw.place(areas, home, 'block', false)[0]?.areas)
+    const now = kidsOf(n, 'scenario')
+    if (now.length === were.length) return
+    for (const attr of ['current', 'show']) {
+      const one = were[Number(getAttr(n, attr) ?? NaN)]
+      if (one) setAttr(n, attr, now.includes(one) ? String(now.indexOf(one)) : undefined)
+    }
+  }
   /** what an element says besides its cells */
   const content = (n: RNode, formula: (text: string) => string, out: RChild[]) => {
     const name = local(n.q)
@@ -668,7 +682,9 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
       if (next !== text) n.c = [escText(next)]
     } else {
       const held = n.c.some(isNode)
+      const were = name === 'scenarios' ? kidsOf(n, 'scenario') : []
       n.c = walk(n.c, formula)
+      if (name === 'scenarios') scenarios(n, were)
       // an extension (or the list of them) whose content all went with its cells
       if (held && (name === 'ext' || name === 'extLst') && !n.c.some(isNode)) return
       // a group of sparklines without one
