@@ -166,7 +166,7 @@ class Run {
       let begun = false
       let part: Part | undefined
       const more = (from: number, to: number, first: boolean) => {
-        part = { from, to, li, first, path: own, want, was: level, level: want ? want.level - this.depth : level, kind: want?.kind ?? kind }
+        part = { from, to, li, first, path: own, want, was: level, level: want && want.level !== Math.min(8, level + this.depth) ? want.level - this.depth : level, kind: want?.kind ?? kind }
         const made = part
         steps.push(() => void this.parts.push(made))
       }

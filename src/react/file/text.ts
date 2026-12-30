@@ -1187,7 +1187,8 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       } else {
         out[out.length - 1] += '</li>'
         const next = lists[depth - 1].next
-        if (list.n !== undefined && next !== undefined && next !== list.n) value = ` value="${list.n}"`
+        // (a list opened only to stand between has no item yet: its first counts from 1)
+        if (list.n !== undefined && (next ?? 1) !== list.n) value = ` value="${list.n}"`
       }
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the

@@ -54,6 +54,11 @@ describe('how deep an item stands', () => {
     expect(nested(docxToHtml(blocks))).toBe('( Delivery ( 1.1. Packing ( 1.1.1. Boxes 1.1.2. Labels) 1.2. Transport) Payment)')
   })
 
+  test('the web page: a list that goes on behind a deeper item, after a paragraph, goes on with its number', async () => {
+    const blocks = await doc(li('Delivery') + li('Payment') + para('text') + li('Deposit', 1, 1) + li('Warranty') + li('Law'), [[OUTLINE[0], [`${DEC}<w:lvlText w:val="%2)"/>`, 792]]])
+    expect(docxToHtml(blocks)).toContain('<li value="3">Warranty</li>\n<li>Law</li>')
+  })
+
   test('bullets of another list under an item stand in it, as the page shows them; those beside it do not', async () => {
     const of: Parameters<typeof lists> = [OUTLINE, [[BUL, 720], [BUL, 1440]], [[BUL, 1584]]]
     const blocks = await doc(li('one') + li('in it', 2) + li('and in that', 2, 1) + li('two') + li('sub', 1, 1) + li('beside sub', 2) + li('three') + li('deep', 1, 2) + li('in deep', 3), of)

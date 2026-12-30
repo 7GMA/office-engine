@@ -242,3 +242,17 @@ test('a list that begins with a deeper one still begins at its own number', asyn
   const { page } = await edited('<ol start="4"><ol><li>x</li></ol><li>y</li><li>z</li></ol>\n<ol start="7"></ol>\n<ol><li>a</li></ol>\n', [])
   expect(page).toEqual(['  1. x', '4. y', '5. z', '1. a'])
 })
+
+test('a list deeper than the document can show stays as deep as it is, beside what is edited', async () => {
+  const deep = (i: number): string => `<ul>\n<li>level${i}${i < 12 ? `\n${deep(i + 1)}` : ''}</li>\n</ul>`
+  const more = await edited(`<ul>\n<li>one</li>\n</ul>\n${deep(1)}\n`, [enter('one'), type((d) => next(d, 'one'), 'new')])
+  expect(more.text).toContain(deep(1))
+  expect(more.lost).toEqual([])
+  const own = await edited(`${deep(1)}\n`, [enter('level1'), type((d) => next(d, 'level1'), 'new')])
+  expect(own.text).toContain(deep(3))
+})
+
+test('a list with a class whose items were all set out of it goes, and nothing is said to be lost', async () => {
+  const { text, lost } = await edited('<ul>\n<li>a\n<ul class="x">\n<li>b</li>\n</ul>\n</li>\n<li>c</li>\n</ul>\n', [tab('b', -1)])
+  expect([text, lost]).toEqual(['<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n</ul>\n', []])
+})

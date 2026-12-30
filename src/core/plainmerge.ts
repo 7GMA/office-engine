@@ -2200,14 +2200,15 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
 }
 
 /** says of a text written what of the file's it does not have that it should (see htmlkept.ts) */
-function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out: Set<number>): (text: string, written: LElement) => string[] {
+function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out: Set<number>, moved: Set<DocPara>): (text: string, written: LElement) => string[] {
   const alive = new Set<number>()
   const items = new Set<number>()
   const links = new Set<string>()
   const pictures = new Set<number>()
   for (const d of doc) {
     alive.add(d.pid)
-    if (d.unit.list) items.add(d.pid)
+    // (a list all of whose items were set in or out of it goes, as one none of whose items is one any more)
+    if (d.unit.list && !moved.has(d)) items.add(d.pid)
     for (const c of d.unit.chars) {
       if (c.look.href) links.add(c.look.href)
       if (c.img?.id) pictures.add(file.pictures.get(c.img.id)!.el.from)
@@ -2270,7 +2271,7 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
   }
   let text = save()
   if (text === source) return { text, lost: [] }
-  const gone = keptCheck(file, whole, dropped, out)
+  const gone = keptCheck(file, whole, dropped, out, levels)
   let { bad, extra, root } = wrong(text, whole)
   let lost = gone(text, root)
   if (bad.length) {
