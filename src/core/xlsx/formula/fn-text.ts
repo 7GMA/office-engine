@@ -323,9 +323,23 @@ function numberValue(text: string, dec: string, grp: string): number {
   return n
 }
 
+/**
+ * The options a pattern begins with, as PCRE2 and RE2 write them (`(?i)`, `(?s)`, `(?m)`, `(?is)`, `(?-i)`, or several
+ * one after another): a RegExp takes them as flags only. Gives the pattern without them, and `flags` changed by them.
+ */
+function leadingOptions(pattern: string, flags: string): [string, string] {
+  for (;;) {
+    const m = /^\(\?(?=-?[ims])([ims]*)(?:-([ims]+))?\)/.exec(pattern)
+    if (!m) return [pattern, flags]
+    pattern = pattern.slice(m[0].length)
+    // (a letter on both sides of the hyphen is off)
+    flags = [...new Set(flags + m[1])].filter((f) => !m[2]?.includes(f)).join('')
+  }
+}
+
 /** a pattern as a RegExp: with the Unicode classes when it reads so, without when only so (`\-` outside a class) */
-function regex(pattern: string, ignoreCase: boolean, global: boolean, text: string): RegExp {
-  const flags = (global ? 'g' : '') + (ignoreCase ? 'i' : '')
+function regex(written: string, ignoreCase: boolean, global: boolean, text: string): RegExp {
+  const [pattern, flags] = leadingOptions(written, (global ? 'g' : '') + (ignoreCase ? 'i' : ''))
   let re: RegExp
   try {
     re = new RegExp(pattern, flags + 'u')

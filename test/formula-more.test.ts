@@ -233,6 +233,40 @@ describe('text', () => {
     expect(ev('REGEXTEST("a","(")')).toEqual(E('#VALUE!'))
   })
 
+  test('the options a pattern begins with (#1404)', () => {
+    const lines = '"one"&CHAR(10)&"Two"&CHAR(10)&"three"'
+    expect(ev('REGEXMATCH("Main Street","(?i)main")')).toBe(true)
+    expect(ev('REGEXMATCH("Main Street","main")')).toBe(false)
+    expect(ev('REGEXTEST("Main Street","(?i)main")')).toBe(true)
+    expect(ev('REGEXEXTRACT("Main Street","(?i)[a-n]+")')).toBe('Main')
+    expect(ev('REGEXREPLACE("Main street, main STREET","(?i)street","St.")')).toBe('Main St., main St.')
+    expect(ev('REGEXREPLACE("Main street, main STREET","(?i)street","St.",2)')).toBe('Main street, main St.')
+    // letters outside ASCII, a pattern read without the Unicode classes, and one that is options only
+    expect(ev('REGEXMATCH("STRAẞE ÉTÉ","(?i)été")')).toBe(true)
+    expect(ev('REGEXMATCH("MAIN-1","(?i)main\\-1")')).toBe(true)
+    expect(ev('REGEXEXTRACT("abc","(?i)")')).toBe('')
+    // every part of an alternation
+    expect(ev('REGEXEXTRACT("x BIRD","(?i)cat|bird")')).toBe('BIRD')
+    // `.` over a line break; `^` and `$` at every line
+    expect(ev(`REGEXTEST(${lines},"one.Two")`)).toBe(false)
+    expect(ev(`REGEXTEST(${lines},"(?s)one.Two")`)).toBe(true)
+    expect(ev(`REGEXTEST(${lines},"^Two$")`)).toBe(false)
+    expect(ev(`REGEXTEST(${lines},"(?m)^Two$")`)).toBe(true)
+    expect(ev(`REGEXREPLACE(${lines},"(?m)^t","T",2)`)).toBe('one\nTwo\nthree')
+    expect(ev(`REGEXREPLACE(${lines},"(?mi)^t","T",2)`)).toBe('one\nTwo\nThree')
+    // several together, one after another, and off: the pattern has the last word over the argument
+    expect(ev(`REGEXTEST(${lines},"(?is)ONE.two")`)).toBe(true)
+    expect(ev(`REGEXTEST(${lines},"(?i)(?m)^two$")`)).toBe(true)
+    expect(ev('REGEXTEST("ABC","(?-i)abc",1)')).toBe(false)
+    expect(ev('REGEXTEST("ABC","(?i)(?-i)abc")')).toBe(false)
+    expect(ev('REGEXTEST("ABC","(?s-i)abc",1)')).toBe(false)
+    expect(ev('REGEXTEST("ABC","(?i)abc",0)')).toBe(true)
+    // options there are none of here, options further on, and what only looks like them
+    for (const p of ['(?x)a', '(?ix)a', '(?)a', '(?-)a', 'a(?i)b', ' (?i)a']) expect([p, ev(`REGEXTEST("a","${p}")`)]).toEqual([p, E('#VALUE!')])
+    expect(ev('REGEXTEST("(?i)a","\\(\\?i\\)a")')).toBe(true)
+    expect(ev('REGEXTEST("ac","(?:i)?ac")')).toBe(true)
+  })
+
   test('TEXTBEFORE, TEXTAFTER, TEXTSPLIT, SPLIT, JOIN', () => {
     const t = '"Red riding hood\'s, red hood"'
     expect(ev(`TEXTBEFORE(${t},"hood")`)).toBe('Red riding ')

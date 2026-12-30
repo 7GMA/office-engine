@@ -683,6 +683,18 @@ describe('catastrophic regular expressions', () => {
     // that when the machine is busy; left to run, any one of them takes hours)
     expect(Date.now() - t).toBeLessThan(10_000)
   })
+  test('with the options a pattern begins with (#1404), also on a line in the middle', () => {
+    const t = Date.now()
+    const lines = `"b"&CHAR(10)&${a40}&CHAR(10)&"b"`
+    checks([
+      [`REGEXMATCH(${a40},"(?i)(A+)+$")`, E('#VALUE!')],
+      [`REGEXTEST(${lines},"(?m)^(a+)+$")`, E('#VALUE!')],
+      [`REGEXTEST(${lines},"(?m)^(a+)+!$")`, true],
+      [`REGEXTEST(${lines},"(?m)^(b+)+$")`, true],
+      [`REGEXTEST(${lines},"^(a+)+$")`, false],
+    ])
+    expect(Date.now() - t).toBeLessThan(10_000)
+  })
   test('typical risky-shaped patterns still work', () => {
     const long = (s: string, n: number) => `REPT("${s}",${n})`
     checks([
