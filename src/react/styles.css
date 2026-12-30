@@ -757,7 +757,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-grid[data-rtl] .de-note-line { left: auto; right: 0; transform: scaleX(-1); }
 .de-grid[data-rtl] .de-cm-mark { transform: scaleX(-1); }
 .de-grid[data-rtl] .de-peer-tag { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
-/* XLSX: pictures and charts over the cells; clicks go through to the cell below */
+/* XLSX: pictures and charts over the cells. The grid takes the click: it is the cell's where that is seen through them (see `hidesCells`) */
 .de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
 .de-xl-spark ~ span { position: relative; }
 /* a link in a shape's text is clicked as it is tabbed to; the rest of the shape lets the pointer through */

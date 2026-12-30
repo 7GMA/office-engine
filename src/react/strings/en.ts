@@ -843,6 +843,7 @@ export const en = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,
+    overCells: 'What you clicked lies over the cells. Click a cell to type in it.',
     cellLocked: 'This cell is locked and the sheet is protected. Unprotect the sheet (in Excel) to change it.',
     sheetLoading: 'The sheet is still loading — try again in a moment',
     fitGivenUp: 'Fitting was not finished: rows or columns moved while they were measured. Try again.',
