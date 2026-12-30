@@ -17,9 +17,7 @@
  *
  * Left as the file has it, on purpose: the references of other workbooks (`xl/externalLinks`: they name cells of
  * files we do not hold), scenarios' `inputCells` and consolidation `dataRef`s (rare, and a deleted cell cannot be
- * told from a moved one without the scenario's own sheet), and a reference to this sheet written in a form control
- * or a shape of ANOTHER sheet (it names the sheet; only the references a sheet's own controls make are followed when
- * cells move; a sheet renamed or deleted is named by all of them).
+ * told from a moved one without the scenario's own sheet).
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'

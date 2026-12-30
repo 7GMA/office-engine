@@ -94,4 +94,28 @@ describe('#249 a form control follows the rows and columns in every record of it
     await o.engine.call('xlsx.undo', [])
     expect(await (await o.save()).text('xl/drawings/drawing1.xml')).toContain('textlink="Data!$B$6"')
   }, 60000)
+
+  test('#1250 the controls of another sheet too; their places, and links to their own sheet, stay', async () => {
+    const own = (link: string) => `<v:shape id="_x0000_s1025"><x:ClientData ObjectType="Checkbox"><x:Anchor>1, 0, 7, 0, 3, 0, 9, 0</x:Anchor><x:FmlaLink>${link}</x:FmlaLink></x:ClientData></v:shape>`
+    const src = await book({
+      sheets: [
+        { name: 'Overview', rows: rows([['x']]), tail: '<legacyDrawing r:id="rId1"/>' },
+        { name: 'Data', rows: rows([['a'], ['b'], [true]]) },
+      ],
+      types: '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>',
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rId2" Type="${REL}/ctrlProp" Target="../ctrlProps/ctrlProp1.xml"/></Relationships>`,
+        'xl/ctrlProps/ctrlProp1.xml': `<formControlPr xmlns="${X14}" objectType="CheckBox" fmlaLink="Data!$A$3" fmlaRange="$A$3"/>`,
+        'xl/drawings/vmlDrawing1.vml': `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:x="urn:schemas-microsoft-com:office:excel">${own('Data!$A$3')}${own('$A$3')}</xml>`,
+      },
+    })
+    const o = await openBook(src)
+    const { vml } = await parts(o, src)
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'insertRows', at: 0, n: 2 }])
+    const now = await parts(o, src)
+    expect(now.prop).toContain('fmlaLink="Data!$A$5" fmlaRange="$A$3"')
+    expect(now.vml).toBe(vml.replace('Data!$A$3', 'Data!$A$5'))
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'deleteRows', at: 4, n: 1 }])
+    expect((await parts(o, src)).prop).toContain('fmlaLink="Data!#REF!" fmlaRange="$A$3"')
+  }, 60000)
 })

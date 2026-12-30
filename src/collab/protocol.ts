@@ -260,8 +260,9 @@
  * - 122: *Replace* in a cell whose text has parts with fonts of their own keeps those parts (`replaceInRuns`): a copy of
  *   before would make the cell plain. A sheet that hides the rows its file does not list (`zeroHeight`) hides them, its
  *   digest tells which were shown since, and unhiding all from a row on says so of the sheet
+ * - 123: the links of text boxes and form controls on other sheets follow the rows, columns and cells of the one they name
  */
-export const OPS_REV = 122
+export const OPS_REV = 123
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
