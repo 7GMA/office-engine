@@ -536,7 +536,7 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide, id) => pres.placeOf(meta.slides.findIndex((s) => s.path === slide), id).catch(() => undefined)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
