@@ -21,7 +21,7 @@ import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type 
 import { monthSeries, nameIndex, seriesAmong, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
-import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns } from './typed-date'
+import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns, timeOnly } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
@@ -5952,10 +5952,7 @@ export class XlsxEditor {
         samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, text: t, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t), held, link })
       }
       const last = samples[len - 1]
-      /** a time of day, or a duration in a format that counts the hours on (40:00:00) */
-      const hourly = (s: (typeof samples)[number]) => s.date && s.n! >= 0 && (s.n! < 1 || countsOn(xfs[s.e![2]]?.numFmt ?? ''))
-      const kindOf = (s: (typeof samples)[number]) => (s.n === null ? null : !s.date ? 'number' : hourly(s) ? 'time' : 'date')
-      const isNum = samples.every((s) => s.n !== null && kindOf(s) === kindOf(last))
+      const isNum = samples.every((s) => s.n !== null)
       // names of days and months, quarters, ordinals; dates whole months apart
       const listed = texts.length === len ? textSeries(texts, names) : null
       const months = isNum && samples.every((s) => s.date) ? dated(() => monthSeries(samples.map((s) => s.n!))) : null
@@ -5975,7 +5972,8 @@ export class XlsxEditor {
         return slope === 0 ? null : (x) => my + slope * (x - mx)
       }
       // a lone number is copied by the drag, counted up by Fill Series; a lone date goes on in both, by a day, a lone
-      // time of day and a duration by an hour, as in Excel
+      // time of day by an hour, as in Excel, and so does a duration in a format that counts the hours on (40:00:00)
+      const hourly = (s: (typeof samples)[number]) => s.date && s.n! >= 0 && (s.n! < 1 || countsOn(xfs[s.e![2]]?.numFmt ?? ''))
       const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly(last) ? 1 / 24 : 1) : null
       const named = listed === 'repeat' ? null : listed
       // Cells of several kinds, or empty ones among them: those of a kind go on together, over the places they have
@@ -5984,10 +5982,14 @@ export class XlsxEditor {
       /** `at` goes on as one series: `value(x)` is what its `x`-th cell holds, counted on past the last */
       const goOn = (at: number[], value: (x: number, i: number) => Entry | null) => at.forEach((i, k) => (own[i] = (block) => value(block * at.length + k, i)))
       const kinds = new Map<string, number[]>()
+      /** by the format, not by the value: 0:00 the next day is a time as 23:00 is */
+      const kindOf = (s: (typeof samples)[number]) => (s.n === null ? null : !s.date ? 'number' : timeOnly(xfs[s.e![2]]?.numFmt ?? '') ? 'time' : 'date')
       const add = (kind: string, i: number) => void (kinds.get(kind)?.push(i) ?? kinds.set(kind, [i]))
       // (one value and nothing but empty cells beside it goes on: 1, nothing: 2, nothing, 3)
       const held = samples.filter((s) => s.f !== undefined || (!!s.e && s.e[0] !== T_EMPTY)).length
-      const lone = held === 1
+      // (one in a merged cell is copied: the empty cells beside it are its own)
+      const [[r0, c0], [r1, c1]] = [at(0), at(len - 1)]
+      const lone = held === 1 && !d.merges.some((m) => m.r0 <= r1 && r0 <= m.r1 && m.c0 <= c1 && c0 <= m.c1)
       if (!isNum && !listed) {
         const of = seriesAmong(samples.map((s) => s.text), names, lone)
         for (const { at, next } of of) goOn(at, (x) => [T_STR, next(x - at.length + 1), 0])
@@ -6013,7 +6015,7 @@ export class XlsxEditor {
           const runs = 1 + at.filter((i, k) => k > 0 && i !== at[k - 1] + 1).length
           if (!even && runs > 1 && (runs < at.length || held > at.length)) continue
           const byMonth = kind === 'date' ? dated(() => monthSeries(nums)) : null
-          const value = byMonth ?? line(nums, kind === 'time' ? 1 / 24 : 1)
+          const value = byMonth ?? line(nums, hourly(samples[at[0]]) ? 1 / 24 : 1)
           if (!value) continue
           const iso1 = samples[at[at.length - 1]].e![0] === T_DATE
           goOn(at, (x, i) => {

@@ -7,10 +7,10 @@ import { DocumentClient } from '../src/core/worker/client'
 import type { SheetOp } from '../src/core/xlsx/types'
 import { book, openBook, rows, type CellSpec } from './xlsx-builder'
 
-// style 1: a date, 2: a time, 3: hours counted on
+// style 1: a date, 2: a time, 3: hours counted on, 4: a date with a time
 const STYLES =
-  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="3"><numFmt numFmtId="170" formatCode="d mmm yyyy"/><numFmt numFmtId="171" formatCode="h:mm"/><numFmt numFmtId="172" formatCode="[h]:mm"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
-  '<fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="4"><xf/><xf numFmtId="170" applyNumberFormat="1"/><xf numFmtId="171" applyNumberFormat="1"/><xf numFmtId="172" applyNumberFormat="1"/></cellXfs></styleSheet>'
+  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="4"><numFmt numFmtId="170" formatCode="d mmm yyyy"/><numFmt numFmtId="171" formatCode="h:mm"/><numFmt numFmtId="172" formatCode="[h]:mm"/><numFmt numFmtId="173" formatCode="d mmm yyyy h:mm"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+  '<fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="5"><xf/><xf numFmtId="170" applyNumberFormat="1"/><xf numFmtId="171" applyNumberFormat="1"/><xf numFmtId="172" applyNumberFormat="1"/><xf numFmtId="173" applyNumberFormat="1"/></cellXfs></styleSheet>'
 const EPOCH = Date.UTC(1899, 11, 30)
 const day = (y: number, m: number, d: number): CellSpec => ({ s: 1, v: (Date.UTC(y, m - 1, d) - EPOCH) / 86400000 })
 type Cells = (CellSpec | null)[]
@@ -71,12 +71,33 @@ describe('with empty cells between them', () => {
   })
 })
 
+test('a time over midnight is a time, with and without gaps; so is a duration, and a date with a time a date', async () => {
+  const t = (v: number, s = 2): CellSpec => ({ s, v })
+  expect(await goesOn([t(23 / 24), t(1)], 5)).toBe('1:00,2:00,3:00')
+  expect(await goesOn([t(22 / 24), t(23 / 24), t(1), t(25 / 24)], 7)).toBe('2:00,3:00,4:00')
+  expect(await goesOn([t(23 / 24), null, t(1), null], 8)).toBe('1:00,-,2:00,-')
+  expect(await goesOn([t(23 / 24, 3), t(1, 3)], 4)).toBe('25:00,26:00')
+  expect(await goesOn([t(23 / 24, 3), null, t(1, 3), null], 8)).toBe('25:00,-,26:00,-')
+  expect(await goesOn([t(46023.5, 4), null, t(46024.5, 4), null], 8)).toBe('3 Jan 2026 12:00,-,4 Jan 2026 12:00,-')
+})
+
+test('one merged cell is copied, two of them go on', async () => {
+  const merged = async (cells: Cells, n: number, ...refs: string[]) => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(cells.map((c) => [c])), tail: `<mergeCells count="${refs.length}">${refs.map((x) => `<mergeCell ref="${x}"/>`).join('')}</mergeCells>` }] }))
+    await o.engine.call('xlsx.sheetOp', [0, down(cells.length, n)])
+    return (await Promise.all(Array.from({ length: n - cells.length }, (_, i) => o.shown(0, cells.length + i, 0)))).map((x) => x || '-').join()
+  }
+  expect(await merged([1, null], 6, 'A1:A2')).toBe('1,-,1,-')
+  expect(await merged(['Jan', null], 4, 'A1:A2')).toBe('Jan,-')
+  expect(await merged([1, null, 2, null], 8, 'A1:A2', 'A3:A4')).toBe('3,-,4,-')
+})
+
 describe('among cells of another kind', () => {
   test('two or more of a kind go on, the others are repeated', async () => {
     expect(await goesOn([1, 'x', 2, 'x'], 8)).toBe('3,x,4,x')
     expect(await goesOn(['Mon', 1, 'Tue', 2], 8)).toBe('Wed,3,Thu,4')
-    expect(await goesOn([day(2026, 1, 5), 100, day(2026, 1, 12), 90], 8)).toBe('19 Jan 2026,80,26 Jan 2026,70')
-    expect(await goesOn([{ s: 2, v: 0.375 }, 1, { s: 2, v: 0.4375 }, 2], 8)).toBe('12:00,3,13:30,4')
+    expect(await goesOn([day(2026, 1, 5), 100, day(2026, 1, 12), 90, null], 10)).toBe('19 Jan 2026,80,26 Jan 2026,70,-')
+    expect(await goesOn([{ s: 2, v: 0.375 }, 1, { s: 2, v: 0.4375 }, 2, 'x'], 10)).toBe('12:00,3,13:30,4,x')
     expect(await goesOn([{ s: 3, v: 23 / 24 }, null, { s: 3, v: 25 / 24 }, null], 8)).toBe('27:00,-,29:00,-')
     expect(await goesOn(['Task 1', 5, 'Task 2', 7], 8)).toBe('Task 3,9,Task 4,11')
     expect(await goesOn([1, true, 2, true], 8)).toBe('3,TRUE,4,TRUE')
