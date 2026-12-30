@@ -1932,8 +1932,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     items.push(
       { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
       { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
-      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), run: () => void paste(false) },
-      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), run: () => void paste(true) },
+      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), disabled: !s, run: () => void paste(false) },
+      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), disabled: !s, run: () => void paste(true) },
       { label: str.common.delete, icon: 'trash', disabled: !ranged || !!s?.img, run: () => editor.deleteSelection() },
     )
     if (s?.link) {
