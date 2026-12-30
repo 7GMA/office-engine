@@ -1795,6 +1795,20 @@ export class Calc {
 
   /** stores what a formula gave */
   private write(sheet: number, key: number, d: SheetData, { v, filled, dynamic, rg, missed }: Result) {
+    // only texts are asked for (`textsOf`), only of some cells, and none from what could not be had
+    if (this.onlyTexts) {
+      const { cells, texts } = this.onlyTexts
+      const take = (k: number, x: Value | undefined) => {
+        const id = idOf(sheet, k)
+        if (typeof x !== 'string' || !cells.has(id)) return
+        texts.set(id, x)
+        store(d, k, x)
+      }
+      if (missed?.size) return
+      if (!rg || !filled) return take(key, v)
+      for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) take(r * MAX_COL + c, filled[r - rg.r0]?.[c - rg.c0])
+      return
+    }
     // nothing in the formula caught the error of what it could not have: the value there is says more
     if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
@@ -3080,6 +3094,23 @@ export class Calc {
     if (!indexed) this.invalidate()
     return out
   }
+
+  /**
+   * The texts the formulas `formulas` give in `cells` (their own, and those an array formula fills). No cell that is
+   * not asked for gets another value, and one asked for only a text.
+   */
+  textsOf(formulas: { sheet: number; key: number }[], cells: { sheet: number; key: number }[]): { sheet: number; key: number; text: string }[] {
+    const texts = new Map<Id, string>()
+    this.onlyTexts = { cells: new Set(cells.map((c) => idOf(c.sheet, c.key))), texts }
+    try {
+      this.computeMissing(formulas)
+    } finally {
+      this.onlyTexts = undefined
+    }
+    return [...texts].map(([id, text]) => ({ ...at(id), text }))
+  }
+
+  private onlyTexts?: { cells: Set<Id>; texts: Map<Id, string> }
 
   /**
    * Formulas whose value is missing or not to be trusted (files written without cached values); `clock`: and those

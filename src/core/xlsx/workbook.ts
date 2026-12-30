@@ -1922,6 +1922,39 @@ export class XlsxWorkbook {
   }
 
   private stale?: Promise<void>
+
+  /**
+   * What the formulas of the cells `asked` (by sheet name) give, where that is a text; the others' results are not
+   * taken, and no other formula's. Every value the file holds is read as it is stored.
+   */
+  async textsAt(asked: ReadonlyMap<string, ReadonlySet<number>>): Promise<Map<string, Map<number, string>>> {
+    await Promise.all(this.sheets.map((s) => this.loadSheet(s.index, () => {})))
+    await this.settled()
+    const wanted: { sheet: number; key: number }[] = []
+    const cells: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.sheetsData) {
+      const keys = asked.get(this.sheets[sheet].name)
+      if (!keys || d.error) continue
+      expandShared(d)
+      for (const key of keys) {
+        wanted.push({ sheet, key })
+        if (d.formulas.has(key)) cells.push({ sheet, key })
+      }
+      // (a cell of an array formula has its value from the formula in the first one)
+      for (const [key, rg] of d.arrays) {
+        if (!keys.has(key) && [...keys].some((k) => Math.floor(k / MAX_COL) >= rg.r0 && Math.floor(k / MAX_COL) <= rg.r1 && k % MAX_COL >= rg.c0 && k % MAX_COL <= rg.c1)) cells.push({ sheet, key })
+      }
+    }
+    this.calc.invalidate()
+    const out = new Map<string, Map<number, string>>()
+    for (const { sheet, key, text } of this.calc.textsOf(cells, wanted)) {
+      const name = this.sheets[sheet].name
+      let texts = out.get(name)
+      if (!texts) out.set(name, (texts = new Map()))
+      texts.set(key, text)
+    }
+    return out
+  }
   /** told the values of a sheet changed after it was read (computed in the background): the views read its cells again */
   onValues?: (p: SheetProgress) => void
 
