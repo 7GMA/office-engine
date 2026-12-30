@@ -248,8 +248,10 @@
  *   (`CellInput.link`), and a sheet has the operation `link`
  * - 117: in a document, lines pasted over one while someone deletes across a table leave the id that line had on one
  *   paragraph, not on two (`ofRow`): a copy of before would go on with both
+ * - 118: in a presentation, taking back a change made only in cells of a table carries those cells (`PRec.cells`), not the
+ *   whole table: a copy of before does not read `cells`
  */
-export const OPS_REV = 117
+export const OPS_REV = 118
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -375,7 +375,8 @@ function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
         end += ins - del
       } else if (at >= to) {
         break
-      } else if (at <= from && at + del >= to) {
+      } else if ((at <= from && at + del >= to) || (del > 0 && ins > 0)) {
+        // Written over (whole held text deleted, or letters taken out and others put in inside it)
         return undefined
       } else if (at <= from) {
         start = at + shift + ins
