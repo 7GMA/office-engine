@@ -56,7 +56,8 @@ export const newCell = (): CellDef => ({ x: 0, brdr: {}, pad: {} })
 
 /** a table being read (one per nesting level) */
 export class TableLevel {
-  rows: { def: RowDef; cells: string[] }[] = []
+  /** `marks`: the w:ins / w:del of a row that is a tracked change */
+  rows: { def: RowDef; cells: string[]; marks?: string }[] = []
   /** finished cells of the current row */
   cells: string[] = []
   /** blocks of the current cell */
@@ -163,7 +164,7 @@ export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string 
     padXml('tblCellMar', pad) +
     `</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`
 
-  rows.forEach(({ def, cells }, ri) => {
+  rows.forEach(({ def, cells, marks }, ri) => {
     const xs = bounds[ri]
     const startCol = at.get(def.left)!
     // merged cells (\clmgf / \clmrg) join the first one
@@ -187,6 +188,7 @@ export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string 
     if (def.rh) trPr += `<w:trHeight w:val="${Math.abs(def.rh)}" w:hRule="${def.rh < 0 ? 'exact' : 'atLeast'}"/>`
     if (def.hdr) trPr += '<w:tblHeader/>'
     if (rowJc(def) && rowJc(def) !== rowJc(first)) trPr += `<w:jc w:val="${rowJc(def)}"/>`
+    if (marks) trPr += marks
     x += `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}`
     for (const c of out) {
       const d = c.d

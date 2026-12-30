@@ -21,6 +21,17 @@ import { WORDS } from './words'
 const MAX_DEPTH = 1000
 
 /** the family of a PostScript font name (Cocoa writes those): "Times-Bold" → "Times", "TimesNewRomanPSMT" → "Times New Roman" */
+/** paragraph properties with the tracked change of the paragraph mark, which stands first in the mark's own */
+function markedPPr(pPr: string, marks: string): string {
+  if (pPr.includes('<w:rPr>')) return pPr.replace('<w:rPr>', `<w:rPr>${marks}`)
+  if (pPr.includes('<w:rPr/>')) return pPr.replace('<w:rPr/>', `<w:rPr>${marks}</w:rPr>`)
+  const own = `<w:rPr>${marks}</w:rPr>`
+  if (!pPr) return `<w:pPr>${own}</w:pPr>`
+  const at = pPr.indexOf('<w:sectPr')
+  const cut = at >= 0 ? at : pPr.lastIndexOf('</w:pPr>')
+  return pPr.slice(0, cut) + own + pPr.slice(cut)
+}
+
 export function psFamily(name: string): string {
   if (/\s/.test(name)) return name
   const base = name.replace(/-[A-Za-z]+$/, '').replace(/(PSMT|PS|MT)$/, '')
@@ -611,13 +622,27 @@ export class RtfReader {
     return r
   }
 
-  /** 'i' / 'd' and the w:author / w:date attributes of a tracked change; '' for none */
+  /**
+   * 'i' / 'd' and the w:author / w:date attributes of a tracked change; '' for none. What was inserted and then deleted is
+   * both: the deletion, and on a second line the insertion it is in.
+   */
   revOf(ch: Chp): string {
     if (!ch.del && !ch.ins) return ''
-    const del = !!ch.del
-    const a = this.revAuthors[(del ? ch.delA : ch.insA) ?? 0] || 'Unknown'
-    const date = dttm(del ? ch.delD : ch.insD)
-    return (del ? 'd' : 'i') + ` w:author="${escAttr(a)}"${date ? ` w:date="${date}"` : ''}`
+    const said = (k: 'i' | 'd', author: number | undefined, when: number | undefined) => {
+      const a = this.revAuthors[author ?? 0] || 'Unknown'
+      const date = dttm(when)
+      return `${k} w:author="${escAttr(a)}"${date ? ` w:date="${date}"` : ''}`
+    }
+    const ins = ch.ins ? said('i', ch.insA, ch.insD) : ''
+    return ch.del ? said('d', ch.delA, ch.delD) + (ins && '\n' + ins) : ins
+  }
+
+  /** the w:ins / w:del that say a paragraph mark or a table row is a tracked change; '' for none */
+  revMarks(ch: Chp): string {
+    const rev = this.revOf(ch)
+    if (!rev) return ''
+    // (the insertion goes before the deletion)
+    return rev.split('\n').reverse().map((r) => `<w:${r[0] === 'd' ? 'del' : 'ins'} w:id="${this.annId++}"${r.slice(1)}/>`).join('')
   }
 
   /** the run being read takes the current formatting (a new run starts when it differs) */
@@ -655,11 +680,13 @@ export class RtfReader {
     const field = /^(<w:fldSimple [^>]*>)(.*)(<\/w:fldSimple>)$/s.exec(xml)
     if (field) return field[1] + this.tracked(field[2], rev) + field[3]
     if (!xml.startsWith('<w:r>')) return xml
-    const del = rev.startsWith('d')
+    const [own, around] = rev.split('\n')
+    const del = own.startsWith('d')
     // (the text of a text box keeps its own marks)
     if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<w:t(?=[ >])/g, '<w:delText').replace(/<\/w:t>/g, '</w:delText>')
-    const tag = del ? 'del' : 'ins'
-    return `<w:${tag} w:id="${this.annId++}"${rev.slice(1)}>${xml}</w:${tag}>`
+    const wrap = (tag: string, r: string, inner: string) => `<w:${tag} w:id="${this.annId++}"${r.slice(1)}>${inner}</w:${tag}>`
+    const out = wrap(del ? 'del' : 'ins', own, xml)
+    return around ? wrap('ins', around, out) : out
   }
 
   /** inline content (a break, a field, a picture) at the current position */
@@ -750,6 +777,9 @@ export class RtfReader {
         this.pPrCache.set(key, pPr)
       }
     }
+    // (not in what is cached: each mark has a number of its own)
+    const marks = this.revMarks(ch)
+    if (marks) pPr = markedPPr(pPr, marks)
     const xml = `<w:p>${pPr}${this.content(story, items)}</w:p>`
     story.paras++
     const level = full.outline ?? base.pp.outline
@@ -809,7 +839,7 @@ export class RtfReader {
     }
     lvl.loose = undefined
     lvl.def = def
-    if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells })
+    if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells, marks: this.revMarks(st.ch) })
     lvl.cells = []
   }
 
