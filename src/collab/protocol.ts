@@ -279,8 +279,10 @@
  *   (`(?i)`), REGEXEXTRACT with return mode 1, VDB from a part of a period and INDEX with one number over a block give
  *   what Excel gives: a copy of before would sort and filter by other results. In a document, a numbered list pasted from
  *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
+ * - 127: where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them
  */
-export const OPS_REV = 126
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
