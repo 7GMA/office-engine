@@ -1979,13 +1979,10 @@ export class RichInput {
         break
       case 'insertFromPaste':
       case 'insertFromDrop':
-      case 'insertFromYank': {
-        if (e.dataTransfer && h.pasteRich?.(t === 'insertFromDrop' && target ? target : sel, e.dataTransfer)) break
-        const text = e.dataTransfer?.getData('text/plain') ?? e.data ?? ''
-        // (dropped text goes where it was dropped, as formatted text does above)
-        if (text) opInsert(h, t === 'insertFromDrop' && target ? target : sel, text)
+      case 'insertFromYank':
+        // (what was dropped goes where it was dropped)
+        this.takeIn(t === 'insertFromDrop' && target ? target : sel, e.dataTransfer, e.data)
         break
-      }
       case 'deleteContentBackward':
         del(() => opBackspace(h, sel))
         break
@@ -2544,21 +2541,39 @@ export class RichInput {
   /**
    * What was dragged from this text is moved here, in one step. The browser's own way is two edits, a deletion and an
    * insertion, the second at a place read after the first redrew the text, and sometimes only the first: not taken.
-   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point).
+   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point), but in a shadow root: Chrome tells
+   * the host element of that one, not this text, and would write into the page alone.
    */
   private drop(e: DragEvent) {
     const src = this.dragged
     this.dragged = null
     // (a file dropped is not put in here either, but is left to whoever opens files: see `beforeinput`)
     if (this.gone() && !e.dataTransfer?.types.includes('Files')) return e.preventDefault()
-    if (!src || !this.root) return
+    const { root } = this
+    if (!root || (!src && (root.getRootNode() === root.ownerDocument || !e.dataTransfer || e.dataTransfer.types.includes('Files')))) return
     e.preventDefault()
     // (a drop on what is not edited here, a header, a text box, a table in a cell: nothing, as the browser has it)
     const shut = (e.target as Element).closest?.('[contenteditable=false]')
-    if (shut && shut !== this.root && this.root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
-    const to = posAtPoint(this.root, e.clientX, e.clientY)
+    if (shut && shut !== root && root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
+    const to = posAtPoint(root, e.clientX, e.clientY)
+    if (!to) return
     const mac = /Mac|iPhone|iPad/.test(navigator.platform)
-    if (to) this.move(src, to, mac ? e.altKey : e.ctrlKey)
+    if (src) return this.move(src, to, mac ? e.altKey : e.ctrlKey)
+    let at: Sel | null = caret(to)
+    if (this.composing) {
+      const after = this.carry(at)
+      this.settle()
+      at = after() ?? this.live()
+    }
+    root.focus({ preventScroll: true })
+    if (at) this.takeIn(at, e.dataTransfer)
+  }
+
+  /** puts in what was pasted, or dropped from elsewhere */
+  private takeIn(at: Sel, data: DataTransfer | null, plain?: string | null) {
+    if (data && this.host.pasteRich?.(at, data)) return
+    const text = data?.getData('text/plain') ?? plain ?? ''
+    if (text) opInsert(this.host, at, text)
   }
 
   /** moves (`copy`: copies) the selection `src` to `to`; into itself, nothing */

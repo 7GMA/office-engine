@@ -282,6 +282,42 @@ describe('embedding without React', () => {
     expect(await at.innerText()).toBe(want)
   }
 
+  test.each([['text', false], ['text', true], ['formatted text', false]])('<office-viewer>: %s dropped from the page around it goes in the document (in a frame: %p) (#1202)', async (kind, framed) => {
+    const { v, wc } = await editing('docx', framed)
+    const doc = framed ? v.page.frameLocator('iframe') : v.page
+    await v.page.evaluate(
+      ([kind, framed]) => {
+        const doc = framed ? document.querySelector('iframe')!.contentDocument! : document
+        const from = doc.createElement('div')
+        from.id = 'from'
+        from.draggable = true
+        from.textContent = 'drag me'
+        from.addEventListener('dragstart', (e) => {
+          e.dataTransfer!.setData('text/plain', 'DROPPED')
+          if (kind !== 'text') e.dataTransfer!.setData('text/html', '<b>DROPPED</b>')
+        })
+        doc.body.prepend(from)
+      },
+      [kind, framed] as const,
+    )
+    const title = wc.locator('[data-pa="0"]')
+    const text = (await wc.locator('[data-pa="1"]').innerText()).trim()
+    // (the caret is elsewhere: what is dropped goes to the pointer)
+    await wc.locator('[data-pa="1"]').click()
+    const words = title.getByText('Quarterly Report')
+    const box = (await words.boundingBox())!
+    await doc.locator('#from').dragTo(words, { targetPosition: { x: box.width - 1, y: box.height / 2 } })
+    await reads(v, title, 'Quarterly ReportDROPPED')
+    // what is typed goes on after it, in the page and in the document
+    await v.page.keyboard.type('!?')
+    await reads(v, title, 'Quarterly ReportDROPPED!?')
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await reads(v, title, 'Quarterly Report')
+    expect((await wc.locator('[data-pa="1"]').innerText()).trim()).toBe(text)
+    expect(v.errors).toEqual([])
+  })
+
   test('<office-viewer> in a frame: text is typed and selected where the caret is (#1160)', async () => {
     const { v, wc } = await editing('docx', true)
     const title = wc.locator('[data-pa="0"]')
