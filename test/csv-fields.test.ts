@@ -227,6 +227,8 @@ describe('what looks grouped and is not', () => {
   test('one number with a decimal point says so for those with three decimals (#1242)', async () => {
     expect(await values('Item;Price;Weight kg\nPen;1.25;1.125\nPaper;3.40;2.375\nInk;;12.875\n')).toEqual([['Item', 'Price', 'Weight kg'], ['Pen', 1.25, 1.125], ['Paper', 3.4, 2.375], ['Ink', 12.875]])
     expect(await values('a;b\n1.25;1.125\n')).toEqual([['a', 'b'], [1.25, 1.125]])
+    // (round thousands beside a version, a time or a chapter)
+    expect(await values('a;b\n2.10;1.500\n2.11;12.000\n')).toEqual([['a', 'b'], [2.1, 1500], [2.11, 12000]])
     // (a decimal comma, or a number grouped twice, says the opposite: then the most say it)
     expect(await values('a;b;c;d\n1.25;1.125;2.375;12,5\n')).toEqual([['a', 'b', 'c', 'd'], [1.25, 1125, 2375, 12.5]])
     expect(await values('a;b;c\n1.25;1.125;1.250.000\n')).toEqual([['a', 'b', 'c'], [1.25, 1125, 1250000]])

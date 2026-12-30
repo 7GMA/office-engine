@@ -2,7 +2,8 @@ import { hex } from '../../core/html'
 import { declaredBy, type Declared } from '../../core/htmlcss'
 import { safeHref } from '../../core/url'
 import { parseTsv, tsvCell } from '../../core/xlsx/clip'
-import { numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
+import { isDateFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
+import { countsOn } from '../../core/xlsx/typed-date'
 import type { CellCss, PastedSheetCell } from '../../core/xlsx/types'
 
 /** the attribute of the HTML a copy puts on the clipboard: which copy it is */
@@ -26,6 +27,16 @@ export interface CopiedCell {
   value?: number | boolean
   /** [rows, columns] of the copy it is merged over */
   span?: [number, number]
+}
+
+/**
+ * A number of a workbook counting from 1904 as other programs count it, from 1900. A time of day and a duration are no
+ * day of either calendar, and stay.
+ */
+export function serialFrom1900(v: number, fmt: string | undefined, date1904: boolean): number {
+  if (!date1904 || !fmt || !isDateFormat(fmt)) return v
+  const dated = /[yd]/i.test(fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, ''))
+  return countsOn(fmt) || (v < 1 && !dated) ? v : v + 1462
 }
 
 /** in place of a format's code: a date as the settings of whoever reads it have it (the built-in format 14) */
@@ -185,7 +196,8 @@ export async function readClipboard(): Promise<{ text: string; html: string | un
   const clipboard = navigator.clipboard
   if (clipboard.read) {
     try {
-      const items = await clipboard.read()
+      // (a browser that cleans the HTML it gives takes Excel's rules out of it, and its signs with them)
+      const items = await (clipboard.read as (options?: { unsanitized: string[] }) => Promise<ClipboardItems>).call(clipboard, { unsanitized: ['text/html'] })
       const of = async (type: string) => {
         const item = items.find((x) => x.types.includes(type))
         return item ? (await item.getType(type)).text() : ''
@@ -346,13 +358,20 @@ function json(el: Element, name: string): Record<string, unknown> | undefined {
 /** the signs a table says its numbers are written with (Excel: those of the computer it was copied on) */
 function signsOf(css: Map<string, Declared>): ShownSigns | undefined {
   const [decimal, group] = ['decimal', 'thousand'].map((x) => css.get(`mso-displayed-${x}-separator`)).map((x) => x && unescapeCss(x.value))
-  return decimal?.length === 1 && group !== undefined && group.length <= 1 && group !== decimal ? { decimal, group } : undefined
+  return decimal && /^[^\w\s]$/.test(decimal) && group !== undefined && /^\W?$/.test(group) && group !== decimal ? { decimal, group } : undefined
 }
 
 /** the number `text` is, written in `signs` and with no more than a sign around it */
 function plainNumber(text: string, { decimal, group }: ShownSigns): number | undefined {
   let t = text.replace(/\s/g, ' ').trim()
-  if (group) t = t.split(/\s/.test(group) ? ' ' : group).join('')
+  const g = /\s/.test(group) ? ' ' : group
+  if (g && t.includes(g)) {
+    // (between thousands only, or lakhs: the point of `1.25` or `1.2.3` groups nothing where the decimal sign is a comma)
+    const at = g.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+    const [whole, ...rest] = t.split(decimal)
+    if (!new RegExp(`^[-+(]?\\d{1,3}(?:${at}\\d{2,3})*${at}\\d{3}[)%]*$`).test(whole) || rest.join('').includes(g)) return undefined
+    t = t.split(g).join('')
+  }
   if (decimal !== '.') t = t.includes('.') ? '' : t.replace(decimal, '.')
   const m = /^([-+(]?)(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?(%?)(\)?)$/i.exec(t)
   if (!m || (m[1] === '(') !== !!m[5]) return undefined
@@ -369,8 +388,9 @@ export function writtenIn(text: string, code: string | undefined, signs: ShownSi
   const n = numberShown(text, code, signs)
   if (n !== undefined) return n
   if (!code) return /[%()]/.test(text) || (signs.group && text.includes(signs.group)) ? text : (plainNumber(text, { ...signs, group: '' }) ?? text)
-  // (`/` in a format is what parts a date on that computer)
-  if (code.includes('/') && !text.includes('/')) return numberShown(text.replace(/[-.]/g, '/'), code, signs)
+  // (a date is one that is read as a date or none: without its signs `01.02.` would be 102; `/` in a format is what
+  // parts a date on that computer)
+  if (isDateFormat(code)) return code.includes('/') && !text.includes('/') ? numberShown(text.replace(/[-.]/g, '/'), code, signs) : undefined
   return plainNumber(text, signs)
 }
 

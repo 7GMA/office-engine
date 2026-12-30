@@ -1153,8 +1153,8 @@ export function numberShown(text: string, fmt: string | undefined, signs: ShownS
   const want = plain(text)
   if (!want || want.length > 200) return undefined
   const shows = (v: number) => plain(formatValue(v, fmt, date1904, false, signs).text) === want
-  // (`-` for nothing, as an accounting format has it)
-  if (!/\d/.test(want)) return shows(0) ? 0 : undefined
+  // (`-` for nothing, as an accounting format has it; not words that a format writes for every number: `"ok"`)
+  if (!/\d/.test(want)) return shows(0) && !shows(1e-9) && !shows(-1e-9) ? 0 : undefined
   const sec = compile(fmt || 'General')[0]
   if (sec.isDate) {
     const has = new Set(shownDate(sec)?.fields.map((f) => f.kind))
@@ -1181,9 +1181,11 @@ export function numberShown(text: string, fmt: string | undefined, signs: ShownS
     const [whole, ...more] = m[0].split(signs.decimal)
     const digits = whole.replace(/[^\dEe+-]/g, '') + (more.length ? '.' + more[0] : '')
     if (digits.replace(/[eE].*$/, '').replace(/\D/g, '').length > 15) continue
+    // (one more of the last digit shows as another number, or the digits are among the words of the format: `"Q1"`)
+    const last = 10 ** (Number(/[eE](.*)$/.exec(digits)?.[1] ?? 0) - (/\.(\d*)/.exec(digits)?.[1].length ?? 0))
     for (const unit of units) {
       const v = Number((Number(digits) * unit).toPrecision(15))
-      if (Number.isFinite(v)) for (const x of below ? [v, -v] : [v]) if (shows(x)) found.add(x || 0)
+      if (Number.isFinite(v)) for (const x of below ? [v, -v] : [v]) if (shows(x) && !shows(x + last * unit) && !shows(x - last * unit)) found.add(x || 0)
     }
     if (found.size) break
   }

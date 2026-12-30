@@ -263,3 +263,15 @@ test('a paste from LibreOffice takes its values and the formats it writes in en-
   expect([got.v('A3'), got.v('B3'), got.v('C3'), got.v('D3')]).toEqual([1500.5, 1, 12.5, '007'])
   expect([got.format('A3'), got.type('B3'), got.type('D3')]).toEqual(['#,##0.00', 3, 2])
 })
+
+test('Paste of the menu reads an Excel table by the signs it says, as Ctrl+V does', async () => {
+  const v = await open()
+  await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const html = `<style>table{mso-displayed-decimal-separator:"\\,";mso-displayed-thousand-separator:"\\.";}.xl65{mso-number-format:"\\#\\,\\#\\#0";}</style><table><tr><td>Lamp</td><td class=xl65>150.000</td></tr></table>`
+  await v.page.evaluate((h) => navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob(['Lamp\t150.000'], { type: 'text/plain' }), 'text/html': new Blob([h], { type: 'text/html' }) })]), html)
+  const p = await v.cellPoint('A3')
+  await v.page.mouse.click(p.x, p.y, { button: 'right' })
+  await v.page.locator('[role=menuitem]', { hasText: /^Paste/ }).first().click()
+  await v.waitShown('A3', 'Lamp')
+  expect((await reread(await v.save())).v('B3')).toBe(150000)
+})
