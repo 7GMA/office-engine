@@ -30,6 +30,9 @@ export function problems(xml: string): string[] {
     const parent = path[path.length - 1]
     // (the second writing of what mc:Choice says, for other readers: its ids are the same ones)
     if (l === 'Fallback') return
+    // (a chart, a SmartArt, an embedded object, a control, ink: Word does not open a file in which two frames name one part)
+    if (/^(c:chart|cx:chart|dgm:relIds|o:OLEObject|w:control|w:contentPart|w14:contentPart)$/.test(n.q))
+      for (const [, id] of n.a.matchAll(/\sr:(?:id|dm|lo|qs|cs)="([^"]*)"/g)) unique('part', id)
     if (n.q.startsWith('w:')) {
       // (where moved text was, `w:moveFrom`, is no deletion: the text there is w:t, and w:delText is in w:del only)
       const deleted = path.includes('del')

@@ -4,6 +4,7 @@ import { opBackspace, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { RRun } from '../src/react/edit/rich'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
 import { PNG } from './docx-tracks-only'
+import { assertPackageClosed, unzipBlob } from './package-closed'
 import { problems } from './docx-valid'
 import { closeAll, type Doc, open, zipOf } from './odt-check'
 
@@ -131,5 +132,123 @@ describe('notes, pictures, equations and fields are tracked as text is (#1258)',
     await picture(d, 4)
     opBackspace(d.ed, d.select('Text', 5))
     expect(await saved(d)).not.toMatch(/drawing|w:del|w:ins/)
+  })
+})
+
+const CT = 'application/vnd.openxmlformats-officedocument.'
+const NS = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"'
+const inline = (id: number, data: string) => `<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="${id}" name="o${id}"/><a:graphic><a:graphicData uri="x">${data}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+const vml = (inner: string) => `<w:r><w:object><v:shape id="_x0000_i1025" style="width:20pt;height:20pt"/>${inner}</w:object></w:r>`
+/** what has parts of its own, by the paragraph that holds it */
+const FRAMES: Record<string, string> = {
+  chart: inline(1, `<c:chart ${NS} r:id="rIdChart"/>`),
+  smartart: inline(2, `<dgm:relIds ${NS} r:dm="rIdDm" r:lo="rIdLo" r:qs="rIdQs" r:cs="rIdCs"/>`),
+  object: vml('<o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" Type="Embed" ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1" r:id="rIdOle"/>'),
+  control: vml('<w:control r:id="rIdControl" w:name="CheckBox1" w:shapeid="_x0000_i1025"/>'),
+  ink: '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><mc:Choice Requires="w14"><w14:contentPart r:id="rIdInk"/></mc:Choice><mc:Fallback><w:t>ink</w:t></mc:Fallback></mc:AlternateContent></w:r>',
+}
+const PARTS: [id: string, type: string, path: string, ct: string, body: string, rels?: string][] = [
+  ['rIdChart', `${REL}/chart`, 'charts/chart1.xml', `${CT}drawingml.chart+xml`, `<c:chartSpace ${NS}/>`, `<Relationship Id="rId1" Type="${REL}/package" Target="../embeddings/book1.xlsx"/>`],
+  ['rIdDm', `${REL}/diagramData`, 'diagrams/data1.xml', `${CT}drawingml.diagramData+xml`, `<dgm:dataModel ${NS}><dgm:extLst><a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" relId="rIdDrawing"/></a:ext></dgm:extLst></dgm:dataModel>`],
+  ['rIdDrawing', 'http://schemas.microsoft.com/office/2007/relationships/diagramDrawing', 'diagrams/drawing1.xml', 'application/vnd.ms-office.drawingml.diagramDrawing+xml', '<dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram"/>'],
+  ['rIdLo', `${REL}/diagramLayout`, 'diagrams/layout1.xml', `${CT}drawingml.diagramLayout+xml`, `<dgm:layoutDef ${NS}/>`],
+  ['rIdQs', `${REL}/diagramQuickStyle`, 'diagrams/quickStyle1.xml', `${CT}drawingml.diagramStyle+xml`, `<dgm:styleDef ${NS}/>`],
+  ['rIdCs', `${REL}/diagramColors`, 'diagrams/colors1.xml', `${CT}drawingml.diagramColors+xml`, `<dgm:colorsDef ${NS}/>`],
+  ['rIdOle', `${REL}/package`, 'embeddings/book2.xlsx', `${CT}spreadsheetml.sheet`, 'bytes'],
+  ['rIdControl', `${REL}/control`, 'activeX/activeX1.xml', 'application/vnd.ms-office.activeX+xml', '<ax:ocx xmlns:ax="http://schemas.microsoft.com/office/2006/activeX"/>'],
+  ['rIdInk', `${REL}/customXml`, 'ink/ink1.xml', 'application/inkml+xml', '<inkml:ink xmlns:inkml="http://www.w3.org/2003/InkML"/>'],
+]
+const framed = (name: string) =>
+  load(P(r('before ') + FRAMES[name] + r(' after')) + P(r('The paragraph after.')), {
+    files: Object.fromEntries([
+      ...PARTS.map(([, , path, , body]) => [`word/${path}`, body]),
+      ['word/charts/_rels/chart1.xml.rels', `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${PARTS[0][5]}</Relationships>`],
+      ['word/embeddings/book1.xlsx', 'bytes'],
+    ]),
+    rels: PARTS.map(([id, type, path]) => `<Relationship Id="${id}" Type="${type}" Target="${path}"/>`).join(''),
+    types: '<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>' + PARTS.map(([, , path, ct]) => `<Override PartName="/word/${path}" ContentType="${ct}"/>`).join(''),
+  })
+const clip = () => {
+  const data = new Map<string, string>()
+  return { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+}
+/** cuts the whole first paragraph and pastes it at the end of the second (`times` times) */
+async function move(d: Doc, times = 1) {
+  const dt = clip()
+  d.select('before')
+  d.ed.copy(d.ed.input.lastSel!, dt, true)
+  await d.settle()
+  for (let i = 0; i < times; i++) {
+    d.select('The paragraph after.', 20)
+    d.ed.pasteRich(d.ed.input.lastSel!, dt)
+    await d.settle()
+  }
+}
+const bytes = async (d: Doc) => {
+  await d.settle()
+  const blob = await d.client.call('save')
+  await assertPackageClosed(blob)
+  return unzipBlob(blob)
+}
+const named = (body: string) => [...body.matchAll(/(?:<c:chart [^>]*r:id|r:dm|r:lo|r:qs|r:cs|OLEObject [^>]*r:id|control r:id|contentPart r:id)="([^"]+)"/g)].map((m) => m[1])
+
+describe('a part that one frame has for itself is named by one frame (#1213)', () => {
+  for (const name of Object.keys(FRAMES)) {
+    test(`${name}: cut and pasted while changes are tracked, the pasted frame has parts of its own`, async () => {
+      const d = await framed(name)
+      d.ed.setTracking(true)
+      await move(d)
+      const body = await saved(d)
+      expect(body).toContain('<w:del>')
+      const ids = named(body)
+      expect(ids.length).toBeGreaterThan(0)
+      expect(new Set(ids).size).toBe(ids.length)
+      const parts = await bytes(d)
+      expect(await bytes(d)).toEqual(parts)
+    })
+    for (const accept of [true, false])
+      test(`${name}: ${accept ? 'accepted' : 'rejected'}, one frame is left and the file's parts with it`, async () => {
+        const d = await framed(name)
+        const was = named(await saved(d))
+        d.ed.setTracking(true)
+        await move(d)
+        d.ed.review(accept, true)
+        expect(named(await saved(d))).toEqual(was)
+        expect(Object.keys(await bytes(d)).filter((p) => /[2-9]\.(xml|xlsx)$/.test(p) && !/book2/.test(p))).toEqual([])
+      })
+  }
+  test('Undo of the paste and of the cut gives the file its parts back, and a paste after Undo has them again', async () => {
+    const d = await framed('chart')
+    const before = await bytes(d)
+    d.ed.setTracking(true)
+    await move(d)
+    const moved = await bytes(d)
+    d.ed.undo()
+    d.ed.undo()
+    await d.settle()
+    expect(await bytes(d)).toEqual(before)
+    await move(d)
+    expect(await bytes(d)).toEqual(moved)
+  })
+  test('a second paste leaves it out', async () => {
+    const d = await framed('chart')
+    d.ed.setTracking(true)
+    await move(d, 2)
+    expect(named(await saved(d))).toHaveLength(2)
+  })
+  test('the copy of a chart has its workbook, and that of a diagram its drawing', async () => {
+    const d = await framed('chart')
+    d.ed.setTracking(true)
+    await move(d)
+    const parts = await bytes(d)
+    expect(Object.keys(parts)).toEqual(expect.arrayContaining(['word/charts/chart2.xml', 'word/charts/_rels/chart2.xml.rels', 'word/embeddings/book3.xlsx']))
+    const e = await framed('smartart')
+    e.ed.setTracking(true)
+    await move(e)
+    const own = await bytes(e)
+    const data = new TextDecoder().decode(own['word/diagrams/data2.xml'])
+    expect(data).not.toContain('relId="rIdDrawing"')
+    expect(own['word/diagrams/drawing2.xml']).toBeDefined()
+    expect(new TextDecoder().decode(own['word/_rels/document.xml.rels'])).toContain(`Id="${/relId="([^"]+)"/.exec(data)![1]}"`)
   })
 })

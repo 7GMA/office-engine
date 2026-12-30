@@ -2838,19 +2838,94 @@ const NAMING = /<(?:(?:[\w.-]+:)?docPr|v:(?:shape|rect|roundrect|oval|line|polyl
 const attr = (tag: string, name: string) => new RegExp(`(\\s${name}\\s*=\\s*["'])([^"']*)`).exec(tag)?.[2]
 const withAttr = (tag: string, name: string, value: string) => tag.replace(new RegExp(`(\\s${name}\\s*=\\s*["'])[^"']*`), (_, head: string) => head + value)
 
+/** the relationship types of a part one frame has for itself (`customXml`: ink). A picture, a link and a note's part are shared */
+const FRAMES_OWN = /\/(chart|chartEx|diagramData|diagramLayout|diagramQuickStyle|diagramColors|oleObject|package|control|customXml|ink)$/
+/** what such a part names that stays shared by its copies */
+const SHARED_BY_COPIES = /\/(image|hyperlink)$/
+const REL_ATTR = /(\s[\w.-]+:(?:id|dm|lo|qs|cs|embed|link|pict)\s*=\s*)(["'])([^"']*)\2/g
+const FRAME_TAG = inTags(`<(\\/?)((?:[\\w.-]+:)?[\\w.-]+)((?:\\s+[^\\s=<>\\/]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*)\\s*(\\/?)>`)
+
+/**
+ * The parts that only one frame may name (a chart, the parts of a SmartArt, an embedded object, a control, ink): each
+ * frame more than the file has of one gets a copy, with the parts that part has of its own. Word does not open a file
+ * in which two frames name one chart, as a cut and paste leaves it while changes are tracked (the deleted frame and the
+ * inserted one). The first frame in the order they stand keeps the file's part, so that every copy of a room writes
+ * the same. The two branches of an `mc:AlternateContent` are one frame.
+ */
+async function ownFrameParts(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  const rels = await pkg.rels(doc.mainPath)
+  const owned = new Set([...rels.values()].filter((r) => !r.external && FRAMES_OWN.test(r.type) && pkg.has(r.target)).map((r) => r.id))
+  if (!owned.size) return xml
+  const count = (text: string, into: Map<string, number>) => {
+    for (const m of text.matchAll(REL_ATTR)) if (owned.has(m[3])) into.set(m[3], (into.get(m[3]) ?? 0) + 1)
+    return into
+  }
+  const had = new Map<string, number>()
+  for (const item of doc.items) count(item, had)
+  const now = count(xml, new Map())
+  const allowed = (id: string) => Math.max(1, had.get(id) ?? 0)
+  if (![...now].some(([id, n]) => n > allowed(id))) return xml
+
+  /** a copy of the part relationship `id` names, by the id of a relationship of its own */
+  const copy = async (id: string): Promise<string> => {
+    const r = rels.get(id)!
+    const made = new Map<string, string>()
+    const part = await pkg.clonePart(r.target, (t) => !SHARED_BY_COPIES.test(t), made)
+    // (a diagram's drawing is named by its data, by the id the main part has for it)
+    if (r.type.endsWith('/diagramData')) {
+      const data = await pkg.text(part)
+      const drawing = rels.get(/\brelId\s*=\s*["']([^"']+)["']/.exec(data)?.[1] ?? '')
+      if (drawing && !drawing.external && drawing.type.endsWith('/diagramDrawing') && pkg.has(drawing.target)) {
+        const own = await pkg.addRel(doc.mainPath, drawing.type, await pkg.clonePart(drawing.target, (t) => !SHARED_BY_COPIES.test(t), made))
+        pkg.setPart(part, data.replace(/(\brelId\s*=\s*["'])[^"']+/, `$1${own}`))
+      }
+    }
+    return pkg.addRel(doc.mainPath, r.type, part)
+  }
+
+  const met = new Map<string, number>()
+  /** for each mc:AlternateContent open: what its choice made of each id, for its fallback to say the same */
+  const alts: { made: Map<string, string>; fallback?: boolean }[] = []
+  let out = ''
+  let from = 0
+  for (const m of xml.matchAll(FRAME_TAG)) {
+    const [tag, close, name] = m
+    if (name === undefined) continue
+    const l = local(name)
+    if (l === 'AlternateContent') close ? alts.pop() : tag.endsWith('/>') || alts.push({ made: new Map() })
+    else if (l === 'Fallback' && alts.length) alts[alts.length - 1].fallback = !close
+    if (close) continue
+    let next = tag
+    for (const a of tag.matchAll(REL_ATTR)) {
+      const id = a[3]
+      if (!owned.has(id)) continue
+      const alt = [...alts].reverse().find((x) => x.fallback)
+      let as = alt?.made.get(id)
+      if (!alt) {
+        met.set(id, (met.get(id) ?? 0) + 1)
+        as = met.get(id)! > allowed(id) ? await copy(id) : id
+        if (alts.length) alts[alts.length - 1].made.set(id, as)
+      }
+      if (as && as !== id) next = next.replace(a[0], `${a[1]}${a[2]}${as}${a[2]}`)
+    }
+    if (next === tag) continue
+    out += xml.slice(from, m.index) + next
+    from = m.index + tag.length
+  }
+  return from ? out + xml.slice(from) : xml
+}
+
 /**
  * A picture or an embedded object of the file pasted beside itself is its own XML again. Each one more than the file has
- * gets an id of its own (a drawing's, a VML shape's and what points at that, an object's: Word wants them distinct), and
- * an embedded object a part of its own, or editing one would edit both. `pkg`: the package being saved.
+ * gets an id of its own (a drawing's, a VML shape's and what points at that, an object's: Word wants them distinct).
+ * What parts it has of its own are copied by `ownFrameParts`.
  */
-async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+function ownCopies(doc: DocxDocument, xml: string): string {
   const had = new Map<string, number>()
   const used = new Set<string>()
   // (what a tag is told by: the kind of name, and the name)
   const names = (tag: string): [string, string | undefined][] =>
-    tag.startsWith('<o:')
-      ? [['object', attr(tag, 'ObjectID')], ['part', attr(tag, 'r:id')]]
-      : [[tag.startsWith('<v:') ? 'shape' : 'drawing', attr(tag, 'id')]]
+    tag.startsWith('<o:') ? [['object', attr(tag, 'ObjectID')]] : [[tag.startsWith('<v:') ? 'shape' : 'drawing', attr(tag, 'id')]]
   for (const item of doc.items)
     for (const [tag] of item.matchAll(NAMING))
       for (const [kind, name] of names(tag)) {
@@ -2891,11 +2966,6 @@ async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promi
       const shape = attr(tag, 'ShapeID')
       if (shape !== undefined && shapes.has(shape)) tag = withAttr(tag, 'ShapeID', shapes.get(shape)!)
       if (more('object', attr(tag, 'ObjectID'))) tag = withAttr(tag, 'ObjectID', fresh('_'))
-      const rid = attr(tag, 'r:id')
-      if (more('part', rid)) {
-        const r = (await pkg.rels(doc.mainPath)).get(rid!)
-        if (r && !r.external && pkg.has(r.target)) tag = withAttr(tag, 'r:id', await pkg.addRel(doc.mainPath, r.type, await pkg.clonePart(r.target, () => false)))
-      }
     } else if (more('drawing', attr(tag, 'id'))) tag = withAttr(tag, 'id', fresh(''))
     out += xml.slice(from, m.index) + tag
     from = m.index + m[0].length
@@ -5246,7 +5316,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
-  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownFrameParts(pkg, doc, ownCopies(doc, body))))
   if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges')
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
