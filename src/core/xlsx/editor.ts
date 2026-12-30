@@ -7203,7 +7203,7 @@ function setValidations(d: SheetData, list: DataValidation[]) {
 }
 
 /** the functions that can give the cells of a list */
-const LIST_FUNCTIONS = new Set(['OFFSET', 'INDIRECT', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'IFERROR', 'SWITCH', 'XLOOKUP', 'LET', 'ANCHORARRAY'])
+const LIST_FUNCTIONS = new Set(['OFFSET', 'INDIRECT', 'INDEX', 'CHOOSE', 'IF', 'IFS', 'IFERROR', 'SWITCH', 'XLOOKUP', 'LET', 'ANCHORARRAY', 'TAKE', 'DROP', 'TRIMRANGE'])
 
 /** values the dropdown of a list holds at most */
 const LIST_VALUES_MAX = 2000

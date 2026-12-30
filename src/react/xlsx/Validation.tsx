@@ -104,7 +104,7 @@ export function ValidationDialog(props: { cells: string; had?: CellValidation; o
         </label>
       </div>
       {kind === 'values' ? (
-        <textarea ref={field} rows={4} lang="" value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => setValues(e.target.value)} />
+        <textarea ref={field} rows={4} lang="" value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => (setValues(e.target.value), setBad(undefined))} />
       ) : (
         <input ref={field} value={source} aria-label={str.xlsx.validationRange} placeholder={str.xlsx.validationRangeHint} spellCheck={false} autoComplete="off" onChange={(e) => (setSource(e.target.value), setBad(undefined))} />
       )}
@@ -112,7 +112,7 @@ export function ValidationDialog(props: { cells: string; had?: CellValidation; o
         <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
         {str.xlsx.validationStrict}
       </label>
-      {bad && <div className="de-dialog-note" role="alert">{bad}</div>}
+      {bad && kind === 'range' && <div className="de-dialog-note" role="alert">{bad}</div>}
       {props.had && !list && <div className="de-dialog-note">{str.xlsx.validationOther}</div>}
     </Dialog>
   )

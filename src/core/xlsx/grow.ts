@@ -230,8 +230,8 @@ const SUBTOTALS: Record<string, string> = { '101': 'average', '102': 'countNums'
 
 /** the function of a total that `formula` is: the `SUBTOTAL` of its own column, as Excel writes one; else it is one of its own */
 function totalFunction(formula: string, table: string, column: string): string {
-  const m = /^\s*SUBTOTAL\(\s*(\d+)\s*,\s*([^[\]!]*)\[((?:'.|[^[\]'])*)\]\s*\)\s*$/i.exec(formula)
-  const own = m && (!m[2] || m[2].toLowerCase() === table.toLowerCase()) && m[3].replace(/'(.)/g, '$1').toLowerCase() === column.toLowerCase()
+  const m = /^\s*SUBTOTAL\(\s*(\d+)\s*,\s*([^[\]!]*)(?:\[\[((?:'.|[^[\]'])*)\]\]|\[((?:'.|[^[\]'])*)\])\s*\)\s*$/i.exec(formula)
+  const own = m && (!m[2] || m[2].toLowerCase() === table.toLowerCase()) && (m[3] ?? m[4]).replace(/'(.)/g, '$1').toLowerCase() === column.toLowerCase()
   return (own && SUBTOTALS[m![1]]) || 'custom'
 }
 

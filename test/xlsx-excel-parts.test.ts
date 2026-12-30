@@ -55,6 +55,8 @@ describe('number formats with bare letters (#1204)', () => {
       ['yyyy年m月d日', 'yyyy"年"m"月"d"日"'],
       ['0 đồng', '0 "đồng"'],
       ['General kg', 'General "kg"'],
+      ['General m', 'General "m"'],
+      ['@ h', '@ "h"'],
     ]
     for (const [code, want] of cases) expect(quotedFormat(code)).toBe(want)
     for (const code of [...Object.values(BUILTIN_FORMATS).filter((c) => !/[年月时]/.test(c.replace(/"[^"]*"/g, ''))), ...FIELD_FORMATS, 'mm:ss.0', 'h:mm AM/PM', '[h]:mm:ss.00', 'aaaa', 'e', '[$-411]ggge"年"m"月"', '0.00E+00', '"kg" 0', '0\\ \\k', '_(* #,##0_)', '[$€-407] #,##0']) {
@@ -219,6 +221,12 @@ describe('the totals row of a table (#1212)', () => {
     expect(await part(o)).toBe(table)
   })
 
+  test.each(['Unit Price', 'a-b', 'A.B', 'x#1', "d's", 'a,b'])('the column renamed to %s: its sum is still one', async (name) => {
+    const o = await make()
+    await o.set(0, 'B1', name)
+    expect(await part(o)).toContain('totalsRowFunction="sum"')
+  })
+
   test.each([
     ['a label typed', 'A4', 'Sum', 'name="Who" totalsRowLabel="Sum"'],
     ['another function', 'B4', '=SUBTOTAL(104,Pay[Hours])', 'name="Hours" totalsRowFunction="max"'],
@@ -359,7 +367,7 @@ describe('the source of a list (#1283)', () => {
 
   test('ranges, names and what gives a range are taken', async () => {
     const o = await make()
-    for (const source of ['$A$1:$A$2', '=Other!$A$1:$A$9', 'stock', 'S!Stock', 'OFFSET($A$1,0,0,2,1)', 'INDIRECT("A1:A2")', '$A:$A', 'Stock $A$1:$A$2', '$A$1:INDEX($A:$A,2)']) await give(o, source)
+    for (const source of ['$A$1:$A$2', '=Other!$A$1:$A$9', 'stock', 'S!Stock', 'OFFSET($A$1,0,0,2,1)', 'INDIRECT("A1:A2")', '$A:$A', 'DROP($A$1:$A$2,1)', 'TAKE($A$1:$A$2,1)', 'Stock $A$1:$A$2', '$A$1:INDEX($A:$A,2)']) await give(o, source)
     await saved(o)
   })
 })

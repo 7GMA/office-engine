@@ -400,7 +400,8 @@ export function quotedFormat(code: string): string {
 
 function quotedSection(src: string): string {
   // (the zeros after seconds are their fraction, not places for a number)
-  const number = /[0#?]/.test(src.replace(/"[^"]*"?|[\\_*]./gu, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
+  // (nor beside `General` or `@`: there a number or a text is shown, not a date)
+  const number = /[0#?@]|general/i.test(src.replace(/"[^"]*"?|[\\_*]./gu, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
   let out = ''
   let word = ''
   /** the length of `out` when it ends in quotes made here: letters that follow go inside them */

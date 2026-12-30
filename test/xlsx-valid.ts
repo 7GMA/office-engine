@@ -49,7 +49,7 @@ export function badFormat(code: string): boolean {
   if (code === 'e' || code === 'b') return false
   return bare.split(';').some((section) => {
     const s = section.replace(/[_*]./g, '').replace(/\[[^\]]*\]/g, '')
-    const number = /[0#?]/.test(section.replace(/[_*]./g, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
+    const number = /[0#?@]|general/i.test(section.replace(/[_*]./g, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
     const words = s.replace(/general|am\/pm|a\/p|上午\/下午|午前\/午後|e[+-]/gi, ' ').match(/[\p{L}\p{M}]+/gu) ?? []
     return words.some((w) => number || !/^(?:[ymdhsbge]|a{3,})+$/i.test(w))
   })
