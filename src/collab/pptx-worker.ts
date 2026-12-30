@@ -339,20 +339,39 @@ function textsOf(xml: string): Map<number, string[]> {
 
 const parasOf = (xml: string[]) => xml.map((x) => parseRaw(x).find(isNode)).filter((n): n is RNode => !!n && local(n.q) === 'p')
 
+/** the texts in `el` (a shape, a table cell, or a group of shapes), by the ids of their shapes (a cell: 0) */
+function bodiesOf(el: RNode | undefined): Map<number, RNode> {
+  const out = new Map<number, RNode>()
+  const walk = (n: RNode) => {
+    const body = kidOf(n, 'txBody')
+    const id = idOf(n) ?? 0
+    if (body && !out.has(id)) out.set(id, body)
+    if (local(n.q) === 'grpSp') for (const c of n.c) if (isNode(c)) walk(c)
+  }
+  if (el) walk(el)
+  return out
+}
+
 /**
- * The element `now` (a shape, or a table cell) with the change of the paragraphs of `from` to those of `to` made in its
- * own, which others changed since. Undefined: the two differ in no paragraph of a text of its own, or it cannot be done.
+ * The element `now` (a shape, a table cell, or a group) with the change of the paragraphs of `from` to those of `to` made
+ * in its own, which others changed since, or changed otherwise (moved the shape). `back`: it is an Undo. Undefined: the
+ * two differ in no paragraph of a text of its own, or it cannot be done.
  */
-function textBack(now: string, from: string | null, to: string | null): RNode | undefined {
+function textBack(now: string, from: string | null, to: string | null, back: boolean): RNode | undefined {
   if (from === null || to === null) return undefined
   const [cur, was, then] = [now, from, to].map((x) => parseRaw(x).find(isNode))
-  const body = kidOf(cur, 'txBody')
-  const [a, b] = [was, then].map((n) => kidsOf(kidOf(n, 'txBody'), 'p'))
-  if (!cur || !body || !a.length || !b.length || serialize(a) === serialize(b)) return undefined
-  const both = mergeText(a, b, kidsOf(body, 'p'), true)
-  if (!both) return undefined
-  body.c = [...body.c.filter((c) => !(isNode(c) && local(c.q) === 'p')), ...both.paras]
-  return cur
+  const [bodies, before, after] = [cur, was, then].map(bodiesOf)
+  let any = false
+  for (const [id, body] of bodies) {
+    const [a, b, c] = [before.get(id), after.get(id), body].map((n) => kidsOf(n, 'p'))
+    const [x, y, z] = [a, b, c].map((n) => serialize(n))
+    if (!a.length || !b.length || x === y) continue
+    const paras = x === z ? b : mergeText(a, b, c, { apart: true, back })?.paras
+    if (!paras) return undefined
+    body.c = [...body.c.filter((n) => !(isNode(n) && local(n.q) === 'p')), ...paras]
+    any = true
+  }
+  return any ? cur : undefined
 }
 
 /** `Rec` of what changed from `a` to `b` (the slide) */
@@ -452,7 +471,7 @@ export class PptxCollabWorker {
       if (current(k) !== s[from]) {
         // (someone else changed it since: of a text it is this operation's part that is taken back, theirs stays)
         const i = at.get(k)
-        const both = i !== undefined && textBack(current(k)!, s[from], s[to])
+        const both = i !== undefined && textBack(current(k)!, s[from], s[to], to === 'before')
         if (both) (tree.c[i!] = both), done.add(k)
         continue
       }
@@ -472,7 +491,7 @@ export class PptxCollabWorker {
       const tr = tbl ? kidsOf(tbl, 'tr')[cell.r] : undefined
       const tc = tr ? kidsOf(tr, 'tc')[cell.c] : undefined
       if (!tc) continue
-      const back = serialize(tc) === cell[from] ? (parseRaw(cell[to])[0] as RNode) : textBack(serialize(tc), cell[from], cell[to])
+      const back = serialize(tc) === cell[from] ? (parseRaw(cell[to])[0] as RNode) : textBack(serialize(tc), cell[from], cell[to], to === 'before')
       if (!back) continue
       const idx = tr!.c.indexOf(tc)
       if (idx < 0) continue
@@ -680,7 +699,7 @@ export class PptxCollabWorker {
         }
         const xml = op.xml ?? made!.xml
         const was = unpackWas(made ? carried!.was : op.was, xml)
-        const combine = was && ((cur: RNode[], nodes: RNode[]) => mergeText(parasOf(was), nodes, cur))
+        const combine = was && ((cur: RNode[], nodes: RNode[]) => mergeText(parasOf(was), nodes, cur, { back: !!op.back }))
         const model = await pres.setTextXml(i, op.sid, xml, op.cell, made?.map, false, op.size, lines, combine)
         merged = model.merged
       } catch {

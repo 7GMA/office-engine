@@ -357,8 +357,8 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (deco.includes('line-through')) s.strike = true
   if (st.textDecoration === 'none' && el.tagName !== 'A') s.u = undefined
   const c = hex(st.color)
-  // (PowerPoint and Word also write out what a text or background color of their theme looks like: where it is pasted,
-  // the text has that theme's own)
+  // (PowerPoint and Word also write out what a text color of their theme looks like: where it is pasted, the text has
+  // that theme's own. A light one is there for the fill behind it, which is pasted too, and stays)
   if (c && !(base.paste && THEME_TEXT.test(el.getAttribute('style') ?? ''))) s.color = c
   const bg = hex(st.backgroundColor)
   if (bg && bg !== '#ffffff') s.hl = bg
@@ -497,7 +497,7 @@ function lengthPt(v: string | null | undefined): number {
 const OUTLINE = /(?:^|\s)O([1-8])?(?=\s|$)/
 /** the bullet or number PowerPoint writes as text of its own, in front of a paragraph */
 const PPT_MARKER = /(?:^|;)\s*mso-special-format:\s*["']?(?:num)?bullet/i
-const THEME_TEXT = /mso-style-textfill-fill-themecolor:\s*(?:text|tx|dark|dk|light|lt|background|bg)\d/i
+const THEME_TEXT = /mso-style-textfill-fill-themecolor:\s*(?:text|tx|dark|dk)\d/i
 
 /** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`) and what names its list, looked for once in each declaration */
 function msoList(css: string): { level: number; list: string } | null {

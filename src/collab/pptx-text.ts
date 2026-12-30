@@ -38,8 +38,12 @@ const rank = (name: string) => (ORDER.indexOf(name) + 1 || ORDER.length)
 function propsOf(n: RNode | undefined, before = ''): Props {
   const out: Props = {}
   if (!n) return out
-  for (const [, name, value] of n.a.matchAll(/([\w.:-]+)\s*=\s*("[^"]*"|'[^']*')/g)) out[before + name] = value
-  for (const c of n.c) if (isNode(c)) out[before + nameOf(local(c.q))] = serialize(c)
+  // (none is called as something every object has, `constructor` say: those who do not have it would seem to)
+  const put = (name: string, value: string) => {
+    if (!(name in Object.prototype)) out[name] = value
+  }
+  for (const [, name, value] of n.a.matchAll(/([\w.:-]+)\s*=\s*("[^"]*"|'[^']*')/g)) put(before + name, value)
+  for (const c of n.c) if (isNode(c)) put(before + nameOf(local(c.q)), serialize(c))
   return out
 }
 
@@ -155,10 +159,12 @@ export interface MergedText {
 /**
  * The change of the paragraphs `was` to `mine`, made in `cur`, which is `was` with what others changed. Where both gave
  * the same thing another look, that of `mine` stays: it comes later. Undefined: nothing of `cur` differs from `was`, or
- * the two cannot be told apart, and `mine` is written as it is. `back`: the change takes an earlier one back, which is
+ * the two cannot be told apart, and `mine` is written as it is. `apart`: a change taken back or made again, which is
  * not done where they have written over what it would replace (undefined too): the old text would come beside theirs.
+ * `back`: the change is an Undo. What it brings back and they have brought back too (both deleted the same word) is
+ * there once.
  */
-export function mergeText(was: RNode[], mine: RNode[], cur: RNode[], back = false): MergedText | undefined {
+export function mergeText(was: RNode[], mine: RNode[], cur: RNode[], { apart = false, back = false } = {}): MergedText | undefined {
   if (!was.length || !mine.length || !cur.length) return undefined
   const [w, m, c] = [was, mine, cur].map((list) => list.map(paraKey))
   const same = (x: string[], y: string[]) => x.length === y.length && x.every((k, i) => k === y[i])
@@ -170,8 +176,8 @@ export function mergeText(was: RNode[], mine: RNode[], cur: RNode[], back = fals
   const a = editOf(base, ours, 1_000_000)
   if (!a || !b) return undefined
   const over = ([at, del, ins]: Cut) => !!del && !!ins && b.cuts.some(([from, n]) => from < at + del && at < from + n)
-  if (back && a.cuts.some(over)) return undefined
-  const change = mergeParas(a, b)
+  if (apart && a.cuts.some(over)) return undefined
+  const change = mergeParas(a, b, false, back)
   if (change === undefined) return undefined
   let out: Paragraph[] = theirs
   if (change) {

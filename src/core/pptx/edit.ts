@@ -1366,8 +1366,11 @@ function emptyShape(shape: RNode): boolean {
 /** the `a:blipFill` of a shape that shows a picture */
 const pictureFill = (shape: RNode) => (local(shape.q) === 'pic' ? kidOf(shape, 'blipFill') : kidOf(kidOf(shape, 'spPr'), 'blipFill'))
 
-const holdsOf = (shape: RNode, ph: Placeholder): Holds =>
-  local(shape.q) === 'pic' || pictureFill(shape) || ph.type === 'pic' ? 'picture' : local(shape.q) === 'graphicFrame' ? 'object' : 'text'
+/** (a picture as the fill of a shape with text, or of a title, is its look: such a shape holds text) */
+const holdsOf = (shape: RNode, ph: Placeholder): Holds => {
+  const filled = () => !!pictureFill(shape) && ph.type !== 'title' && ph.type !== 'ctrTitle' && !kidsOf(kidOf(shape, 'txBody'), 'p').some((p) => rawItems(p).length)
+  return local(shape.q) === 'pic' || ph.type === 'pic' || filled() ? 'picture' : local(shape.q) === 'graphicFrame' ? 'object' : 'text'
+}
 
 /**
  * Crops the picture of `shape`, in the frame `from` until now, for the frame `to` (see `cropFor`). Its own width over

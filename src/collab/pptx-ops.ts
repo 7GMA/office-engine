@@ -68,9 +68,9 @@ export type POp =
    * paragraphs it gives there (`a:p` elements), which is what is shared and what every copy writes. None (`[]`): the
    * edit did nothing where it was made (its shape was gone), and does nothing anywhere. `size`: what the text takes as
    * laid out where it was typed, which a shape that grows to its text gets in every copy (from revision 24). `base`: the
-   * paragraphs `paras` were made of, shared as `was`.
+   * paragraphs `paras` were made of, shared as `was`. `back`: an Undo in the box.
    */
-  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; base?: PParaSpec[]; xml?: string[]; was?: TextWas; lines?: ParaMoves; size?: TextSize }
+  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; base?: PParaSpec[]; xml?: string[]; was?: TextWas; lines?: ParaMoves; size?: TextSize; back?: true }
   /** shape edits; an inserted picture refers to its image by `key`, and by the part that holds it (`media`) */
   | { t: 'shapes'; id: string; slide: string; ops: (ShapeOp & { key?: string; media?: string })[] }
   | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }

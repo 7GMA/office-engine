@@ -42,6 +42,8 @@ describe('a list copied in PowerPoint', () => {
   test("a theme's text color is not fixed; a color of its own is", () => {
     const color = (span: string) => clipRead(page(`<div class=O>${line('Budget', '•', span)}</div>`))[0].runs[0].set.color
     expect(color(themed)).toBeUndefined()
+    // (white on a dark fill stays white: the fill comes along)
+    expect(color("style='color:white;mso-style-textfill-fill-themecolor:light1'")).toBeTruthy()
     expect(color("style='color:red'")).toBeTruthy()
     expect(color("style='color:#c00000;mso-style-textfill-fill-themecolor:accent1'")).toBeTruthy()
   })

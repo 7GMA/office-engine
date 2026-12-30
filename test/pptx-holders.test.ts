@@ -211,3 +211,15 @@ describe('what has no place in another layout (#1346)', () => {
     }
   }, 20_000)
 })
+
+test('a title with a picture as its fill stays the title', async () => {
+  const fill = '<p:spPr><a:blipFill><a:blip r:embed="rId9"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></p:spPr>'
+  const { client, to } = await open(deck(2, sp(2, 'type="title"', ['Head']).replace('<p:spPr/>', fill) + sp(3, 'idx="1"', ['Body'])))
+  await to('twoObj')
+  const zip = await ZipArchive.open(await openSource(await client.call('save')))
+  const xml = new TextDecoder().decode(await zip.bytes('ppt/slides/slide1.xml'))
+  expect(xml.match(/type="title"/g)?.length).toBe(1)
+  expect(/<p:sp>(?:(?!<\/p:sp>).)*type="title"(?:(?!<\/p:sp>).)*<a:t>Head</s.test(xml)).toBe(true)
+  expect(xml).not.toContain('srcRect')
+  client.destroy()
+})

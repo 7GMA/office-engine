@@ -497,6 +497,8 @@ interface Write {
   specs: PParaSpec[]
   /** what `specs` were made of: a room puts the difference into the text it has by then */
   was: PParaSpec[]
+  /** nothing but Undo made it of `was` */
+  back?: boolean
   size?: TextSize
   failed?: number
   step: boolean
@@ -532,6 +534,8 @@ export class PptxEditor implements RichHost<EPara> {
   private pend: (Patch & { at: { pa: string; o: number } }) | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private changedSinceCommit = false
+  /** by Undo alone */
+  private wentBack = false
   private commits: (Write | Run)[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
@@ -1022,6 +1026,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.pendingSel = sel
     this.pendingNoRefocus = this.input.formatting
     this.changedSinceCommit = true
+    this.wentBack = false
     this.onDirty?.()
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.commitInBackground(), 400)
@@ -1050,7 +1055,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.future.push(e)
     // (the selection comes back as what it was: that of a select-all, which a command takes to mean all the text)
     if (e.whole) this.input.holdNext(e.selBefore)
-    this.restore(e.before, e.selBefore)
+    this.restore(e.before, e.selBefore, !this.changedSinceCommit || this.wentBack)
   }
   dropRedo() {
     this.future.pop()
@@ -1060,10 +1065,11 @@ export class PptxEditor implements RichHost<EPara> {
     // (with something typed here since, the presentation has nothing to bring back)
     if (!e) return this.history.length ? undefined : this.onPast?.(true)
     this.history.push(e)
-    this.restore(e.after, e.selAfter)
+    this.restore(e.after, e.selAfter, false)
   }
-  private restore(paras: EPara[], sel: Sel) {
+  private restore(paras: EPara[], sel: Sel, back: boolean) {
     this.paras = paras
+    this.wentBack = back
     this.pendingSel = sel
     this.pendingNoRefocus = this.input.formatting
     this.changedSinceCommit = true
@@ -1101,7 +1107,7 @@ export class PptxEditor implements RichHost<EPara> {
         this.written = json
         const was = this.base
         this.base = specs
-        this.commits.push({ slide: this.slide, part: this.part, sid: this.sid, cell: this.cell, paras: this.paras, specs, was, size: this.shrinkStep() ?? this.textSize(), step: this.step })
+        this.commits.push({ slide: this.slide, part: this.part, sid: this.sid, cell: this.cell, paras: this.paras, specs, was, back: this.wentBack, size: this.shrinkStep() ?? this.textSize(), step: this.step })
         this.step = false
       }
     }
@@ -1237,7 +1243,7 @@ export class PptxEditor implements RichHost<EPara> {
       let model: SlideModel
       const heard = this.heard
       try {
-        model = await this.client.call('pptx.setText', slide, c.sid, c.specs, c.cell, c.step, c.size, c.was)
+        model = await this.client.call('pptx.setText', slide, c.sid, c.specs, c.cell, c.step, c.size, c.was, c.back)
       } catch (e) {
         // Retain a failed snapshot for retry, including after the active shape changes: but not for ever. An edit the
         // worker refuses every time would fail every save from here on, the edits made after it never written.
@@ -1246,7 +1252,7 @@ export class PptxEditor implements RichHost<EPara> {
           this.commits.shift()
           // (what was never written is still to be said: the next write of the box is made of what this one was)
           const next = this.commits.find((x): x is Write => !('run' in x) && x.sid === c.sid && String(x.cell) === String(c.cell))
-          if (next) next.was = c.was
+          if (next) Object.assign(next, { was: c.was, back: c.back && next.back })
           else if (this.sid === c.sid && String(this.cell) === String(c.cell)) this.base = c.was
         }
         this.written = ''

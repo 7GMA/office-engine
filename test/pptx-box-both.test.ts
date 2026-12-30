@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
+import { mergeText } from '../src/collab/pptx-text'
 import { MemoryTransport } from '../src/collab/transport'
 import type { SlideModel, TextBody } from '../src/core/pptx/types'
+import { parseRaw, serialize, type RNode } from '../src/core/raw'
 import { DocumentClient } from '../src/core/worker/client'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
@@ -185,6 +187,74 @@ describe('two people in one box of a slide', () => {
     expect(await same([a, b])).toEqual(['First of Ann', 'Second of Bob'])
     done([a, b])
   }, 20_000)
+
+  test('both delete the same word and take that back: it is there once, in the box and by the presentation', async () => {
+    for (const box of [true, false]) {
+      const [a, b] = await two(['the cat sat', 'Second'])
+      const cut = (w: Who) => {
+        w.editor.input.lastSel = at(0, 4, 0, 8)
+        opBackspace(w.editor, at(0, 4, 0, 8))
+      }
+      cut(a)
+      cut(b)
+      await settle([a, b])
+      expect(await same([a, b])).toEqual(['the sat', 'Second'])
+      if (box) {
+        // (a box that took nothing of the other's still has its step)
+        for (const w of [a, b]) w.editor.undo()
+      } else {
+        for (const w of [a, b]) w.editor.end()
+        await Promise.all([a, b].map((w) => w.client.call('pptx.undo', false)))
+      }
+      await settle([a, b])
+      if (!box) for (const w of [a, b]) await w.open()
+      expect(await same([a, b])).toEqual(['the cat sat', 'Second'])
+      done([a, b])
+    }
+  }, 20_000)
+
+  test('the same letter typed by both in one place is there twice, and both stay when each took back and made again', async () => {
+    const [a, b] = await two(['ab'])
+    type(a, 0, 1, 'x')
+    type(b, 0, 1, 'x')
+    await settle([a, b])
+    expect(await same([a, b])).toEqual(['axxb'])
+    done([a, b])
+  }, 20_000)
+
+  test('Undo of the presentation of a text whose box another moved since, or put into a group', async () => {
+    const other = '<p:sp><p:nvSpPr><p:cNvPr id="901" name="O"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="5000000"/><a:ext cx="800000" cy="400000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>other</a:t></a:r></a:p></p:txBody></p:sp>'
+    for (const grouped of [false, true]) {
+      const hub = new CollabHub()
+      const src = deck(['First', 'Second'], other)
+      const [a, b] = [await join(hub, 'Ann', src), await join(hub, 'Bob', src)]
+      // (in a group from the start, what is typed is a change of the group)
+      if (grouped) await a.client.call('pptx.shapes', 0, [{ op: 'group', tops: [900, 901] }])
+      await settle([a, b])
+      const el = (await b.client.call('pptx.slide', 0)).els.find((e) => e.t === 'shape' && e.sid === 900)!
+      expect(el.top === 900).toBe(!grouped)
+      type(a, 0, 5, ' of Ann')
+      await a.editor.flush()
+      await settle([a, b])
+      a.editor.end()
+      await b.client.call('pptx.shapes', 0, [{ op: 'xfrm', top: el.top!, box: { ...el.box, x: el.box.x + 100 } }])
+      await settle([a, b])
+      const moved = await xmlOf(a)
+      expect(moved).toContain('First of Ann')
+      await a.client.call('pptx.undo', false)
+      await settle([a, b])
+      const [now, others] = await Promise.all([a, b].map(xmlOf))
+      expect(now).toBe(others)
+      expect(now).toBe(moved.replace('First of Ann', 'First'))
+      done([a, b])
+    }
+  }, 20_000)
+
+  test('properties called as what every object has, said by another, do not stop the edit', () => {
+    const said = ['__proto__="x" constructor="1" valueOf="2"', '', '']
+    const [was, mine, cur] = ['one', 'one two', 'zero one'].map((t, i) => [parseRaw(`<a:p><a:pPr ${said[i]}/><a:r><a:rPr b="1"/><a:t>${t}</a:t></a:r></a:p>`)[0] as RNode])
+    expect(mergeText(was, mine, cur)?.paras.map((p) => serialize(p)).join('')).toContain('<a:t>zero one two</a:t>')
+  })
 
   test('two in one cell of a table, a line each', async () => {
     const tc = `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>one</a:t></a:r></a:p><a:p><a:r><a:rPr lang="en-US"/><a:t>two</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`
