@@ -108,10 +108,38 @@ test('a list that names a name of its sheet goes with cells cut to another sheet
   expect(await (await o.save()).text('xl/worksheets/sheet2.xml')).toMatch(/sqref="D2"[^>]*><(?:\w+:)?formula1>North!Local</)
 })
 
+test('two people cut the cell at once, to two other sheets: both read the name of the sheet it was on', async () => {
+  const src = await file()
+  const hub = new CollabHub()
+  const people = await Promise.all(['Ann', 'Ben'].map(async (name) => {
+    const client = await DocumentClient.open(src, { worker: false })
+    return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name } }) }
+  }))
+  const settle = async () => {
+    for (let i = 0, still = 0; still < 6; i++) {
+      if (i > 2000) throw new Error('not settled')
+      await new Promise((r) => setTimeout(r, 2))
+      still = people.every((p) => p.collab.status === 'live' && p.collab.pending === 0) && people[0].collab.session.rev === people[1].collab.session.rev ? still + 1 : 0
+    }
+  }
+  await settle()
+  await people[0].client.call('xlsx.set', 0, [{ r: 1, c: 3, input: '=SUM(Local)+B2' }])
+  await settle()
+  await Promise.all(people.map(async ({ client }, i) => {
+    const clip = await client.call('xlsx.copy', 0, at(1, 3))
+    await client.call('xlsx.sheetOp', i + 1, { op: 'paste', range: at(3, 5), cells: clip.cells, from: { sheet: clip.sheet, r0: 1, c0: 3 }, moved: true, clears: true })
+  }))
+  await settle()
+  for (const { client, collab } of people) {
+    for (const sheet of [1, 2]) expect(await client.call('xlsx.cell', sheet, 3, 5)).toMatchObject({ formula: '=SUM(North!Local)+North!B2', value: '300' })
+    collab.close()
+  }
+})
+
 const ROUNDS = Number(process.env.OE_ROUNDS ?? 6)
 test('random rooms: formulas with names copied, cut, undone while sheets are renamed end alike in every copy', async () => {
   let ran = 0
-  let pasted = 0
+  let carried = 0
   for (let seed = 1; seed <= ROUNDS; seed++) {
     const g = new Rng(seed * 7919)
     const src = await file(g.chance(0.5) ? '<definedName name="Local" localSheetId="2">North!$B$2</definedName>' : '')
@@ -128,6 +156,8 @@ test('random rooms: formulas with names copied, cut, undone while sheets are ren
       }
     }
     await settle()
+    await people[0].client.call('xlsx.set', 0, ['=SUM(Local)', '=Twice(3)', '=LET(a,2,a)+COUNT(Local)'].map((input, r) => ({ r, c: 3, input })))
+    await settle()
     for (let k = 0; k < 5; k++) {
       await Promise.all(people.map(async ({ client: c }) => {
         const [a, b, w] = [g.int(3), g.int(3), g.next()]
@@ -140,7 +170,6 @@ test('random rooms: formulas with names copied, cut, undone while sheets are ren
           else if (w < 0.7) {
             const clip = await c.call('xlsx.copy', a, p)
             await c.call('xlsx.sheetOp', b, { op: 'paste', range: q, cells: clip.cells, from: { sheet: clip.sheet, r0: p.r0, c0: 3 }, ...(cut ? { moved: true, clears: true } : {}) })
-            pasted++
           } else if (w < 0.78) await c.call('xlsx.bookOp', { op: 'rename', index: a, name })
           else if (w < 0.84) await c.call('xlsx.sheetOp', a, { op: 'insertRows', at: i, n: 1 })
           else if (w < 0.94) await c.call('xlsx.undo')
@@ -158,9 +187,10 @@ test('random rooms: formulas with names copied, cut, undone while sheets are ren
     const z = await unzip((await people[0].client.call('save')) as Blob)
     const saved = await Promise.all([1, 2, 3].map((n) => z.text(`xl/worksheets/sheet${n}.xml`)))
     expect([seed, saved.join('').match(/<f>[^<]*<\/f><v>#[^<]*/g)]).toEqual([seed, null])
+    carried += saved.slice(1).join('').match(/<f>[^<]*(?:Local|Twice)[^<]*<\/f>/g)?.length ?? 0
     for (const p of people) p.collab.close()
     ran++
   }
   expect(ran).toBeGreaterThan(0)
-  expect(pasted).toBeGreaterThan(0)
+  expect(carried).toBeGreaterThan(0)
 }, 60000)

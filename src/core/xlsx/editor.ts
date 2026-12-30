@@ -5573,8 +5573,11 @@ export class XlsxEditor {
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
     // The names that are the other sheet's own are not found from this one: written with their sheet. A formula cut goes
     // on using them; one copied uses the name of this sheet, or of the workbook, where there is one.
-    const own = src && src.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(src), op.moved ? undefined : sheet) : undefined
-    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...cutFrom(op), dr, dc, ...(own && { own }) } : undefined
+    const home = op.from.names === undefined ? src : this.wb.sheets.find((x) => x.path === op.from.names)
+    const ownOf = (x: typeof src) => (x && x.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(x), op.moved ? undefined : sheet) : undefined)
+    const own = ownOf(home)
+    const named = (f: string) => (own ? nameSheets(f, home!.name, own) : f)
+    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...cutFrom(op), dr, dc } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
     const given = op.styles
@@ -5595,7 +5598,6 @@ export class XlsxEditor {
       const from = op.from.rows?.[i]
       return op.kept ? 0 : to[i] - (Number.isInteger(from) && from! >= 0 && from! < MAX_TEXT_ROWS ? from! : op.from.r0 + i)
     }
-    const copied = (f: string) => (own ? nameSheets(f, src!.name, own) : f)
     const changes: CellChange[] = []
     const isHeader = this.headerCells(sheet)
     // (a formula the sheet it is cut from hides would be read on one that is not protected: its value goes there)
@@ -5618,7 +5620,7 @@ export class XlsxEditor {
         if (!cell && !prev && prevF === undefined) continue
         // (a header takes the value of a formula pasted into it, not the formula)
         const f = cell && !isHeader(r, c) && typeof cell[3] === 'string' && !(told && this.wb.styles.xfs[cell[2]]?.hidden) ? cell[3] : undefined
-        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : copied(translateFormula(f, rowsMoved(i), dc))
+        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(named(f), move, here, move.from) : named(translateFormula(f, rowsMoved(i), dc))
         const st = cell ? styleOf(cell[2]) : 0
         const next: Entry | null = !cell ? null : nextF !== undefined ? [T_STR, '=' + nextF, st] : clipEntry(cell, st)
         // (a formula copied is a dynamic array formula when the one it was copied from is)
@@ -5661,7 +5663,7 @@ export class XlsxEditor {
     const over = rowsLeft({ r0, c0, r1: end, c1: right }, op.skip ?? [])
     // (the move drops the links of what it pastes over: what they said, for an Undo that goes by content)
     const covered = move ? await this.linksIn(sheet, over) : undefined
-    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed)
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove({ ...move, own: ownOf(src) }, src!.path, this.wb.sheets[sheet].path, followed)
     // (the links of the block's cells are those the copy brings: asked after a move took the links of its cells along)
     const links = await this.pastedLinks(sheet, over, linked, covered)
     this.apply(d, changes, 'next')
