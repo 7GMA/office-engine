@@ -3492,9 +3492,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!d || d.hidden) return ''
     if (d.formula) return d.formula
     if (d.quoted) return `'${d.value}`
-    // dates & times: what reads as the value again in the viewer's locale, not the serial number
+    // dates & times: what reads as the value again in the viewer's locale, not the serial number (but of a negative one,
+    // whose text is read as none)
     const fmt = meta.formats[styleOf(r, c)] ?? ''
-    if (d.type === 'number' && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
+    if (d.type === 'number' && Number(d.value) >= 0 && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
       const text = store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
       return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? text
     }

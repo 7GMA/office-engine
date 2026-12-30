@@ -22,3 +22,23 @@ test('hours worked minus hours planned, in both date systems', async () => {
   await old.waitShown('B1', '6:45')
   expect(await old.shown('C1')).toMatch(/^#+$/)
 })
+
+test('edited it starts as its number, so that what is changed is one too', async () => {
+  const v = await open('1')
+  await v.typeCell('A1', '-0.03125')
+  await v.waitShown('A1', '-0:45')
+  const edit = async (...keys: string[]) => {
+    await v.clickCell('A1')
+    await v.page.keyboard.press('F2')
+    // (the value is asked of the worker)
+    await v.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('textarea.de-cell-edit')?.value === '-0.03125')
+    for (const k of [...keys, 'Enter']) await v.page.keyboard.press(k)
+  }
+  await edit()
+  await v.page.waitForSelector('textarea.de-cell-edit', { state: 'detached' })
+  expect(await v.shown('A1')).toBe('-0:45')
+  // (-0.03 of a day)
+  await edit('Backspace', 'Backspace', 'Backspace')
+  await v.waitShown('A1', '-0:43')
+  expect(v.errors).toEqual([])
+})
