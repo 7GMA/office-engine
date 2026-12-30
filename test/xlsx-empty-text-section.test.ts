@@ -60,4 +60,11 @@ describe('a section of a number format that is an empty text ("") shows nothing'
       await expect(o.engine.call('xlsx.set', [0, [{ r: 0, c: 2, input: '7' }], { validate: true }])).rejects.toThrow()
     }
   })
+  test('a hidden number is offered with the signs of the reader, as the numbers beside it are', async () => {
+    const tail = '<dataValidations count="1"><dataValidation type="list" showErrorMessage="1" sqref="C1"><formula1>$A$1:$A$3</formula1></dataValidation></dataValidations>'
+    for (const code of ['0.0;"";0', ';;;', '0.0;-0.0;""']) {
+      const o = await openBook(await book({ styles: styles(code), sheets: [{ name: 'S', rows: rows([1.5, 0, -2.5].map((v): CellSpec[] => [{ s: 1, v }])), tail }] }))
+      expect([code, await o.engine.call('xlsx.listValues', [0, 0, 2, { decimal: ',', group: '.' }])]).toEqual([code, { values: ['1,5', '0', '-2,5'], inputs: ['1.5', '0', '-2.5'] }])
+    }
+  })
 })

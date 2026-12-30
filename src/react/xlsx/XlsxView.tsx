@@ -3481,7 +3481,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const fmt = meta.formats[styleOf(r, c)] ?? ''
     if (d.type === 'number' && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
       const text = store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
-      return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? text
+      // (one its format hides, and that is no date of the calendar: the number)
+      return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? (String(text) || (locale ? numberText(Number(d.value), locale) : d.value))
     }
     if (d.type !== 'number' || d.value === '' || !Number.isFinite(Number(d.value))) return d.value
     // (a percentage as one, as Excel does: a number of 1 or more typed in such a cell is that many percent)

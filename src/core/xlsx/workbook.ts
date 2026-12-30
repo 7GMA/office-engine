@@ -2692,7 +2692,7 @@ export class XlsxWorkbook {
     } else return undefined
     // (a number that its format hides is offered as it is, as such a text is: it is one of the values the cell may take)
     if (item.text === '' && !item.str) item.text = item.input
-    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text || item.text
+    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text || String(item.num).replace('.', signs.decimal)
     return item
   }
 
