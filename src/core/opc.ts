@@ -359,15 +359,26 @@ export class OpcPackage {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
     this.xmlCache.delete(path)
-    this.relsCache.clear()
+    this.forgetRels(path)
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
+  }
+
+  /**
+   * What was read of a part's relationships is as good as the part that holds them. (Forgotten with every change of any
+   * part, taking 40 pictures out of a deck of 300 slides read the relationships of all slides 40 times.)
+   */
+  private forgetRels(path: string) {
+    const owner = this.ownerOf(path)
+    if (owner === undefined) return
+    const key = normalize(owner)
+    for (const p of this.relsCache.keys()) if (normalize(p) === key) this.relsCache.delete(p)
   }
 
   /** Takes a change of a part back: it is what the archive has, byte for byte (or no part, where that has none). */
   restore(path: string): void {
     this.changes.delete(normalize(path.replace(/^\/+/, '')))
     this.xmlCache.delete(path)
-    this.relsCache.clear()
+    this.forgetRels(path)
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
   }
 

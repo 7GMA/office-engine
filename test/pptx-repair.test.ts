@@ -2,11 +2,12 @@
  * Presentations PowerPoint would offer to repair (#1215 #1216 #1217 #1218 #1220), and comments written again (#1219):
  * what an Undo gives back, what stays of a deleted slide, what the converters write, what a comment keeps.
  */
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { DocComment } from '../src/core/comments'
 import { geomXml } from '../src/core/legacy/art/geometry'
 import { Props } from '../src/core/legacy/art/props'
 import { convertFlatOdf } from '../src/core/legacy'
+import { OpcPackage } from '../src/core/opc'
 import type { PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../src/core/pptx/types'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
@@ -46,8 +47,8 @@ async function open(file?: Blob) {
     slides: async (op: SlideOp) => Object.assign(meta, (await engine.call('pptx.slides', [op])) as PresentationMeta),
     shapes: (i: number, ...ops: ShapeOp[]) => engine.call('pptx.shapes', [i, ops]) as Promise<SlideModel>,
     /** a picture as the view puts it in: its relationship first, then the shape */
-    picture: async (i: number) => {
-      const rid = (await engine.call('pptx.image', [i, PNG.slice().buffer, 'png'])) as string
+    picture: async (i: number, nth = 0) => {
+      const rid = (await engine.call('pptx.image', [i, (nth ? new Uint8Array([...PNG, nth]) : PNG.slice()).buffer, 'png'])) as string
       return d.shapes(i, { op: 'insert', kind: 'image', box: { x: 10, y: 10, w: 40, h: 40 }, rid })
     },
     undo: async (redo = false) => {
@@ -126,6 +127,25 @@ describe('#1215: Undo and Redo of steps of the list of slides', () => {
     await d.undo(true)
     await d.undo(true)
     await assertPresentationValid(await d.save(), d.file)
+  })
+
+  test('the relationships of the deck are not read again for each picture of a slide that goes', async () => {
+    const reads: number[] = []
+    for (const pictures of [2, 22]) {
+      const d = await open()
+      for (let i = 1; i <= pictures; i++) await d.picture(1, i)
+      await d.slides({ op: 'delete', index: 1 })
+      await d.undo()
+      const text = spyOn(OpcPackage.prototype, 'text')
+      try {
+        await d.undo(true)
+        reads.push(text.mock.calls.filter(([path]) => path.endsWith('.rels')).length)
+      } finally {
+        text.mockRestore()
+      }
+    }
+    expect(reads[0]).toBeGreaterThan(0)
+    expect(reads[1]).toBeLessThan(reads[0] + 10)
   })
 
   test('with nothing else written since, Undo gives back the parts byte for byte', async () => {
@@ -253,6 +273,17 @@ describe('#1217, #1218: what the converters write of a shape', () => {
   const fodp = (body: string) =>
     `<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation><draw:page>${body}</draw:page></office:presentation></office:body></office:document>`
   const at = 'svg:x1="1cm" svg:y1="1cm" svg:x2="5cm" svg:y2="4cm"'
+
+  test('a long path of a connector is not looked through again and again', async () => {
+    const connector = (d: string) =>
+      new TextEncoder().encode(
+        `<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:mimetype="application/vnd.oasis.opendocument.presentation"><office:body><office:presentation><draw:page><draw:connector svg:x1="1cm" svg:y1="1cm" svg:x2="5cm" svg:y2="4cm" svg:d="${d}"/></draw:page></office:presentation></office:body></office:document>`,
+      )
+    const began = performance.now()
+    await convertFlatOdf(connector(`M1 1${' '.repeat(64_000)}c`))
+    // (9 s where the pattern of a straight piece was tried on it)
+    expect(performance.now() - began).toBeLessThan(2500)
+  })
 
   test('a connector of OpenDocument with a route of its own is no connector with a path; a straight one stays a line', async () => {
     const body =

@@ -41,8 +41,9 @@ export interface Drawn {
 }
 
 const MAX_NEST = 16
-/** an `svg:d` of one straight piece */
+/** whether an `svg:d` is one straight piece (one that is says so in a few characters: a long one is not matched, which took minutes) */
 const STRAIGHT = /^\s*M[\s,]*-?[\d.]+[\s,]+-?[\d.]+\s*(?:[HV]\s*-?[\d.]+|L?[\s,]*-?[\d.]+[\s,]+-?[\d.]+)\s*$/i
+const straight = (d: string) => d.length <= 200 && STRAIGHT.test(d)
 const WEB = new Set(['png', 'jpeg', 'gif', 'bmp', 'svg', 'webp'])
 const OFFICE = new Set(['emf', 'wmf', 'tiff'])
 
@@ -385,7 +386,7 @@ export class Drawer {
     const [family, name] = styleOf(el, env.masterName)
     const props = env.styles.full(family, name, env.master)
     // a routed connector with its path (in 1/100 mm on the page); one that is a single straight piece is a line
-    if (el.name === 'draw:connector' && el.attrs['svg:d'] && !STRAIGHT.test(el.attrs['svg:d'])) {
+    if (el.name === 'draw:connector' && el.attrs['svg:d'] && !straight(el.attrs['svg:d'])) {
       const b = svgPathBounds(el.attrs['svg:d'])
       if (b) {
         const k = 72 / 2540
