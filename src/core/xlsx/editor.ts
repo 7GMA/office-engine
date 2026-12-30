@@ -3823,10 +3823,11 @@ export class XlsxEditor {
     const keys: number[] = []
     const was: number[] = []
     const now: number[] = []
-    const put = (r: number, c: number, st: number, exists: boolean) => {
+    const put = (r: number, c: number, st: number, exists: boolean, under?: number) => {
       const s = styled(st, r, c)
-      // (a place without a cell shows the format of its row / column: no cell is made to say the same)
-      if (s === st) return
+      // (a place without a cell shows the format of its row / column: no cell is made to say the same,
+      // unless a row is about to take a different format of its own over a styled column)
+      if (s === st && (under === undefined || s === under)) return
       keys.push(r * MAX_COL + c)
       was.push(exists ? st : -1)
       now.push(s)
@@ -3914,8 +3915,9 @@ export class XlsxEditor {
           if (inRuns(skip, r)) continue
           const a = d.rowAttrs.get(r)
           const st = rowStyle(a)
-          for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c) && !(block && c <= block.last)) (put(r, c, Number(ci.x!.style) || 0, false), made++)
-          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(block ? kept(block.row(r), st ?? 0) : own(st ?? 0, r)), customFormat: '1' } })
+          const next = block ? kept(block.row(r), st ?? 0) : own(st ?? 0, r)
+          for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c) && !(block && c <= block.last)) (put(r, c, Number(ci.x!.style) || 0, false, next), made++)
+          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(next), customFormat: '1' } })
           d.dirtyRows.add(r)
         }
       }
