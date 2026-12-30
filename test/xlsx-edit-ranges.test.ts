@@ -4,6 +4,7 @@ import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
+import { movedCells } from '../src/core/xlsx/clip'
 import type { Range, SheetOp, UnlockedRows, XlsxClip } from '../src/core/xlsx/types'
 import { Rng } from './collab-fuzz-lib'
 import { at, book, openBook, rows, type Opened } from './xlsx-builder'
@@ -73,6 +74,35 @@ describe('a range a protected sheet lets everyone edit', () => {
     // (what the protection says of formats and rows is as it was)
     expect(await does(o.engine.call('xlsx.format', [0, area('B2'), { b: true }] as never))).toContain('protected')
     expect(await does(op(o, { op: 'insertRows', at: 2, n: 1 }))).toContain('inserting rows is not allowed')
+  })
+
+  test('a formula the sheet hides is moved by a cut there, and not told by a copy', async () => {
+    const styles = STYLES.replace('<cellXfs count="2">', '<cellXfs count="3">').replace('</cellXfs>', '<xf applyProtection="1"><protection hidden="1"/></xf></cellXfs>')
+    const body = '<row r="1"><c r="A1"><v>5</v></c><c r="B1" s="2"><f>A1*2</f><v>10</v></c><c r="E1" s="2"><f>A1*3</f><v>15</v></c></row>'
+    const o = await openBook(await book({ styles, sheets: [{ name: 'S', rows: body, tail: `<sheetProtection sheet="1"/><protectedRanges>${range('A1:D4')}</protectedRanges>` }] }))
+    const clip = async (cell: string, cut: boolean) => (await o.engine.call('xlsx.copy', [0, area(cell), cut] as never)) as XlsxClip
+    expect(JSON.stringify([await clip('B1', false), await clip('E1', true)])).not.toContain('A1*')
+    const cut = await clip('B1', true)
+    expect(JSON.stringify(cut.cells)).not.toContain('A1*')
+    const moved = (at: number, clip: XlsxClip) => does(op(o, { op: 'paste', range: area('C1'), cells: movedCells(clip), from: { sheet: 'xl/worksheets/sheet1.xml', r0: 0, c0: at }, moved: true, clears: true } as SheetOp))
+    expect(await moved(4, await clip('E1', true))).toBe('locked')
+    expect(await moved(1, cut)).toBe('taken')
+    const xml = await (await o.save()).text('xl/worksheets/sheet1.xml')
+    expect(xml).toMatch(/<c r="C1" s="2"><f>A1\*2<\/f><v>10<\/v><\/c>/)
+    expect(xml).not.toMatch(/r="B1"[^>]*><f>/)
+    // (still hidden where it is now)
+    expect(await o.engine.call('xlsx.cell', [0, 0, 2] as never)).toMatchObject({ value: '', formula: undefined })
+  })
+
+  test('a range said to go past the last row goes to it, before and after rows are inserted or deleted', async () => {
+    const o = await open(range('C2:C9999999'), ' insertRows="0" deleteRows="0"')
+    expect(await types(o, 'C1', 'C2', 'C1048576')).toEqual(['C1 locked', 'C2 taken', 'C1048576 taken'])
+    await o.engine.call('xlsx.undo', [])
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect(await types(o, 'C2', 'C3')).toEqual(['C2 locked', 'C3 taken'])
+    const back = await open(range('C2:C9999999'), ' deleteRows="0"')
+    await back.engine.call('xlsx.sheetOp', [0, { op: 'deleteRows', at: 0, n: 1 }] as never).catch(() => {})
+    expect(await unlocked(back)).toHaveLength(1)
   })
 
   test('goes with rows and columns inserted and deleted, Undo and Redo, a duplicate, and in the saved file', async () => {

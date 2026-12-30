@@ -47,7 +47,11 @@ export class EditRanges {
   private cols: (Cols | undefined)[] = []
 
   constructor(sqrefs: readonly string[], shifts: Shift[]) {
-    this.list = sqrefs.flatMap((x) => parseSqref(shiftSqref(x, shifts) ?? '')).slice(0, MAX_RANGES)
+    // (a range that says it goes on past the last row goes to it, as it does once rows are inserted: see `shiftSqref`)
+    this.list = sqrefs
+      .flatMap((x) => parseSqref(shiftSqref(x, shifts) ?? '', Infinity))
+      .flatMap((g) => (g.r0 < MAX_ROWS ? [{ ...g, r1: Math.min(g.r1, MAX_ROWS - 1) }] : []))
+      .slice(0, MAX_RANGES)
     this.starts = [...new Set([0, ...this.list.flatMap((g) => [g.r0, g.r1 + 1])])].sort((a, b) => a - b)
   }
 
