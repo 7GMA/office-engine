@@ -4972,7 +4972,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */

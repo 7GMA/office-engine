@@ -8,7 +8,7 @@ import type { Engine } from '../src/core/worker/engine'
 import { book, openBook, rows, unzip } from './xlsx-builder'
 
 const f = (v: number, fmt: string) => formatValue(v, fmt).text
-const text = (v: number, fmt: string) => evaluateFormula(`TEXT(${v},"${fmt.replace(/"/g, '""')}")`, { provider: { value: () => null, bounds: () => ({ rows: 0, cols: 0 }), hasSheet: () => true }, r: 0, c: 0 })
+const text = (v: number, fmt: string, date1904 = false) => evaluateFormula(`TEXT(${v},"${fmt.replace(/"/g, '""')}")`, { provider: { value: () => null, bounds: () => ({ rows: 0, cols: 0 }), hasSheet: () => true, date1904 }, r: 0, c: 0 })
 const both = (v: number, fmt: string) => [f(v, fmt), text(v, fmt)]
 
 describe('a small number below zero', () => {
@@ -27,8 +27,6 @@ describe('a small number below zero', () => {
       [-0.2, '"Q1 "0', 'Q1 0'],
       [-0.2, '000-0000', '000-0000'],
       [-0.2, '[<5]"low "0;0', 'low 0'],
-      [-0.01, '# ?/8', '0    '],
-      [-0.01, '?/?', '0/1'],
     ]
     for (const [v, fmt, want] of table) expect([v, fmt, ...both(v, fmt)]).toEqual([v, fmt, want, want])
   })
@@ -44,9 +42,17 @@ describe('a small number below zero', () => {
       [-0.0001, 'General', '-0.0001'],
       [-0.0001, '"about "General', '-about 0.0001'],
       [-0.13, '# ?/8', '- 1/8'],
+      // a fraction keeps it for zero too (recorded in Excel 16: https://github.com/XLibur/ExcelNumberFormat/pull/33)
+      [-0.01, '# ?/?', '-0    '],
+      [-0.01, '?/?', '-0/1'],
       [-5, '[$-804][DBNum1]General', '-五'],
     ]
     for (const [v, fmt, want] of table) expect([v, fmt, ...both(v, fmt)]).toEqual([v, fmt, want, want])
+  })
+
+  test('that is a time keeps it, in a cell and in TEXT() (recorded there as well)', () => {
+    expect(formatValue(-1e-9, 'hh:mm:ss', true).text).toBe('-00:00:00')
+    expect(text(-1e-9, 'hh:mm:ss', true)).toBe('-00:00:00')
   })
 
   test('is written by the section for negative numbers as that section says', () => {
@@ -82,8 +88,8 @@ describe('a small number below zero', () => {
 describe('a filter goes by what is shown', () => {
   const values = [-0.2, 0.2, -0.004, 0, -3, 5]
   const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf numFmtId="3" applyNumberFormat="1"/></cellXfs></styleSheet>`
-  const file = (named: string) =>
-    book({ sheets: [{ name: 'S', rows: rows([['Difference', 'Row'], ...values.map((v, i) => [{ s: 1, v }, i + 1])]), tail: `<autoFilter ref="A1:B7">${named}</autoFilter>` }], styles })
+  const file = (named: string, look = styles) =>
+    book({ sheets: [{ name: 'S', rows: rows([['Difference', 'Row'], ...values.map((v, i) => [{ s: 1, v }, i + 1])]), tail: `<autoFilter ref="A1:B7">${named}</autoFilter>` }], styles: look })
   const hidden = async (e: Engine) => {
     const xml = await (await unzip((await e.call('save', [])) as Blob)).text('xl/worksheets/sheet1.xml')
     return [...xml.matchAll(/<row [^>]*>/g)].filter(([t]) => t.includes('hidden="1"')).map(([t]) => Number(/ r="(\d+)"/.exec(t)![1]) - 1)
@@ -99,11 +105,18 @@ describe('a filter goes by what is shown', () => {
   })
 
   test('for -0, in a file saved before, has 0 ticked, and lets the same rows through when another one is set', async () => {
-    expect(withZeros(['-0', '-0.00%', '-10', '-', '7', '-0 m2', '0'])).toEqual(['-0', '0', '-0.00%', '0.00%', '-10', '-', '7', '-0 m2'])
+    expect(withZeros(['-0', '-0.00%', '-10', '-', '7', '-0 m2', '0'], ['0'])).toEqual(['-0', '0', '-0.00%', '0.00%', '-10', '-', '7', '-0 m2'])
     const { engine } = await openBook(await file('<filterColumn colId="0"><filters><filter val="-0"/></filters></filterColumn>'))
     const v = (await engine.call('xlsx.filterValues', [0, 0])) as FilterValues
     expect([v.values, v.shown]).toEqual([['-3', '0', '5'], ['-0', '0']])
     await engine.call('xlsx.sheetOp', [0, { op: 'filterBy', col: 1, shown: ['1', '3', '4', '5'] }])
     expect(await hidden(engine)).toEqual([2, 5, 6])
+  })
+  test('for -0 where the format writes it (`0;-0`) lets the zeros out', async () => {
+    const { engine } = await openBook(await file('', styles.replace('numFmtId="3"', 'numFmtId="170"').replace('<fonts', '<numFmts count="1"><numFmt numFmtId="170" formatCode="0;-0"/></numFmts><fonts')))
+    expect(((await engine.call('xlsx.filterValues', [0, 0])) as FilterValues).values).toEqual(['-3', '-0', '0', '5'])
+    await engine.call('xlsx.sheetOp', [0, { op: 'filterBy', col: 0, shown: ['-0'] }])
+    expect(await hidden(engine)).toEqual([2, 4, 5, 6])
+    expect(((await engine.call('xlsx.filterValues', [0, 0])) as FilterValues).shown).toEqual(['-0'])
   })
 })

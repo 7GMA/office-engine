@@ -559,7 +559,7 @@ function scientific(val: number, intPlaces: number, decs: number): { fixed: stri
   }
 }
 
-/** Formats |v| by the digit places of a section, and whether every digit of it is 0; the sign is added by formatValue. */
+/** Formats |v| by the digit places of a section, and whether it is a decimal of zeros only; the sign is added by formatValue. */
 function formatNumber(v: number, sec: Section, signs: ShownSigns): [text: string, zero: boolean] {
   const toks = sec.toks
   let val = Math.abs(v)
@@ -578,7 +578,7 @@ function formatNumber(v: number, sec: Section, signs: ShownSigns): [text: string
   val /= Math.pow(1000, scale)
   const grouping = toks.some((t, i) => t.k === 'comma' && i > firstDigit && i < lastDigit)
 
-  if (slashIdx >= 0) return formatFraction(val, sec)
+  if (slashIdx >= 0) return [formatFraction(val, sec), false]
 
   const intEnd = dotIdx >= 0 ? dotIdx : expIdx >= 0 ? expIdx : lastDigit + 1
   const decToks = dotIdx >= 0 ? toks.slice(dotIdx + 1, expIdx >= 0 ? expIdx : undefined).filter((t) => t.k === 'digit') : []
@@ -695,8 +695,8 @@ function convergent(x: number, maxDen: number): [number, number] {
   }
 }
 
-/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`), and whether it is 0; the sign is added by formatValue. */
-function formatFraction(val: number, sec: Section): [text: string, zero: boolean] {
+/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); the sign is added by formatValue. */
+function formatFraction(val: number, sec: Section): string {
   const toks = sec.toks
   const slash = toks.findIndex((t) => t.k === 'slash')
   type Place = Extract<Tok, { k: 'digit' }>
@@ -779,7 +779,7 @@ function formatFraction(val: number, sec: Section): [text: string, zero: boolean
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
   }
-  return [out, whole === 0 && n === 0]
+  return out
 }
 
 export function serialToDate(serial: number, date1904 = false): Date {
@@ -1059,11 +1059,11 @@ export interface Formatted {
 }
 
 /**
- * A number as a cell with the format `fmt` shows it. `forText`: as TEXT() has it, which puts no minus sign on a time
- * that shows as 0:00.
+ * A number as a cell with the format `fmt` shows it, and TEXT() gives it: they agree in Excel. (`_forText` told them
+ * apart; it changes nothing any more and is there for the hosts that give what follows it.)
  */
-export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false, signs = POINT): Formatted {
-  const f = formatted(v, fmt, date1904, forText, signs)
+export function formatValue(v: number, fmt: string | undefined, date1904 = false, _forText = false, signs = POINT): Formatted {
+  const f = formatted(v, fmt, date1904, signs)
   const at = f.text.indexOf(FILL)
   if (at < 0) return f
   // (Excel fills at the first one of a section)
@@ -1083,7 +1083,7 @@ function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
 }
 
 /** `formatValue`, the fills still in the text */
-function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean, signs: ShownSigns): Formatted {
+function formatted(v: number, fmt: string | undefined, date1904: boolean, signs: ShownSigns): Formatted {
   const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
   if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: plain(v) }
   const secs = compile(fmt)
@@ -1117,10 +1117,11 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     // minus before it unless the section is the one for negative numbers)
     if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0)) return { text: '#'.repeat(8), invalid: true }
     const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
-    return { text: (val < 0 && (!forText || /[1-9]/.test(shown)) ? '-' : '') + shown, color: sec.color }
+    return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }
-  // no minus before a number whose digits are all zero: -0.25 is 0 in `0`, a 2 among the format's own words or not
-  // (a section for negative numbers writes the sign itself: `0;-0` shows -0)
+  // No minus before a decimal whose digits are all zero: -0.25 is 0 in `0`, a 2 among the format's own words or not.
+  // A fraction and a time keep it: -0.01 in `# ?/?` is `-0    ` (recorded in Excel 16:
+  // https://github.com/XLibur/ExcelNumberFormat/pull/33). And a section for negative numbers writes it itself: `0;-0`.
   const signed = (text: string, zero = false): Formatted => ({ text: val < 0 && !zero ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
