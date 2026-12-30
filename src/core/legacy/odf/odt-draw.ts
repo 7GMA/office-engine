@@ -87,6 +87,10 @@ export interface DrawHost {
   link(href: string): { rid?: string; anchor?: string }
   /** the equation a frame's formula object is (or its text); undefined for a frame that is no formula */
   formula(frame: ONode, rPr: string): string | undefined
+  /** what a frame that holds an object rather than a picture or text is called: Chart, Object, Media */
+  objectLabel(frame: ONode): string | undefined
+  /** an object's content is not in the converted file */
+  lost(): void
 }
 
 /** a frame on the page: its size, offsets (none: aligned by the style), turn and mirroring */
@@ -242,7 +246,13 @@ export class OdtDraw {
       if (m.ext === 'svg') svg ??= m
       if (!pick || (pick.ext === 'svg' && m.ext !== 'svg') || (!RASTER.has(pick.ext) && RASTER.has(m.ext))) pick = { bytes, ...m }
     }
-    if (!pick) return ''
+    const object = !!(child(fr, 'draw:object') ?? child(fr, 'draw:object-ole'))
+    // (a chart or other object is not converted: its picture stands for it, else a box with its name)
+    if (object) this.host.lost()
+    if (!pick) {
+      const label = this.host.objectLabel(fr)
+      return label ? this.objectBox(fr, label, rPr) : ''
+    }
     let { w, h } = this.size(fr)
     if (!w || !h) {
       const px = pixelSize(pick.bytes, pick.ext)
@@ -274,6 +284,21 @@ export class OdtDraw {
       '</pic:pic></a:graphicData></a:graphic>'
     const name = fr.attrs['draw:name'] || `Image ${n}`
     return this.drawing(fr, g, { at, n, name, descr: desc, graphic, href })
+  }
+
+  /** a box with a label, where a chart or an embedded object was */
+  private objectBox(fr: ONode, label: string, rPr: string): string {
+    const size = this.size(fr)
+    const at = place(fr, size.w || 216, size.h || 144)
+    if (this.boxDepth > 0) return `<w:r>${rPr}<w:t>${label}</w:t></w:r>`
+    const n = ++this.id
+    // (the label fits small frames; w:sz is in half points)
+    const sz = Math.round(Math.max(4, Math.min(14, at.h * 0.4, at.w / (label.length * 0.7))) * 2)
+    const text = `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="${sz}"/></w:rPr><w:t>${label}</w:t></w:r></w:p>`
+    const line = '<a:ln w="9525"><a:solidFill><a:srgbClr val="9CA3AF"/></a:solidFill><a:prstDash val="dash"/></a:ln>'
+    const graphic = this.wsp(at, 'rect', '<a:solidFill><a:srgbClr val="F3F4F6"/></a:solidFill>', line, text, 'lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"', false)
+    const descr = textContent(child(fr, 'svg:desc') ?? child(fr, 'svg:title') ?? '').trim()
+    return this.drawing(fr, this.host.graphicProps(fr.attrs['draw:style-name']), { at, n, name: fr.attrs['draw:name'] || `${label} ${n}`, descr, graphic })
   }
 
   /** a:ln of a frame's border (undefined: none said) */

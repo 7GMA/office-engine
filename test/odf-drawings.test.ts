@@ -1,7 +1,7 @@
 // OpenDocument drawings in text: turned frames, shapes and groups, and the objects (charts) a frame holds.
 import { describe, expect, test } from 'bun:test'
 import type { Block, Inline, Paragraph } from '../src/core/docx/types'
-import { convertOdfZip } from '../src/core/legacy'
+import { convertFlatOdf, convertOdfZip } from '../src/core/legacy'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
@@ -16,7 +16,8 @@ async function open(file: Blob, name: string) {
   if (done?.error) throw new Error(done.error)
   const blocks: Block[] = events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data)
   const runs: Inline[] = blocks.filter((b): b is Paragraph => b.t === 'p').flatMap((p) => p.runs)
-  return { engine, runs }
+  const warnings = () => events.filter((e) => e.event === 'warning').map((e) => e.data.text as string)
+  return { engine, runs, warnings }
 }
 
 const convertedXml = async (file: Blob, part = 'word/document.xml') => {
@@ -24,6 +25,12 @@ const convertedXml = async (file: Blob, part = 'word/document.xml') => {
   const zip = await ZipArchive.open(new BlobSource(converted!.file))
   return zip.text(part)
 }
+
+const NS = ['office:office', 'style:style', 'text:text', 'draw:drawing', 'svg:svg-compatible', 'fo:xsl-fo-compatible', 'chart:chart', 'table:table']
+  .map((n) => `xmlns:${n.split(':')[0]}="urn:oasis:names:tc:opendocument:xmlns:${n.split(':')[1]}:1.0"`)
+  .concat('xmlns:xlink="http://www.w3.org/1999/xlink"')
+  .join(' ')
+const flat = (body: string) => `<?xml version="1.0"?><office:document ${NS} office:mimetype="application/vnd.oasis.opendocument.text"><office:body><office:text>${body}</office:text></office:body></office:document>`
 
 const image = '<draw:image xlink:href="Pictures/dot.png"/>'
 const files = { 'Pictures/dot.png': PNG }
@@ -79,3 +86,50 @@ describe('odt: turned frames (#1167)', () => {
   }, 10000)
 })
 
+describe('odt: charts and other objects (#1263)', () => {
+  const chartDoc = `<?xml version="1.0"?><office:document-content ${NS}><office:automatic-styles>${'<style:style style:name="s"/>'.repeat(400)}</office:automatic-styles><office:body><office:chart/></office:body></office:document-content>`
+  const frame = (inner: string) => `<draw:frame text:anchor-type="as-char" svg:width="3in" svg:height="2in">${inner}</draw:frame>`
+  // LibreOffice's replacement picture: a StarView metafile, which nothing here shows
+  const chart = frame('<draw:object xlink:href="./Object 1"/><draw:image xlink:href="./ObjectReplacements/Object 1"/>')
+  const objectFiles = { 'Object 1/content.xml': chartDoc, 'ObjectReplacements/Object 1': new TextEncoder().encode('VCLMTF\u0001\u0000' + 'x'.repeat(40)) }
+
+  test('a chart without a picture that can be shown is a box of its size, and the save says so', async () => {
+    const file = await odtFile({ body: `<text:p>Chart 1:</text:p><text:p>${chart}</text:p>`, files: objectFiles })
+    const xml = await convertedXml(file)
+    expect(xml).toContain('<wp:extent cx="2743200" cy="1828800"/>')
+    expect(xml).toContain('<w:t>Chart</w:t>')
+    const { engine, warnings } = await open(file, 'chart.odt')
+    expect(warnings()).toEqual([])
+    await engine.call('save', [])
+    expect(warnings()[0]).toContain('Charts and other objects')
+  })
+
+  test('with a picture that can be shown, the picture stands for it, and the save says so', async () => {
+    const file = await odtFile({ body: `<text:p>${chart}</text:p>`, files: { ...objectFiles, 'ObjectReplacements/Object 1': PNG } })
+    const { engine, runs, warnings } = await open(file, 'chart.odt')
+    expect(runs.some((r) => r.t === 'img')).toBe(true)
+    await engine.call('save', [])
+    expect(warnings().length).toBe(1)
+  })
+
+  test('saved as the .odt itself, nothing is lost and nothing said', async () => {
+    const file = await odtFile({ body: `<text:p>Chart 1:</text:p><text:p>${chart}</text:p>`, files: objectFiles })
+    const events: string[] = []
+    const engine = new Engine((event) => events.push(event))
+    await engine.open(file, { name: 'chart.odt', nativeOdf: true })
+    await engine.call('docx.start', [])
+    const saved = (await engine.call('save', [])) as Blob
+    expect(events).not.toContain('warning')
+    expect(new Uint8Array(await saved.arrayBuffer())).toEqual(new Uint8Array(await file.arrayBuffer()))
+  })
+
+  test('a chart inside a flat file, an OLE object, a plug-in', async () => {
+    const text = flat(
+      `<text:p>${frame('<draw:object><office:document><office:body><office:chart/></office:body></office:document></draw:object>')}${frame('<draw:object-ole xlink:href="./Object 2"/>')}${frame('<draw:plugin xlink:href="a.avi"/>')}</text:p>`,
+    )
+    const converted = await convertFlatOdf(new TextEncoder().encode(text))
+    const xml = await (await ZipArchive.open(new BlobSource(converted.file))).text('word/document.xml')
+    expect([...xml.matchAll(/<w:t>(\w+)<\/w:t>/g)].map((m) => m[1])).toEqual(['Chart', 'Object', 'Media'])
+    expect(converted.lost).toBeDefined()
+  })
+})

@@ -71,7 +71,6 @@ export class OdpConverter {
 
   // ---- environments
 
-  private file = (path: string) => this.pkg.file({ name: 'draw:image', attrs: { 'xlink:href': path }, kids: [] })
 
   private env(part: Part, master: Master, opts: Partial<DrawEnv> & { master: boolean }): DrawEnv {
     const media = this.media
@@ -89,7 +88,8 @@ export class OdpConverter {
         const f = await media.get(el)
         return f ? { rid: part.rel('image', '../media/' + f.name), ext: f.type, w: f.w, h: f.h } : undefined
       },
-      file: this.file,
+      isChart: (object) => this.pkg.isChart(object),
+      lost: () => void (this.pkg.lostObjects = true),
       placeholderBox: (cls) => this.placeholderBox(master, cls),
       ph: () => undefined,
       ...opts,

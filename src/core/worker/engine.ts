@@ -267,6 +267,7 @@ export class Engine {
       if (converted?.notNative) this.notice = `This OpenDocument file is saved as a Word document: ${converted.notNative}`
       if (converted) zip = await ZipArchive.open(new BlobSource(converted.file))
     }
+    this.lost = converted?.lost
     let from: OpenResult['from'] = mail?.from
     // Apple Pages / Keynote / Numbers: converted to a Word document / PowerPoint presentation / Excel workbook, shown read-only
     if (isIworkZip(zip)) ({ zip, from } = await openIwork(zip))
@@ -671,6 +672,8 @@ export class Engine {
     })
   }
 
+  /** what of the file is not in the one it was converted to (see `Converted.lost`) */
+  private lost?: string
   private warned = new Set<string>()
   /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
   private builtHere = false
@@ -948,6 +951,8 @@ export class Engine {
   private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
+    // (saved as .odt, the file keeps what was not converted)
+    if (this.lost && !(this.odt && as !== 'docx')) this.warn(this.lost)
     // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
     if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
     /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
@@ -983,7 +988,7 @@ export class Engine {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
     this.plainText = this.original = this.textFile = this.mail = null
     this.markdown = false
-    this.fileName = this.odt = this.notice = undefined
+    this.fileName = this.odt = this.notice = this.lost = undefined
     this.warned.clear()
   }
 

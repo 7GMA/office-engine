@@ -144,6 +144,8 @@ export class OdtConverter implements DrawHost, TableHost {
   private images = new Map<ONode, Uint8Array | undefined>()
   /** the MathML of the objects that are formulas (by their draw:object) */
   private formulas = new Map<ONode, ONode>()
+  /** the objects that are charts */
+  private charts = new Set<ONode>()
   /** the frame being drawn that a mark can name, and the frame that is all its paragraph holds */
   private markedFrame?: ONode
   private loneFrame?: ONode
@@ -741,6 +743,17 @@ export class OdtConverter implements DrawHost, TableHost {
     runs.raw('</w:hyperlink>')
   }
 
+  objectLabel(frame: ONode): string | undefined {
+    if (child(frame, 'draw:plugin')) return 'Media'
+    const object = child(frame, 'draw:object')
+    if (object && this.charts.has(object)) return 'Chart'
+    return (object ?? child(frame, 'draw:object-ole') ?? child(frame, 'draw:applet') ?? child(frame, 'draw:floating-frame')) && 'Object' || undefined
+  }
+
+  lost() {
+    this.pkg.lostObjects = true
+  }
+
   formula(frame: ONode, rPr: string): string | undefined {
     const object = child(frame, 'draw:object')
     const math = object && this.formulas.get(object)
@@ -1104,9 +1117,19 @@ export class OdtConverter implements DrawHost, TableHost {
         }
       }
     }
+    // (one object may stand in many frames: looked at once)
+    const charts = new Map<string, boolean>()
     for (const object of objects) {
       const math = await readFormula(this.pkg, object)
-      if (math) this.formulas.set(object, math)
+      if (math) {
+        this.formulas.set(object, math)
+        continue
+      }
+      const href = object.attrs['xlink:href']
+      let chart = href === undefined ? undefined : charts.get(href)
+      if (chart === undefined) chart = await this.pkg.isChart(object)
+      if (href !== undefined) charts.set(href, chart)
+      if (chart) this.charts.add(object)
     }
     for (const m of this.st.masterPages.values()) {
       for (const k of ['header', 'footer', 'header-left', 'footer-left', 'header-first', 'footer-first']) if (this.hfEl(m, k)) this.anyHeaders = true

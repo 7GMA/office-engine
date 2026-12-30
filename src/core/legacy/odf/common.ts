@@ -386,6 +386,20 @@ export class OdfPackage {
 
   readonly styles: OdfStyles
 
+  /** an object's content (a chart, an embedded file) did not make it into the converted file */
+  lostObjects = false
+
+  /** whether an embedded object (draw:object) is a chart: its document inline (flat XML) or in a folder of the package */
+  async isChart(object: ONode): Promise<boolean> {
+    const holds = (n: ONode, depth: number): boolean => depth < 6 && n.kids.some((k) => isEl(k) && (k.name === 'office:chart' || holds(k, depth + 1)))
+    if (holds(object, 0)) return true
+    const href = object.attrs['xlink:href']
+    if (!href || !this.zip || /^[a-z][a-z0-9+.-]*:/i.test(href)) return false
+    const path = href.replace(/^\.\//, '').replace(/\/$/, '') + '/content.xml'
+    // (the chart element stands after the styles, which can be long)
+    return this.zip.has(path) && new TextDecoder().decode((await this.zip.bytes(path)).subarray(0, 1 << 20)).includes('<office:chart')
+  }
+
   /** one XML document, not a package: its relative addresses count from the file itself, not from inside it */
   get flat(): boolean {
     return !this.zip
