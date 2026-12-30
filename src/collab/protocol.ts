@@ -341,8 +341,10 @@
  *   a file: see `MARKDOWN_HTML_REV`
  * - 139: a table of an OpenDocument presentation has the line between two cells in both of them, the wider one of the two
  *   and of two as wide the later cell's (each copy converts the upload itself)
+ * - 140: text of a document given a color of its own behind it (`w:shd`) has no highlight any more (`w:highlight` is
+ *   written as none): a copy of before keeps the highlight, which hides the color, and saves the file so.
  */
-export const OPS_REV = 139
+export const OPS_REV = 140
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

@@ -494,7 +494,11 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
       put('highlight', undefined)
       put('shd', undefined)
     } else if (name) put('highlight', el(W + 'highlight', { [val]: name }))
-    else put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
+    else {
+      // (one of its own, or of its style, would hide the shading)
+      put('highlight', el(W + 'highlight', { [val]: 'none' }))
+      put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
+    }
   }
   if ('va' in set) put('vertAlign', set.va ? el(W + 'vertAlign', { [val]: set.va === 'sup' ? 'superscript' : set.va === 'sub' ? 'subscript' : 'baseline' }) : undefined)
 }
