@@ -13,7 +13,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
-import { cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom } from '../../core/xlsx/textrun'
+import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { findLinks, openHref } from '../../core/url'
@@ -480,7 +480,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // vertical Justify and Distributed: wrapped lines over the whole height, as in the grid
       if (text && !rot && valignSpread && whiteSpace) {
         const line = fontPx(own.fontSize, basePx) * 1.2
-        const [high] = wrapHeights([{ text, css: own, width: w - taken - indentOf(rest) - 6 }], base, basePx)
+        const [high] = wrapHeights([{ text, css: own, width: inner }], base, basePx)
         const pitch = spreadPitch(tall - 1, line, Math.round((high - 1) / line))
         if (pitch !== undefined) content = <span style={{ display: 'block', lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }}>{content}</span>
       }
@@ -514,7 +514,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         const tilt = Math.abs(rot) < 90 && !whiteSpace && align === 'left'
         const turned = tilt ? tilted(rot, line) : rotated(rot, () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined), line)
         // (a row of no height of its own grows for it, as the grid's does once it is seen)
-        const high = !m && h === l.rowAxis.def ? Math.max(h, rotatedHeight(text, own, base, basePx, rot)) : tall
+        const high = !m && h === l.rowAxis.def ? Math.max(h, boxedHeight(rotatedHeight(text, own, base, basePx, rot), pads)) : tall
         const side = align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
         content = (
           <div style={{ display: 'flex', height: high - 1, alignItems: (alignItems as string) ?? 'flex-end', justifyContent: side, overflow: tilt ? 'visible' : 'hidden' }}>

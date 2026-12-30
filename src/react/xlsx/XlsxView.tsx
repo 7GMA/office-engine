@@ -55,7 +55,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
-import { cellAlign, cellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
+import { boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
@@ -2390,21 +2390,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const need = rows.map((x) => fontNeed(x.cells))
     const wrapped: Wrapped[] = []
     const rowOf: number[] = []
+    const pads: CellPads[] = []
     rows.forEach(({ r, cells, setRows }, i) => {
       for (const [c, text, si, kind, , runs] of cells) {
-        const css = styles[si] as Record<string, string | number> | undefined
-        const fit = cellFit(css, kind, text)
+        const own = styles[si] as Record<string, string | number> | undefined
+        const fit = cellFit(own, kind, text)
         if (!fit || !cellAsks(fit, merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), !!setRows)) continue
-        if (fit === 'turned') need[i] = Math.max(need[i], rotatedHeight(shownText(text, css), css!, base, basePx, Number(css!.textRotate)))
+        // the box the cell is drawn in (`boxOf`): with what a conditional format gives it, borders and an icon
+        const look = store.look(sheet, r, c)
+        const css = (lookCss(own, look) ?? {}) as Record<string, string | number>
+        const box = cellPads(css)
+        if (fit === 'turned') need[i] = Math.max(need[i], boxedHeight(rotatedHeight(shownText(text, css), css, base, basePx, Number(css.textRotate)), box))
         // (a hidden column shows nothing to make room for)
         else if (!colAxis.hidden(c)) {
-          const width = colAxis.own(c) * colAxis.scale - parseFloat(String(css!.paddingLeft ?? 3)) - parseFloat(String(css!.paddingRight ?? 3))
-          wrapped.push({ text, css: css!, width, parts: runs?.map((x) => ({ t: x.t, css: runCss(x) })) })
+          const width = colAxis.own(c) * colAxis.scale - box.left - box.right - (look?.icon && !look.hide ? ICON_ROOM : 0)
+          wrapped.push({ text, css, width, parts: runs?.map((x) => ({ t: x.t, css: runCss(x) })) })
           rowOf.push(i)
+          pads.push(box)
         }
       }
     })
-    wrapHeights(wrapped, base, basePx).forEach((h, k) => (need[rowOf[k]] = Math.max(need[rowOf[k]], h)))
+    wrapHeights(wrapped, base, basePx).forEach((h, k) => (need[rowOf[k]] = Math.max(need[rowOf[k]], boxedHeight(h, pads[k]))))
     rows.forEach((x, i) => s.needs.set(x.cells, need[i]))
   }
 
@@ -4767,7 +4773,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               // (a cell merged over several rows has them all to show its text: it says the height of none)
               if (merge && merge.r1 > merge.r0) continue
               if (css.textRotate) {
-                const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
+                const turned = Math.min(MAX_FIT_ROW, boxedHeight(rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)), cellPads(css)))
                 h = Math.max(h, turned)
                 if (!own.has(r) && cellAsks('turned', merge, false)) now = Math.max(now, turned)
               } else {
@@ -4776,7 +4782,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 let width = widthOf(c)
                 for (let k = c + 1; across && k <= across.c1; k++) width += widthOf(k)
                 if (across && !width) continue
-                h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - 6, kind !== 1))
+                const box = cellPads(css)
+                h = Math.max(h, boxedHeight(wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - box.left - box.right, kind !== 1), box))
                 unfitted ||= kind !== 1 && !!across
               }
             }

@@ -148,11 +148,24 @@ export const shrinkBy = (text: number, room: number): number => (text > room && 
  * The px a cell's box keeps free of its text at each side: the padding (more of it is an indent) and the width of the
  * cell's own borders. The grid draws a cell's text and measures it for its row's height in the same box.
  */
-export function cellPads(css: CellCss | undefined): { top: number; right: number; bottom: number; left: number } {
+export function cellPads(css: CellCss | undefined): CellPads {
+  // (found once a format: a sheet may hold a hundred thousand wrapped cells of one)
+  let out = css && PADS.get(css)
+  if (out) return out
   const side = (pad: 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft', border: 'borderTop' | 'borderRight' | 'borderBottom' | 'borderLeft', own: number) =>
     parseFloat(String(css?.[pad] ?? own)) + (parseBorder(css?.[border])?.w ?? 0)
-  return { top: side('paddingTop', 'borderTop', 0), right: side('paddingRight', 'borderRight', 3), bottom: side('paddingBottom', 'borderBottom', 1), left: side('paddingLeft', 'borderLeft', 3) }
+  out = { top: side('paddingTop', 'borderTop', 0), right: side('paddingRight', 'borderRight', 3), bottom: side('paddingBottom', 'borderBottom', 1), left: side('paddingLeft', 'borderLeft', 3) }
+  if (css) PADS.set(css, out)
+  return out
 }
+export type CellPads = Readonly<{ top: number; right: number; bottom: number; left: number }>
+const PADS = new WeakMap<CellCss, CellPads>()
+
+/**
+ * The height a row needs for a cell whose text takes `text` px under the bottom padding of a cell without borders (as
+ * the views measure wrapped and turned text): the borders and more padding above and below come on top.
+ */
+export const boxedHeight = (text: number, pads: CellPads): number => text + pads.top + pads.bottom - 1
 
 /**
  * The columns after `left`, up to `right`, whose left gridline a text from `x0` to `x1` px runs over (`pos`: where a
