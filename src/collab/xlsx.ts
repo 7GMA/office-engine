@@ -276,8 +276,8 @@ export class XlsxCollab implements Adapter<XOp> {
           this.undoStack.splice(edit() + 1, 0, own)
           return sent
         }
-        // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
-        const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
+        // (rows / columns moving, or sorted: the name the sheet goes by here, for the formulas others type meanwhile)
+        const name = STRUCTURAL.has(o.op) || o.op === 'sort' || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
         // (a cut says the name of its sheet: what it reads there, should others change the block meanwhile)
         const op = o.op === 'paste' && o.moved ? { ...o, from: { ...o.from, name: this.meta.sheets.find((x) => x.path === o.from.sheet)?.name } } : o
         if (op.op === 'paste' && op.clears) return this.move(this.path(a[0]), op, name)

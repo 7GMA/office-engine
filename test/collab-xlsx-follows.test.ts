@@ -118,8 +118,20 @@ describe('a row inserted into a table in a room', () => {
 
   test('Tab in the last cell of a table with a totals row', async () => {
     const r = await two(sales({ totals: true }))
-    await r.a.client.call('xlsx.addRow', 0, 'Sales', null)
+    await r.a.client.call('xlsx.addRow', 0, 'Sales')
     const s = await same([r.a, r.b])
     expect(s.join()).toContain('0!6,3:0:=Sales[')
+  }, 30000)
+})
+
+describe('a sort in a room', () => {
+  test('a formula typed meanwhile into a row that is sorted keeps what it reads of another sheet', async () => {
+    const r = await two()
+    await Promise.all([
+      r.a.client.call('xlsx.sheetOp', 0, { op: 'sort', range: range('A2:E6'), col: 0 }),
+      r.b.client.call('xlsx.set', 0, [{ ...at('E2'), input: '=Summary!C1&A2' }]),
+    ])
+    const s = await same([r.a, r.b])
+    expect(s.join()).toContain('0!5,4:bagpen:=Summary!C1&A6')
   }, 30000)
 })

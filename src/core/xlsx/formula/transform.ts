@@ -78,6 +78,15 @@ export function translator(text: string): (dr: number, dc: number) => string {
   }
 }
 
+/**
+ * A formula after a sort took its cell `dr` rows on: as a copy of it, but, as in Excel, what it reads of another sheet
+ * stays what it is. `home`: its own sheet, which it may name.
+ */
+export function sortedFormula(text: string, dr: number, home?: string): string {
+  if (!dr) return text
+  return rewrite(text, (t) => (t.t !== 'ref' || (t.ref.sheet !== undefined && !(home !== undefined && sameSheet(t.ref.sheet, home))) ? undefined : translateRef(t, dr, 0)))
+}
+
 /** New [lo, hi] after inserting (delta>0) / deleting (delta<0) at `at`; null when entirely deleted. */
 function shiftSpan(lo: number, hi: number, at: number, delta: number, max: number): [number, number] | null {
   if (delta > 0) {

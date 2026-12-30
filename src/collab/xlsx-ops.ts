@@ -1,5 +1,5 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
-import { columnRenamer, renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
+import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from '../core/xlsx/formula'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
@@ -307,7 +307,7 @@ function sortedRow(range: Range, order: number[]): (r: number, c0: number, c1?: 
  * `order[i]`): what it writes to a cell of one of those rows goes where the row went, a formula it types reading the
  * cells it read. Typed at the same moment as the sort, it was meant for the row, not for the place.
  */
-function overSort(op: XOp, range: Range, order: number[]): XOp {
+function overSort(op: XOp, range: Range, order: number[], name?: string): XOp {
   if (order.length !== range.r1 - range.r0 + 1) return op
   const row = sortedRow(range, order)
   if (op.t === 'set') {
@@ -316,7 +316,7 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
       const r = row(c.r, c.c)
       if (r === c.r) return c
       changed = true
-      const input = isFormula(c) ? '=' + translateFormula(c.input.slice(1), r - c.r, 0) : c.input
+      const input = isFormula(c) ? '=' + sortedFormula(c.input.slice(1), r - c.r, name) : c.input
       return { ...c, r, input }
     })
     return changed ? { ...op, cells } : op
@@ -458,7 +458,7 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   // the block a cut is to move is where `prior` put it (the same rule as for a cut waiting to be pasted: `carryCut`)
   const change = relocationOf(prior)
   if (change && op.t === 'sheet' && op.op.op === 'paste' && op.op.moved && !(change.kind === 'drop' && change.sheet === op.sheet)) return followCutOf(op, op.op, prior, change)
-  if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order)
+  if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order, prior.name)
   if (prior.t === 'book') {
     if (prior.op.op === 'delete') {
       // What was asked of the sheet is asked of nothing: a sheet added since may have its file name. (A sheet added

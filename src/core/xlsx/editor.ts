@@ -36,7 +36,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -6002,7 +6002,7 @@ export class XlsxEditor {
         const f = d.formulas.get((range.r0 + i) * MAX_COL + c)
         if (f === undefined) continue
         before.push([(range.r0 + i) * MAX_COL + c, f])
-        after.push([(range.r0 + at[i]) * MAX_COL + c, translateFormula(f, at[i] - i, 0)])
+        after.push([(range.r0 + at[i]) * MAX_COL + c, sortedFormula(f, at[i] - i, this.wb.sheets[sheet].name)])
       }
     }
     const moved = this.sortedComments(this.wb.sheets[sheet].path, range, at)
@@ -6072,7 +6072,7 @@ export class XlsxEditor {
     for (const [key, f] of now) {
       const i = Math.floor(key / MAX_COL) - r0
       moved.drop.push([key, f])
-      moved.put.push([(r0 + at[i]) * MAX_COL + (key % MAX_COL), translateFormula(f, at[i] - i, 0)])
+      moved.put.push([(r0 + at[i]) * MAX_COL + (key % MAX_COL), sortedFormula(f, at[i] - i, this.wb.sheets[sheet].name)])
     }
     // the cells of each row in the columns of the range, as they are
     const cut = (row: unknown[] | undefined): [number, number] => {

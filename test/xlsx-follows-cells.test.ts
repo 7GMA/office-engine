@@ -218,3 +218,32 @@ describe('a row inserted into a table gets the formulas of its calculated column
     expect(await column(o, 'D4')).toEqual(['=B4*C4*$G$12'])
   })
 })
+
+describe('a sort leaves what a formula reads of another sheet (#1235)', () => {
+  test('other sheets and 3-D stay; its own row, its own sheet named and names as before; Undo', async () => {
+    const o = await open({
+      names: '<definedName name="Rate">April!$B$2</definedName>',
+      sheets: [
+        { name: 'May', rows: rows([['Shop', 'April', 'Own', 'Named', 'Other'], ...['River', 'Bridge', 'Market'].map((shop, i) => [shop, { f: `April!B${i + 2}` }, { f: `LEN(A${i + 2})` }, { f: `LEN(May!A${i + 2})+Rate*0` }, { f: `SUM(April:June!B${i + 2})+April!$B$2*0` }])]) },
+        { name: 'April', rows: rows([['Shop', 'Sales'], ['', 700], ['', 650], ['', 500]]) },
+        { name: 'June', rows: rows([['']]) },
+      ],
+    })
+    await o.load(1)
+    const sort = () => o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: range('A2:E4'), col: 0 }])
+    const col = (c: string) => formulas(o, 0, `${c}2`, `${c}3`, `${c}4`)
+    const before = [await col('B'), await col('E'), await shown(o, 0, 'A2', 'B2', 'B3', 'B4')]
+    await sort()
+    expect(await shown(o, 0, 'A2', 'A3', 'A4')).toEqual(['Bridge', 'Market', 'River'])
+    // each row still reads what it read: a reference to another sheet is not moved with the row
+    expect(await col('B')).toEqual(['=April!B3', '=April!B4', '=April!B2'])
+    expect(await shown(o, 0, 'B2', 'B3', 'B4')).toEqual(['650', '500', '700'])
+    expect(await col('C')).toEqual(['=LEN(A2)', '=LEN(A3)', '=LEN(A4)'])
+    expect(await col('D')).toEqual(['=LEN(May!A2)+Rate*0', '=LEN(May!A3)+Rate*0', '=LEN(May!A4)+Rate*0'])
+    expect((await col('E'))[2]).toBe('=SUM(April:June!B2)+April!$B$2*0')
+    await undo(o)
+    expect([await col('B'), await col('E'), await shown(o, 0, 'A2', 'B2', 'B3', 'B4')]).toEqual(before)
+    await redo(o)
+    expect(await shown(o, 0, 'B2', 'B3', 'B4')).toEqual(['650', '500', '700'])
+  })
+})
