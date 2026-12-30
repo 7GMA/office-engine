@@ -430,11 +430,39 @@ describe('ods → xlsx: formulas and number formats', () => {
       ['oooc:=SUM([.A1:.B2])', 'SUM(A1:B2)'],
       ['msoxl:=SUM(A1:B2)', 'SUM(A1:B2)'],
       ['of:=TRUE()', 'TRUE()'],
+      // a row number alone is the whole row there, #REF! in Excel (#1406)
+      ['of:=INDEX([.A1:.C3];2)', 'INDEX(A1:C3,2,0)'],
+      ["of:=SUM(INDEX([$'My; Sheet'.$A$1:.$C$3];MATCH([.E1];[.A1:.A3];0)))", "SUM(INDEX('My; Sheet'!$A$1:$C$3,MATCH(E1,A1:A3,0),0))"],
+      ['of:=INDEX([.A:.C];2)+index([.2:.9];1)', 'INDEX(A:C,2,0)+INDEX(2:9,1,0)'],
+      ['of:=INDEX([.A1:.C3];([.E1]=1)AND([.E2]=2))', 'INDEX(A1:C3,AND((E1=1),(E2=2)),0)'],
+      ['of:=INDEX([.A1:.C3];2;1)', 'INDEX(A1:C3,2,1)'],
+      ['of:=INDEX([.A1:.C3];2;)', 'INDEX(A1:C3,2,)'],
+      ['of:=INDEX([.A1:.A3];2)&INDEX([.A1:.C1];2)&INDEX([.A1];1)', 'INDEX(A1:A3,2)&INDEX(A1:C1,2)&INDEX(A1,1)'],
+      ['of:=INDEX([.A:.A];2)&INDEX([.2:.2];1)&INDEX(Prices;2)', 'INDEX(A:A,2)&INDEX(2:2,1)&INDEX(Prices,2)'],
+      ['of:=INDEX({1;2|3;4};2)', 'INDEX({1,2;3,4},2)'],
+      ['of:=MATCH([.A1:.C3];2)', 'MATCH(A1:C3,2)'],
       ['of:Err:502', undefined],
       ['of:=SUM(1;2', undefined],
     ]
     for (const [odf, xl] of cases) expect([odf, excelFormula(odf)]).toEqual([odf, xl])
     expect(excelFormula("of:=['Old name'.A1]", (s) => (s === 'Old name' ? 'New' : s))).toBe('New!A1')
+  })
+
+  test('INDEX with a row number alone keeps the whole row, here and in the file saved (#1406)', async () => {
+    const c = (v: number, more = '') => `<table:table-cell ${more} office:value-type="float" office:value="${v}"><text:p>${v}</text:p></table:table-cell>`
+    const matrix = 'table:number-matrix-columns-spanned="2" table:number-matrix-rows-spanned="1"'
+    const book = await openBook(
+      await ods(
+        `<table:table table:name="S"><table:table-row>${c(1)}${c(2)}${c(7, 'table:formula="of:=SUM(INDEX([.A1:.B2];2))"')}</table:table-row>` +
+          `<table:table-row>${c(3)}${c(4)}${c(3, `table:formula="of:=INDEX([.A1:.B2];2)" ${matrix}`)}${c(4)}</table:table-row></table:table>`,
+      ),
+    )
+    expect((await book.sheet(0)).row(0, 4)).toEqual(['1', '2', '7', ''])
+    await book.engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '30' }]])
+    const after = await book.sheet(0)
+    expect([after.text(0, 2), after.text(1, 2), after.text(1, 3)]).toEqual(['34', '30', '4'])
+    const saved = await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))
+    expect(await saved.text('xl/worksheets/sheet1.xml')).toContain('SUM(INDEX(A1:B2,2,0))')
   })
 
   test('data styles to Excel number formats', () => {

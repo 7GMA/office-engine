@@ -769,6 +769,40 @@ describe('lookup & reference', () => {
       ['LOOKUP(0,E1:E5,F1:F5)', E('#N/A')],
     ]))
 
+  test('INDEX of cells of several rows and columns needs both numbers (#1406)', () => {
+    const ref = E('#REF!')
+    checks([
+      ['INDEX(A1:E5,2)', ref],
+      ['INDEX(A1:E5,0)', ref],
+      ['INDEX(A1:E5,)', ref],
+      ['INDEX(A:E,2)', ref],
+      ['INDEX(OFFSET(A1,0,0,5,5),2)', ref],
+      ['LET(x,A1:E5,INDEX(x,2))', ref],
+      ['SUM(INDEX(A1:E5,2))', ref],
+      ['SUM(A1:INDEX(A1:E5,2))', ref],
+      ['SUM(INDEX(A1:E5,{1;2}))', ref],
+      ['IFERROR(INDEX(A1:E5,2),"none")', 'none'],
+      ['ISREF(INDEX(A1:E5,2))', false],
+      ['INDEX(A1:E5,"x")', E('#VALUE!')],
+      ['INDEX(A1:E5,-1)', E('#VALUE!')],
+      // the column number said, or its place left empty: the whole row; the row number so: the whole column
+      ['SUM(INDEX(A1:E5,2,0))', 23],
+      ['SUM(INDEX(A1:E5,2,))', 23],
+      ['SUM(INDEX(A1:E5,,1))', 150],
+      ['SUM(INDEX(A1:E5,2,,1))', 23],
+      ['COLUMNS(INDEX(A1:E5,2,0))', 5],
+      // one row or one column: the place along it
+      ['INDEX(A1:A5,2)', 20],
+      ['INDEX(A1:E1,5)', 1],
+      ['INDEX(A2,1)', 20],
+      ['INDEX((A1:A5,A1:E5),2)', 20],
+      ['SUM(BYROW(A1:E5,LAMBDA(r,INDEX(r,1))))', 150],
+      // an array, not cells: one number is the whole row
+      ['SUM(INDEX({1,2;3,4},2))', 7],
+      ['SUM(INDEX(FILTER(A1:E5,A1:A5>10),1))', 23],
+    ])
+  })
+
   test('ROW / COLUMN / ROWS / COLUMNS / OFFSET / INDIRECT', () =>
     checks([
       ['ROW()', 20],
