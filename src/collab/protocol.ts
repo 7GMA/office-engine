@@ -275,14 +275,14 @@
  *   typed or pasted with bare letters (`0 kg`) goes into the style table with them quoted (`quotedFormat`), and shows so;
  *   and a formula is taken in as Excel reads it (`formula/excel.ts`): a long dash or a space before a bracket is mended,
  *   `A1:.A9`, `A2:A` and an optional parameter of LAMBDA are written as a file writes them, a name of LET that is a cell's
- *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text. In a presentation, a connector
- *   duplicated with its shapes is joined to the copies, and one moved or resized without them lets go (a copy of before
- *   leaves its ends as they were); a first slide of a deck without any takes the title layout. Pasted and duplicated
- *   shapes bring their animations, and the paragraph numbers of the animations follow a text that is edited: a copy of
- *   before writes neither (`PRec.timing` carries them when they are taken back). A paste also brings table styles and 3D
- *   models, and takes a custom show the deck lacks off what it pastes
+ *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text
+ * - 127: in a presentation, a connector duplicated with its shapes is joined to the copies, and one moved or resized
+ *   without them lets go (a copy of before leaves its ends as they were); a first slide of a deck without any takes the
+ *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
+ *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back). A paste
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes
  */
-export const OPS_REV = 126
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
