@@ -70,6 +70,17 @@ describe('a list added to a cell goes with it, and the list below is counted aga
     d.close()
   })
 
+  test('a list pasted on a new line of the cell', async () => {
+    const d = await load(await bareDocx(TABLE + item('Call') + item('Buy'), LIST))
+    opEnter(d.ed, at(d, '0.2.1.0', 4))
+    await d.settle()
+    d.ed.pasteRich(at(d, '0.2.1.1'), { files: [], getData: (t: string) => (t === 'text/html' ? '<ol><li>Floor</li><li>Stairs</li></ol>' : '') } as unknown as DataTransfer)
+    await same(d, '1.Floor 2.Stairs 3.Call 4.Buy')
+    op(d, '0.2.1.0', 'delRow')
+    await same(d, '1.Call 2.Buy')
+    d.close()
+  })
+
   test('one of two tables in a content control: the list in the other one stays', async () => {
     const d = await load(await bareDocx(`<w:sdt><w:sdtContent>${TABLE}${para('between')}${TABLE}</w:sdtContent></w:sdt>${item('Call')}`, LIST))
     await add(d, '0.2.1.0', '0.2.1.1')
