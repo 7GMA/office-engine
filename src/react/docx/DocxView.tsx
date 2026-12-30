@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageSetup, Paragraph, Table } from '../../core/docx/types'
+import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageBorders, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
-import { borderCss } from '../../core/docx/styles'
+import { screenLine, type LineSide } from '../../core/docx/border-lines'
 import { isHidden } from '../../core/docx/table-look'
 import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
@@ -80,6 +80,13 @@ const MAX_SHOWN_MATCHES = 5000
  * field over paragraphs, or (`part`) a header or footer
  */
 type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[] } }
+
+/** the style of the element that draws the lines around a page */
+function pageLines(pb: PageBorders): CSSProperties {
+  const sides = (['top', 'right', 'bottom', 'left'] as LineSide[]).map((side) => (pb[side as 'top'] ? screenLine(pb[side as 'top']!, side) : undefined))
+  const layers = sides.flatMap((s) => s?.layer ?? [])
+  return { borderTop: sides[0]?.border, borderRight: sides[1]?.border, borderBottom: sides[2]?.border, borderLeft: sides[3]?.border, ...(layers.length ? { background: layers.join(', ') } : {}) }
+}
 
 /** the elements drawn for the paragraphs that have no address, by `drawnKey` (header rows shown again left out) */
 function drawnUnaddressed(root: Element): Map<string, HTMLElement[]> {
@@ -2811,7 +2818,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
             contentEditable={false}
             style={{
               left: `${box[0] - half(pb.left?.w)}pt`, top: `${box[1] - half(pb.top?.w)}pt`, width: `${box[2] - box[0] + half(pb.left?.w) + half(pb.right?.w)}pt`, height: `${box[3] - box[1] + half(pb.top?.w) + half(pb.bottom?.w)}pt`,
-              borderTop: borderCss(pb.top), borderRight: borderCss(pb.right), borderBottom: borderCss(pb.bottom), borderLeft: borderCss(pb.left),
+              ...pageLines(pb),
             }}
           />
         )}

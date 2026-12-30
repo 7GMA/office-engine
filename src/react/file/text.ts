@@ -8,6 +8,7 @@ import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { plainLine } from '../../core/docx/border-lines'
 import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
@@ -1087,7 +1088,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   const fill = ctx.fills ? fillCss(c.of.shd) : ''
   let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
   // (another program has no style sheet for them: the cell says its fill and its lines)
-  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
+  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(plainLine(c.of.borders[side[0] as 't']!))}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
   const scope = tag === 'th' ? ' scope="col"' : ''
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))

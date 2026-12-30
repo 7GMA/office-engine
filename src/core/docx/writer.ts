@@ -3,6 +3,7 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { sizeOf, styleOf } from './border-lines'
 import { fitControls } from './control-kinds'
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { fixMoves, hasMoves } from './moves'
@@ -3244,15 +3245,18 @@ export async function addLink(doc: DocxDocument, url: string): Promise<string> {
 
 // ---------------------------------------------------------------- tables
 
-const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', dashed: 'dashed', dotted: 'dotted', double: 'double' })
+// (a name of the model that is not one of CSS is Word's own)
+const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', ridge: 'threeDEmboss', groove: 'threeDEngrave' })
 
 /** a border element from a CSS line ('0.5pt solid #000000', 'none') */
 export function borderXml(W: string, side: string, css: string): string {
   const m = /^([\d.]+)pt\s+(\w+)\s+(#[0-9a-fA-F]{6}|\w+)/.exec(css.trim())
   if (!m || css.trim() === 'none') return `<${W}${side} ${W}val="nil"/>`
-  const sz = Math.max(2, Math.min(96, Math.round(Number(m[1]) * 8)))
+  const style = styleOf(CSS_TO_LINE[m[2]] ?? m[2])
+  // (the CSS width is that of the whole border, w:sz that of one of its lines)
+  const sz = Math.max(2, Math.min(96, Math.round(sizeOf(style, Number(m[1])) * 8)))
   const color = m[3].startsWith('#') ? m[3].slice(1).toUpperCase() : 'auto'
-  return `<${W}${side} ${W}val="${CSS_TO_LINE[m[2]] ?? 'single'}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
+  return `<${W}${side} ${W}val="${style === 'solid' ? 'single' : style}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
 
 /** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */

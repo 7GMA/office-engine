@@ -1,5 +1,6 @@
 import { applyTint, BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
+import { lineCount, styleOf, thickness } from './border-lines'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
@@ -44,19 +45,15 @@ export function shading(el: XEl | undefined): string | undefined {
   return rgbToHex(back.map((c, i) => c + (fore[i] - c) * share) as RGB)
 }
 
-const BORDER_STYLE: Record<string, string> = dict({
-  single: 'solid', thick: 'solid', double: 'double', dotted: 'dotted', dashed: 'dashed', dotDash: 'dashed',
-  dotDotDash: 'dotted', triple: 'double', thinThickSmallGap: 'double', thickThinSmallGap: 'double',
-  wave: 'solid', dashSmallGap: 'dashed', outset: 'outset', inset: 'inset',
-})
-
 export function border(el: XEl | undefined): Border | undefined | null {
   if (!el) return undefined
   const v = el.a.val
   if (!v || v === 'nil' || v === 'none') return null
-  const w = Math.max(0.5, (num(el.a.sz) ?? 4) / 8)
+  const style = styleOf(v)
+  // (a single line is no thinner than half a point, a line of one of several than Word's thinnest)
+  const sz = Math.max(lineCount(style) > 1 ? 0.25 : 0.5, (num(el.a.sz) ?? 4) / 8)
   const space = num(el.a.space)
-  return { w: v === 'double' ? Math.max(w, 2.25) : w, style: BORDER_STYLE[v] ?? 'solid', color: hexColor(el.a.color) ?? '#000000', ...(space ? { space: Math.max(0, Math.min(space, 31)) } : {}) }
+  return { w: thickness(style, sz), style, color: hexColor(el.a.color) ?? '#000000', ...(space ? { space: Math.max(0, Math.min(space, 31)) } : {}) }
 }
 
 export const borderCss = (b: Border | null | undefined): string | undefined =>

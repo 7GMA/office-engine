@@ -13,6 +13,7 @@ import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
+import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
 import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
@@ -180,18 +181,27 @@ const emphasis = (em: NonNullable<RunStyle['em']>): CSSProperties => ({
 /** the line through the text is not the color of the one under it: it is drawn by an element of its own (CSS has one color for both) */
 const struckApart = (s: RunStyle) => !!s.uc && !!s.u && s.u !== 'none' && (!!s.strike || !!s.dstrike)
 
+/** a line of a box on screen, in a color CSS takes */
+const screenBorder = (b: Border, side: LineSide) => screenLine({ ...b, color: cssColor(b.color) ?? 'currentColor' }, side)
+/** a layer of a `background` taken apart: its image, and its position, size and repetition */
+const imageOf = (layer: string) => layer.slice(0, layer.indexOf('") ') + 2)
+const placeOfLayer = (layer: string): string[] => layer.slice(imageOf(layer).length + 1).split(/ \/ | (?=repeat-|border-box)/)
+
 /**
  * The box around a run (w:bdr). It takes no room of the line: what it adds on a side goes off its margin there. `l`,
  * `r`: the text before or after it has the same box, which goes on around it.
  */
 function runBoxCss(b: Border, l: boolean, r: boolean): CSSProperties {
-  const line = `${b.w}pt ${b.style} ${cssColor(b.color) ?? 'currentColor'}`
+  const sides = (['top', 'bottom', ...(l ? [] : ['left']), ...(r ? [] : ['right'])] as LineSide[]).map((side) => screenBorder(b, side))
+  const line = sides[0].border
+  const layers = sides.flatMap((s) => s.layer ?? [])
   const space = b.space ?? 0
   const out = `${-(b.w + space)}pt`
   return {
     // (sides of the line, not of the page: the text of a cell can be turned)
     borderBlock: line,
     paddingBlock: `${space}pt`,
+    ...(layers.length ? { backgroundImage: layers.map(imageOf).join(', '), backgroundPosition: layers.map((x) => placeOfLayer(x)[0]).join(', '), backgroundSize: layers.map((x) => placeOfLayer(x)[1]).join(', '), backgroundRepeat: layers.map((x) => placeOfLayer(x)[2]).join(', '), backgroundOrigin: 'border-box', backgroundClip: 'border-box' } : {}),
     ...(l ? {} : { borderInlineStart: line, paddingInlineStart: `${space}pt`, marginInlineStart: out }),
     ...(r ? {} : { borderInlineEnd: line, paddingInlineEnd: `${space}pt`, marginInlineEnd: out }),
     boxDecorationBreak: 'clone',
@@ -212,7 +222,14 @@ function boxSides(runs: Inline[], i: number): string {
 }
 const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'text' || x.t === 'ref' || x.t === 'field') ? x.s.bdr : undefined)
 /** the style of a run with its box, `sides` of which its neighbours go on with */
-const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => (s.bdr ? { ...css, ...runBoxCss(s.bdr, sides.includes('l'), sides.includes('r')) } : css)
+const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => {
+  if (!s.bdr) return css
+  const box = runBoxCss(s.bdr, sides.includes('l'), sides.includes('r'))
+  if (!box.backgroundImage) return { ...css, ...box }
+  // (drawn lines are images over the run's fill)
+  const { background, ...rest } = css
+  return { ...rest, backgroundColor: background as string | undefined, ...box }
+}
 
 /** a letter, a number or a sign, with the marks that belong to it: what has an emphasis mark */
 const MARKED = /([\p{L}\p{N}\p{S}]\p{M}*)/u
@@ -382,22 +399,35 @@ function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
 function paraBoxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean): CSSProperties {
   const { ps } = p
   const { joinTop, joinBottom, hang } = frame
-  const line = (x: ParaStyle['bTop']) => (x ? `${x.w}pt ${x.style} ${cssColor(x.color) ?? 'currentColor'}` : 'none')
+  const layers: string[] = []
+  const line = (x: ParaStyle['bTop'], side: LineSide) => {
+    if (!x) return 'none'
+    const shown = screenBorder(x, side)
+    if (shown.layer) layers.push(shown.layer)
+    return shown.border
+  }
   const side = (x: ParaStyle['bLeft'], ind: number | undefined, out: number) => `${+(Math.max(0, ind ?? 0) - out - (x ? x.w + (x.space ?? 0) : 0)).toFixed(3)}pt`
   // (of a right-to-left paragraph the start is its right, see `paraCss`)
   const [indL, indR] = ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]
   const room = borderRoom(ps, joinTop, joinBottom)
   const [above, below] = [css.paddingTop ?? '0pt', css.paddingBottom ?? '0pt']
+  const [top, right, bottom, left] = [
+    first ? line(joinTop ? ps.bBetween : ps.bTop, 'top') : 'none',
+    line(ps.bRight, 'right'),
+    last && !joinBottom ? line(ps.bBottom, 'bottom') : 'none',
+    line(ps.bLeft, 'left'),
+  ]
   return {
     paddingTop: room.top ? `calc(${above} + ${room.top}pt)` : css.paddingTop,
     paddingBottom: room.bottom ? `calc(${below} + ${room.bottom}pt)` : css.paddingBottom,
     background: undefined,
     '--docx-box': `${first && !joinTop ? above : '0pt'} ${side(ps.bRight, indR, hang.r)} ${last && !joinBottom ? below : '0pt'} ${side(ps.bLeft, indL, -hang.l)}`,
-    '--docx-box-fill': css.background ?? 'none',
-    '--docx-box-t': first ? line(joinTop ? ps.bBetween : ps.bTop) : 'none',
-    '--docx-box-r': line(ps.bRight),
-    '--docx-box-b': last && !joinBottom ? line(ps.bBottom) : 'none',
-    '--docx-box-l': line(ps.bLeft),
+    // (lines that are drawn are layers over the fill)
+    '--docx-box-fill': layers.length ? [...layers, css.background].filter(Boolean).join(', ') : (css.background ?? 'none'),
+    '--docx-box-t': top,
+    '--docx-box-r': right,
+    '--docx-box-b': bottom,
+    '--docx-box-l': left,
   } as CSSProperties
 }
 
@@ -1181,6 +1211,16 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
     const goesOn = !!start && (start.b > 0 || start.l > 0)
     const lines = [tint(c.tc ?? t.rows[ri].tc), crossed(c)].filter(Boolean).join(', ')
     const look = shownCell(t, c)
+    const drawn: { side: LineSide; w: number; layer: string }[] = []
+    const lineOf = (css: string | undefined, side: LineSide) => {
+      const b = parseLine(css)
+      if (!b) return css
+      const shown = screenBorder(b, side)
+      if (shown.layer) drawn.push({ side, w: b.w, layer: shown.layer })
+      return shown.border
+    }
+    const borders = { borderTop: lineOf(look.borders.t, 'top'), borderRight: lineOf(look.borders.r, 'right'), borderBottom: lineOf(look.borders.b, 'bottom'), borderLeft: lineOf(look.borders.l, 'left') }
+    const half = (side: LineSide) => `${-(drawn.find((d) => d.side === side)?.w ?? 0) / 2}pt`
     return (
     <td
       data-tc={c.tc?.k}
@@ -1191,13 +1231,13 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
       contentEditable={(rest || (goesOn && !shown.length)) && ctx.editable ? false : undefined}
+      // (lines CSS cannot draw in a table: see `td[data-drawn]`)
+      data-drawn={drawn.length ? '' : undefined}
       style={{
+        ...(drawn.length ? ({ '--docx-lines': drawn.map((d) => d.layer).join(', '), '--docx-lines-at': `${half('top')} ${half('right')} ${half('bottom')} ${half('left')}` } as CSSProperties) : {}),
         // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
         direction: t.bidi ? 'ltr' : undefined,
-        borderTop: look.borders.t,
-        borderRight: look.borders.r,
-        borderBottom: look.borders.b,
-        borderLeft: look.borders.l,
+        ...borders,
         background: lines ? [lines, cssColor(c.shd)].filter(Boolean).join(' ') : cssColor(c.shd),
         ...inkOver(c.shd),
         verticalAlign: goesOn || (stop && stop.b < c.blocks.length) ? 'top' : c.vAlign,

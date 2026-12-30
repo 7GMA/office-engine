@@ -1303,9 +1303,9 @@ class Flow {
     if (pbr && box) {
       const [x1, y1, x2, y2] = box.map((v) => v * PX)
       if (pbr.top) items.push(...borderLine(pbr.top, x1, y1, x2, y1))
-      if (pbr.bottom) items.push(...borderLine(pbr.bottom, x1, y2, x2, y2))
+      if (pbr.bottom) items.push(...borderLine(pbr.bottom, x1, y2, x2, y2, true))
       if (pbr.left) items.push(...borderLine(pbr.left, x1, y1, x1, y2))
-      if (pbr.right) items.push(...borderLine(pbr.right, x2, y1, x2, y2))
+      if (pbr.right) items.push(...borderLine(pbr.right, x2, y1, x2, y2, true))
     }
     // header and footer, with the page's fields; their floats (watermarks, logos) by the page
     const ids = this.hfIds(p)

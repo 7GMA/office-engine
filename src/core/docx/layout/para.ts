@@ -23,6 +23,7 @@ import { highlight, languageOf } from '../../syntax'
 import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
+import { strips, WAVE, wavePath } from '../border-lines'
 import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 import { Tagger, type ParaTags } from './tags'
@@ -1458,21 +1459,48 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   close(x)
 }
 
-/** a border's line from (x1, y1) to (x2, y2): solid, double, dotted, dashed */
-export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: number): DrawItem[] {
+/**
+ * A border's line from (x1, y1) to (x2, y2): the middle of the whole. `inner`: the box it is a side of lies above it or
+ * left of it (its bottom or right side), so its outer lines are the lower or right ones.
+ */
+export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: number, inner = false): DrawItem[] {
   const c = color(b.color) ?? { r: 0, g: 0, b: 0, a: 1 }
   const w = b.w * PX
   const paint = { t: 'color' as const, color: c }
-  const d: Seg[] = [{ k: 'M', x: x1, y: y1 }, { k: 'L', x: x2, y: y2 }]
-  if (b.style === 'double') {
-    const t = Math.max(w / 3, 0.5)
-    const vertical = x1 === x2
-    const off = (w - t) / 2
-    const at = (o: number): Seg[] => (vertical ? [{ k: 'M', x: x1 + o, y: y1 }, { k: 'L', x: x2 + o, y: y2 }] : [{ k: 'M', x: x1, y: y1 + o }, { k: 'L', x: x2, y: y2 + o }])
-    return [{ t: 'path', d: at(-off), stroke: { paint, width: t } }, { t: 'path', d: at(off), stroke: { paint, width: t } }]
+  const length = Math.hypot(x2 - x1, y2 - y1)
+  const [ux, uy] = length ? [(x2 - x1) / length, (y2 - y1) / length] : [1, 0]
+  // (across the line, from its outer side inward)
+  const flip = inner ? -1 : 1
+  const [nx, ny] = y1 === y2 ? [0, flip] : x1 === x2 ? [flip, 0] : [-uy * flip, ux * flip]
+  const point = (along: number, across: number) => ({ x: x1 + ux * along + nx * across, y: y1 + uy * along + ny * across })
+  const out: DrawItem[] = []
+  for (const s of strips(b.style, b.w)) {
+    const own = s.w * PX
+    const at = s.at * PX - w / 2
+    if (s.wave) {
+      const amp = s.wave * PX
+      const d = wavePath(length, at + (own + amp) / 2, amp, WAVE * PX).map((g): Seg => {
+        if (g.k === 'Z') return g
+        const end = point(g.x, g.y)
+        if (g.k !== 'C') return { k: g.k, ...end }
+        const [a, q] = [point(g.x1, g.y1), point(g.x2, g.y2)]
+        return { k: 'C', x1: a.x, y1: a.y, x2: q.x, y2: q.y, ...end }
+      })
+      out.push({ t: 'path', d, stroke: { paint, width: own } })
+    } else if (s.slant && s.dash) {
+      const lean = s.slant * PX
+      const d: Seg[] = []
+      for (let x = 0, i = 0; x < length; x += (s.dash[i] + s.dash[i + 1]) * PX, i = (i + 2) % s.dash.length) {
+        const l = Math.min(s.dash[i] * PX, length - x)
+        d.push({ k: 'M', ...point(x + lean, at) }, { k: 'L', ...point(x + lean + l, at) }, { k: 'L', ...point(x + l, at + own) }, { k: 'L', ...point(x, at + own) }, { k: 'Z' })
+      }
+      out.push({ t: 'path', d, fill: paint })
+    } else {
+      const off = at + own / 2
+      out.push({ t: 'path', d: [{ k: 'M', ...point(0, off) }, { k: 'L', ...point(length, off) }], stroke: { paint, width: own, ...(s.dash ? { dash: s.dash.map((v) => v * PX) } : {}) } })
+    }
   }
-  const dash = b.style === 'dotted' ? [w, w * 1.5] : b.style === 'dashed' ? [w * 4, w * 2] : undefined
-  return [{ t: 'path', d, stroke: { paint, width: w, ...(dash ? { dash } : {}) } }]
+  return out
 }
 
 const sameBorder = (a: Border, b: Border) => a === b || (a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
@@ -1481,7 +1509,7 @@ const sameBorder = (a: Border, b: Border) => a === b || (a.w === b.w && a.style 
 function boxLines(b: Border, l: number, r: number, t: number, bottom: number): DrawItem[] {
   const d = ((b.space ?? 0) + b.w / 2) * PX
   const [x1, x2, y1, y2, half] = [l - d, r + d, t - d, bottom + d, (b.w * PX) / 2]
-  return [borderLine(b, x1 - half, y1, x2 + half, y1), borderLine(b, x1 - half, y2, x2 + half, y2), borderLine(b, x1, y1, x1, y2), borderLine(b, x2, y1, x2, y2)].flat()
+  return [borderLine(b, x1 - half, y1, x2 + half, y1), borderLine(b, x1 - half, y2, x2 + half, y2, true), borderLine(b, x1, y1, x1, y2), borderLine(b, x2, y1, x2, y2, true)].flat()
 }
 
 const isParaEnd = (m: MPara, ln: Line) => ln.to.s >= m.segs.length
