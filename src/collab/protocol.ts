@@ -275,7 +275,10 @@
  *   typed or pasted with bare letters (`0 kg`) goes into the style table with them quoted (`quotedFormat`), and shows so;
  *   and a formula is taken in as Excel reads it (`formula/excel.ts`): a long dash or a space before a bracket is mended,
  *   `A1:.A9`, `A2:A` and an optional parameter of LAMBDA are written as a file writes them, a name of LET that is a cell's
- *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text
+ *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text. The options a pattern begins with
+ *   (`(?i)`), REGEXEXTRACT with return mode 1, VDB from a part of a period and INDEX with one number over a block give
+ *   what Excel gives: a copy of before would sort and filter by other results. In a document, a numbered list pasted from
+ *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
  * - 127: in a spreadsheet, cells cut that hold a whole end of a range take that end along; a duplicated
  *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
  *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves

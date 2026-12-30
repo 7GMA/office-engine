@@ -30,7 +30,8 @@ import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
-import { CELL_TOO_LONG, MAX_CELL_TEXT } from './limits'
+import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from './format-limit'
+import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
@@ -947,6 +948,9 @@ function edgesAt(lines: NonNullable<FmtPatch['lines']>, R: Range, r: number, c: 
   return out
 }
 
+/** whether cells, rows or columns can have other formats before the change than after it */
+const reformats = (ch: Change) => !!(ch.restyle || ch.lay || ch.full || ch.follow) || ch.cells.some((c) => (c.prev?.[2] ?? 0) !== (c.next?.[2] ?? 0))
+
 class StyleEditor {
   nodes: RChild[]
   root: RNode
@@ -963,6 +967,8 @@ class StyleEditor {
   /** per list of `<numFmt>`: what its first `read` say (see `numFmts`) */
   private codes = new WeakMap<RNode[], NumFmts>()
   changed = false
+  /** told when a cell is about to get a number format by its code */
+  onNumFmt?: () => void
 
   constructor(xml: string) {
     this.nodes = parseRaw(xml)
@@ -1011,6 +1017,24 @@ class StyleEditor {
       n.max = Math.max(n.max, id)
     }
     return n
+  }
+
+  /** how many number formats the table lists, used or not */
+  get listedFormats(): number {
+    return this.entries(kidOf(this.root, 'numFmts'), 'numFmt').length
+  }
+
+  /** how many number formats a file has whose cells have the formats `xfs`: those, and the ones with a number of Excel's own, which stay */
+  fileFormats(xfs: Iterable<number>): number {
+    const { byId } = this.numFmts()
+    const list = this.entries(kidOf(this.root, 'cellXfs'), 'xf')
+    const ids = new Set<number>()
+    for (const id of byId.keys()) if (id < FIRST_OWN_FORMAT) ids.add(id)
+    for (const i of xfs) {
+      const id = Number((list[i] && getAttr(list[i], 'numFmtId')) ?? 0) || 0
+      if (byId.has(id)) ids.add(id)
+    }
+    return ids.size
   }
 
   private append(sectionName: string, node: RNode): number {
@@ -1092,6 +1116,7 @@ class StyleEditor {
 
   /** the index of the format `spec` says, in this workbook's table (appended when it has none like it) */
   adopt(spec: XfSpec): number {
+    if (spec.numFmt !== undefined) this.onNumFmt?.()
     const x = parseRaw(spec.xf)[0] as RNode
     // (where the entry it was taken from had no such index, none is added: the same entry is the same text)
     const put = (section: string, attr: string, text: string | undefined) => {
@@ -1130,6 +1155,7 @@ class StyleEditor {
   }
 
   derive(xfIndex: number, patch: FmtPatch): number {
+    if (patch.numFmt !== undefined) this.onNumFmt?.()
     const key = xfIndex + JSON.stringify(patch)
     const hit = this.cache.get(key)
     if (hit !== undefined) return hit
@@ -2001,6 +2027,43 @@ export class XlsxEditor {
     const joins = join && top?.comment && top.cm!.after[0][0] === one.parent ? top.step : undefined
     this.newStep({ sheet, cells: [], range, cm: { before: [[key, before], ...replies.map((r): [string, DocComment] => [r.id, r])], after: [[key, after], ...replies.map((r): [string, null] => [r.id, null])] }, comment: true, ...(joins !== undefined ? { joins } : {}) })
     return { sheet, range, step: this.steps, recalc: [] }
+  }
+
+  /** how many number formats a file of the cells had before the edit being made (see `countFormats`) */
+  private hadFormats?: number
+  /** the last save had more of them than Excel reads, and said so (a host may save after every change) */
+  private savedOver = false
+
+  /** how many number formats a file of the cells in memory has (a save counts those of all sheets) */
+  private usedFormats(): number {
+    const used = new Set<number>()
+    for (const d of this.wb.sheetsData.values()) {
+      for (const row of d.rows) if (row) for (let k = 3; k < row.length; k += 4) used.add(row[k] as number)
+      for (const a of d.rowAttrs.values()) if (a.x?.s) used.add(Number(a.x.s))
+      for (const c of d.colInfo) if (c.x?.style) used.add(Number(c.x.style))
+    }
+    return this.styleEd!.fileFormats(used)
+  }
+
+  /**
+   * An edit is about to give cells a number format, or to put back what they had: how many there are before it. All
+   * cells are read, so only then (what is typed brings no format), and only where the list is long enough to matter.
+   */
+  private countFormats() {
+    if (this.hadFormats === undefined && this.styleEd) this.hadFormats = this.styleEd.listedFormats < MAX_NUMBER_FORMATS ? 0 : this.usedFormats()
+  }
+
+  /**
+   * The edit is made: says that the cells have more number formats than Excel reads when they had not before it, and
+   * returns whether it did. Of a file that came with more, the save says it. `quiet`: the edit is not this reader's, or was refused.
+   */
+  tellFormats(quiet = false): boolean {
+    const had = this.hadFormats
+    this.hadFormats = undefined
+    if (quiet || had === undefined || had > MAX_NUMBER_FORMATS || this.styleEd!.listedFormats <= MAX_NUMBER_FORMATS) return false
+    const n = this.usedFormats()
+    if (n > MAX_NUMBER_FORMATS) this.onWarning?.(tooManyFormats(n))
+    return n > MAX_NUMBER_FORMATS
   }
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
@@ -3595,6 +3658,7 @@ export class XlsxEditor {
         ? await this.wb.pkg.text(this.stylesPath)
         : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>'
       this.styleEd = new StyleEditor(xml)
+      this.styleEd.onNumFmt = () => this.countFormats()
     }
     return this.styleEd
   }
@@ -3943,6 +4007,7 @@ export class XlsxEditor {
   }
 
   private step(ch: Change, which: 'prev' | 'next'): XlsxEditResult {
+    if (reformats(ch)) this.countFormats()
     this.wb.calc.forgetCircles()
     // (a step of comments writes no cells: it does not ask for the sheet of its thread, which may never have been shown)
     if (ch.comment) {
@@ -4121,6 +4186,7 @@ export class XlsxEditor {
     }
     if (owner && this.tracker) this.tracker.release(owner, true, undo)
     else undo()
+    this.hadFormats = undefined
     return res
   }
 
@@ -4138,6 +4204,7 @@ export class XlsxEditor {
       // (nothing left of it: the Undo goes on to the step before)
       return counter.cm ? res : { ...res, stale: true }
     }
+    if (reformats(ch)) this.countFormats()
     const d = this.sheet(ch.sheet)
     // (a sheet read by pages: the rows the change wrote are in memory, not all those its range runs over, which of a
     // whole column are more than fit. A sort moves every one.)
@@ -7106,6 +7173,10 @@ export class XlsxEditor {
     await fitQueryTables(pkg, this.wb.sheets)
     await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
     await this.linkStyles(pkg)
+    const rels = await pkg.rels(this.wb.mainPath)
+    const over = await fitNumberFormats(pkg, stylesPartOf(pkg, rels), rels)
+    if (over && !this.savedOver) this.onWarning?.(savedTooMany(over))
+    this.savedOver = !!over
     await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)
   }
