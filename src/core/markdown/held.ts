@@ -112,6 +112,32 @@ const PARTS = /\n|[ \t\r]+|[^\n \t\r]+/g
 /** the marks a paragraph's style gives all of it, which its runs need not say (and a file cannot take off) */
 const given = (h: number) => (h >= 5 ? ITALIC : h ? BOLD : 0)
 
+/** whether a run is a `$$` formula whose closing (`end`) or opening sign has a line of its own */
+export const ownLine = (r: Run | undefined, end: boolean) => r?.math?.delim === '$$' && (end ? /\n[ \t]*$/ : /^[ \t]*\n/).test(r.math.tex)
+
+/**
+ * A heading and a cell are one line of a file, so a formula in them is one too: a line's end is a space to TeX, but for
+ * one that ends a comment, which stays.
+ */
+const oneLine = (runs: Run[]) =>
+  runs.map((r) => (r.math && r.math.tex.includes('\n') && !/(?<!\\)%/.test(r.math.tex) ? { ...r, math: { ...r.math, tex: r.math.tex.replace(/\s+/g, ' ').trim() } } : r))
+
+/** runs without the space a line's end left beside a formula on lines of its own, which is shown as a block: it shows nothing */
+function besideOwnLines(runs: Run[]): Run[] {
+  if (!runs.some((r) => ownLine(r, true))) return runs
+  const out = [...runs]
+  runs.forEach((r, i) => {
+    for (const [end, way] of [[true, 1], [false, -1]] as const) {
+      if (!ownLine(r, end)) continue
+      for (let k = i + way; out[k] && !out[k].math && out[k].pic === undefined && out[k].t !== '\n'; k += way) {
+        out[k] = { ...out[k], t: out[k].t.replace(way > 0 ? /^[ \t]+/ : /[ \t]+$/, '') }
+        if (out[k].t) break
+      }
+    }
+  })
+  return out.filter((r) => r.t || r.math || r.pic !== undefined)
+}
+
 /**
  * Runs as they compare: white space takes only the marks both its neighbours have (`**a **` cannot be written), none
  * stands at the ends of a paragraph or beside a hard break, and runs that look alike are one.
@@ -212,7 +238,7 @@ export function same(a: Unit, b: Unit, numbers = true): boolean {
 function runKey(runs: Run[]): string {
   const out: unknown[][] = []
   let text: unknown[] | undefined
-  for (const r of runs) {
+  for (const r of besideOwnLines(runs)) {
     if (r.math || r.pic !== undefined) {
       out.push(r.math ? [r.math.delim, r.math.tex] : [r.pic, r.alt ?? '', r.href ?? ''])
       text = undefined
@@ -417,7 +443,7 @@ export function unitsOfSource(md: string): SourceUnits {
     const broke = !!h && settled.some((r) => r.t === '\n')
     if (broke) settled = settle(settled.map((r) => (r.t === '\n' ? { ...r, t: ' ', m: 0 } : r)), given(h))
     add(
-      { k: 'text', h, q, depth, list: item?.list ?? 0, num: item?.num ?? 0, runs: settled },
+      { k: 'text', h, q, depth, list: item?.list ?? 0, num: item?.num ?? 0, runs: h ? oneLine(settled) : settled },
       from,
       to,
       { made: madeOf(children), ...(broke ? { broke } : {}), ...(item ? { listId: item.listId, start: item.start } : {}), ...(found.length ? { pictures: found } : {}) },
@@ -446,7 +472,7 @@ export function unitsOfSource(md: string): SourceUnits {
         chain = chain.slice(0, -1)
       } else if (b.t === 'table') {
         const found: { pic: number; alt: string; src: string }[] = []
-        const rows = [b.head, ...b.rows].map((r, y) => r.map((c) => settle(runsOf(c, found), y ? 0 : BOLD)))
+        const rows = [b.head, ...b.rows].map((r, y) => r.map((c) => oneLine(settle(runsOf(c, found), y ? 0 : BOLD))))
         const made = [b.head, ...b.rows].flatMap((r) => r.flatMap(madeOf))
         const cells = rows.reduce((n, r) => n + r.length, 0)
         add({ k: 'table', q: 0, depth: 0, align: b.align, rows }, from, to, { made, ...(found.length ? { pictures: found } : {}) }, cells)
@@ -654,7 +680,7 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
         if ((k && read.length) || read.some((run) => run.t.includes('\n'))) extra.add('break')
         return [...(k ? [{ t: ' ', m: 0 } as Run] : []), ...read.map((run) => (run.math || run.pic !== undefined ? run : { ...run, t: run.t.replace(/\n/g, ' ') }))]
       })
-      return [settle(runs, y ? 0 : BOLD), ...Array.from({ length: c.colSpan - 1 }, () => [] as Run[])]
+      return [oneLine(settle(runs, y ? 0 : BOLD)), ...Array.from({ length: c.colSpan - 1 }, () => [] as Run[])]
     }),
   )
   return { k: 'table', q: 0, depth: 0, align, rows, pid, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
@@ -699,5 +725,6 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
   }
   if (read.extra || (p.ps.align !== undefined && p.ps.align !== 'left' && !(runs.length === 1 && runs[0].pic !== undefined))) extra.push('format')
   if (!runs.length && !list && !h && p.ps.bBottom) return { ...base, k: 'rule' }
+  if (h) runs = oneLine(runs)
   return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
 }

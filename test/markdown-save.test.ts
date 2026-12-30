@@ -1639,6 +1639,29 @@ describe('the lines of a paragraph stay as they were (#1408)', () => {
   })
 })
 
+describe('a formula on lines of its own keeps them (#1409)', () => {
+  const MD = '$$\nE = mc^2\n$$\n\nAfter the formula.\n'
+  test('the text after it joined to it', async () => {
+    const out = await after(MD, (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
+    expect(out).toEqual({ text: '$$\nE = mc^2\n$$\nAfter the formula.\n', lost: [] })
+  })
+  test('with a CRLF file', async () => {
+    const out = await after(MD.replace(/\n/g, '\r\n'), (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
+    expect(out.text).toBe('$$\r\nE = mc^2\r\n$$\r\nAfter the formula.\r\n')
+  })
+  test('lines of the formula that look like a list are left alone', async () => {
+    const md = 'a $$\n- x\n+ y\n$$ b\n'
+    expect(await after(md, (d) => (part(d, 'a', 'a'), d.ed.toggle('b')))).toEqual({ text: md.replace('a', '**a**'), lost: [] })
+  })
+  test('in a heading or a cell, where there is one line, it is written on one', async () => {
+    const out = await after('## Head\n\n$$\nE\n$$\n', (d) => {
+      const [pa] = find(d, 'Head')
+      opBackspace(d.ed, at(String(Number(pa) + 1), 0))
+    })
+    expect(out).toEqual({ text: '## Head$$E$$\n', lost: [] })
+  })
+})
+
 describe('HTML edited that reads as the page shows it is no loss (#1411)', () => {
   for (const [md, word, from, to] of [
     ['See <a href="https://example.com/v1">the page</a> for files.\n', 'See', 'v1', 'v2'],

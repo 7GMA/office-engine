@@ -14,7 +14,7 @@
 import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
-import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
+import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, ownLine, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
 import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
@@ -206,7 +206,13 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
         // (a `|` would end a cell, inside what is written as it was too)
         out += cell ? raw.replace(/\|/g, '\\|') : raw
       }
-      else if (r.math) out = `${out.replace(/(?<!\\)\$$/, '\\$')}${r.math.delim}${r.math.tex}${r.math.delim}`
+      else if (r.math) {
+        // (a `$$` on a line of its own stays one, whatever now stands before or behind the formula)
+        if (!cell && out && ownLine(r, false) && !out.endsWith('\n')) out = out.replace(/[ \t]+$/, '') + '\n'
+        const tex = r.math.tex.replace(/\n/g, TEX)
+        out = `${out.replace(/(?<!\\)\$$/, '\\$')}${r.math.delim}${tex}${r.math.delim}`
+        if (!cell && ownLine(r, true) && runs[i + 1] && runs[i + 1].t !== '\n') out += '\n'
+      }
       else if (r.pic !== undefined) {
         const p = pictures.get(r.pic)
         const title = titleOf(r, pictures.table, 'p')
@@ -273,6 +279,21 @@ function bareLinks(s: string, cell: boolean, dollars?: boolean, html = false): s
 /** a unit's text as one string, a formula or a picture one character */
 const flat = (u: Unit): string => (u.k === 'code' ? u.text : u.k === 'text' ? u.runs.map((r) => (r.math || r.pic !== undefined ? '\uFFFC' : r.t)).join('') : '')
 
+/** what stands beside each formula on lines of its own */
+function ownNeighbours(u: Unit): string {
+  if (u.k !== 'text') return ''
+  const text = flat(u)
+  let at = 0
+  let out = ''
+  for (const r of u.runs) {
+    const n = r.math || r.pic !== undefined ? 1 : r.t.length
+    if (ownLine(r, true)) out += `>${text.charAt(at + 1)}`
+    if (ownLine(r, false)) out += `<${text.charAt(at - 1)}`
+    at += n
+  }
+  return out
+}
+
 /**
  * The lines of an edited unit with the changed characters written into them, or null. Where they stand is found by
  * walking the unit's text through its own lines: a proposal, which the reader then judges.
@@ -281,6 +302,8 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
   const a = flat(o)
   const b = flat(u)
   if (a === b || !a) return null
+  // (the writing anew gives a formula on lines of its own its lines; characters put beside it would join them)
+  if (ownNeighbours(o) !== ownNeighbours(u)) return null
   let at = 0
   while (at < a.length && a[at] === b[at]) at++
   let end = 0
@@ -655,6 +678,9 @@ const asWas = (u: Unit, o: Unit) => same(u, o, false) && marksKey(u) === marksKe
 
 /** stands in a run's text for a line break of the source, which the document shows as a space */
 const SOFT = '\u2028'
+/** stands for a line break inside a formula while a unit is written: its lines are not text, and are not escaped */
+const TEX = '\u2029'
+const texLines = (s: string) => s.split(TEX).join('\n')
 
 /** a word as it is compared between the file and the document: without what Markdown writes into it */
 const bared = (word: string) => word.replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
@@ -776,7 +802,7 @@ function body(u: Unit, pictures: Known, html = false, tags = 0): string[] {
   if (u.k === 'table') {
     const row = (cells: Run[][]) => `|${cells.map((c) => ` ${inline(c, pictures, true, html, true, tags)} `.replace(/^ {2}$/, ' ')).join('|')}|`
     const marks = u.align.map((a) => (a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---'))
-    return [row(u.rows[0]), `| ${marks.join(' | ')} |`, ...u.rows.slice(1).map(row)]
+    return [row(u.rows[0]), `| ${marks.join(' | ')} |`, ...u.rows.slice(1).map(row)].map((l) => texLines(l))
   }
   let runs = u.runs
   let task = ''
@@ -788,8 +814,8 @@ function body(u: Unit, pictures: Known, html = false, tags = 0): string[] {
     if (runs[0].raw === undefined) runs = [{ ...runs[0], t: runs[0].t.replace(/^ +/, '') }, ...runs.slice(1)]
   }
   const text = inline(runs, pictures, false, html, !!u.h || !!task, tags)
-  if (u.h) return [`${'#'.repeat(u.h)} ${text.replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
-  return (task + text).split('\n').map((l, i) => (i || !task ? lead(l) : l))
+  if (u.h) return [`${'#'.repeat(u.h)} ${texLines(text).replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
+  return (task + text).split('\n').flatMap((l, i) => texLines(i || !task ? lead(l) : l).split('\n'))
 }
 
 /**
@@ -819,7 +845,7 @@ function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Leve
       if (spliced?.length === 1) return spliced[0]
     }
     anew = true
-    return ` ${inline(runs, pictures, true, html, true, how.tags)} `
+    return ` ${texLines(inline(runs, pictures, true, html, true, how.tags))} `
   }
   for (let y = 0; y < u.rows.length; y++) {
     let line = had.get(rowKey(u.rows[y]))
@@ -832,7 +858,7 @@ function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Leve
         line = parts.map((p, i) => (i < lead || i - lead >= u.rows[y].length ? p : cell(u.rows[y][i - lead], o.rows[y][i - lead], p))).join('|')
       else {
         anew = true
-        line = prefix + `|${u.rows[y].map((c) => ` ${inline(c, pictures, true, html, true, how.tags)} `).join('|')}|`
+        line = prefix + texLines(`|${u.rows[y].map((c) => ` ${inline(c, pictures, true, html, true, how.tags)} `).join('|')}|`)
       }
     }
     // (a row with no bar at an end loses the cell there when it is empty: that row gets the bar)
