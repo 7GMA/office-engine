@@ -1074,12 +1074,13 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * `b` is as it was: a heading, an item, plain text (Word, Docs; accepting the deletion of a line does the same, see
    * `resolveMarks`). A part of a paragraph beside a page break is not a line of its own, and in one that is hidden what is typed
-   * would be too. Two made of one by Enter are that one again, with the page break Enter left with the first.
+   * would be too. It keeps the id of the first, as `join` does: an Undo puts the line back before what stands there, and
+   * in a room the line above may be gone by then. Two made of one by Enter are that one again: a page break of either stays.
    */
   without(a: Paragraph, b: Paragraph, pa: string): Paragraph | undefined {
     if (a.pid === b.pid || b.br || !seen(b) || this.afterBreak(pa)) return undefined
-    const p: Paragraph = { ...this.withRuns(b, b.runs as RRun[]), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], ...(a.holds ? { holds: true } : {}) }
-    return (a.from ?? a.pid) !== (b.from ?? b.pid) ? p : { ...p, pid: a.pid, from: a.from, pb: a.pb, pd: { ...p.pd, pageBreak: a.pd?.pageBreak } }
+    const p: Paragraph = { ...this.withRuns(b, b.runs as RRun[]), pid: a.pid, from: b.from ?? b.pid, orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], ...(a.holds ? { holds: true } : {}) }
+    return (a.from ?? a.pid) !== (b.from ?? b.pid) ? p : { ...p, from: a.from, pb: b.pb || a.pb, pd: { ...p.pd, pageBreak: b.pd?.pageBreak || a.pd?.pageBreak } }
   }
 
   // ---------------------------------------------------------------- mutation core

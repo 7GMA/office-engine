@@ -5,7 +5,9 @@ import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import type { Block } from '../src/core/docx/types'
+import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
@@ -222,4 +224,103 @@ test('in a room: one deletes the empty line, others write in the heading and in 
     for (const x of all) expect(x.looks()).toEqual(all[0].looks())
     for (const x of all) x.collab.close()
   }
+})
+
+/** Ann deletes the line `Bee` whole; then at once she presses Undo and Bob does `other`: what every copy shows, and the file */
+const undoneMeanwhile = async (body: string, line: [string, number, string, number], other: (d: Doc) => void, order: 'Ann' | 'Bob') => {
+  const hub = new CollabHub()
+  const all: (Doc & { collab: ReturnType<typeof startCollab> })[] = []
+  for (const name of ['Ann', 'Bob']) {
+    const x = await open(body)
+    registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+    all.push({ ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 0), room: 'r', user: { name } }) })
+  }
+  const same = async () => {
+    for (let i = 0; i < 1500; i++) {
+      await Bun.sleep(2)
+      await Promise.all(all.map((c) => c.collab.session.idle()))
+      if (all.every((c) => c.collab.pending === 0 && c.collab.status === 'live' && !c.ed.busy && c.collab.session.rev === all[0].collab.session.rev)) return
+    }
+    throw new Error('did not settle')
+  }
+  await same()
+  cut(...line)(all[0])
+  await same()
+  const acts = [() => all[0].ed.undo(), () => other(all[1])]
+  for (const act of order === 'Ann' ? acts : acts.reverse()) act()
+  await same()
+  const now = all[0].looks()
+  expect(all[1].looks()).toEqual(now)
+  const xml = await (await ZipArchive.open(new BlobSource((await all[0].client.call('save')) as Blob))).text('word/document.xml')
+  expect((await all[0].saved()).looks()).toEqual(now)
+  for (const x of all) x.collab.close()
+  return { now, marks: xml.match(/<w:bookmarkStart/g)?.length ?? 0 }
+}
+
+describe('in a room: Undo of a deleted line, while another deletes the line above it', () => {
+  const bee = `<w:p><w:pPr>${MID}</w:pPr><w:bookmarkStart w:id="1" w:name="bee"/><w:r><w:t>Bee</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>`
+  for (const order of ['Ann', 'Bob'] as const) {
+    test.each<[string, string, string[]]>([
+      // (its alignment is that of the line below: of two changes at once to one paragraph the later one holds)
+      ['plain lines', p('Aaa') + bee + p('Cee'), [' Bee', ' Cee']],
+      ['an empty first line', p('') + bee + p('Cee'), [' Bee', ' Cee']],
+    ])(`%s, ${order} first`, async (_, body, want) => {
+      const { now, marks } = await undoneMeanwhile(body, ['1', 0, '2', 0], cut('0', 0, '1', 0), order)
+      expect(now).toEqual(want)
+      expect(marks).toBe(1)
+    })
+    test(`a heading below: the order is right, ${order} first`, async () => {
+      const { now, marks } = await undoneMeanwhile(p('Aaa') + bee + p('Cee', HEAD), ['1', 0, '2', 0], cut('0', 0, '1', 0), order)
+      expect(now.map((x) => x.replace(/^\S* /, ''))).toEqual(['Bee', 'Cee'])
+      expect(marks).toBe(1)
+    })
+    test(`in a table cell, ${order} first`, async () => {
+      const { now, marks } = await undoneMeanwhile(cell(p('Aaa') + bee + p('Cee')) + p('End'), ['0.0.0.1', 0, '0.0.0.2', 0], cut('0.0.0.0', 0, '0.0.0.1', 0), order)
+      expect(now).toEqual(['[ Bee/ Cee]', ' End'])
+      expect(marks).toBe(1)
+    })
+  }
+})
+
+test('Undo alone gives every line back as it was', async () => {
+  for (const [body, act] of [[PLAN, del('1')], [PLAN, cut('4', 0, '5', 0)], [p('Aaa') + p('Bee', MID) + p('Cee', HEAD), cut('1', 0, '2', 0)], [p('one', ITEM) + p('', ITEM) + p('plain'), back('2')]] as [string, (d: Doc) => void][]) {
+    const d = await open(body)
+    const was = d.looks()
+    act(d)
+    await d.settle()
+    const then = d.looks()
+    d.ed.undo()
+    await d.settle()
+    expect(d.looks()).toEqual(was)
+    expect((await d.saved()).looks()).toEqual(was)
+    d.ed.redo()
+    await d.settle()
+    expect(d.looks()).toEqual(then)
+    expect((await d.saved()).looks()).toEqual(then)
+  }
+})
+
+describe('two lines made by one Enter follow the rule too', () => {
+  test('a page break set on the second stays when the empty line above it goes', async () => {
+    const d = await open(p('one') + p('End'))
+    for (const act of [enter('0', 3), enter('1', 0), (x: Doc) => x.at(sel('2', 0), (ed, s) => opInsert(ed, s, 'Chapter'))]) act(d), await d.settle()
+    d.at(sel('2', 0), (ed) => ed.setPara({ pageBreak: true }, { pb: true } as never))
+    await d.settle()
+    expect((await d.saved()).looks()).toEqual([' one', ' ', '^ Chapter', ' End'])
+    del('1')(d)
+    await d.settle()
+    expect(d.looks()).toEqual([' one', '^ Chapter', ' End'])
+    expect((await d.saved()).looks()).toEqual([' one', '^ Chapter', ' End'])
+  })
+  test('what is typed after the first is deleted is like the second', async () => {
+    const run = (text: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}<w:t>${text}</w:t></w:r>`
+    const d = await open(`<w:p>${run('Title', '<w:color w:val="FF0000"/>')}${run('plain')}</w:p>` + p('End'))
+    enter('0', 5)(d)
+    await d.settle()
+    cut('0', 0, '1', 0)(d)
+    d.at(d.ed.input.lastSel!, (ed) => opInsert(ed, sel('0', 0), 'x'))
+    await d.settle()
+    const b = d.st.blocks[0]
+    expect(b.t === 'p' && b.runs.map((r) => (r.t === 'text' ? [r.text, r.s.color ?? ''] : []))).toEqual([['xplain', '']])
+  })
 })

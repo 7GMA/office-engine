@@ -302,6 +302,8 @@ interface Plan<P extends RichPara> {
   applied?: boolean
   /** see `ReplaceOpts.keep` */
   keep?: [head: number, tail: number]
+  /** the paragraph is the one after what was deleted, as it was (see `RichHost.without`) */
+  whole?: boolean
 }
 
 /** a place between a note's reference and its mark is the one before both: what is put in there would be read as the mark */
@@ -349,7 +351,7 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = fals
   const stays = staying(all, o, plen(all) - plen(last.runs) + end)
   const runs = normalize([...splitRuns(first.runs, o)[0], ...stays, ...splitRuns(last.runs, end)[1]])
   const next = bare && !o && !end && !stays.length ? host.without?.(first, last, s.pa) : undefined
-  return { pas: list, paras: [next ?? host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end] }
+  return { pas: list, paras: [next ?? host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end], whole: !!next }
 }
 
 /** `over`: something is put in its place, as typing over it does */
@@ -357,14 +359,12 @@ export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts, over = fa
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
   const gone = goneFrom(host, sel)
-  const [s, e] = ordered(host, sel)
-  const next = s.pa === e.pa ? undefined : idAt(host, e.pa)
   const plan = planDelete(host, sel, !over)
   if (!plan || plan.applied) return
   const now = host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
   const at = now ? now.f : plan.at
   // (the caret is in the paragraph after what was deleted, of which nothing was: what is typed is like the text there)
-  if (idAt(host, at.pa) === next) mend(host, at, undefined)
+  if (plan.whole) mend(host, at, undefined)
   else mend(host, at, within, held ?? null, gone)
 }
 
