@@ -42,6 +42,9 @@ import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY
 type Id = string // `${sheet}:${key}`
 /** rows `r0` to `r1` of a sheet */
 type Span = { sheet: number; r0: number; r1: number }
+/** a formula that calls SUBTOTAL or AGGREGATE, which a sheet holds as a file does: `_xlfn.AGGREGATE` */
+const SUBTOTAL = /(?:^|[^A-Za-z0-9_.])(?:_xlfn\.)?(?:SUBTOTAL|AGGREGATE)\s*\(/i
+
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -1585,9 +1588,17 @@ export class Calc {
         return this.wb.pivots.find((p) => p.sheet === on && r >= p.r0 && r <= p.r1 && c >= p.c0 && c <= p.c1)
       },
       isSubtotal: (sheetName, r, c) => {
-        const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
-        const f = d && d.formulas.size ? formulaAt(d, r * MAX_COL + c) : undefined
-        return f !== undefined && /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(f)
+        const s = this.sheetIndex(sheetName, this.cur)
+        const d = this.wb.sheetsData.get(s)
+        if (!d?.formulas.size) return false
+        const key = r * MAX_COL + c
+        let f = formulaAt(d, key)
+        if (f === undefined && d.arrays.size) {
+          // (a cell that an array formula fills holds what that formula gives)
+          const from = this.filledBy.get(idOf(s, key))
+          if (from !== undefined) f = formulaAt(d, at(from).key)
+        }
+        return f !== undefined && SUBTOTAL.test(f)
       },
       cellInfo: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
