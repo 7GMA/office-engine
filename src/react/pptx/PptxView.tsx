@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { Box, PresentationMeta, ShapeKind, ShapeOp, SlideModel, SlideOp } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, useScrollNow, useSize } from '../common/hooks'
@@ -34,6 +35,7 @@ import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
 import { docOf, winOf } from '../common/dom'
+import { nobodyFocused } from '../common/focus'
 
 interface SlideCache {
   models: Map<number, SlideModel>
@@ -256,6 +258,14 @@ function keptScroll(was: Kept, pitch: number, slideH: number, viewH: number): nu
   // in the view, and where it goes on being the slide in view when the reader scrolls on from there
   const [lo, hi] = was.pinned ? [1 - slideH, viewH - 1] : [Math.min(0, viewH / 3 - pitch + 1), Math.max(0, Math.min(viewH / 3, was.slide ? pitch : viewH) - 1)]
   return PAD + was.slide * pitch - Math.max(lo, Math.min(top, hi))
+}
+
+/** a shape on its way to the slide `path`, and the field that has what is typed for it until it is there */
+interface Coming {
+  id: number
+  path: string
+  box: Box
+  field?: HTMLTextAreaElement | null
 }
 
 export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = true }: PptxViewProps) {
@@ -531,6 +541,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     bump()
   }
 
+  /** no text is edited any more, and all that was typed is written: before a change of the slides themselves */
+  const settleText = async () => {
+    stopEditing()
+    await editor.flush()
+    // (what was typed for a shape on its way may have opened its text)
+    stopEditing()
+  }
+
   // ---- collaboration (src/collab) ----
   const stopRef = useRef(stopEditing)
   stopRef.current = stopEditing
@@ -707,12 +725,17 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // the focus is in a field of the view while a shape with a text is selected: what it gets goes into the shape's text
   const typeRef = useRef<HTMLTextAreaElement>(null)
   const [composing, setComposing] = useState(false)
+  const composingNow = useLatest(composing)
   const typed = (field: HTMLTextAreaElement) => {
     const text = field.value
     field.value = ''
     setComposing(false)
     if (text && viewer.editable) enterText(text)
   }
+
+  // Shapes put in and not there yet (`arrive`), the last one with the keyboard: its field keeps what is typed
+  const [coming, setComing] = useState<Coming[]>([])
+  const comingNow = useLatest(coming)
 
   /** Tab / Shift+Tab in a table cell: the next / previous cell that holds text (no row is added past the last one) */
   const moveCell = (d: 1 | -1, caret: 'start' | 'end', row?: boolean) => {
@@ -1055,19 +1078,92 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       box = { x, y, w: bw, h: bh }
       if ((slide = indexOf(path)) < 0) return
     }
-    const m = await runShapes(slide, [{ op: 'insert', kind, box, rid, text: kind === 'text' ? 'Text' : undefined }], true)
-    // the new shape is selected: arrow keys, Delete, ⌘D act on it right away
-    scrollRef.current?.focus({ preventScroll: true })
-    if (m && kind === 'text') {
-      const el = m.els[m.els.length - 1]
-      if (el?.t === 'shape' && el.sid !== undefined && el.text) {
-        editor.begin(slide, el.sid, el.text, undefined, el.box)
-        // the keyboard goes into the new box, its sample text selected: what is typed next replaces it
-        const k = editor.paras.length - 1
-        editor.pendingSel = { a: { pa: '0', o: 0 }, f: { pa: String(k), o: plen(editor.paras[k].runs) } }
-        bump()
-      }
+    await arrive(slide, { op: 'insert', kind, box, rid, text: kind === 'text' ? 'Text' : undefined })
+  }
+
+  /**
+   * Puts in a new shape, behind the text being edited, which ends. When it is there it is selected and takes what was
+   * typed since: arrow keys, Delete, ⌘D and typing act on it right away. Where the user went on elsewhere meanwhile
+   * (another text or shape, another slide, the list of slides), it only takes what was typed for it.
+   */
+  const arrive = async (slide: number, op: Extract<ShapeOp, { op: 'insert' }>) => {
+    const path = meta.slides[slide]?.path
+    if (!path) return
+    const was = selRef.current
+    const wasOn = was && meta.slides[was.slide]?.path
+    // (what an input method is composing in the text is put in first, by the focus that leaves it)
+    if (editor.active) flushSync(() => scrollRef.current?.focus({ preventScroll: true }))
+    stopEditing()
+    const mine: Coming = { id: Math.random(), path, box: op.box }
+    // (drawn at once: the next key finds the field)
+    flushSync(() => {
+      setActivePath(path)
+      select(slide, [])
+      setComing((all) => [...all, mine])
+    })
+    mine.field?.focus({ preventScroll: true })
+    const view = lookedAt.current.path
+    const elsewhere = () => editor.active || !!selRef.current || lookedAt.current.path !== view || !!listRef.current?.contains(focused()) || comingNow.current.at(-1) !== mine
+    /** its field has the keyboard, or nobody has (the Save of the bar takes it out, to end a composition) */
+    const typedHere = () => focused() === mine.field || nobodyFocused(scrollRef.current)
+    /** its field goes, `then` is done with it, and the keyboard it had stays with the slides */
+    const leave = (then: () => void) => {
+      const had = typedHere()
+      flushSync(() => {
+        setComing((all) => all.filter((x) => x !== mine))
+        then()
+      })
+      if (had && !editor.active) (typeRef.current ?? scrollRef.current)?.focus({ preventScroll: true })
     }
+
+    /** it is there, as `top` (`sid`: with a text) */
+    const take = async (top: number, sid: number | undefined) => {
+      let at = indexOf(path)
+      // (the slides were changed in the room while a word was composed: this one is not read again yet)
+      if (at >= 0 && !modelOf(at)) {
+        const m = await client.call('pptx.slide', at)
+        if ((at = indexOf(path)) >= 0 && !modelOf(at)) putSlide(client, at, { ...m, index: at })
+      }
+      const el = modelOf(at)?.els.find((x) => (sid === undefined ? x.top === top : x.t === 'shape' && x.sid === sid))
+      const { field } = mine
+      const body = el?.t === 'shape' && editableNow.current ? el.text : undefined
+      const text = (body && field?.value) || ''
+      const here = !elsewhere()
+      const typing = here && typedHere()
+      // (a place in the field is one in its text: a line is a paragraph)
+      const place = (o = 0) => {
+        const lines = text.slice(0, o).split('\n')
+        return { pa: String(lines.length - 1), o: lines[lines.length - 1].length }
+      }
+      const caret = { a: place(field?.selectionStart), f: place(field?.selectionEnd) }
+      leave(() => {
+        if (here && el) select(at, [el.top ?? top])
+        // (all of the text of a new text box is selected: what is typed replaces it)
+        if (!typing || !(text || (body && op.text)) || !enterText() || !text) return
+        opInsert(editor, editor.pendingSel!, text, { label: 'type' })
+        editor.pendingSel = caret
+      })
+      if (typing || !text || !body || sid === undefined) return
+      const [first] = body.paras
+      const specs = text.split('\n').map((text) => ({ k: first?.k, runs: [{ text, src: first?.runs[0]?.src }] }))
+      await client.call('pptx.setText', at, sid, specs).then((m) => putSlide(client, at, m), (e) => console.error('[office-engine]', e))
+      syncHist()
+    }
+
+    await editor.queue(async () => {
+      const at = indexOf(path)
+      const were = new Set(modelOf(at)?.els.map((x) => x.top))
+      const el = (await runShapes(at, [op]))?.els.filter((x) => !were.has(x.top)).at(-1)
+      if (el?.top === undefined) {
+        const back = was && !elsewhere() && meta.slides[was.slide]?.path === wasOn
+        return leave(() => back && select(was.slide, was.tops))
+      }
+      const { field } = mine
+      const [top, sid] = [el.top, el.t === 'shape' ? el.sid : undefined]
+      // (what an input method is composing in the field is taken when it ends; nothing waits for that)
+      if (field && sid !== undefined && composingNow.current && focused() === field) field.addEventListener('compositionend', () => setTimeout(() => void take(top, sid)), { once: true })
+      else await take(top, sid)
+    })
   }
 
   /** pictures dropped on the view: on the slide under the point, else on the one in view; each a step off the last */
@@ -1089,16 +1185,15 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   const slideAction = async (op: SlideOp, goTo?: number) => {
     editor.lastCommand.edited()
-    stopEditing()
-    select(0, [])
     // text typed a moment ago is written first: it is the older edit, and is written by the number its slide has now.
     // Refused, it waits to be sent again: until it is written or given up the slides keep their numbers.
     try {
-      await editor.flush()
+      await settleText()
     } catch (err) {
       console.error('[office-engine] slides not changed: text not written', err)
       return
     }
+    select(0, [])
     const next = await client.call('pptx.slides', op)
     Object.assign(meta, next)
     cmRef.current?.changed()
@@ -1122,7 +1217,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const undoShapes = async (redo: boolean) => {
     // text typed a moment ago is written first: it is the newest edit
     undoing.current++
+    const inText = editor.active
     await editor.flush().catch(() => undefined)
+    // (typed for a shape that was on its way: it is there now, its text open, and takes the letters back itself)
+    if (!inText && editor.active) {
+      undoing.current--
+      return redo ? editor.redo() : editor.undo()
+    }
     const r = await client.call('pptx.undo', redo).finally(() => undoing.current--)
     syncHist()
     if (!r) return
@@ -1318,8 +1419,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const setLayout = async (layout: string) => {
     const part = meta.slides[current]?.path
     // (text typed a moment ago is written first, into the shapes as they are)
-    stopEditing()
-    await editor.flush().catch(() => undefined)
+    await settleText().catch(() => undefined)
     const at = slideAt(part!)
     if (at < 0) return
     select(0, [])
@@ -1700,7 +1800,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // (in a shadow root the document's focus is its host: the root says which element of it has it)
   const focused = () => (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null
   useEffect(() => {
-    const field = typeRef.current
+    const next = coming.at(-1)
+    const field = typeRef.current ?? (next?.path === meta.slides[current]?.path ? next?.field : undefined)
     if (field && focused() === scrollRef.current) field.focus({ preventScroll: true })
   })
   // the list of slides goes with the second slide (and in a narrow view): the keyboard it had goes to the slides,
@@ -1825,10 +1926,18 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const onKeyDown = (e: React.KeyboardEvent) => {
     // already handled by the text editor (e.g. Esc that just left text editing)
     if (editor.active || e.defaultPrevented) return
-    if (onShapeKey(e)) return
     // the platform's command key and the letter it is pressed with, on any layout
     const command = cmd(e)
     const k = keyOf(e)
+    // The field of a shape on its way has its own use for the keys. The view's are Save, a new slide, those that turn
+    // the page, and Undo while nothing is typed; those for a shape do nothing (Enter begins a text: no line of it).
+    const own = coming.find((x) => x.field === e.target)?.field
+    if (own && e.nativeEvent.isComposing) return
+    if (own && !(e.key.startsWith('Page') || newSlideKey(e) || (command && (k === 's' || (k === 'z' && !own.value))))) {
+      if (e.key === 'Tab' || (e.key === 'Enter' && !own.value) || textCommand(e) || (command && /^[bdgiku[\]]$/.test(k))) e.preventDefault()
+      return
+    }
+    if (onShapeKey(e)) return
     if (command && k === 's') {
       e.preventDefault()
       void viewer.save()
@@ -1856,6 +1965,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     else return
     e.preventDefault()
   }
+
+  const typeField = {
+    className: composing ? 'de-shape-type on' : 'de-shape-type',
+    'aria-label': str.pptx.typeInShape,
+    // (no keyboard of a touch screen for a shape that is only selected: a tap on its text edits it)
+    inputMode: 'none',
+    rows: 1,
+    spellCheck: false,
+    onCompositionStart: () => setComposing(true),
+  } as const
 
   const selOverlay = (i: number) => {
     const rect = band && band.slide === i ? rectOf(band) : undefined
@@ -2071,20 +2190,23 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
                 )}
               </div>
             )}
+            {coming.map((c) => (
+              <textarea
+                key={c.id}
+                ref={(el) => void (c.field = el)}
+                {...typeField}
+                style={{ left: left + c.box.x * scale, top: PAD + indexOf(c.path) * pitch + (c.box.y + c.box.h) * scale, width: Math.max(120, c.box.w * scale) }}
+                onCompositionEnd={() => setComposing(false)}
+              />
+            ))}
             {typable && selected && (
               <textarea
                 ref={typeRef}
-                className={composing ? 'de-shape-type on' : 'de-shape-type'}
-                aria-label={str.pptx.typeInShape}
-                // (no keyboard of a touch screen for a shape that is only selected: a tap on its text edits it)
-                inputMode="none"
-                rows={1}
-                spellCheck={false}
+                {...typeField}
                 style={(() => {
                   const b = boxOf(modelOf(selected.slide), selected.tops[selected.tops.length - 1])
                   return b && { left: left + b.x * scale, top: PAD + selected.slide * pitch + (b.y + b.h) * scale, width: Math.max(120, b.w * scale) }
                 })()}
-                onCompositionStart={() => setComposing(true)}
                 onCompositionEnd={(e) => typed(e.currentTarget)}
                 onInput={(e) => !(e.nativeEvent as InputEvent).isComposing && typed(e.currentTarget)}
               />

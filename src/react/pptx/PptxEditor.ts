@@ -896,6 +896,18 @@ export class PptxEditor implements RichHost<EPara> {
     this.commitInBackground()
   }
 
+  /** Does `run` right behind what was typed so far; a save that comes meanwhile waits for both. */
+  async queue(run: () => Promise<unknown>) {
+    const mine = { run }
+    this.commits.push(mine)
+    await this.commit().catch((e) => console.error('[office-engine] slide edit failed', e))
+    // (a text the worker refused is kept for its next try, and does not hold this up)
+    const at = this.commits.indexOf(mine)
+    if (at < 0) return
+    this.commits.splice(at, 1)
+    await run()
+  }
+
   // ---------------------------------------------------------------- RichHost
 
   para(pa: string) {
