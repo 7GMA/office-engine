@@ -5,6 +5,12 @@ export const MAX_ROWS = 1_048_576
 export const MAX_CELL_TEXT = 32_767
 /** how an entry longer than that is refused, after the name of its cell (the view says it in its language) */
 export const CELL_TOO_LONG = 'A cell holds at most 32,767 characters: nothing was entered'
+/** the width (px) of a column of a sheet that does not give its own */
+export const DEFAULT_COL_W = 64
+/** past the rows of any text file: what bounds a row of a sheet longer than Excel's (see `SheetData.rowLimit`) */
+export const MAX_TEXT_ROWS = 2 ** 31
+export const MAX_ROW_HEIGHT_PT = 409.5
+export const MAX_COL_WIDTH = 255
 /**
  * the characters a comment may have: "a comment that is up to 32,767 characters in length" (Microsoft's article Q169767),
  * and the most Excel reads in a `<t>` ([MS-OI29500] 2.1.678)
@@ -12,12 +18,6 @@ export const CELL_TOO_LONG = 'A cell holds at most 32,767 characters: nothing wa
 export const MAX_COMMENT_TEXT = 32_767
 /** how a longer one is refused, where it is not the panel that says it */
 export const COMMENT_TOO_LONG = 'A comment in a workbook holds at most 32,767 characters: nothing was saved'
-/** the width (px) of a column of a sheet that does not give its own */
-export const DEFAULT_COL_W = 64
-/** past the rows of any text file: what bounds a row of a sheet longer than Excel's (see `SheetData.rowLimit`) */
-export const MAX_TEXT_ROWS = 2 ** 31
-export const MAX_ROW_HEIGHT_PT = 409.5
-export const MAX_COL_WIDTH = 255
 
 /** Conservative drawing geometry budget: a whole worksheet at its largest cell sizes, in CSS px. */
 export const MAX_SHEET_WIDTH_PX = MAX_COL * (MAX_COL_WIDTH * 7 + 8)
