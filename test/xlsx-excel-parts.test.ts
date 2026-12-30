@@ -9,6 +9,7 @@ const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 const X14 = 'http://schemas.microsoft.com/office/spreadsheetml/2009/9/main'
+const X15 = 'http://schemas.microsoft.com/office/spreadsheetml/2010/11/main'
 const XM = 'http://schemas.microsoft.com/office/excel/2006/main'
 const SHEET = 'xl/worksheets/sheet1.xml'
 
@@ -252,5 +253,96 @@ describe('the totals row of a table (#1212)', () => {
     const out = await saved(o)
     const copy = out.paths.find((p) => /tables\/table\d+\.xml$/.test(p) && p !== 'xl/tables/table1.xml')!
     expect(await out.text(copy)).toContain('totalsRowLabel="Sum"')
+  })
+})
+
+describe('slicers and timelines of a sheet that is deleted (#1243)', () => {
+  const pivot = `<pivotTableDefinition xmlns="${NS}" name="PivotTable1" cacheId="1"><location ref="A3:B5" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>`
+  const cache = (tag: string, name: string) => `<${tag} xmlns="${NS}" name="${name}" sourceName="Region"><pivotTables><pivotTable tabId="2" name="PivotTable1"/></pivotTables></${tag}>`
+  const frame = (name: string) => `<xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="${name}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2010/slicer"><sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="${name}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`
+  /** the slicer and the timeline on sheet `on` (1: a dashboard; 2: with the pivot table) */
+  const make = (on: 1 | 2) =>
+    open({
+      sheets: [1, 2].map((n) => ({
+        name: n === 1 ? 'Dash' : 'Report',
+        rows: rows([['x']]),
+        tail:
+          n === on
+            ? `<drawing r:id="d"/><extLst><ext uri="{A8765BA9-456A-4dab-B4F3-ACF838C121DE}" xmlns:x14="${X14}"><x14:slicerList><x14:slicer r:id="s"/></x14:slicerList></ext><ext uri="{7E03D99C-DC04-49d9-9315-930204A7B6E9}" xmlns:x15="${X15}"><x15:timelineRefs><x15:timelineRef r:id="l"/></x15:timelineRefs></ext></extLst>`
+            : '',
+      })),
+      names: '<definedName name="Slicer_Region">#N/A</definedName><definedName name="NativeTimeline_Date">#N/A</definedName>',
+      rels: `<Relationship Id="sc" Type="http://schemas.microsoft.com/office/2007/relationships/slicerCache" Target="slicerCaches/slicerCache1.xml"/><Relationship Id="tc" Type="http://schemas.microsoft.com/office/2011/relationships/timelineCache" Target="timelineCaches/timelineCache1.xml"/>`,
+      types:
+        override('xl/pivotTables/pivotTable1.xml', `${CT}.pivotTable+xml`) +
+        override('xl/slicerCaches/slicerCache1.xml', 'application/vnd.ms-excel.slicerCache+xml') +
+        override('xl/timelineCaches/timelineCache1.xml', 'application/vnd.ms-excel.timelineCache+xml') +
+        override('xl/slicers/slicer1.xml', 'application/vnd.ms-excel.slicer+xml') +
+        override('xl/timelines/timeline1.xml', 'application/vnd.ms-excel.timeline+xml') +
+        override('xl/drawings/drawing1.xml', 'application/vnd.openxmlformats-officedocument.drawing+xml'),
+      parts: {
+        'xl/workbook.xml': `<workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Dash" sheetId="1" r:id="rId1"/><sheet name="Report" sheetId="2" r:id="rId2"/></sheets><definedNames><definedName name="NativeTimeline_Date">#N/A</definedName><definedName name="Slicer_Region">#N/A</definedName></definedNames><extLst><ext uri="{BBE1A952-AA13-448e-AADC-164F8A28A991}" xmlns:x14="${X14}"><x14:slicerCaches><x14:slicerCache r:id="sc"/></x14:slicerCaches></ext><ext uri="{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}" xmlns:x15="${X15}"><x15:timelineCacheRefs><x15:timelineCacheRef r:id="tc"/></x15:timelineCacheRefs></ext></extLst></workbook>`,
+        'xl/pivotTables/pivotTable1.xml': pivot,
+        'xl/worksheets/_rels/sheet2.xml.rels': rels([['p', 'pivotTable', '../pivotTables/pivotTable1.xml'], ...(on === 2 ? viewRels() : [])]),
+        ...(on === 1 ? { 'xl/worksheets/_rels/sheet1.xml.rels': rels(viewRels()) } : {}),
+        'xl/slicerCaches/slicerCache1.xml': cache('slicerCacheDefinition', 'Slicer_Region'),
+        'xl/timelineCaches/timelineCache1.xml': cache('timelineCacheDefinition', 'NativeTimeline_Date'),
+        'xl/slicers/slicer1.xml': `<slicers xmlns="${X14}"><slicer name="Region" cache="Slicer_Region" rowHeight="241300"/></slicers>`,
+        'xl/timelines/timeline1.xml': `<timelines xmlns="${X15}"><timeline name="Date" cache="NativeTimeline_Date"/></timelines>`,
+        'xl/drawings/drawing1.xml': `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">${frame('Region')}${frame('Date')}</xdr:wsDr>`,
+      },
+    })
+  const viewRels = (): [string, string, string][] => [
+    ['s', 'http://schemas.microsoft.com/office/2007/relationships/slicer', '../slicers/slicer1.xml'],
+    ['l', 'http://schemas.microsoft.com/office/2011/relationships/timeline', '../timelines/timeline1.xml'],
+    ['d', 'drawing', '../drawings/drawing1.xml'],
+  ]
+
+  test.each([1, 2] as const)('nothing of them is left, with the slicer on sheet %d', async (on) => {
+    const o = await make(on)
+    await call(o, 'xlsx.bookOp', { op: 'delete', index: 1 })
+    const out = await saved(o)
+    expect(out.paths.filter((p) => /slicer|timeline/i.test(p))).toEqual([])
+    const wb = await out.text('xl/workbook.xml')
+    expect(wb).not.toMatch(/slicerCache|timelineCache|Slicer_Region|NativeTimeline|extLst/)
+    if (on === 1) {
+      expect(await out.text(SHEET)).not.toMatch(/slicerList|timelineRefs|extLst/)
+      expect(await out.text('xl/drawings/drawing1.xml')).not.toContain('twoCellAnchor')
+    }
+  })
+
+  test('another sheet deleted leaves them', async () => {
+    const o = await make(2)
+    await call(o, 'xlsx.bookOp', { op: 'delete', index: 0 })
+    const out = await saved(o)
+    expect(out.paths.filter((p) => /slicerCache|timelineCache/.test(p)).length).toBe(2)
+  })
+})
+
+describe('the fields of a query table (#1247)', () => {
+  const make = () =>
+    open({
+      sheets: [{ name: 'S', rows: rows([['A', 'B', 'C'], [1, 2, 3], [4, 5, 6]]), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' }],
+      types: override('xl/tables/table1.xml', `${CT}.table+xml`) + override('xl/queryTables/queryTable1.xml', `${CT}.queryTable+xml`),
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels': rels([['t', 'table', '../tables/table1.xml']]),
+        'xl/tables/table1.xml': `<table xmlns="${NS}" id="1" name="Q" displayName="Q" ref="A1:C3" tableType="queryTable" totalsRowShown="0"><autoFilter ref="A1:C3"/><tableColumns count="3">${['A', 'B', 'C'].map((n, i) => `<tableColumn id="${i + 1}" uniqueName="${i + 1}" name="${n}" queryTableFieldId="${i + 1}"/>`).join('')}</tableColumns></table>`,
+        'xl/tables/_rels/table1.xml.rels': rels([['q', 'queryTable', '../queryTables/queryTable1.xml']]),
+        'xl/queryTables/queryTable1.xml': `<queryTable xmlns="${NS}" name="Q" connectionId="1"><queryTableRefresh nextId="4"><queryTableFields count="3">${['A', 'B', 'C'].map((n, i) => `<queryTableField id="${i + 1}" name="${n}" tableColumnId="${i + 1}"/>`).join('')}</queryTableFields></queryTableRefresh></queryTable>`,
+      },
+    })
+  const fields = async (o: Opened) => [...(await (await saved(o)).text('xl/queryTables/queryTable1.xml')).matchAll(/<queryTableField [^>]*?\/>/g)].map((m) => m[0].replace(/<queryTableField |\/>| name="\w"/g, ''))
+
+  test('a column inserted, deleted, and both undone', async () => {
+    const o = await make()
+    await op(o, { op: 'insertCols', at: 1, n: 1 })
+    expect(await fields(o)).toEqual(['id="1" tableColumnId="1"', 'id="4" dataBound="0" tableColumnId="4"', 'id="2" tableColumnId="2"', 'id="3" tableColumnId="3"'])
+    await call(o, 'xlsx.undo')
+    expect((await fields(o)).length).toBe(3)
+    await op(o, { op: 'deleteCols', at: 2, n: 1 })
+    expect(await fields(o)).toEqual(['id="1" tableColumnId="1"', 'id="2" tableColumnId="2"'])
+    // (the number of a column that went is given to the next one made)
+    await op(o, { op: 'insertCols', at: 1, n: 1 })
+    expect((await fields(o)).length).toBe(3)
   })
 })

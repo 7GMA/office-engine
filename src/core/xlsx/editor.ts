@@ -46,6 +46,7 @@ import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
+import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
 import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
@@ -6647,6 +6648,9 @@ export class XlsxEditor {
     }
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    // after the parts the edits made, so that what says them again says what they are now
+    await fitQueryTables(pkg, this.wb.sheets)
+    await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
     await this.linkStyles(pkg)
     await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)

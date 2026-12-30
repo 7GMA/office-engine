@@ -612,6 +612,13 @@ function toStream(d: PartData): Promise<ReadableStream<Uint8Array>> {
   )
 }
 
+/** what follows the rows of sheet `path`, as it is written into `pkg`, passed through `fix` */
+export function patchSheetTail(pkg: OpcPackage, path: string, fix: (tail: string, P: string) => string) {
+  const cur = pkg.changed(path)
+  if (cur === null) return
+  pkg.setPart(path, patchTail(async () => plainStream(await (cur === undefined ? pkg.zip.stream(path) : toStream(cur))), fix))
+}
+
 /** points sheet `path` at its legacy drawing `rid` (null: none) */
 function linkSheet(pkg: OpcPackage, path: string, rid: string | null) {
   let cur = pkg.changed(path)
