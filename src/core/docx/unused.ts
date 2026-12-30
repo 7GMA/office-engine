@@ -76,8 +76,9 @@ async function dropLists(pkg: OpcPackage, file: OpcPackage, mainPath: string) {
   const had = new Map(kidsOf(was, 'abstractNum').map((a) => [id(a, 'abstractNumId'), a]))
   // (a list that follows a list style has its levels in the abstract list that defines the style)
   const abstracts = new Map(kidsOf(root, 'abstractNum').map((a) => [id(a, 'abstractNumId'), a]))
+  const byId = new Map([...nums].reverse().map((n) => [id(n, 'numId'), n]))
   const levelsAt = (num: string) => {
-    const at = nums.find((n) => id(n, 'numId') === num)
+    const at = byId.get(num)
     const a = at && abstracts.get(abstractOf(at))
     const link = a && !kidsOf(a, 'lvl').length ? id(kidOf(a, 'numStyleLink')) : ''
     const from = link ? [...abstracts.values()].find((x) => id(kidOf(x, 'styleLink')) === link) : a

@@ -7,6 +7,7 @@ import { moveKey } from '../../core/docx/moves'
 import { tally, type Count } from './count'
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
+import { listStarts } from '../../core/docx/list-starts'
 import { fileTable, goesWith, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { saidSpace } from '../../core/docx/spacing'
 import { everyScript, wholeLook } from '../../core/docx/scripts'
@@ -457,6 +458,17 @@ export type DocxCommit = { kind: 'paras'; before: Paragraph[]; next: Paragraph[]
  */
 const listOf = (p: Paragraph | undefined): 'bullet' | 'number' | undefined => (!p ? undefined : p.pd?.list !== undefined ? (p.pd.list === 'none' ? undefined : p.pd.list) : p.lst)
 const levelOf = (p: Paragraph): number => p.pd?.ilvl ?? p.ilvl ?? 0
+
+/** see `pastedLists` */
+interface PastedLists {
+  of: ReturnType<typeof listStarts> & object
+  was: ParaDirty['restart']
+}
+/** puts `pd` in that list; none: in the one an item goes into by itself */
+function inList(pd: ParaDirty, restart: ParaDirty['restart']) {
+  if (restart) pd.restart = restart
+  else delete pd.restart
+}
 
 /**
  * The changes of `p` given the style `style`: that one says whether a page starts at the paragraph. "No page break"
@@ -2791,16 +2803,28 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel || !pa || this.untracked()) return
     const p = this.para(pa)!
     const all = this.parasIn(0, this.st.blocks.length - 1)
-    const taken = new Set(all.map((x) => this.para(x)!.pd?.restart?.id))
-    // (a page opened again may count from an id it gave before)
-    let id = this.nextPid++
-    while (taken.has(id)) id = this.nextPid++
+    const id = this.listIds(all)()
     const pas = all.slice(all.indexOf(pa)).filter((x) => {
       const q = this.para(x)!
       return x === pa || (q.pid !== undefined && listOf(q) && q.marker?.list === p.marker?.list && q.pd?.restart?.id === p.pd?.restart?.id)
     })
-    const restart = { id, lvl: levelOf(p) }
+    // (one that was pasted keeps its kind of number, and counts apart from the document's)
+    const { fmts, apart } = p.pd?.restart ?? {}
+    const restart = { id, lvl: levelOf(p), ...(fmts ? { fmts } : {}), ...(apart !== undefined ? { apart } : {}) }
     this.replace(pas, pas.map((x) => ({ ...this.para(x)!, pd: { ...this.para(x)!.pd, restart }, edited: true })), sel, { label: 'para', want: true })
+  }
+
+  /** gives ids for new lists that no paragraph among `all` has: a page opened again may count from one it gave before */
+  private listIds(all = this.parasIn(0, this.st.blocks.length - 1)): () => number {
+    const taken = new Set(all.flatMap((x) => {
+      const r = this.para(x)?.pd?.restart
+      return r ? [r.id, r.apart] : []
+    }))
+    return () => {
+      let id = this.nextPid++
+      while (taken.has(id)) id = this.nextPid++
+      return id
+    }
   }
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
@@ -4677,19 +4701,34 @@ export class DocxEditor implements RichHost<Paragraph> {
       sel = { a: s, f: s }
     }
     let at = sel
+    const lists = this.pastedLists(sel, items)
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
-        const caret = this.pasteTable(at, items[i].table!, items[i].cols, i === items.length - 1 ? tail : undefined)
+        const caret = this.pasteTable(at, items[i].table!, items[i].cols, i === items.length - 1 ? tail : undefined, lists)
         if (caret) at = caret
         i++
         continue
       }
       let j = i
       while (j < items.length && !items[j].table) j++
-      this.pasteParas(at, items.slice(i, j))
+      this.pasteParas(at, items.slice(i, j), lists, i > 0)
       at = this.pendingSel ?? at
       i = j
     }
+  }
+
+  /**
+   * The lists the numbered items of a paste go into, in the cells of its tables too, and `was`: that of the item it is
+   * pasted into. Undefined: all go where a numbered item goes by itself.
+   */
+  private pastedLists(sel: Sel, items: PastedPara[]): PastedLists | undefined {
+    if (this.tracksOnly) return undefined
+    const cells = this.keepsCells()
+    const paras = items.flatMap((p) => (p.table ? (cells ? p.table.flatMap((r) => r.flatMap((c) => c.paras.filter((q) => !q.table && !q.heading))) : []) : [p]))
+    const at = this.para(ordered(this, sel)[0].pa)
+    let id: (() => number) | undefined
+    const of = listStarts(paras, listOf(at) === 'number' && items[0].list === 'number', cells, () => (id ??= this.listIds())())
+    return of && { of, was: at?.pd?.restart }
   }
 
   /**
@@ -4731,11 +4770,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     return (i) => (i === 0 && !(last && collapsed(sel))) || (i === n - 1 && (last || !collapsed(sel)))
   }
 
-  private pasteParas(sel: Sel, paras: PastedPara[]) {
+  /** `lists`: see `pastedLists`; `behind`: they come after a table of the same paste */
+  private pasteParas(sel: Sel, paras: PastedPara[], lists?: PastedLists, behind = false) {
     const lines = paras.map((p) => p.runs as RRun[])
     const at = this.para(ordered(this, sel)[0].pa)
     const into = at?.sid
-    const alone = paras.length === 1 && this.takesKind(sel, paras[0])
+    // (behind the table is what was split off the item before it: that is not the list this one is in)
+    const lone = !!lists && behind && paras.length === 1 && !!paras[0].list && !!listOf(at)
+    const alone = paras.length === 1 && (lone || this.takesKind(sel, paras[0]))
     const same = this.keepsLook(sel, paras.length)
     const props = paras.map((p, i) => {
       // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
@@ -4777,6 +4819,8 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (p.level) pd.ilvl = p.level
           else delete pd.ilvl
         } else if (leaves || under !== undefined) pd.list = 'none'
+        // (it is split from the one before, which may be in another list)
+        if (lists && pd.list) inList(pd, p.list === 'number' ? (lists.of.get(p) ?? lists.was) : undefined)
         if (under !== undefined || back) {
           pd.indL = under ?? at?.pd?.indL
           if (pd.indL === undefined) delete pd.indL
@@ -4792,7 +4836,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       }
     })
     // (what the paragraph's style and the document's defaults give the text is not in the HTML: the conversion says it)
-    opInsertRuns(this, sel, lines, { label: 'paste', want: true }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
+    opInsertRuns(this, sel, lines, { label: 'paste', want: true, ...(lone ? { lone } : {}) }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
   }
 
   /**
@@ -4808,7 +4852,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * A table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted.
    * `tail`: the paragraph that comes after the table, where it is the next one: none is split off for that.
    */
-  private pasteTable(sel: Sel, rows: PastedCell[][], cols?: PastedPara['cols'], tail?: number): Sel | null {
+  private pasteTable(sel: Sel, rows: PastedCell[][], cols?: PastedPara['cols'], tail?: number, lists?: PastedLists): Sel | null {
     const [s] = ordered(this, sel)
     const bi = Number(s.pa)
     const p = this.para(s.pa)
@@ -4825,6 +4869,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (!kept) return { ...e, runs: q.runs, edited: true }
           const h = this.headingOf(q)
           const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined } : q.list ? { ...e.pd, list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) } : e.pd!
+          if (lists && !h && q.list) inList(pd, lists.of.get(q))
           return this.aligned({ ...e, runs: q.runs, pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
         })
     const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
