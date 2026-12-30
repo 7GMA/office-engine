@@ -1,5 +1,6 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
 import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from '../core/xlsx/formula'
+import { outerEdges } from '../core/xlsx/borders'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
@@ -655,7 +656,8 @@ export function footprints(op: XOp): Foot[] {
       return [{ sheet: op.sheet, range: multiline(op) ? { ...ALL, r0, r1 } : { r0, c0, r1, c1 } }]
     }
     case 'fmt':
-      return [{ sheet: op.sheet, range: op.range }]
+      // (lines on its outer edges are set on the cells beside it too, and along the side of a merged one there)
+      return [{ sheet: op.sheet, range: Object.keys(outerEdges(op.patch)).length ? ALL : op.range }]
     case 'replace':
       return [{ sheet: op.sheet, range: op.at ? { r0: op.at.r, c0: op.at.c, r1: op.at.r, c1: op.at.c } : ALL }]
     case 'sheet': {

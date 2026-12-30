@@ -683,6 +683,8 @@ export interface XlsxEditResult {
   filled?: 'copy' | 'series'
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
   sorted?: number[]
+  /** a format: the first and last row it changed, where they are not in `range` (borders are set on the cells beside it too) */
+  rows?: [number, number]
   /** a filter operation: the rows the filter hides after it (as `hidden` of the operation) */
   filtered?: [number, number][]
   /** of a group opened: the runs of rows that came back */

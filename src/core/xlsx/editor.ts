@@ -37,6 +37,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
+import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
@@ -974,6 +975,16 @@ function edgesAt(lines: NonNullable<FmtPatch['lines']>, R: Range, r: number, c: 
   return out
 }
 
+/** the side of the cell beside a range that lies on the same edge as that side of the range, and where that cell is */
+const BESIDE: Record<EdgeSide, { side: EdgeSide; dr: number; dc: number }> = {
+  top: { side: 'bottom', dr: -1, dc: 0 },
+  bottom: { side: 'top', dr: 1, dc: 0 },
+  left: { side: 'right', dr: 0, dc: -1 },
+  right: { side: 'left', dr: 0, dc: 1 },
+}
+
+const OPPOSITE: Record<EdgeSide, EdgeSide> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }
+
 /** whether cells, rows or columns can have other formats before the change than after it */
 const reformats = (ch: Change) => !!(ch.restyle || ch.lay || ch.full || ch.follow) || ch.cells.some((c) => (c.prev?.[2] ?? 0) !== (c.next?.[2] ?? 0))
 
@@ -1341,6 +1352,61 @@ class StyleEditor {
     if (!kidOf(b, 'diagonal')) setOrdered(b, el(P + 'diagonal'), 'diagonal', order)
     setAttr(xf, 'borderId', String(this.intern('borders', b)))
     setAttr(xf, 'applyBorder', '1')
+  }
+
+  /** how many cell formats the table has */
+  get count(): number {
+    return this.entries(kidOf(this.root, 'cellXfs'), 'xf').length
+  }
+
+  /** the line the format `xfIndex` has on `side`: its style and color as the table says them (undefined: none) */
+  lineAt(xfIndex: number, side: EdgeSide): RNode | undefined {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = xfs[xfIndex] ?? xfs[0]
+    const b = this.entries(kidOf(this.root, 'borders'), 'border')[(xf && Number(getAttr(xf, 'borderId') ?? 0)) || 0]
+    const n = b && (kidOf(b, side) ?? (side === 'left' ? kidOf(b, 'start') : side === 'right' ? kidOf(b, 'end') : undefined))
+    const style = n && getAttr(n, 'style')
+    return style && style !== 'none' ? n : undefined
+  }
+
+  /**
+   * The format of a cell whose neighbour was given `line` on the edge they share (null: none), `side` being this cell's
+   * side of it: a line it has there is that one from now on. One without a line there stays as it is.
+   */
+  facing(xfIndex: number, side: EdgeSide, line: BorderLine | null): number {
+    const has = this.lineAt(xfIndex, side)
+    if (!has) return xfIndex
+    if (line && getAttr(has, 'style') === line.style) {
+      const color = kidOf(has, 'color')
+      if (color && getAttr(color, 'rgb')?.slice(-6).toUpperCase() === (officeHex(line.color) ?? '000000').toUpperCase()) return xfIndex
+    }
+    return this.derive(xfIndex, { edges: { [side]: line } } as FmtPatch)
+  }
+
+  /** the format `now` with those of its sides as in `to` that are still as in `left`, where `left` and `to` differ */
+  sidesBack(now: number, left: number, to: number): number {
+    const text = (xf: number, side: EdgeSide) => serialize([this.lineAt(xf, side) ?? el(this.P + side)])
+    const nodes: Partial<Record<EdgeSide, RNode | null>> = {}
+    for (const side of Object.keys(BESIDE) as EdgeSide[]) if (text(left, side) !== text(to, side) && text(now, side) === text(left, side)) nodes[side] = this.lineAt(to, side) ?? null
+    return Object.keys(nodes).length ? this.withSides(now, nodes) : now
+  }
+
+  /** the format `xfIndex` with the sides `nodes`, as another format of this table has them (null: no line) */
+  withSides(xfIndex: number, nodes: Partial<Record<EdgeSide, RNode | null>>): number {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = clone(xfs[xfIndex] ?? xfs[0])
+    const borders = this.entries(this.section('borders'), 'border')
+    const b = clone(borders[Number(getAttr(xf, 'borderId') ?? 0) || 0] ?? borders[0] ?? el(this.P + 'border'))
+    const order = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal']
+    for (const side of Object.keys(nodes) as EdgeSide[]) {
+      const n = nodes[side]
+      const copy = n ? clone(n) : el(this.P + side)
+      copy.q = this.P + side
+      setOrdered(b, copy, side, order)
+    }
+    setAttr(xf, 'borderId', String(this.intern('borders', b)))
+    setAttr(xf, 'applyBorder', '1')
+    return this.intern('cellXfs', xf)
   }
 
   /** what the format `xfIndex` says, as a `CellFormat` of one cell, its colors as `color` reads them */
@@ -2400,7 +2466,7 @@ export class XlsxEditor {
 
   private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay'], restyle?: Change['restyle']): XlsxEditResult {
     const sized = this.newStep({ sheet, cells, range, lay, ...(restyle ? { restyle } : {}) })
-    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet, range, step: this.steps, recalc: this.lastRecalc, ...besides(range, restyle), layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /**
@@ -3781,8 +3847,8 @@ export class XlsxEditor {
     const wholeRows = !wholeCols && range.c0 === 0 && range.c1 >= MAX_COL - 1
     const R = wholeCols || wholeRows ? this.used(d, range) : range
     const before = this.wb.styles.xfs.length
-    // (the rows the filter hides keep their formats; an outline goes around the rows formatted)
-    const skip = isRuns(given.skip, d.rowLimit) ? given.skip : this.filteredRows(d, range.r0, range.r1)
+    // (the rows the filter hides keep their formats, those beside the range too; an outline goes around the rows formatted)
+    const skip = isRuns(given.skip, d.rowLimit) ? given.skip : this.filteredRows(d, Math.max(0, range.r0 - 1), range.r1 + 1)
     const blocks = rowsLeft(range, skip)
     const outline = blocks.length ? { ...range, r0: blocks[0].r0, r1: blocks[blocks.length - 1].r1 } : range
     // (a format given as content is this workbook's entry for it: the index it has here, not the sender's)
@@ -3795,7 +3861,16 @@ export class XlsxEditor {
     // Every format a cell, a column or a row is given here goes through this: on a protected sheet it takes the look and
     // keeps its own protection, however the format came (painted, repeated, cleared)
     const kept = (s: number, st: number) => (d.protection ? ed.protectedAs(s, st) : s)
-    const styled = (st: number, r: number, c: number): number => kept(asked(st, r, c), st)
+    const styled = (st: number, r: number, c: number): number => kept(cleared(asked(st, r, c), r, c), st)
+    const edges = blocks.length ? outerEdges(patch) : {}
+    const merged = edges.bottom === null || edges.right === null ? mergeAt(d.merges) : undefined
+    // (the first cell of a merged one gives its lines to the whole of it, those on its far sides too: see `givenBorder`)
+    const cleared = (st: number, r: number, c: number): number => {
+      const m = merged?.(r, c)
+      if (!m || m.r0 !== r || m.c0 !== c) return st
+      if (edges.bottom === null && m.r1 === outline.r1) st = ed.facing(st, 'bottom', null)
+      return edges.right === null && m.c1 === outline.c1 ? ed.facing(st, 'right', null) : st
+    }
     const asked = (st: number, r: number, c: number): number => {
       if (patch.clear) return 0
       if (block) return block.cell(r, c)
@@ -3835,7 +3910,8 @@ export class XlsxEditor {
     // among them whether in memory or not (`followColumns`); only the ones with a format of their own are written.
     // (An outline gives rows different borders, and rows a filter hides keep their format: those take every row.)
     const follows = !!d.pages && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
-    if (!follows) await this.writable(d, R.r0, R.r1)
+    const near = this.nearRows(d, outline, edges, wholeCols)
+    if (!follows) await this.writable(d, Math.min(R.r0, near.r0), Math.max(R.r1, near.r1))
     else if (range.c0 > 0 || range.c1 < MAX_COL - 1) {
       // (some columns get a cell where a row has a format of its own, which may be in a row of the file)
       const styled = [...d.rowAttrs].filter(([, a]) => a.x?.customFormat === '1' || a.x?.customFormat === 'true')
@@ -3868,6 +3944,16 @@ export class XlsxEditor {
         for (const [a, b] of parts) if (a <= b) setColStyle(d, a, b, (st) => own(st, a))
       } else if (wholeCols) setColStyle(d, range.c0, lastCol, block ? (st) => kept(block.col(range.c0), st) : (st) => own(st))
       const before = (c: number) => Number(lay!.colInfo!.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0
+      // (the columns beside them: their own format too, see `beside`)
+      if (wholeCols) {
+        for (const side of ['left', 'right'] as const) {
+          const c = side === 'left' ? range.c0 - 1 : range.c1 + 1
+          const line = edges[side]
+          if (line === undefined || c < 0 || c >= MAX_COL) continue
+          const st = kept(ed.facing(before(c), BESIDE[side].side, line), before(c))
+          if (st !== before(c)) setColStyle(d, c, c, () => st)
+        }
+      }
       // A block may give a format to places that have no cell yet: those of its own rows (columns) are all looked at
       let made = 0
       // the last row and column so looked at
@@ -3920,6 +4006,8 @@ export class XlsxEditor {
         }
       }
     }
+    const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
+    for (const [key, x] of facing) if (x.now !== x.was) (keys.push(key), was.push(x.cell ? x.was : -1), now.push(kept(x.now, x.was)))
     if (keys.length > MAX_CELLS_AT_ONCE * 2) throw new Error(`Too many cells to format at once (${keys.length.toLocaleString()})`)
     const restyle = { keys: Float64Array.from(keys), before: Int32Array.from(was), after: Int32Array.from(now) }
     this.restyle(d, restyle, 'next')
@@ -3930,6 +4018,130 @@ export class XlsxEditor {
     if (wholeCols) this.undoStack[this.undoStack.length - 1].byColumn = follows
     res.styles = added
     return skipping(res, skip)
+  }
+
+  /** the rows `beside` reads: those next to the range, and all of a merged cell it meets there */
+  private nearRows(d: SheetData, R: Range, edges: ReturnType<typeof outerEdges>, wholeCols: boolean): { r0: number; r1: number } {
+    const out = { r0: R.r0, r1: R.r1 }
+    if (wholeCols || !Object.keys(edges).length) return out
+    if (edges.top !== undefined) out.r0 = Math.max(0, R.r0 - 1)
+    if (edges.bottom !== undefined) out.r1 = Math.min(d.rowLimit - 1, R.r1 + 1)
+    const [r0, r1] = [out.r0, out.r1]
+    for (const m of d.merges) {
+      if (m.r1 < r0 || m.r0 > r1 || m.c1 < R.c0 - 1 || m.c0 > R.c1 + 1) continue
+      out.r0 = Math.min(out.r0, m.r0)
+      out.r1 = Math.max(out.r1, m.r1)
+    }
+    return out
+  }
+
+  /**
+   * An edge two cells share is one line, though the format of each has a side of its own there: where the outer edge
+   * of a range is given a line, or loses it, the cell on the other side of that edge follows, on that side alone. A
+   * line it has there becomes the one given, or goes; a cell without a line there is not touched (what is drawn is the
+   * same, and none is made). As for the cells of the range, the rows a filter hides (`skip`) are left as they are.
+   *
+   * A merged cell shows the line of its first cell on a whole side where the cells of that side have none: to take it
+   * from a part of the side, the other cells of the side get it as their own.
+   *
+   * What is returned are the cells beside `R` that have, or get, a format of their own, by key; the rows' own formats
+   * are changed here. `cols`: the columns as they were, where the cells that have their column's format follow it.
+   */
+  private beside(d: SheetData, ed: StyleEditor, R: Range, edges: ReturnType<typeof outerEdges>, skip: RowRuns, wholeCols: boolean, wholeRows: boolean, cols: ColInfo[] | undefined): Map<number, { was: number; now: number; cell: boolean }> {
+    const out = new Map<number, { was: number; now: number; cell: boolean }>()
+    const sides = Object.keys(edges) as EdgeSide[]
+    if (!sides.length) return out
+    const merged = mergeAt(d.merges)
+    const ownRow = (r: number) => {
+      const a = d.rowAttrs.get(r)
+      return a?.x && (a.x.customFormat === '1' || a.x.customFormat === 'true') ? Number(a.x.s ?? 0) || 0 : undefined
+    }
+    const at = (r: number, c: number) => {
+      const key = r * MAX_COL + c
+      let x = out.get(key)
+      if (!x) {
+        const e = getEntry(d, r, c)
+        const st = e ? e[2] : this.defaultAt(d, r, c)
+        out.set(key, (x = { was: st, now: st, cell: !!e }))
+      }
+      return x
+    }
+    const face = (r: number, c: number, side: EdgeSide, line: BorderLine | null) => {
+      const x = at(r, c)
+      x.now = ed.facing(x.now, side, line)
+    }
+    for (const of of sides) {
+      const line = edges[of]!
+      const { side, dr, dc } = BESIDE[of]
+      const across = dr !== 0
+      // the row (column) beside the range
+      const near = across ? (dr < 0 ? R.r0 - 1 : R.r1 + 1) : dc < 0 ? R.c0 - 1 : R.c1 + 1
+      if (near < 0 || near >= (across ? d.rowLimit : MAX_COL) || (across ? wholeCols || inRuns(skip, near) : wholeRows)) continue
+      const parts = new Map<Merge, Set<number>>()
+      const meet = (i: number) => {
+        const [r, c] = across ? [near, i] : [i, near]
+        const m = merged(r, c)
+        // (a cell inside a merged one that goes on into the range has no edge there)
+        if (m && near !== (side === 'top' ? m.r0 : side === 'bottom' ? m.r1 : side === 'left' ? m.c0 : m.c1)) return
+        if (!m) return face(r, c, side, line)
+        let has = parts.get(m)
+        if (!has) parts.set(m, (has = new Set()))
+        has.add(i)
+      }
+      if (across && wholeRows) {
+        // (the row's own format, or where it has none that of the columns that have one, then its cells)
+        // (columns that have one format all, the whole sheet formatted: the row gets it as its own, not a cell in each)
+        const st = ownRow(near) ?? columnsFormat(d.colInfo)
+        const a = d.rowAttrs.get(near)
+        const to = st === undefined ? undefined : ed.facing(st, side, line)
+        for (const ci of st === undefined ? d.colInfo : []) if (ci.x?.style && ci.max - ci.min < 1024 && ed.lineAt(Number(ci.x.style) || 0, side)) for (let c = ci.min; c <= ci.max; c++) if (!getEntry(d, near, c)) meet(c)
+        const row = d.rows[near]
+        for (let k = 0; row && k < row.length; k += 4) meet(row[k] as number)
+        for (const m of d.merges) if (m.r0 <= near && near <= m.r1) meet(m.c0)
+        if (to !== undefined && to !== st) {
+          d.rowAttrs.set(near, { ...a, x: { ...a?.x, s: String(d.protection ? ed.protectedAs(to, st!) : to), customFormat: '1' } })
+          d.dirtyRows.add(near)
+        }
+      } else if (!across && wholeCols) {
+        const style = cols && (Number(cols.find((ci) => ci.min <= near && near <= ci.max)?.x?.style ?? 0) || 0)
+        for (let r = 0; r < d.rows.length; r++) {
+          const e = d.rows[r] && !inRuns(skip, r) ? getEntry(d, r, near) : undefined
+          if (e && !(style !== undefined && e[2] === style && !merged(r, near))) meet(r)
+        }
+        for (const r of d.rowAttrs.keys()) {
+          const st = ownRow(r)
+          if (st !== undefined && !inRuns(skip, r) && !getEntry(d, r, near) && ed.lineAt(st, side)) meet(r)
+        }
+        for (const m of d.merges) if (m.c0 <= near && near <= m.c1 && !inRuns(skip, m.r0)) meet(m.r0)
+      } else if (across) for (let c = R.c0; c <= R.c1; c++) meet(c)
+      else for (let r = R.r0; r <= R.r1; r++) if (!inRuns(skip, r)) meet(r)
+      for (const [m, has] of parts) {
+        const place = (i: number): [number, number] => (across ? [near, i] : [i, near])
+        const own = ed.lineAt(at(m.r0, m.c0).now, side)
+        const [from, to] = across ? [m.c0, m.c1] : [m.r0, m.r1]
+        const first = across ? m.c0 : m.r0
+        // (is the first cell on that side of it?)
+        const onIt = near === (across ? m.r0 : m.c0)
+        const all = across ? wholeRows : wholeCols
+        if (own && (!line || (onIt && has.has(first)))) {
+          // the line of the whole side, for the cells of it that are not beside the range
+          for (let i = from; i <= to && !all && to - from < MAX_CELLS_MADE; i++) {
+            if (has.has(i)) continue
+            const [r, c] = place(i)
+            if (onIt && i === first) {
+              // (it gives its line to all: that goes to the cell on the other side of the edge)
+              const x = at(r - dr, c - dc)
+              const back = OPPOSITE[side]
+              if (!ed.lineAt(x.now, back)) x.now = ed.withSides(x.now, { [back]: own })
+            } else if (!ed.lineAt(at(r, c).now, side)) at(r, c).now = ed.withSides(at(r, c).now, { [side]: own })
+          }
+          const x = at(m.r0, m.c0)
+          x.now = onIt && line ? ed.facing(x.now, side, line) : ed.facing(x.now, side, null)
+        }
+        for (const i of has) face(...place(i), side, line)
+      }
+    }
+    return out
   }
 
   /**
@@ -4149,7 +4361,7 @@ export class XlsxEditor {
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
-    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...besides(ch.range, ch.restyle), ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   private stepComments(ch: Change, which: 'prev' | 'next') {
@@ -4425,6 +4637,24 @@ export class XlsxEditor {
       const sheet = this.wb.sheets[ch.sheet].name
       lay.merges.made = lay.merges.made.filter((g) => !cutBy(d, sheet, { kind: 'merge', range: g }, tables, this.wb.pivots))
     }
+    // (the cells as they are formatted now, given the format of then. One beside the range had a side of its border
+    // changed only (see `beside`): where somebody gave it another format since, that side alone goes back)
+    let looks = ch.restyle
+    let made: XlsxEditResult['styles']
+    if (looks) {
+      const [left, to] = which === 'prev' ? [looks.after, looks.before] : [looks.before, looks.after]
+      const cur = Int32Array.from(looks.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1)
+      const after = Int32Array.from(to)
+      const known = this.wb.styles.xfs.length
+      for (let i = 0; i < cur.length; i++) {
+        const [r, c] = [Math.floor(looks.keys[i] / MAX_COL), looks.keys[i] % MAX_COL]
+        if (cur[i] < 0 || cur[i] === left[i] || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
+        const st = (x: number) => (x < 0 ? this.defaultAt(d, r, c) : x)
+        after[i] = (await this.styles()).sidesBack(cur[i], st(left[i]), st(to[i]))
+      }
+      if (this.styleEd && this.styleEd.count > known) made = this.restyled(this.styleEd, known)
+      looks = { keys: looks.keys, before: cur, after }
+    }
     const counter: Change = {
       sheet: ch.sheet,
       cells,
@@ -4452,11 +4682,7 @@ export class XlsxEditor {
         })
         .map((o) => ({ ...o, prev: this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? '', next: which === 'prev' ? o.prev : o.next })),
       // (the cells as they are formatted now, given the format of then)
-      restyle: ch.restyle && {
-        keys: ch.restyle.keys,
-        before: Int32Array.from(ch.restyle.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1),
-        after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
-      },
+      restyle: looks,
       filtered: ch.filtered,
       byColumn: ch.byColumn,
       parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
@@ -4478,6 +4704,7 @@ export class XlsxEditor {
     if (ch.dayFirst !== undefined && dayFirst !== this.wb.dayFirst && !(await this.datesOpen(d, new Set(cells.map((c) => c.key))))) counter.dayFirst = dayFirst
     const had = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
     const res = this.step(counter, 'next')
+    if (made) res.styles = made
     // the tables a cut took along go back to their sheet, or to the other one again
     if (ch.tables) {
       // (one with columns put beside it at the same moment stays where it is: its part has a list of them)
@@ -7719,6 +7946,14 @@ function duplicateXml(xml: string): string {
     .replace(/(<(?:\w+:)?(?:worksheet|sheetPr)\b[^>]*?)\s+(?:codeName|xr:uid)="[^"]*"/g, '$1')
 }
 
+/** the format of the columns, where every column of the sheet has the same one of its own */
+function columnsFormat(cols: ColInfo[]): number | undefined {
+  const st = Number(cols[0]?.x?.style) || 0
+  let n = 0
+  for (const ci of cols) if ((Number(ci.x?.style) || 0) === st) n += Math.min(ci.max, MAX_COL - 1) - ci.min + 1
+  return st && n >= MAX_COL ? st : undefined
+}
+
 /** the cells of the filter of a sheet of its own (not of a custom view's) */
 function filterOfXml(xml: string) {
   const own = xml.replace(/<((?:[\w.-]+:)?)(sheetData|customSheetViews)\b[^>]*?(?<!\/)>[\s\S]*<\/\1\2>/g, '')
@@ -8157,6 +8392,17 @@ function fillWritten(range: Range, dir: 'down' | 'right', mode?: 'series' | 'aut
 }
 
 /** the result of an edit that left rows out, saying which */
+/** the rows of the cells given another format, where they go on past `range` (the cells beside it, see `StyleEditor.facing`) */
+function besides(range: Range, x: Change['restyle']): { rows?: [number, number] } {
+  let [r0, r1] = [range.r0, range.r1]
+  for (const key of x?.keys ?? []) {
+    const r = Math.floor(key / MAX_COL)
+    if (r < r0) r0 = r
+    else if (r > r1) r1 = r
+  }
+  return r0 < range.r0 || r1 > range.r1 ? { rows: [r0, r1] } : {}
+}
+
 const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResult => (skip ? { ...res, skipped: skip } : res)
 
 /** the rows of `skip` as an edit's `kept` (see `whole.ts`) */
