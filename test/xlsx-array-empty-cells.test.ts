@@ -82,6 +82,8 @@ test('ranges, groups and results of a query count no empty cell, and an IFERROR 
   expect(at('ROWS(IFERROR(B:B,0))')).toEqual([[1048576]])
   // (no error: the other value has no part in the result, its shape either)
   expect(at('ROWS(IFERROR(B1:B2,A1:A5))')).toEqual([[2]])
+  // (values, not a reference: with an empty cell in it, an error, or neither)
+  for (const f of ['ROW(IFERROR(C1:C2,0))', 'ROW(IFERROR(C4:C5,0))', 'SUBTOTAL(3,IFERROR(C1:C2,0))', 'SUBTOTAL(3,IFERROR(C4:C5,0))']) expect([f, at(f)]).toEqual([f, [['#VALUE!']]])
 })
 
 test('an empty cell a query gives stays empty in what is around it, in IFERROR and IF too', () => {
@@ -94,5 +96,7 @@ test('an empty cell a query gives stays empty in what is around it, in IFERROR a
   expect(at(`IFNA(${q},"e")`)).toEqual([...rest, ['b', 'e', 2], ['b', 3, null]])
   expect(at(`IF({TRUE;TRUE},QUERY(A1:C2,"select A, B, C",0))`)).toEqual(rest)
   expect(at('COUNTA(SORT(QUERY(A1:C2,"select A, B, C",0)))')).toEqual([[4]])
+  expect(at('COUNTA(UNIQUE(QUERY(A1:C2,"select A, B, C",0)))')).toEqual([[4]])
+  expect(at('SUM(BYROW(QUERY(A1:C2,"select A, B, C",0),LAMBDA(r,COUNTA(r))))')).toEqual([[4]])
   expect(at('AVERAGE(IFERROR(QUERY(A1:C4,"select C",0),0))')).toEqual([[3.5]])
 })
