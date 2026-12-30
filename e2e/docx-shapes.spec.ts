@@ -39,7 +39,8 @@ describe('DOCX shapes on screen', () => {
       const page = document.querySelector('.de-page-inner')!
       const boxes = [...page.querySelectorAll<HTMLElement>('.de-tbox')]
       const frames = boxes.map((b) => b.querySelector<HTMLElement>('.de-tframe')!)
-      const marker = page.querySelector('.de-ddgm path[marker-end]')
+      // (a line that ends in an arrow: the line, then its head, filled)
+      const [line, head] = page.querySelectorAll<SVGPathElement>('.de-ddgm svg g > path')
       const [ellipse, cropped] = [...page.querySelectorAll<HTMLElement>('.de-pic')]
       const float = page.querySelector<HTMLElement>('.de-float')!
       const para = float.closest<HTMLElement>('.de-p')!
@@ -50,7 +51,11 @@ describe('DOCX shapes on screen', () => {
         cut: frames[1].scrollHeight > frames[1].clientHeight,
         grown: boxes[2].offsetHeight,
         outline: boxes[2].querySelector<HTMLElement>('.de-draw')!.offsetHeight,
-        dash: marker?.getAttribute('stroke-dasharray'),
+        dash: line?.getAttribute('stroke-dasharray'),
+        head: head?.getAttribute('fill'),
+        // the head's tip is where the line of the file ends, and the line itself stops under the head
+        reach: head.getBoundingClientRect().right - line.closest('svg')!.getBoundingClientRect().right,
+        under: line.getBoundingClientRect().right < head.getBoundingClientRect().right,
         clip: ellipse.querySelector<HTMLElement>('div[style*="clip-path"]')?.style.clipPath.slice(0, 5),
         cut2: cropped.querySelector('img')!.offsetWidth / cropped.offsetWidth,
         floatTakes: para.offsetHeight,
@@ -66,6 +71,9 @@ describe('DOCX shapes on screen', () => {
     expect(got.grown).toBeGreaterThan(80)
     expect(Math.abs(got.outline - got.grown)).toBeLessThanOrEqual(1)
     expect(got.dash).toBeTruthy()
+    expect(got.head).toBe('rgb(255,0,0)')
+    expect(Math.abs(got.reach)).toBeLessThan(1)
+    expect(got.under).toBe(true)
     expect(got.clip).toBe('path(')
     expect(got.cut2).toBeCloseTo(2, 1)
     // the floating line takes no room: its paragraph is one line high
