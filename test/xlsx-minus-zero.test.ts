@@ -27,6 +27,14 @@ describe('a small number below zero', () => {
       [-0.2, '"Q1 "0', 'Q1 0'],
       [-0.2, '000-0000', '000-0000'],
       [-0.2, '[<5]"low "0;0', 'low 0'],
+      // a fraction with no place for the whole number
+      [-0.01, '?/8', '0/8'],
+      [-0.0001, '0/8', '0/8'],
+      [-0.01, '??/16', ' 0/16'],
+      [-0.01, '?/?', '0/1'],
+      [-1e-10, '??/??', ' 0/1 '],
+      [-0.06, '"a"?/8', 'a0/8'],
+      [-0.06, '?/8 "x"', '0/8 x'],
     ]
     for (const [v, fmt, want] of table) expect([v, fmt, ...both(v, fmt)]).toEqual([v, fmt, want, want])
   })
@@ -42,9 +50,12 @@ describe('a small number below zero', () => {
       [-0.0001, 'General', '-0.0001'],
       [-0.0001, '"about "General', '-about 0.0001'],
       [-0.13, '# ?/8', '- 1/8'],
-      // a fraction keeps it for zero too (recorded in Excel 16: https://github.com/XLibur/ExcelNumberFormat/pull/33)
+      // a fraction with a place for the whole number keeps it for zero too (this and the ones of `0/8` below are recorded
+      // in Excel 16: SignTests.cs of https://github.com/XLibur/ExcelNumberFormat)
       [-0.01, '# ?/?', '-0    '],
-      [-0.01, '?/?', '-0/1'],
+      [-0.01, '# ?/8', '-0    '],
+      [-0.07, '?/8', '-1/8'],
+      [-1.01, '?/8', '-8/8'],
       [-5, '[$-804][DBNum1]General', '-五'],
     ]
     for (const [v, fmt, want] of table) expect([v, fmt, ...both(v, fmt)]).toEqual([v, fmt, want, want])
@@ -106,6 +117,7 @@ describe('a filter goes by what is shown', () => {
 
   test('for -0, in a file saved before, has 0 ticked, and lets the same rows through when another one is set', async () => {
     expect(withZeros(['-0', '-0.00%', '-10', '-', '7', '-0 m2', '0'], ['0'])).toEqual(['-0', '0', '-0.00%', '0.00%', '-10', '-', '7', '-0 m2'])
+    expect(withZeros(['-0/8', '-1/8', '- 0/16', '-0/1 '], [])).toEqual(['-0/8', '0/8', '-1/8', '- 0/16', ' 0/16', '-0/1 ', '0/1 '])
     const { engine } = await openBook(await file('<filterColumn colId="0"><filters><filter val="-0"/></filters></filterColumn>'))
     const v = (await engine.call('xlsx.filterValues', [0, 0])) as FilterValues
     expect([v.values, v.shown]).toEqual([['-3', '0', '5'], ['-0', '0']])

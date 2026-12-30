@@ -578,7 +578,7 @@ function formatNumber(v: number, sec: Section, signs: ShownSigns): [text: string
   val /= Math.pow(1000, scale)
   const grouping = toks.some((t, i) => t.k === 'comma' && i > firstDigit && i < lastDigit)
 
-  if (slashIdx >= 0) return [formatFraction(val, sec), false]
+  if (slashIdx >= 0) return formatFraction(val, sec)
 
   const intEnd = dotIdx >= 0 ? dotIdx : expIdx >= 0 ? expIdx : lastDigit + 1
   const decToks = dotIdx >= 0 ? toks.slice(dotIdx + 1, expIdx >= 0 ? expIdx : undefined).filter((t) => t.k === 'digit') : []
@@ -695,8 +695,8 @@ function convergent(x: number, maxDen: number): [number, number] {
   }
 }
 
-/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); the sign is added by formatValue. */
-function formatFraction(val: number, sec: Section): string {
+/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); and whether it is a zero that shows no sign; that is added by formatValue. */
+function formatFraction(val: number, sec: Section): [text: string, zero: boolean] {
   const toks = sec.toks
   const slash = toks.findIndex((t) => t.k === 'slash')
   type Place = Extract<Tok, { k: 'digit' }>
@@ -779,7 +779,7 @@ function formatFraction(val: number, sec: Section): string {
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
   }
-  return out
+  return [out, !hasWhole && n === 0]
 }
 
 export function serialToDate(serial: number, date1904 = false): Date {
@@ -1120,8 +1120,8 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, signs:
     return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }
   // No minus before a decimal whose digits are all zero: -0.25 is 0 in `0`, a 2 among the format's own words or not.
-  // A fraction and a time keep it: -0.01 in `# ?/?` is `-0    ` (recorded in Excel 16:
-  // https://github.com/XLibur/ExcelNumberFormat/pull/33). And a section for negative numbers writes it itself: `0;-0`.
+  // Nor before `0/8` (-0.01 in `?/8`), but a fraction with a place for the whole number keeps it, `-0    ` in `# ?/?`,
+  // and so does a time (recorded in Excel 16: SignTests.cs of https://github.com/XLibur/ExcelNumberFormat). And a section for negative numbers writes it itself: `0;-0`.
   const signed = (text: string, zero = false): Formatted => ({ text: val < 0 && !zero ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders

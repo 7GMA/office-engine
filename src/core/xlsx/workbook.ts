@@ -296,7 +296,7 @@ export class RowAttrMap extends Map<number, RowAttrs> {
  * less than 0 and shows as zero: up to 0.24.0 that was `-0`, and is named so in the files saved then. Not where cells
  * show `-0` still, as with the format `0;-0`.
  */
-export const withZeros = (shown: string[], text: string[]): string[] => [...new Set(shown.flatMap((v) => (/^-[^1-9]*0[^1-9]*$/.test(v) && !text.includes(v) ? [v, v.slice(1)] : [v])))]
+export const withZeros = (shown: string[], text: string[]): string[] => [...new Set(shown.flatMap((v) => (/^-[^1-9]*0[^1-9]*(\/\s*\d+[^1-9]*)?$/.test(v) && !text.includes(v) ? [v, v.slice(1)] : [v])))]
 
 /**
  * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
