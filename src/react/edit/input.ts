@@ -597,8 +597,9 @@ export function lookBeside(host: RichHost, sel: Sel): RRun | undefined {
   const p = host.para(s.pa)
   if (!p) return undefined
   const near = lookKept(host, sel) ?? lookOver(host, sel, within) ?? lookAt(p.runs, s.o, within) ?? plainRun(host, p)
-  // (its look, not its tracked change)
-  return near?.tc ? (({ tc: _tc, ...rest }) => rest as RRun)(near) : near
+  // (its look, not its tracked change, nor that of a link: what is pasted is no part of it)
+  const look = near && outOfLink<RRun>(near, p.runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+  return look?.tc ? (({ tc: _tc, ...rest }) => rest as RRun)(look) : look
 }
 
 /**

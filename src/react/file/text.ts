@@ -1221,7 +1221,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     const label = number ? markerText(number, ctx) : ''
     if (!inner && !label) {
       pending += at
-      if (blankLine(b)) blanks += `${blanks && '\n'}<p><br></p>`
+      if (blankLine(b)) blanks += `${blanks && '\n'}<p${ownAttrs(b, ctx, '')}><br></p>`
       continue
     }
     lines()

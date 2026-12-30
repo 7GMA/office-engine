@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, StyleInfo } from '../src/core/docx/types'
+import { htmlToParas } from '../src/core/html'
 import { saveHtml } from '../src/core/htmlcheck'
 import { saveMarkdown } from '../src/core/markdown/save'
 import { docxBodyHtml } from '../src/react/file/text'
@@ -237,4 +238,104 @@ describe('pasted from a web page', () => {
     )
     expect((await both(d)).slice(0, 2)).toEqual(['Seen', '[Item|Price;Chair|60]'])
   })
+})
+
+describe('rows and columns a page hides', () => {
+  const NONE = ' style="display:none"'
+  const read = (rows: string, part = '') => htmlToParas(`<table>${part}${rows}</table>`, true, { tables: true, paste: true, cells: true }).find((p) => p.table)!
+  const cells = (rows: string, part?: string) =>
+    read(rows, part).table!.map((r) => r.map((c) => [c.paras.map((p) => p.runs.map((x) => (x as { text?: string }).text).join('')).join('/'), c.colSpan > 1 && `${c.colSpan} columns`, c.rowSpan > 1 && `${c.rowSpan} rows`].filter(Boolean).join(', ')).join(' | '))
+  test('a row over all columns, the first part of a table, a row that is hidden by an attribute', async () => {
+    const rest = '<tr><td>c</td><td>d</td></tr>'
+    expect(cells(`<tr><td>a</td><td>b</td></tr><tr${NONE}><td colspan="2">detail</td></tr>${rest}`)).toEqual(['a | b', 'c | d'])
+    expect(cells(rest, `<thead${NONE}><tr><th colspan="2">all</th></tr></thead>`)).toEqual(['c | d'])
+    expect(cells(`<tr hidden><td>all</td></tr>${rest}`)).toEqual(['c | d'])
+    const d = await docx(para('Text') + para('Below'))
+    await paste(d, `<p>One</p><table><tr${NONE}><td>all</td></tr>${rest}</table>`, '0', 4)
+    expect(await both(d)).toEqual(['TextOne', '[c|d]', '', 'Below'])
+  })
+  test('a merge that counts the hidden rows', () => {
+    const at = (first: string, second: string) => cells(`<tr${first}><td rowspan="3">Europe</td><td>Paris</td></tr><tr${second}><td>Rome</td></tr><tr><td>Oslo</td></tr><tr><td>Asia</td><td>Tokyo</td></tr>`)
+    expect(at('', NONE)).toEqual(['Europe, 2 rows | Paris', 'Oslo', 'Asia | Tokyo'])
+    expect(at(NONE, '')).toEqual(['Europe, 2 rows | Rome', 'Oslo', 'Asia | Tokyo'])
+    expect(at(NONE, NONE)).toEqual(['Europe | Oslo', 'Asia | Tokyo'])
+  })
+  test('and one that counts what is shown, as a browser does', () => {
+    expect(cells(`<tr><td rowspan="2">Europe</td><td>Paris</td></tr><tr${NONE}><td>Rome</td></tr><tr><td>Oslo</td></tr><tr><td>Asia</td><td>Tokyo</td></tr>`)).toEqual(['Europe, 2 rows | Paris', 'Oslo', 'Asia | Tokyo'])
+    expect(cells(`<tr><td colspan="2">Sales</td><td>Note</td></tr><tr><td>Q1</td><td${NONE}>Q2</td><td>Q3</td><td>n</td></tr>`)).toEqual(['Sales, 2 columns | Note', 'Q1 | Q3 | n'])
+  })
+  test('a merge over a hidden column', () => {
+    expect(cells(`<tr><td colspan="3">Sales</td><td>Note</td></tr><tr><td>Q1</td><td${NONE}>Q2</td><td>Q3</td><td>n</td></tr>`)).toEqual(['Sales, 2 columns | Note', 'Q1 | Q3 | n'])
+    expect(cells(`<tr><td>Year</td><td colspan="2"${NONE}>Sales</td><td>Note</td></tr><tr><td>1</td><td${NONE}>Q1</td><td${NONE}>Q2</td><td>n</td></tr><tr><td colspan="3">All</td><td>m</td></tr>`)).toEqual(['Year | Note', '1 | n', 'All | m'])
+  })
+  test('the widths are those of the cells that are shown', () => {
+    expect(read(`<tr><td${NONE} width="50">x</td><td width="300">a</td><td width="100">b</td></tr>`).cols).toEqual([{ pt: 225 }, { pt: 75 }])
+    expect(read(`<tr${NONE}><td width="50">x</td></tr><tr><td width="300">a</td><td width="100">b</td></tr>`).cols).toEqual([{ pt: 225 }, { pt: 75 }])
+  })
+})
+
+describe('the look of the place', () => {
+  const run = (rPr: string, text: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`
+  const LOUD = `<w:p>${run('<w:i/><w:sz w:val="40"/>', 'Loud line')}</w:p>`
+  test('text pasted into a link is none, and does not look like one', async () => {
+    const link = `<w:p>${run('', 'See ')}<w:hyperlink w:anchor="x">${run('<w:rStyle w:val="Hyperlink"/>', 'linktext')}</w:hyperlink></w:p>`
+    for (const html of ['<p>NEW</p>', '<p>NEW</p><p>MORE</p>']) {
+      const d = await docx(link, { styles: '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>' })
+      await paste(d, html, '0', 8)
+      const got = await both(d, (bs) => bs.flatMap((b) => (b as Paragraph).runs.flatMap((r) => (r.t === 'text' ? [[r.text, r.lk ?? r.href ? 'link' : '', r.s.color ?? '', r.s.u ?? ''].join(' ').trim()] : []))))
+      expect(got).toEqual(['See', 'link link #0563c1 single', ...html.match(/[A-Z]+/g)!, 'text link #0563c1 single'])
+    }
+  })
+  test('lines and cells of another document of ours are plain where they are plain there', async () => {
+    const from = para('first') + para('fancy', '<w:pStyle w:val="Fancy"/>') + para('') + table([['c1', 'c2']]) + para('last')
+    const styles = HEADS + W('Fancy', 'Fancy', '', '<w:color w:val="FF0000"/>')
+    const d = await docx(LOUD)
+    await carry(await docx(from, { styles }), d, '0', 5)
+    expect(await both(d, looks)).toEqual(['Loud 20 i', 'first 11', 'fancy 11 #ff0000', 'c1 11', 'c2 11', 'last 11', 'line 20 i'])
+  })
+  test('a word of one is as the text it is put in', async () => {
+    const from = await docx(para('a word'))
+    const d = await docx(LOUD)
+    const got = new Map<string, string>()
+    from.ed.copy({ a: { pa: '0', o: 2 }, f: { pa: '0', o: 6 } }, { files: [], setData: (t: string, v: string) => got.set(t, v), getData: (t: string) => got.get(t) ?? '' } as unknown as DataTransfer, false)
+    await paste(d, got.get('text/html')!, '0', 5)
+    expect((await both(d, looks)).map((x) => x.replace(/^.*?(?= 20)/, ''))).toEqual([' 20 i'])
+    expect(textOf(d.st.blocks[0] as Paragraph)).toBe('Loud wordline')
+    // (and the paragraph is still of its style)
+    const quote = await docx(para('One two', '<w:pStyle w:val="Quote"/>'), { styles: HEADS + W('Quote', 'Quote', '<w:jc w:val="center"/>', '<w:i/>') })
+    await paste(quote, got.get('text/html')!, '0', 4)
+    expect(await both(quote)).toEqual(['<Quote> |center| One wordtwo'])
+  })
+  test('one paragraph or heading, in a line that has text, is as that text and not as the mark', async () => {
+    const mark = '<w:rPr><w:b/><w:color w:val="FF0000"/><w:sz w:val="44"/></w:rPr>'
+    for (const o of [0, 4, 11]) {
+      const own = await docx(para('The budget.', mark))
+      await carry(await docx(para('whole')), own, '0', o)
+      const head = await docx(para('The budget.', mark))
+      await paste(head, '<h2>Head</h2>', '0', o)
+      for (const d of [own, head]) expect((await both(d, looks)).every((x) => x.endsWith(' 11'))).toBe(true)
+    }
+  })
+  test('an empty line of another document is none of the heading it is pasted into', async () => {
+    const d = await docx(para('Head one', '<w:pStyle w:val="Heading1"/>'))
+    await carry(await docx(para('x') + para('') + para('y')), d, '0', 8)
+    expect((await both(d)).slice(1)).toEqual(['', 'y'])
+  })
+  test('text with a size of its own takes nothing else from its neighbour', async () => {
+    const d = await docx(LOUD)
+    await paste(d, '<p>a <span style="font-size:14pt">b</span> <b style="font-family:Arial">c</b></p>', '0', 9)
+    expect(await both(d, looks)).toEqual(['Loud linea 20 i', 'b 14', '20 i', 'c 11 b'])
+  })
+  for (const [name, html, o] of [['a list', '<ul><li>One</li><li>Two</li></ul>', 4], ['a list at its end', '<ul><li>One</li><li>Two</li></ul>', 11], ['a list at its start', '<ul><li>One</li><li>Two</li></ul>', 0], ['a heading last', '<p>One</p><h2>Two</h2>', 0], ['a heading first', '<h2>One</h2><p>Two</p>', 4]] as const)
+    test(`suggested: with ${name} rejected, the paragraph's mark is as it was`, async () => {
+      const mark = '<w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr>'
+      const d = await docx(para('The budget.', mark) + para('Below'))
+      d.ed.tracking = true
+      await paste(d, html, '0', o)
+      d.ed.review(false, true)
+      await settled(d)
+      const xml = await (await zipOf((await d.client.call('save')) as Blob)).text('word/document.xml')
+      expect(d.st.blocks.map((b) => textOf(b as Paragraph))).toEqual(['The budget.', 'Below'])
+      expect(xml).toContain(mark)
+    })
 })

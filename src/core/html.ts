@@ -748,7 +748,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
         const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, align: (c.look && alignIn(el, c.look(el))) || undefined })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
-        if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table) } : {}), ...(file ? { el: el as LElement } : {}) })
+        if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table, c.paste ? hidden : undefined) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
@@ -973,7 +973,7 @@ function widthOf(el: HElement): PastedWidth {
 }
 
 /** the widths of the columns of `table`, read as `rows`: those of its `<col>`, else of the first cell in each that is of this column alone and has one */
-function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
+function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement) => boolean): PastedWidth[] {
   // (what no cell of so many rows says, none of a long table does)
   rows = rows.slice(0, 1000)
   const cols: PastedWidth[] = []
@@ -996,18 +996,89 @@ function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
   if (cols.some((w) => w.pt || w.part)) return cols
   const taken: boolean[][] = []
   const out: PastedWidth[] = []
-  const all = tableRows(table).map(cellsOf)
+  // (what `rows` was read from)
+  const all = shownRows(table, (el) => !hidden?.(el))
   rows.forEach((row, r) => {
     let g = 0
     row.forEach((c, i) => {
       while (taken[r]?.[g]) g++
       for (let y = r; y < Math.min(rows.length, r + c.rowSpan); y++) for (let x = g; x < g + c.colSpan; x++) (taken[y] ??= [])[x] = true
-      const w = c.colSpan === 1 && !out[g] ? widthOf(all[r][i]) : {}
+      const w = c.colSpan === 1 && !out[g] ? widthOf(all[r].cells[i].el) : {}
       if (w.pt || w.part) out[g] = w
       g += c.colSpan
     })
   })
   return Array.from(out, (w) => w ?? {})
+}
+
+interface ShownRow {
+  tr: HElement
+  /** the part of the table it is in */
+  part?: HElement
+  cells: { el: HElement; colSpan: number; rowSpan: number }[]
+}
+
+/** whether the rows are all of one width */
+function even(rows: ShownRow[]): boolean {
+  /** of each column, the row in which it is free again */
+  const ends: number[] = []
+  let width: number | undefined
+  return rows.every((row, y) => {
+    let g = 0
+    for (const c of row.cells) {
+      while (ends[g] > y) g++
+      for (const to = g + c.colSpan; g < to; g++) ends[g] = y + c.rowSpan
+    }
+    const n = ends.filter((end) => end > y).length
+    return (width ??= n) === n
+  })
+}
+
+/**
+ * The rows of a table that are shown, and of each the cells that are. Where some are not, a span may count what is shown,
+ * as a browser does, or what is hidden too: it is taken as the first, unless only the second makes rows of one width.
+ * `written`: a span is what is written.
+ */
+function shownRows(table: HElement, shown: (el: HElement) => boolean, written = false): ShownRow[] {
+  const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
+  const parts = new Map<HElement, HElement>()
+  const all = tableRows(table, parts).map((tr) => {
+    const part = parts.get(tr)
+    return { tr, part, on: shown(tr) && (!part || shown(part)), cells: cellsOf(tr).map((el) => ({ el, on: shown(el), colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000) })) }
+  })
+  const plain = all.filter((r) => r.on).map((r): ShownRow => ({ ...r, cells: r.cells.filter((c) => c.on) }))
+  if (written || all.every((r) => r.on && r.cells.every((c) => c.on)) || even(plain)) return plain
+  const ends: number[] = []
+  /** of each column that has cells of its own, or hidden ones: whether one of its own is shown */
+  const columns: (boolean | undefined)[] = []
+  const before = [0]
+  for (const r of all) before.push(before[before.length - 1] + (r.on ? 1 : 0))
+  const counted = all.map((r) => ({ ...r, cells: [] as (ShownRow['cells'][number] & { g: number })[] }))
+  all.forEach((row, y) => {
+    let g = 0
+    for (const { el, on, colSpan, ...c } of row.cells) {
+      while (ends[g] > y) g++
+      const end = Math.min(all.length, y + c.rowSpan)
+      for (let x = g; x < g + colSpan; x++) {
+        ends[x] = end
+        if (!on) columns[x] ??= false
+      }
+      if (on && colSpan === 1) columns[g] = true
+      const rowSpan = before[end] - before[y]
+      // (one that begins in a hidden row and goes on in a shown one stands in that)
+      let at = y
+      if (on && rowSpan) {
+        while (!all[at].on) at++
+        counted[at].cells.push({ el, g, colSpan, rowSpan })
+      }
+      g += colSpan
+    }
+  })
+  const rows = counted.filter((r) => r.on).map((r): ShownRow => ({
+    ...r,
+    cells: r.cells.sort((a, b) => a.g - b.g).map((c) => ({ ...c, colSpan: Math.max(1, c.colSpan - (c.colSpan > 1 ? columns.slice(c.g, c.g + c.colSpan).filter((x) => x === false).length : 0)) })),
+  }))
+  return even(rows) ? rows : plain
 }
 
 const background = (el: HElement, look: HStyle) => hex(look.backgroundColor) ?? attrHex(el.getAttribute('bgcolor'))
@@ -1026,7 +1097,6 @@ export function lookIn(el: HElement, base: Ctx): Ctx {
 /** `read`: a file's, whose rows and cells that are not shown are left out and whose empty cells have a paragraph */
 function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: Read): PastedCell[][] {
   const file = !!(read.from || read.special)
-  const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
   const own = !!read.cells
   /** a paste's cells that come without what fills them (into cells of a document): the text keeps the background its cell or table says as CSS, and any other where it would not be read without */
   const bare = !!c.paste && !own
@@ -1047,14 +1117,13 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
   }
   // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => !(file || c.paste) || !read.hidden!(el)
-  const parts = new Map<HElement, HElement>()
-  return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
-    const part = parts.get(tr)
+  // (those of a file are as written: a save goes back to its cells)
+  return shownRows(table, shown, !c.paste).map(({ tr, part, cells }) => {
     const of = partOf(part)
     const rc = within(tr, of.look)
     const around = back(tr) ?? of.fill
     const place = of.place && placeOf(tr, of.place)
-    return cellsOf(tr).filter(shown).map((el) => {
+    return cells.map(({ el, colSpan, rowSpan }) => {
       const says = (x: HElement | undefined) => x && c.look && alignIn(x, c.look(x))
       // (a header cell is in the middle where nothing says how it is aligned)
       const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (c.look && el.tagName === 'TH' ? 'center' : undefined)
@@ -1064,7 +1133,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
       // a table inside a cell comes out as lines of text
       const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
-      return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
+      return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })
 }

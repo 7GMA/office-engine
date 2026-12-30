@@ -509,6 +509,8 @@ interface Ground {
   near?: RRun
   /** a list item was pasted: what comes after it is none, also where `p` is one */
   listed?: boolean
+  /** it comes from another document of ours: text it says nothing of is plain there */
+  ours?: boolean
 }
 /** `q`, split off a pasted paragraph, as if it was split off `p`; `listed`: and is no item */
 function onGround(q: Paragraph, p: Paragraph, listed = false): Paragraph {
@@ -519,6 +521,8 @@ function onGround(q: Paragraph, p: Paragraph, listed = false): Paragraph {
   }
   return { ...q, pd, ps: p.ps, sid: p.sid, lst: p.lst, ilvl: p.ilvl, marker: p.marker, markSz: p.markSz, markFont: p.markFont }
 }
+/** whether clipboard HTML was made by an editor of ours */
+const isOurs = (html: string): boolean => /<[a-z][^<>]*\sdata-oe-(?:clip|p)="/i.test(html)
 /** the look of a text run and no more, for a paragraph with nothing in it (`Paragraph.caret`) */
 const lookOnly = (r: RRun | undefined): Inline | undefined => (r?.t === 'text' ? ({ t: 'text', text: '', s: r.s, ...(r.src ? { src: r.src } : {}), ...(r.d ? { d: r.d } : {}) } as Inline) : undefined)
 /** gives the mark of a new paragraph the look of the run `near` of the file: it may be beside a mark that looks another way, or is hidden */
@@ -3639,10 +3643,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (the guide text of a ruby is no text of the page: who pastes it elsewhere gets the base. The clip has it)
     const blocks = (clip.closed ? clip.blocks.slice(0, -1) : clip.blocks).map(withoutGuides)
     const html = docxBodyHtml(dressed(this.withTitles(blocks)), undefined, 'clipboard', true)
-    // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
+    // (text out of a paragraph is pasted as text, not as the item, the heading or the paragraph of a style it is of)
     const part = clip.blocks.length === 1 && !clip.whole
     const text = docxToText(blocks).replace(/\n$/, '')
-    data.setData('text/html', this.clips.keep(clip, part ? html.replace(/<(h[1-6]|li)\b/, '<$1 data-oe-part') : html, text))
+    data.setData('text/html', this.clips.keep(clip, part ? html.replace(/<(p|h[1-6]|li)\b/, '<$1 data-oe-part') : html, text))
     data.setData('text/plain', text)
   }
 
@@ -4672,7 +4676,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const first = cells && this.fillFrom(sel)
     if (first !== undefined) {
       told(whole!)
-      void this.pasteCells(first, cells!, () => this.pasteItems(sel, read(false).items)).catch(failed)
+      void this.pasteCells(first, cells!, () => this.pasteItems(sel, read(false).items, isOurs(html))).catch(failed)
       return true
     }
     const files = Array.from(data.files ?? []).filter((f) => f.type.startsWith('image/'))
@@ -4694,8 +4698,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       told(pasted)
       if (!items.length) return false
       // (a word out of a heading or an item is a word)
-      if (items.length === 1 && isPartOfPara(source)) items[0] = { runs: items[0].runs, table: items[0].table }
-      void this.pasteItems(sel, items).catch(failed)
+      const part = items.length === 1 && isPartOfPara(source)
+      if (part) items[0] = { runs: items[0].runs, table: items[0].table }
+      void this.pasteItems(sel, items, !part && isOurs(source)).catch(failed)
       return true
     }
     // (of one picture among text, the HTML may only name a file on its author's computer: the picture given is that one)
@@ -5043,7 +5048,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
-  private async pasteItems(sel: Sel, items: PastedPara[]) {
+  /** `ours`: copied in another document of ours */
+  private async pasteItems(sel: Sel, items: PastedPara[], ours = false) {
     await this.resolvePasted(sel, items)
     // (a heading stays one: a document without the style gets it, as from the style menu)
     const [from, to] = ordered(this, sel)
@@ -5052,7 +5058,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const same = this.keepsLook(sel, items.length)
       for (const n of new Set(items.map((p, i) => (same(i) ? undefined : p.heading)))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
     }
-    this.together(() => this.putItems(sel, items))
+    this.together(() => this.putItems(sel, items, ours))
   }
 
   /** what a paste at `sel` goes into */
@@ -5061,7 +5067,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { at, p: at, near: lookBeside(this, sel) }
   }
 
-  private putItems(sel: Sel, items: PastedPara[]) {
+  private putItems(sel: Sel, items: PastedPara[], ours: boolean) {
     // (the links and pictures took a while: the paragraph may be gone)
     if (!this.para(ordered(this, sel)[0].pa)) return
     const { near } = this.groundAt(sel)
@@ -5082,7 +5088,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     let at = sel
     // (what is left there once the selection is deleted, and the look of what that began with)
-    const ground: Ground = { ...this.groundAt(sel), near }
+    const ground: Ground = { ...this.groundAt(sel), near, ours }
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
         const caret = this.pasteTable(at, items[i].table!, { cols: items[i].cols, ground, behind: i > 0, tail: i === items.length - 1 ? tail : undefined, lists })
@@ -5159,7 +5165,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const at = this.para(ordered(this, sel)[0].pa)
     // (behind the table is what was split off the item before it: that is not the list this one is in)
     const lone = !!lists && behind && paras.length === 1 && !!paras[0].list && !!listOf(at)
-    const alone = paras.length === 1 && (lone || this.takesKind(sel, paras[0]))
+    // (in a line that has text, one is text of it: see `opInsertRuns`)
+    const alone = paras.length === 1 && (lone || (this.takesKind(sel, paras[0]) && !plen((planAt(this, sel)?.paras[0].runs ?? []) as RRun[])))
     const same = this.keepsLook(sel, paras.length)
     // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
     const asText = (paras.length === 1 && !alone) || this.tracksOnly
@@ -5171,7 +5178,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const style = styles[i]
       // (after a heading comes the style it says follows, as at an Enter; the last one is what the text behind the caret is in)
       if (!this.tracksOnly && i && i < last) this.follows(ground, styles[i - 1] ?? ground.p.sid)
-      if (!style) for (const r of p.runs as RRun[]) dressed.set(r, this.dressed(r as Inline, ground) as RRun)
+      // (a line of ours put alone among other text is some of it)
+      if (!style) for (const r of p.runs as RRun[]) dressed.set(r, this.dressed(r as Inline, asText && !behind ? { ...ground, ours: false } : ground) as RRun)
       if (asText) return undefined
       const { p: base, near, listed } = ground
       if (p.list) ground.listed = true
@@ -5202,8 +5210,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (indL !== undefined) pd.indL = indL
         if (own) pd.align = own.align ?? null
         // (the mark at the end of the last one is that of the paragraph pasted into; that of a heading and an item, whose
-        // number looks like it, is its own)
-        if (style) pd.mark = { bare: true }
+        // number looks like it, is its own; that of the paragraph which stays when the changes are rejected is as it was)
+        if (same(i)) delete pd.mark
+        else if (style) pd.mark = { bare: true }
         else if ((p.list || i < last) && i + (p.list ? 1 : 0) > 0 && this.keepsCells()) markedLike(pd, near)
         return { ...q, pd, ...(indL === undefined ? {} : { ps: { ...q.ps, indL } }), sid: style ?? q.sid, edited: true }
       }
@@ -5223,13 +5232,13 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * A run of a paste as it goes into the document. What it does not say of its look is that of the text beside it, as if
-   * it was typed there: not that of the paragraph mark, which text of no run of the file is written with. A page that
-   * says all of it (as what a browser copies does) leaves nothing to the text beside it.
+   * it was typed there: not that of the paragraph mark, which text of no run of the file is written with. Text with a
+   * size or a font of its own (as a browser copies it) is plain in what it does not say, and so is that of a document of ours.
    */
-  private dressed(r: Inline, { near }: Ground): Inline {
+  private dressed(r: Inline, { near, ours }: Ground): Inline {
     if (r.t !== 'text' || !this.keepsCells()) return r
     const { s, d } = r as { s: RunStyle; d?: RunSet }
-    if (d?.b !== undefined && (d.sz || d.font)) return { ...r, d: { clear: true, ...d } }
+    if (ours || d?.sz || d?.font) return { ...r, d: { clear: true, ...d } }
     if (near?.t !== 'text') return r
     const { s: s0, d: d0, src } = near as Inline & { t: 'text' }
     const said = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as RunStyle
