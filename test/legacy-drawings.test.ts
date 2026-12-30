@@ -654,3 +654,25 @@ describe('a color made of another one of the shape', () => {
     }
   })
 })
+
+describe('freeforms without segment information (#1164)', () => {
+  const points = (...p: [number, number][]) => `8;${p.length};${p.map(([x, y]) => `(${x},${y})`).join(';')}`
+  const drawn = async (props: Record<string, string | number>) => (await rtf(`\\pard{\\shp{\\*\\shpinst${place}${sp({ shapeType: 0, geoRight: 100, geoBottom: 100, ...props })}}}\\par`)).drawn[0]
+  const at = (tag: string, x: number, y: number) => `<a:${tag}><a:pt x="${x}" y="${y}"/></a:${tag}>`
+
+  test('are straight lines through the points, closed where the last is the first', async () => {
+    const open = await drawn({ pVertices: points([0, 100], [50, 0], [100, 100]) })
+    expect(open).toContain(at('moveTo', 0, 100) + at('lnTo', 50, 0) + at('lnTo', 100, 100) + '</a:path>')
+    const five = await drawn({ pVertices: points([0, 0], [100, 0], [100, 100], [0, 100], [0, 0]) })
+    expect(five).toContain(at('moveTo', 0, 0) + at('lnTo', 100, 0) + at('lnTo', 100, 100) + at('lnTo', 0, 100) + at('lnTo', 0, 0) + '<a:close/></a:path>')
+    expect(five).not.toContain('cubicBezTo')
+    expect(five).not.toContain('<a:noFill/></wps:spPr>')
+  })
+
+  test('are curves, or closed, where the shape says that of its path', async () => {
+    const curve = await drawn({ shapePath: 2, pVertices: points([0, 0], [30, 0], [60, 0], [100, 100]) })
+    expect(curve).toContain('<a:cubicBezTo>')
+    const shut = await drawn({ shapePath: 1, pVertices: points([0, 100], [50, 0], [100, 100]) })
+    expect(shut).toContain(at('lnTo', 100, 100) + '<a:close/></a:path>')
+  })
+})

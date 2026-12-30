@@ -115,7 +115,15 @@ export function freeformPath(props: Props): { d: string; w: number; h: number; c
     return `<a:pt x="${clampCoord(v[0] - left)}" y="${clampCoord(v[1] - top)}"/>`
   }
   let segs = msoArray(props.complex(P.pSegmentInfo)).map((e) => e[0] | (e[1] << 8))
-  if (!segs.length) segs = [0x4000, 0x2000 | (verts.length - 1), 0x8000]
+  // With no segments the points are joined by straight lines, closed where the last is the first again; curves, and a
+  // closing that is not in the points, are what `shapePath` says (0 to 3: lines, closed, curves, closed curves)
+  if (!segs.length) {
+    const path = props.int(P.shapePath, 0)
+    const [a, b] = [verts[0], verts[verts.length - 1]]
+    const curved = path === 2 || path === 3
+    const shut = path === 1 || path === 3 || (verts.length > 2 && a[0] === b[0] && a[1] === b[1])
+    segs = [0x4000, ...(curved ? [0x2000 | Math.min(0x1fff, verts.length - 1)] : new Array<number>(verts.length - 1).fill(1)), ...(shut ? [0x6000] : []), 0x8000]
+  }
   let d = ''
   let k = 0
   let closed = false
