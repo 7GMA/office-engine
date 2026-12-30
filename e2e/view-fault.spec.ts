@@ -193,20 +193,19 @@ describe('a view that cannot be drawn', () => {
   })
 })
 
-/** what each `DocxView` on the page shows */
-const views = (v: Viewer) => v.page.evaluate(() => [...document.querySelectorAll('.de-pages')].map((p) => ({ pages: p.querySelectorAll('.de-page').length, text: p.querySelector('.de-page-inner')?.textContent })))
+/** what each `DocxView` on the page shows: how high its pages are together (only those near the view are drawn), the text of the first */
+const views = (v: Viewer) => v.page.evaluate(() => [...document.querySelectorAll('.de-pages')].map((p) => ({ height: p.clientHeight, text: p.querySelector('.de-page-inner')?.textContent })))
 
 test('DocxView on its own: each of two of one client shows the whole document, and so does the next one', async () => {
   for (const strict of [false, true]) {
     const v = await viewer({ file: 'samples/sample.docx', views: 2, ...(strict ? { strict } : {}) }, { page: 'view.html' })
     const all = (n: number) => v.page.waitForFunction((n) => {
-      const pages = [...document.querySelectorAll('.de-pages')].map((p) => p.querySelectorAll('.de-page').length)
-      return pages.length === n && pages[0] > 1 && pages.every((x) => x === pages[0])
+      const pages = [...document.querySelectorAll('.de-pages')]
+      return pages.length === n && pages[0].clientHeight > 2000 && pages.every((p) => p.clientHeight === pages[0].clientHeight && (p.querySelector('.de-page-inner')?.textContent ?? '').length > 100)
     }, n)
     const set = (n: number) => v.page.evaluate((n) => (window as unknown as { __views: (n: number) => void }).__views(n), n)
     await all(2)
     const [one, two] = await views(v)
-    expect(one.text!.length).toBeGreaterThan(100)
     expect(two).toEqual(one)
     // one more, once the file is read; none; one again
     await set(3)
@@ -223,8 +222,7 @@ test('DocxView hidden while something beside it is waited for is as it was after
   const v = await viewer({ file: 'samples/sample.docx', views: 2 }, { page: 'view.html' })
   const wait = (on: boolean) => v.page.evaluate((on) => (window as unknown as { __wait: (on: boolean) => void }).__wait(on), on)
   const look = () => v.page.evaluate(() => [...document.querySelectorAll('.de-scroll')].map((s) => [s.scrollTop, Math.round(s.querySelector('.de-page')!.getBoundingClientRect().width)]))
-  await v.page.addStyleTag({ content: '.de-root > div { min-height: 0 }' })
-  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages')].every((p) => p.querySelectorAll('.de-page').length > 1))
+  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages')].every((p) => p.clientHeight > 2000 && p.querySelector('.de-page-inner')))
   for (const i of [0, 1]) for (let n = 0; n < 2; n++) await v.page.getByRole('button', { name: 'Zoom in' }).nth(i).click()
   await v.page.waitForTimeout(300)
   await v.page.evaluate(() => document.querySelectorAll('.de-scroll').forEach((s, i) => (s.scrollTop = 900 + i * 100)))

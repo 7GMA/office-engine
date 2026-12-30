@@ -685,7 +685,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     }
 
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+    <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
       <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
           {/* before and after all pages, what "select all" ends in (see `copy.ts`): not seen, not said, moving nothing */}

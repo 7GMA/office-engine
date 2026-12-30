@@ -1968,7 +1968,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   return (
-    <div ref={rootRef} style={{ display: 'flex', flex: 1, minWidth: 0 }}>
+    <div ref={rootRef} style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
       {showThumbs && (
         <div
           ref={(el) => {
