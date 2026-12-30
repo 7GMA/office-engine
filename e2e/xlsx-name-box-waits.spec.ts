@@ -261,6 +261,55 @@ test('each goes by what the one before it left, and a field typed in when the an
   expect(v.errors).toEqual([])
 })
 
+test('text not ended with Enter is of the cell it was typed for, not of the place typed after it', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await v.page.keyboard.type('q')
+  await go(v, 'C7')
+  await v.page.keyboard.type('r')
+  await go(v, 'Away')
+  await v.page.keyboard.type('s')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await answer(v)
+  await says(v, 'C4')
+  expect(await tab(v)).toBe('Second one')
+  await becomes(v, [], ['C3=s'])
+  await v.page.locator('.de-tab[role=tab]').first().click()
+  await becomes(v, [], ['B2=q', 'C7=r'])
+  expect(v.errors).toEqual([])
+})
+
+test('what is typed behind a command that opens a field, a dialog or a menu is in no cell', async () => {
+  const v = await open()
+  const opened = { 'ControlOrMeta+f': '.de-find input', 'ControlOrMeta+h': '.de-find input', 'ControlOrMeta+k': '[role=dialog] input', 'ControlOrMeta+1': '[role=dialog]', ContextMenu: '.de-ctx' }
+  for (const [key, field] of Object.entries(opened)) {
+    await v.clickCell('A5')
+    await go(v, 'Rates')
+    await v.page.keyboard.press(key)
+    await v.page.keyboard.type('c3')
+    await answer(v)
+    await v.page.locator(field).first().waitFor()
+    if (field.endsWith('input')) await v.page.waitForFunction((at) => document.querySelector<HTMLInputElement>(at)?.value === 'c3', field)
+    await v.page.waitForTimeout(200)
+    expect([key, await state(v)]).toEqual([key, { bold: [], other: [] }])
+    await v.page.keyboard.press('Escape')
+    await v.page.locator(field).first().waitFor({ state: 'detached' })
+  }
+  // a press on a cell after it is of that cell again
+  await go(v, 'Rates')
+  await v.page.keyboard.press('ControlOrMeta+f')
+  await v.page.keyboard.type('c3')
+  await v.clickCell('D4')
+  await v.page.keyboard.type('mine')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await says(v, 'D5')
+  await becomes(v, [], ['D4=mine'])
+  expect(v.errors).toEqual([])
+})
+
 test('a menu and the formula bar opened meanwhile are of the cells they are for', async () => {
   const v = await open()
   await v.clickCell('A5')
