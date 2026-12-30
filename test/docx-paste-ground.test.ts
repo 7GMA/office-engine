@@ -268,6 +268,15 @@ describe('rows and columns a page hides', () => {
     expect(cells(`<tr><td colspan="3">Sales</td><td>Note</td></tr><tr><td>Q1</td><td${NONE}>Q2</td><td>Q3</td><td>n</td></tr>`)).toEqual(['Sales, 2 columns | Note', 'Q1 | Q3 | n'])
     expect(cells(`<tr><td>Year</td><td colspan="2"${NONE}>Sales</td><td>Note</td></tr><tr><td>1</td><td${NONE}>Q1</td><td${NONE}>Q2</td><td>n</td></tr><tr><td colspan="3">All</td><td>m</td></tr>`)).toEqual(['Year | Note', '1 | n', 'All | m'])
   })
+  test('a hidden column beside a cell merged down', () => {
+    expect(cells(`<tr><td${NONE}>A</td><td>Q1</td><td rowspan="2">Total</td></tr><tr><td colspan="2">Notes</td></tr>`)).toEqual(['Q1 | Total, 2 rows', 'Notes'])
+  })
+  test('a cell that is only not visible keeps its place, as in a browser', () => {
+    const at = (cell: string) => cells(`<tr><td>a</td>${cell}<td>c</td></tr><tr><td>1</td><td>2</td><td>3</td></tr>`)
+    expect(at('<td style="visibility:hidden">x</td>')).toEqual(['a |  | c', '1 | 2 | 3'])
+    expect(at('<td style="visibility:hidden">x <b style="visibility:visible">y</b></td>')).toEqual(['a | x y | c', '1 | 2 | 3'])
+    expect(cells('<tr style="visibility:hidden"><td>a</td></tr><tr><td>b</td></tr>')).toEqual(['b'])
+  })
   test('the widths are those of the cells that are shown', () => {
     expect(read(`<tr><td${NONE} width="50">x</td><td width="300">a</td><td width="100">b</td></tr>`).cols).toEqual([{ pt: 225 }, { pt: 75 }])
     expect(read(`<tr${NONE}><td width="50">x</td></tr><tr><td width="300">a</td><td width="100">b</td></tr>`).cols).toEqual([{ pt: 225 }, { pt: 75 }])
@@ -338,4 +347,19 @@ describe('the look of the place', () => {
       expect(d.st.blocks.map((b) => textOf(b as Paragraph))).toEqual(['The budget.', 'Below'])
       expect(xml).toContain(mark)
     })
+  test('suggested in a paragraph that a paste gave its mark, and rejected: it keeps that one', async () => {
+    const d = await docx(`<w:p>${run('<w:b/><w:color w:val="0000FF"/>', 'The budget.')}</w:p>` + para('Below'))
+    const marks = async () => {
+      const xml = await (await zipOf((await d.client.call('save')) as Blob)).text('word/document.xml')
+      return (xml.match(/<w:p[ >].*?<\/w:p>/g) ?? []).map((p) => /<w:pPr>.*?(<w:rPr>.*?<\/w:rPr>).*?<\/w:pPr>/.exec(p)?.[1] ?? '')
+    }
+    await paste(d, '<ul><li>Aaaa</li><li>Bbbb</li></ul><p>Cccc</p>', '0', 11)
+    const was = await marks()
+    expect(was[0]).toContain('0000FF')
+    d.ed.tracking = true
+    await paste(d, '<ul><li>One</li><li>Two</li></ul>', '0', 2)
+    d.ed.review(false, true)
+    await settled(d)
+    expect(await marks()).toEqual(was)
+  })
 })

@@ -63,7 +63,7 @@ export interface Read {
   /** an element read as a whole, in place of what it holds: its paragraphs, or null to read it as usual */
   special?: (el: LElement) => PastedPara[] | null
   /** set by the reading: what of the page is not shown, and where the table cell being read stands */
-  hidden?: (el: HElement) => boolean
+  hidden?: (el: HElement) => boolean | 'unseen'
   place?: Place
   /** a mail's: whether the message carries a picture of this address (`cid:…`), which then comes out with it as `target` */
   picture?: (src: string) => boolean
@@ -973,7 +973,7 @@ function widthOf(el: HElement): PastedWidth {
 }
 
 /** the widths of the columns of `table`, read as `rows`: those of its `<col>`, else of the first cell in each that is of this column alone and has one */
-function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement) => boolean): PastedWidth[] {
+function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement) => boolean | 'unseen'): PastedWidth[] {
   // (what no cell of so many rows says, none of a long table does)
   rows = rows.slice(0, 1000)
   const cols: PastedWidth[] = []
@@ -997,7 +997,7 @@ function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement
   const taken: boolean[][] = []
   const out: PastedWidth[] = []
   // (what `rows` was read from)
-  const all = shownRows(table, (el) => !hidden?.(el))
+  const all = shownRows(table, (el) => inTable(el, hidden?.(el)))
   rows.forEach((row, r) => {
     let g = 0
     row.forEach((c, i) => {
@@ -1010,6 +1010,9 @@ function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement
   })
   return Array.from(out, (w) => w ?? {})
 }
+
+/** whether a row or a cell of a paste is one of its table: a cell that is only not visible keeps its place, empty */
+const inTable = (el: HElement, hidden: boolean | 'unseen' | undefined) => !hidden || (hidden === 'unseen' && el.tagName !== 'TR' && !/^T(?:HEAD|BODY|FOOT)$/.test(el.tagName))
 
 interface ShownRow {
   tr: HElement
@@ -1027,7 +1030,11 @@ function even(rows: ShownRow[]): boolean {
     let g = 0
     for (const c of row.cells) {
       while (ends[g] > y) g++
-      for (const to = g + c.colSpan; g < to; g++) ends[g] = y + c.rowSpan
+      for (const to = g + c.colSpan; g < to; g++) {
+        // (a span that runs into a cell from above is not one of this table)
+        if (ends[g] > y) return false
+        ends[g] = y + c.rowSpan
+      }
     }
     const n = ends.filter((end) => end > y).length
     return (width ??= n) === n
@@ -1120,7 +1127,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     return is
   }
   // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
-  const shown = (el: HElement) => !(file || c.paste) || !read.hidden!(el)
+  const shown = (el: HElement) => (c.paste ? inTable(el, read.hidden!(el)) : !file || !read.hidden!(el))
   // (those of a file are as written: a save goes back to its cells)
   return shownRows(table, shown, !c.paste).map(({ tr, part, cells }) => {
     const of = partOf(part)
@@ -1135,7 +1142,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
       const cc = within(el, rc)
       if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
+      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, file ? { ...read, place: placeOf(el, place!) } : { hidden: read.hidden, picture: read.picture, outside: read.outside, ...(align ? { align } : {}) })
       if (file) {
         if (!paras.length) paras.push({ runs: [], el: el as LElement })
         // (what is typed in it, or in a cell made like it, has the look the cell gives its text)

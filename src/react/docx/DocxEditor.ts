@@ -5211,7 +5211,12 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (own) pd.align = own.align ?? null
         // (the mark at the end of the last one is that of the paragraph pasted into; that of a heading and an item, whose
         // number looks like it, is its own; that of the paragraph which stays when the changes are rejected is as it was)
-        if (same(i)) delete pd.mark
+        // (one not saved yet stays with it)
+        if (same(i)) {
+          const was = ground.at.pd?.mark
+          if (was) pd.mark = was
+          else delete pd.mark
+        }
         else if (style) pd.mark = { bare: true }
         else if ((p.list || i < last) && i + (p.list ? 1 : 0) > 0 && this.keepsCells()) markedLike(pd, near)
         return { ...q, pd, ...(indL === undefined ? {} : { ps: { ...q.ps, indL } }), sid: style ?? q.sid, edited: true }

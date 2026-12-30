@@ -211,7 +211,7 @@ export function rulesFor(sheets: string[]): ((el: Styled) => string[]) | undefin
  * said so. A rule that cannot be judged here (a selector with more than one element in it, a `@media` query) hides
  * nothing, and what it may show is shown.
  */
-export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
+export function hiddenBy(sheets: string[]): (el: Styled) => boolean | 'unseen' {
   const rules = new Map<string, Rule[]>()
   /** what rules that cannot be judged may show, by what the elements they are for are found by ('': any) */
   const may = new Map<string, Said[]>()
@@ -275,11 +275,16 @@ export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
   return (el) => {
     // (a page hides its body until a script has run: what it holds is what there is to read)
     if (el.tagName === 'BODY' || el.tagName === 'HTML') return false
+    // ('unseen': not visible, and still where it is: see `shownRows`)
+    let unseen = false
     for (const x of styleOf(el).values()) {
       if (!off(x) || mayShow(el, x)) continue
-      if (x.prop !== 'visibility' || !showsAgain(el)) return true
+      if (x.prop !== 'visibility') return true
+      if (showsAgain(el)) continue
+      if (x.value !== 'hidden') return true
+      unseen = true
     }
-    return false
+    return unseen && 'unseen'
   }
 }
 
