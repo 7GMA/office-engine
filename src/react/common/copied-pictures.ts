@@ -29,7 +29,7 @@ export interface Framing {
 }
 
 /** what `PicView` says of the frame of a picture it draws (`data-oe-frame`) */
-const framingOf = (img: HTMLElement): Framing | undefined => (img.dataset.oeFrame ? (JSON.parse(img.dataset.oeFrame) as Framing) : undefined)
+export const framingOf = (img: HTMLElement): Framing | undefined => (img.dataset.oeFrame ? (JSON.parse(img.dataset.oeFrame) as Framing) : undefined)
 
 /**
  * The bytes of a picture shown, as an address another document can read: a `data:` URL, within `room`. `own`: its key
@@ -44,9 +44,8 @@ export function pictureAddress(img: HTMLImageElement | undefined, own: string, r
     if (!w || !h) return undefined
     const [l, t, r, b] = frame?.crop ?? [0, 0, 0, 0]
     const [sw, sh] = [w * Math.max(0.01, 1 - l - r), h * Math.max(0.01, 1 - t - b)]
-    // (the frame in the picture's own pixels: its proportion, not the bitmap's, and as fine as the bitmap is in the
-    // direction it is shrunk less in)
-    const k = frame ? Math.max(sw / Math.max(1, frame.w), sh / Math.max(1, frame.h)) : 0
+    // (the frame in the picture's own pixels: its proportion, not the bitmap's, and as many of them as the bitmap has)
+    const k = frame ? Math.sqrt((sw * sh) / (Math.max(1, frame.w) * Math.max(1, frame.h))) : 0
     const [fw, fh] = frame ? [frame.w * k, frame.h * k] : [sw, sh]
     const rot = frame?.rot ?? 0
     const size = turnedSize(fw, fh, rot)

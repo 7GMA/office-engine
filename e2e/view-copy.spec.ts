@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { bareDocx, para } from '../test/docx-builder'
 import { geom, picture, redBlue } from '../test/shapes-fixtures'
 import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
@@ -71,7 +73,7 @@ const shownOnClipboard = (v: Viewer, html: string) =>
         c.drawImage(img, 0, 0)
         const data = c.getImageData(0, 0, w, h).data
         const name = (x: number, y: number) => {
-          const [r, , b, a] = data.slice((y * w + x) * 4)
+          const [r, , b, a] = data.subarray((y * w + x) * 4)
           return !a ? 'none' : r! > 200 && b! < 60 ? 'red' : b! > 200 && r! < 60 ? 'blue' : 'other'
         }
         const side = (n: 'width' | 'height') => Math.round(parseFloat(el.getAttribute(n) ?? el.style[n]))
@@ -171,8 +173,8 @@ describe('a copy of a page that is shown', () => {
     const got = await shownOnClipboard(v, await copy(v))
     const [cut, turned, mirrored, oval] = got
     expect(got.length).toBe(4)
-    // the left half alone, stretched over the frame: red everywhere
-    expect(cut).toMatchObject({ pixels: [60, 40], blue: false, size: cm(3, 2) })
+    // the left half alone, stretched over the frame: red everywhere, and as many pixels as it has
+    expect(cut).toMatchObject({ pixels: [42, 28], blue: false, size: cm(3, 2) })
     // a quarter turn: as high as it was wide, red above
     expect(turned).toMatchObject({ pixels: [40, 60], size: cm(2, 3), corners: ['red', 'red', 'blue', 'blue'] })
     expect(mirrored).toMatchObject({ corners: ['blue', 'red', 'blue', 'red'] })
@@ -216,8 +218,56 @@ describe('a copy of a page that is shown', () => {
     expect(html).toMatch(/<img data-oe-own="[^"]*" src="data:image\/\w+;base64,/)
     expect(html).not.toContain('blob:')
     const to = await target()
-    const had = await pictures(to)
+    // (the picture of the document itself may go to a page out of view, which shows none)
+    const there = () => to.page.locator('.de-page-inner img[data-oe-own]').evaluateAll((all) => all.map((i) => i.getAttribute('data-oe-own')))
+    const had = await there()
     await pasted(to, '')
-    await to.page.waitForFunction((n) => document.querySelectorAll('.de-page-inner img[data-oe-own]').length > n, had)
+    await to.page.waitForFunction((had) => [...document.querySelectorAll('.de-page-inner img[data-oe-own]')].some((i) => !had.includes(i.getAttribute('data-oe-own'))), had)
+  })
+})
+
+describe('a copy of a picture out of an editor, for other programs (#1195)', () => {
+  test('a document: a cut picture goes without what was cut away, a stretched one with no more pixels than it has', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true, onSave: true })
+    const cut = `<w:p>${picture(undefined, '', '<a:srcRect r="50000"/>')}</w:p>`
+    const banner = `<w:p>${picture().replace('<a:xfrm>', '<a:xfrm rot="5400000">').replace(/cx="\d+" cy="\d+"/g, `cx="${12 * 360000}" cy="${1.5 * 360000}"`).replace(/r:embed="\w+"/, 'r:embed="rIdBig"')}</w:p>`
+    const { files, rels, ...rest } = await redBlue()
+    const big = Buffer.from(await png(v, 200, 150), 'base64')
+    const extra = '<Relationship Id="rIdBig" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/big.png"/>'
+    const file = await bareDocx(para('Before them') + cut + banner + para('After them'), { ...rest, files: { ...files, 'word/media/big.png': big }, rels: `${rels ?? ''}${extra}` })
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 's.docx' }), Buffer.from(await file.arrayBuffer()).toString('base64'))
+    await v.page.locator('.de-page-inner', { hasText: 'After them' }).waitFor()
+    await v.page.waitForFunction(() => {
+      const all = [...document.querySelectorAll<HTMLImageElement>('.de-page-inner img')]
+      return all.length === 2 && all.every((i) => i.complete && i.naturalWidth)
+    })
+    await v.edit()
+    await v.page.locator('.de-page-inner').getByText('Before them').click()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    const [half, turned] = await shownOnClipboard(v, await copy(v))
+    expect(half).toMatchObject({ blue: false, size: { w: 113, h: 76 } })
+    const [w, h] = turned!.pixels as [number, number]
+    expect(h / w).toBeCloseTo(8, 1)
+    expect((w * h) / (200 * 150)).toBeCloseTo(1, 1)
+    // pasted back it is the whole picture, cut as it was
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.waitForTimeout(300)
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.page.waitForTimeout(500)
+    const xml = await (await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart])))).text('word/document.xml')
+    expect(xml.match(/<pic:pic\b/g)?.length).toBe(4)
+    expect(xml.match(/<a:srcRect [^>]*>/g)).toEqual(['<a:srcRect r="50000"/>', '<a:srcRect r="50000"/>'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a slide: a cut picture selected as a shape', async () => {
+    const v = await slides({ editable: true })
+    await v.edit()
+    const img = v.page.locator('.de-scroll .de-slide-inner').first().locator('.de-el img[data-oe-frame]')
+    await img.click({ position: { x: 20, y: 20 } })
+    await v.page.locator('.de-shape-sel').first().waitFor()
+    await v.page.waitForTimeout(300)
+    expect(await shownOnClipboard(v, await copy(v))).toEqual([expect.objectContaining({ blue: false, size: { w: 100, h: 80 } })])
+    expect(v.errors).toEqual([])
   })
 })

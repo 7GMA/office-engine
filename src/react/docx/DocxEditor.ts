@@ -3323,10 +3323,11 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (r.t === 'text') return { ...r, s: { ...r.s, ...(heading || r.s.sz === (this.defaultSz ?? 11) ? { sz: undefined } : {}), ...(heading || r.s.font === this.defaultFont ? { font: undefined } : {}) } }
           if (r.t !== 'img' || r.away !== undefined) return r
           const own = pictureKey(this.client, r)
-          // (another document takes the picture and not its frame: the turn goes in the pixels, the size is what it takes)
-          const framed = !!(r.look?.rot || r.look?.flipH || r.look?.flipV) && !r.group
-          const data = pictureAddress(shown.get(own), own, room, framed ? { w: r.w, h: r.h, crop: r.crop, rot: r.look!.rot, flipH: r.look!.flipH, flipV: r.look!.flipV } : undefined)
-          return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look!.rot) : {}) } as Inline
+          // (another document takes the picture and not its frame: the turn goes in the pixels, what was cut away
+          // does not, the size is what it takes)
+          const framed = !!(r.crop?.some(Boolean) || r.look?.rot || r.look?.flipH || r.look?.flipV) && !r.group
+          const data = pictureAddress(shown.get(own), own, room, framed ? { w: r.w, h: r.h, crop: r.crop, rot: r.look?.rot, flipH: r.look?.flipH, flipV: r.look?.flipV } : undefined)
+          return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look?.rot) : {}) } as Inline
         })
         return { ...b, runs, copied: { style: styleName } } as Paragraph & Copied
       })
