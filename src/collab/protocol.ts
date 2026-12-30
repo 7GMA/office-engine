@@ -313,6 +313,8 @@
  * - 132: a section break of a document is deleted with what is around it. A copy of before would save the section that
  *   is first then without the headers it had from the breaks that went. Nor would it save the same after a picture with
  *   a size as a share of the page is resized (the share stays in its file), or a border of several lines is set.
+ *   An HTML file (or one a document holds whole) with MathML that says no TeX is read with a formula there, where a
+ *   copy of before reads text, and one that writes its formulas twice is read without the second writing.
  */
 export const OPS_REV = 132
 
