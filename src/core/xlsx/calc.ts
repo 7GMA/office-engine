@@ -27,6 +27,7 @@ import {
   type RangeRef,
   type TableInfo,
   type Value,
+  nameSheets,
 } from './formula'
 import { Cells, keep, work } from './formula/kept'
 import { isoToSerial } from './formula/dates'
@@ -554,12 +555,15 @@ export class Calc {
     const id = `${def.local ?? -1}:${name.toLowerCase()}`
     let a = this.nameAsts.get(id)
     if (a === undefined) {
+      // (the names a sheet's own name uses are that sheet's, wherever it is read from: written with it)
+      const home = def.local === undefined ? undefined : this.wb.sheets[def.local]?.name
+      const text = home === undefined ? def.text : nameSheets(def.text, home, this.wb.localNames(def.local!))
       try {
-        a = parseFormula(def.text)
+        a = parseFormula(text, undefined, this.wb.callable)
       } catch {
         // several areas (`S!$B$1,S!$B$2`) are a union, which only parses inside parentheses
         try {
-          a = parseFormula(`(${def.text})`)
+          a = parseFormula(`(${text})`, undefined, this.wb.callable)
         } catch {
           a = null
         }

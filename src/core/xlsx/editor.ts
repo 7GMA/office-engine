@@ -37,7 +37,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type LocalName, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, parseStructured, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -5573,7 +5573,7 @@ export class XlsxEditor {
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
     // The names that are the other sheet's own are not found from this one: written with their sheet. A formula cut goes
     // on using them; one copied uses the name of this sheet, or of the workbook, where there is one.
-    const own = src && src.path !== this.wb.sheets[sheet].path ? this.localNames(this.wb.sheets.indexOf(src), op.moved ? undefined : sheet) : undefined
+    const own = src && src.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(src), op.moved ? undefined : sheet) : undefined
     const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...cutFrom(op), dr, dc, ...(own && { own }) } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
@@ -5681,17 +5681,6 @@ export class XlsxEditor {
     if (others.length) ch.others = others
     if (others.length || book) res.recalc = this.recalcAll()
     return res
-  }
-
-  /** the names local to sheet `from` (undefined: it has none); `on`: but those a formula on that sheet finds there, its own or the workbook's */
-  private localNames(from: number, on?: number): LocalName | undefined {
-    const names = new Set<string>()
-    for (const [name, list] of this.wb.names) {
-      if (list.some((n) => n.local === from) && (on === undefined || !list.some((n) => n.local === undefined || n.local === on))) names.add(name)
-    }
-    if (!names.size) return undefined
-    // (a function of that name comes before it where it is called)
-    return (name, call) => names.has(name) && !(call && !this.wb.callable(this.wb.sheets[from].name, name))
   }
 
   /** what the links of the cells of `areas` say, by cell */

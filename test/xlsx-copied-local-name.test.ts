@@ -84,6 +84,24 @@ test('only a name of the sheet can be called with the sheet before it', async ()
   }
 })
 
+test('a name that is made of other names of its sheet gives the same from every sheet', async () => {
+  const local = (name: string, text: string, sheet = 0) => `<definedName name="${name}" localSheetId="${sheet}">${text}</definedName>`
+  const o = await openBook(await file(local('Pick', 'SUM(Local)') + local('Half', 'Pick/2') + local('Six', 'Twice(3)') + local('Steps', 'LAMBDA(n,IF(n&lt;2,1,n*Steps(n-1)))') + local('Hidden', 'LET(Local,5,Local)') + local('Local', 'South!$B$3', 1)))
+  for (const [name, shown] of [['Pick', '200'], ['Half', '100'], ['Six', '6'], ['Steps(5)', '120'], ['Hidden', '5']]) {
+    await o.set(0, 'D3', `=${name}`)
+    await o.set(1, 'D3', `=North!${name}`)
+    await o.set(2, 'D3', `=North!${name}`)
+    expect([name, await o.shown(0, 2, 3), await o.shown(1, 2, 3), await o.shown(2, 2, 3)]).toEqual([name, shown, shown, shown])
+  }
+  // (and is computed again when a cell under it changes, or its sheet has another name)
+  await o.set(1, 'D3', '=North!Half')
+  await o.set(0, 'B2', '300')
+  expect(await o.shown(1, 2, 3)).toBe('200')
+  await o.engine.call('xlsx.bookOp', [{ op: 'rename', index: 0, name: 'Far north' }])
+  await o.set(0, 'B2', '500')
+  expect([((await o.engine.call('xlsx.cell', [1, 2, 3])) as { formula: string }).formula, await o.shown(1, 2, 3)]).toEqual(["='Far north'!Half", '300'])
+})
+
 test('a list that names a name of its sheet goes with cells cut to another sheet', async () => {
   const o = await openBook(await file('', '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="D2"><formula1>Local</formula1></dataValidation></dataValidations>'))
   await carried(o, 'x', { cut: true })
