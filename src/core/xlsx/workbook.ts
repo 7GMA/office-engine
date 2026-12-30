@@ -2690,7 +2690,9 @@ export class XlsxWorkbook {
       const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
       item = serial === null ? { text, input: text, str: true } : { text, input: String(serial), num: serial, date: true }
     } else return undefined
-    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text
+    // (a number that its format hides is offered as it is, as such a text is: it is one of the values the cell may take)
+    if (item.text === '' && !item.str) item.text = item.input
+    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text || item.text
     return item
   }
 
