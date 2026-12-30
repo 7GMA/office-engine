@@ -18,7 +18,7 @@ import { comparable, searcher } from '../find'
 import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
-import { monthSeries, nameIndex, textSeries } from './series'
+import { monthSeries, nameIndex, seriesAmong, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
 import { countsOn, dateSyntax, DURATION, readDateTime, shownSigns } from './typed-date'
@@ -5937,7 +5937,7 @@ export class XlsxEditor {
     let continued = false
     for (const a of len ? lanes : []) {
       const at = (i: number): [number, number] => dir === 'down' ? [along[i], a] : [a, along[i]]
-      const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; t: RegExpExecArray | null; held?: ClipHeld; link?: LinkHeld | null }[] = []
+      const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; text: string | null; t: RegExpExecArray | null; held?: ClipHeld; link?: LinkHeld | null }[] = []
       const texts: string[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
@@ -5949,10 +5949,13 @@ export class XlsxEditor {
         // (text that ends in a whole number: what comes before it, and the digits; more than 15 of them are no number)
         const held = takeCell(this.wb, d, r * MAX_COL + c, e, f)
         const link = read && read(links.at(r * MAX_COL + c))
-        samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t), held, link })
+        samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, text: t, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t), held, link })
       }
       const last = samples[len - 1]
-      const isNum = samples.every((s) => s.n !== null)
+      /** a time of day, or a duration in a format that counts the hours on (40:00:00) */
+      const hourly = (s: (typeof samples)[number]) => s.date && s.n! >= 0 && (s.n! < 1 || countsOn(xfs[s.e![2]]?.numFmt ?? ''))
+      const kindOf = (s: (typeof samples)[number]) => (s.n === null ? null : !s.date ? 'number' : hourly(s) ? 'time' : 'date')
+      const isNum = samples.every((s) => s.n !== null && kindOf(s) === kindOf(last))
       // names of days and months, quarters, ordinals; dates whole months apart
       const listed = texts.length === len ? textSeries(texts, names) : null
       const months = isNum && samples.every((s) => s.date) ? dated(() => monthSeries(samples.map((s) => s.n!))) : null
@@ -5972,24 +5975,53 @@ export class XlsxEditor {
         return slope === 0 ? null : (x) => my + slope * (x - mx)
       }
       // a lone number is copied by the drag, counted up by Fill Series; a lone date goes on in both, by a day, a lone
-      // time of day by an hour, as in Excel, and so does a duration in a format that counts the hours on (40:00:00)
-      const hourly = len === 1 && last.date && last.n! >= 0 && (last.n! < 1 || countsOn(xfs[last.e![2]]?.numFmt ?? ''))
-      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly ? 1 / 24 : 1) : null
+      // time of day and a duration by an hour, as in Excel
+      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), hourly(last) ? 1 / 24 : 1) : null
       const named = listed === 'repeat' ? null : listed
-      // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
-      // Note 1, Task 2, Note 2"), a lone one too. By place in the source: what it holds `block` repeats of it on.
-      const texted: (((block: number) => Entry | null) | undefined)[] = []
-      const groups = new Map<string, number[]>()
+      // Cells of several kinds, or empty ones among them: those of a kind go on together, over the places they have
+      // (1, nothing, 2, nothing: 3, nothing, 4). By place in the source: what it holds `block` repeats of it on.
+      const own: (((block: number) => Entry | null) | undefined)[] = []
+      /** `at` goes on as one series: `value(x)` is what its `x`-th cell holds, counted on past the last */
+      const goOn = (at: number[], value: (x: number, i: number) => Entry | null) => at.forEach((i, k) => (own[i] = (block) => value(block * at.length + k, i)))
+      const kinds = new Map<string, number[]>()
+      const add = (kind: string, i: number) => void (kinds.get(kind)?.push(i) ?? kinds.set(kind, [i]))
+      // (one value and nothing but empty cells beside it goes on: 1, nothing: 2, nothing, 3)
+      const held = samples.filter((s) => s.f !== undefined || (!!s.e && s.e[0] !== T_EMPTY)).length
+      const lone = held === 1
       if (!isNum && !listed) {
+        const of = seriesAmong(samples.map((s) => s.text), names, lone)
+        for (const { at, next } of of) goOn(at, (x) => [T_STR, next(x - at.length + 1), 0])
+        const taken = new Set(of.flatMap((x) => x.at))
         samples.forEach((s, i) => {
-          if (!s.t) return
-          const stem = s.t[1] ?? ''
-          const group = groups.get(stem)
-          if (group) group.push(i)
-          else groups.set(stem, [i])
+          const kind = kindOf(s)
+          if (kind) add(kind, i)
+          // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
+          // Note 1, Task 2, Note 2"), a lone one too.
+          else if (s.t && !taken.has(i)) add('t' + (s.t[1] ?? ''), i)
         })
       }
-      for (const [stem, at] of groups) {
+      for (const [kind, at] of kinds) {
+        if (samples[at[0]].n !== null) {
+          // (a lone number or date among other values is repeated)
+          if (at.length < 2 && !lone) continue
+          const nums = at.map((i) => samples[i].n!)
+          const steps = nums.slice(1).map((n, i) => n - nums[i])
+          const tiny = 1e-9 * nums.reduce((m, n) => Math.max(m, Math.abs(n)), 1)
+          const even = steps.every((x) => Math.abs(x - steps[0]) <= tiny)
+          // At uneven steps the line through them goes on where they are side by side, or each between empty cells. Else
+          // they may be several lists in one (3, 15, nothing, 4, 20; Price, 100, Tax, 20, Total, 120), and are repeated.
+          const runs = 1 + at.filter((i, k) => k > 0 && i !== at[k - 1] + 1).length
+          if (!even && runs > 1 && (runs < at.length || held > at.length)) continue
+          const byMonth = kind === 'date' ? dated(() => monthSeries(nums)) : null
+          const value = byMonth ?? line(nums, kind === 'time' ? 1 / 24 : 1)
+          if (!value) continue
+          const iso1 = samples[at[at.length - 1]].e![0] === T_DATE
+          goOn(at, (x, i) => {
+            const n = Number((byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!).toPrecision(15))
+            return !Number.isFinite(n) ? null : iso1 && samples[i].e![0] === T_DATE ? [T_DATE, iso(n), 0] : [T_NUM, n, 0]
+          })
+          continue
+        }
         // (quarters and ordinals among other texts go round as they do alone)
         const list = textSeries(at.map((i) => String(samples[i].t![0])), names)
         const value = list ? null : line(at.map((i) => Number(samples[i].t![2])))
@@ -5997,17 +6029,14 @@ export class XlsxEditor {
         const digits = samples[at[at.length - 1]].t![2]
         // ("week 09": the zero padding is kept)
         const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0
-        at.forEach((i, k) => {
-          texted[i] = (block) => {
-            const x = block * at.length + k
-            if (list) return [T_STR, list(x - at.length + 1), 0]
-            // (below zero it is the number without its sign, as Excel writes it)
-            const n = Math.abs(Math.round(value!(x)))
-            return n <= Number.MAX_SAFE_INTEGER ? [T_STR, stem + String(n).padStart(width, '0'), 0] : null
-          }
+        goOn(at, (x) => {
+          if (list) return [T_STR, list(x - at.length + 1), 0]
+          // (below zero it is the number without its sign, as Excel writes it)
+          const n = Math.abs(Math.round(value!(x)))
+          return n <= Number.MAX_SAFE_INTEGER ? [T_STR, kind.slice(1) + String(n).padStart(width, '0'), 0] : null
         })
       }
-      if (counted || months || named || texted.length) continued = true
+      if (counted || months || named || own.length) continued = true
       for (let j = len; j < along.length; j++) {
         const [r, c] = at(j)
         if (d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1 && (m.r0 !== r || m.c0 !== c))) continue
@@ -6034,7 +6063,7 @@ export class XlsxEditor {
             const n = Number((months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k)).toPrecision(15))
             if (Number.isFinite(n)) next = pick.e?.[0] === T_DATE && last.e[0] === T_DATE ? [T_DATE, iso(n), st] : [T_NUM, n, st]
           } else {
-            const v = texted[pickIndex]?.(Math.floor(j / len))
+            const v = own[pickIndex]?.(Math.floor(j / len))
             if (v) next = [v[0], v[1], st]
           }
         }
