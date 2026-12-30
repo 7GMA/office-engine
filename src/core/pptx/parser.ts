@@ -18,6 +18,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
+import { tableEdges } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
@@ -2487,29 +2488,54 @@ class SlideRenderer {
     // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
     const rtl = flag('rtl')
 
-    const parts = (ri: number, ci: number): XEl[] => {
-      const out: XEl[] = []
-      const add = (n: string) => {
-        const p = kid(ts, n)
-        if (p) out.push(p)
+    // the parts of the style a cell belongs to, each with the rows and columns it covers
+    const parts = (ri: number, ci: number) => {
+      const out: { el: XEl; rank: number; rows: [number, number]; cols: [number, number] }[] = []
+      const [all, wide]: [[number, number], [number, number]] = [[0, nRows - 1], [0, nCols - 1]]
+      // (the rank is the part's place in the order Office gives them, whatever else the cell is in: an edge is settled
+      // between two cells by it)
+      const add = (rank: number, n: string, rows: [number, number], cols: [number, number]) => {
+        const el = kid(ts, n)
+        if (el) out.push({ el, rank, rows, cols })
       }
-      add('wholeTbl')
+      add(0, 'wholeTbl', all, wide)
       const bodyRi = ri - (flag('firstRow') ? 1 : 0)
-      if (flag('bandRow') && bodyRi >= 0) add(bodyRi % 2 === 0 ? 'band1H' : 'band2H')
+      if (flag('bandRow') && bodyRi >= 0) add(1, bodyRi % 2 === 0 ? 'band1H' : 'band2H', [ri, ri], wide)
       const bodyCi = ci - (flag('firstCol') ? 1 : 0)
-      if (flag('bandCol') && bodyCi >= 0) add(bodyCi % 2 === 0 ? 'band1V' : 'band2V')
-      if (flag('firstCol') && ci === 0) add('firstCol')
-      if (flag('lastCol') && ci === nCols - 1) add('lastCol')
-      if (flag('lastRow') && ri === nRows - 1) add('lastRow')
-      if (flag('firstRow') && ri === 0) add('firstRow')
+      if (flag('bandCol') && bodyCi >= 0) add(2, bodyCi % 2 === 0 ? 'band1V' : 'band2V', all, [ci, ci])
+      if (flag('firstCol') && ci === 0) add(3, 'firstCol', all, [ci, ci])
+      if (flag('lastCol') && ci === nCols - 1) add(4, 'lastCol', all, [ci, ci])
+      if (flag('lastRow') && ri === nRows - 1) add(5, 'lastRow', [ri, ri], wide)
+      if (flag('firstRow') && ri === 0) add(6, 'firstRow', [ri, ri], wide)
       // the corner cells, over the row and the column they are in
-      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(at)
+      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(7, at, [ri, ri], [ci, ci])
       corner('lastRow', 'lastCol', 'seCell')
       corner('lastRow', 'firstCol', 'swCell')
       corner('firstRow', 'lastCol', 'neCell')
       corner('firstRow', 'firstCol', 'nwCell')
       return out
     }
+
+    // the lines of all cells at once: an edge has one, whichever of its two cells names it
+    const merged = (v: string | undefined) => v === '1' || v === 'true'
+    const edges = tableEdges(
+      trs.map((tr, ri) =>
+        kids(tr, 'tc').map((tc, ci) => {
+          const own: Record<string, Stroke | undefined> = {}
+          for (const [tag, side] of [['lnL', 'left'], ['lnR', 'right'], ['lnT', 'top'], ['lnB', 'bottom']]) {
+            const el = kid(kid(tc, 'tcPr'), tag)
+            if (el) own[side] = this.stroke(el, undefined)
+          }
+          return {
+            parts: parts(ri, ci).map(({ el, ...p }) => ({ ...p, sides: new Map((kid(kid(el, 'tcStyle'), 'tcBdr')?.c ?? []).map((s) => [s.n, this.stroke(kid(s, 'ln'), kid(s, 'lnRef'))])) })),
+            own,
+            colSpan: num(tc.a.gridSpan, 1)!,
+            rowSpan: num(tc.a.rowSpan, 1)!,
+            hidden: merged(tc.a.hMerge) || merged(tc.a.vMerge),
+          }
+        }),
+      ),
+    )
 
     const rows = trs.map((tr, ri) => {
       const cells: TCell[] = kids(tr, 'tc').map((tc, ci) => {
@@ -2518,14 +2544,13 @@ class SlideRenderer {
         // what the table style says of the cell's text
         const look: RunProps = {}
         const bord: Record<string, Stroke | undefined> = dict({})
-        for (const sp of parts(ri, ci)) {
+        for (const { el: sp } of parts(ri, ci)) {
           const tcStyle = kid(sp, 'tcStyle')
           const f = this.fill(kid(tcStyle, 'fill'), part.rels) ?? this.themeFill(kid(tcStyle, 'fillRef'))
           if (f) fill = f
-          const bdr = kid(tcStyle, 'tcBdr')
-          for (const side of bdr?.c ?? []) {
-            const s = this.stroke(kid(side, 'ln'), kid(side, 'lnRef'))
-            bord[side.n] = s
+          for (const d of ['tl2br', 'tr2bl']) {
+            const line = kid(kid(tcStyle, 'tcBdr'), d)
+            if (line) bord[d] = this.stroke(kid(line, 'ln'), kid(line, 'lnRef'))
           }
           const tx = kid(sp, 'tcTxStyle')
           if (tx) {
@@ -2537,11 +2562,6 @@ class SlideRenderer {
         }
         const own = this.fill(tcPr, part.rels)
         if (own) fill = own
-        const edge = (tag: string, side: 'left' | 'right' | 'top' | 'bottom', inner: 'insideV' | 'insideH', outer: boolean) => {
-          const el = kid(tcPr, tag)
-          if (el) return this.stroke(el, undefined)
-          return outer ? bord[side] : bord[inner] ?? bord[side]
-        }
         const textEl = kid(tc, 'txBody')
         // the text of a cell of the slide's own table is editable, so an empty one has a body too
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
@@ -2557,7 +2577,7 @@ class SlideRenderer {
         const [falls, rises] = rtl ? (['bltr', 'tlbr'] as const) : (['tlbr', 'bltr'] as const)
         const down = diagonal('lnTlToBr', 'tl2br')
         const up = diagonal('lnBlToTr', 'tr2bl')
-        const [start, end] = [edge('lnL', 'left', 'insideV', ci === 0), edge('lnR', 'right', 'insideV', ci === nCols - 1)]
+        const { left: start, right: end, top, bottom } = edges[ri][ci]
         return {
           text,
           fill: fill ?? tableFill,
@@ -2565,8 +2585,8 @@ class SlideRenderer {
           ...(up ? { [rises]: up } : {}),
           bl: rtl ? end : start,
           br: rtl ? start : end,
-          bt: edge('lnT', 'top', 'insideH', ri === 0),
-          bb: edge('lnB', 'bottom', 'insideH', ri === nRows - 1),
+          bt: top,
+          bb: bottom,
           colSpan: num(tc.a.gridSpan, 1)!,
           rowSpan: num(tc.a.rowSpan, 1)!,
           hidden: tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true',
