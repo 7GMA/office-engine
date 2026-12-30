@@ -4340,13 +4340,21 @@ export class XlsxEditor {
     // (a sort whose rows stay: nothing that went with them goes back either)
     const stays = !!ch.sort && !sort
     const cm = stays ? undefined : !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
+    const lay = ch.lay && restoreDelta(d, ch.lay, which)
+    // (merged cells brought back where a table, an array or a PivotTable is by now stay apart: see the merge above)
+    if (this.unchecked && lay?.merges) {
+      const goes = new Set(ch.tables?.map((m) => m.part))
+      const tables = [...this.wb.tables.filter((t) => !goes.has(t.part ?? '')), ...(ch.tables ?? []).flatMap((m) => this.wb.tables.filter((t) => t.part === m.part && (which === 'prev' ? m.was : m.is)).map((t) => ({ ...t, ...(which === 'prev' ? m.was! : m.is!), sheet: this.wb.sheets.find((x) => x.path === (which === 'prev' ? m.from : m.to))?.name ?? t.sheet })))]
+      const sheet = this.wb.sheets[ch.sheet].name
+      lay.merges.made = lay.merges.made.filter((g) => !cutBy(d, sheet, { kind: 'merge', range: g }, tables, this.wb.pivots))
+    }
     const counter: Change = {
       sheet: ch.sheet,
       cells,
       range: ch.range,
       sheetwide: ch.sheetwide,
       // (only the keys the change touched, and only those that still hold what it left there: see `restoreDelta`)
-      lay: ch.lay && restoreDelta(d, ch.lay, which),
+      lay,
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
       // (the cells of the change as they were; what others set on other cells since is theirs, and so are the cells whose
       // rules somebody else changed since: as for a cell somebody typed over, they are left as they left them)
@@ -5048,12 +5056,17 @@ export class XlsxEditor {
       case 'merge':
       case 'unmerge': {
         const R = op.range
-        const blocks: Range[] =
+        let blocks: Range[] =
           op.op === 'unmerge' || !op.mode || op.mode === 'all'
             ? [R]
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
+        // what was refused where it was asked for (`denyCut`) arrives after a change that made it so: the blocks that
+        // would cut through a table, an array or a PivotTable are dropped, the same in every copy
+        const asked = blocks.length
+        if (op.op === 'merge' && this.unchecked) blocks = blocks.filter((b) => !cutBy(d, name, { kind: 'merge', range: b }, this.wb.tables, this.wb.pivots))
+        const kept = (r: number, c: number) => asked === blocks.length || blocks.some((b) => r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1)
         // like Excel: only the top-left value of each merged block survives
         const clear: CellInput[] = []
         if (op.op === 'merge') {
@@ -5062,7 +5075,7 @@ export class XlsxEditor {
           // (read off the file where the rows are not in memory: those that lose nothing need no room there)
           await this.cellsIn(d, R, [], (r, row, k) => {
             const c = row[k] as number
-            if (row[k + 2] !== '' && !stays(r, c)) clear.push({ r, c, input: '' })
+            if (row[k + 2] !== '' && !stays(r, c) && kept(r, c)) clear.push({ r, c, input: '' })
           })
         }
         const redo = this.redoStack
@@ -5753,9 +5766,11 @@ export class XlsxEditor {
 
   /** whether a table that goes with a cut cannot be where it goes: on another table, the sheet's filter or merged cells */
   private noRoom(sheet: number, d: SheetData, moving: { t: TableInfo; to: Range }[], to: Range): boolean {
+    // (in a room, merged cells made meanwhile give way to the table: see `clearAndPaste`)
+    const merges = this.unchecked ? [] : d.merges
     const on = this.wb.sheets[sheet].name
     const stays = this.wb.tables.filter((t) => t.sheet === on && !moving.some((m) => m.t.part === t.part))
-    return [...stays, ...d.merges, ...(d.filter ? [d.filter] : [])].some((g) => g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0)
+    return [...stays, ...merges, ...(d.filter ? [d.filter] : [])].some((g) => g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0)
   }
 
   /**
@@ -5955,6 +5970,12 @@ export class XlsxEditor {
     // the tables that go with the cut: their headers are where they go
     const cut = this.tablesCut(sheet, op)
     const moving = cut.filter((m) => !this.noRoom(sheet, d, cut, m.to))
+    // (no cells of a table are merged: what was merged where one lands, which only another's change in a room can have
+    // done since the paste was asked for, is merged no more)
+    const meetsTable = (g: Range) => moving.some((m) => g.r0 <= m.to.r1 && g.r1 >= m.to.r0 && g.c0 <= m.to.c1 && g.c1 >= m.to.c0)
+    const landed = this.unchecked ? d.merges.filter(meetsTable) : []
+    const unmerged = landed.length ? layoutState(d) : undefined
+    for (const g of landed) setMerge(d, g, false)
     const isHeader = this.headerCells(sheet, moving)
     // (a formula the sheet it is cut from hides would be read on one that is not protected: its value goes there)
     const told = !!move && !!this.wb.sheetsData.get(this.wb.sheets.indexOf(src!))?.protection && !d.protection
@@ -6046,6 +6067,7 @@ export class XlsxEditor {
     if (brought) res.styles = brought
     const ch = this.undoStack[this.undoStack.length - 1]
     const { rules, parts, book, ref, cm, tables, hosted } = followed
+    if (unmerged) ch.lay = { ...ch.lay, ...layoutDelta(unmerged, layoutState(d)) }
     Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }), ...(tables && { tables }), ...(hosted && { hosted }) })
     await this.relink(sheet, ch, links)
     if (move && h && w && (move.dr || move.dc || move.from !== move.to)) {

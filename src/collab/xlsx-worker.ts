@@ -399,9 +399,31 @@ export class XlsxCollabWorker {
     const [cut, paste] = [of('cut'), of('paste')]
     if (!cut || !paste) return true
     for (const r of [cut, paste]) if (this.wb.sheets.some((s) => s.path === r.sheet)) await this.sheet(r.sheet)
-    const stands = await this.ed.cutStands(cut, paste, op.which)
+    // (and the tables it took can go back: somebody may have merged cells where they were since it was asked for)
+    const stands = this.tablesFree([...(cut.tables ?? []), ...(paste.tables ?? [])], op.which) && (await this.ed.cutStands(cut, paste, op.which))
     for (const p of op.peers) if (typeof p?.op === 'string') this.stands.set(p.op, stands)
     return stands
+  }
+
+  /** whether the tables `moves` took are still where they were left, and the place each goes back to is free */
+  private tablesFree(moves: NonNullable<XRec['tables']>, which: 'prev' | 'next'): boolean {
+    const { tables, sheets, sheetsData } = this.wb
+    for (const m of moves) {
+      const [now, then] = which === 'prev' ? [{ path: m.to, at: m.is }, { path: m.from, at: m.was }] : [{ path: m.from, at: m.was }, { path: m.to, at: m.is }]
+      const t = tables.find((t) => t.part === m.part)
+      // (a table that went since is left out; one that is elsewhere is somebody's)
+      if (!t || !now.at || !then.at) continue
+      const on = sheets.findIndex((s) => s.path === then.path)
+      // (moved on, or with columns somebody typed beside it: the part has a list of them)
+      if (t.sheet !== sheets.find((s) => s.path === now.path)?.name || t.r0 !== now.at.r0 || t.c0 !== now.at.c0 || t.c1 - t.c0 !== then.at.c1 - then.at.c0 || on < 0) return false
+      const g = then.at
+      const over = (o: Range) => o.r0 <= g.r1 && o.r1 >= g.r0 && o.c0 <= g.c1 && o.c1 >= g.c0
+      if (tables.some((o) => o.sheet === sheets[on]!.name && !moves.some((x) => x.part === o.part) && over(o))) return false
+      const d = sheetsData.get(on)
+      // (nor over the filter of the sheet: a table pasted there is refused)
+      if (d && (d.merges.some(over) || (d.filter && over(d.filter)))) return false
+    }
+    return true
   }
 
   /**
@@ -463,23 +485,7 @@ export class XlsxCollabWorker {
       // (nothing left of the paste: all it brought was deleted)
       if (!(await this.ed.cutStands(cleared, pasted ?? { ...cleared, cells: [] }, which))) return null
     }
-    const { tables, sheets, sheetsData } = this.wb
-    const moves = recs.flatMap((x) => x?.tables ?? [])
-    for (const m of moves) {
-      const [now, then] = which === 'prev' ? [{ path: m.to, at: m.is }, { path: m.from, at: m.was }] : [{ path: m.from, at: m.was }, { path: m.to, at: m.is }]
-      const t = tables.find((t) => t.part === m.part)
-      // (a table that went since is left out; one that is elsewhere is somebody's)
-      if (!t || !now.at || !then.at) continue
-      const on = sheets.findIndex((s) => s.path === then.path)
-      // (moved on, or with columns somebody typed beside it: the part has a list of them)
-      if (t.sheet !== sheets.find((s) => s.path === now.path)?.name || t.r0 !== now.at.r0 || t.c0 !== now.at.c0 || t.c1 - t.c0 !== then.at.c1 - then.at.c0 || on < 0) return null
-      const g = then.at
-      const over = (o: Range) => o.r0 <= g.r1 && o.r1 >= g.r0 && o.c0 <= g.c1 && o.c1 >= g.c0
-      if (tables.some((o) => o.sheet === sheets[on]!.name && !moves.some((x) => x.part === o.part) && over(o))) return null
-      const d = sheetsData.get(on)
-      // (nor over the filter of the sheet: a table pasted there is refused)
-      if (d && (d.merges.some(over) || (d.filter && over(d.filter)))) return null
-    }
+    if (!this.tablesFree(recs.flatMap((x) => x?.tables ?? []), which)) return null
     return recs.map((x, i): Peer | null => {
       if (!x) return null
       const move: Move | undefined = cleared && pasted ? (ops[i] === cut ? 'cut' : ops[i] === paste ? 'paste' : undefined) : undefined
