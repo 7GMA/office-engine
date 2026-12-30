@@ -11,6 +11,7 @@ const RPR = [
   'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u',
   'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath', 'rPrChange',
 ]
+const SDT = ['sdtPr', 'sdtEndPr', 'sdtContent']
 const attr = (n: RNode, name: string) => new RegExp(`\\s(?:\\w+:)?${name}="([^"]*)"`).exec(n.a)?.[1]
 
 /** the problems of `xml`: the inside of a body, or a whole part */
@@ -30,9 +31,15 @@ export function problems(xml: string): string[] {
     // (the second writing of what mc:Choice says, for other readers: its ids are the same ones)
     if (l === 'Fallback') return
     if (n.q.startsWith('w:')) {
-      const deleted = path.some((x) => x === 'del' || x === 'moveFrom')
+      // (where moved text was, `w:moveFrom`, is no deletion: the text there is w:t, and w:delText is in w:del only)
+      const deleted = path.includes('del')
       if ((l === 't' || l === 'instrText') && deleted) out.push(`w:${l} in a deletion`)
       if ((l === 'delText' || l === 'delInstrText') && !deleted) out.push(`w:${l} outside a deletion`)
+      // (CT_SdtRun and its fellows: the properties, those of the end mark, the content)
+      if (l === 'sdt') {
+        const names = n.c.filter(isNode).map((c) => local(c.q)).filter((x) => SDT.includes(x))
+        if (names.join() !== [...names].sort((a, b) => SDT.indexOf(a) - SDT.indexOf(b)).join()) out.push(`control out of order: ${names.join()}`)
+      }
       if (l === 'hyperlink' && path.includes('hyperlink')) out.push('hyperlink in a hyperlink')
       if ((l === 'hyperlink' || l === 'fldSimple') && CHANGES.includes(parent)) out.push(`${l} directly in ${parent}`)
       if (CHANGES.includes(l)) {

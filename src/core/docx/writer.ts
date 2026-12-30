@@ -260,16 +260,15 @@ function wrapOpen(n: RNode): string {
   const l = local(n.q)
   const q = n.q
   if (l === 'sdt') {
-    const pr = kidOf(n, 'sdtPr')
-    return `<${q}${n.a}>${pr ? serialize(pr) : ''}<${prefixOf(q)}sdtContent>`
+    // (the order of the schema: what ends it comes before its content, though it says the look of its end mark)
+    const before = [kidOf(n, 'sdtPr'), kidOf(n, 'sdtEndPr')].map((c) => (c ? serialize(c) : '')).join('')
+    return `<${q}${n.a}>${before}<${prefixOf(q)}sdtContent>`
   }
   const pr = kidsOf(n).filter((c) => local(c.q) === 'smartTagPr' || local(c.q) === 'customXmlPr')
   return `<${q}${n.a}>${pr.map((c) => serialize(c)).join('')}`
 }
 function wrapClose(n: RNode): string {
-  if (local(n.q) !== 'sdt') return `</${n.q}>`
-  const end = kidOf(n, 'sdtEndPr')
-  return `</${prefixOf(n.q)}sdtContent>${end ? serialize(end) : ''}</${n.q}>`
+  return local(n.q) === 'sdt' ? `</${prefixOf(n.q)}sdtContent></${n.q}>` : `</${n.q}>`
 }
 
 const runCache = new WeakMap<RNode, RNode[]>()
