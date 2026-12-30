@@ -3418,7 +3418,17 @@ export class DocxEditor implements RichHost<Paragraph> {
     const all = [...cells].flatMap((c) => c.blocks)
     if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro)) return
     if (this.tracking) return this.together(() => this.strikeCells(r.bi, cellsIn(r.t, r.rect).map((c) => [c.ri, c.ci])))
-    this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (!cells.has(c) || c.blocks.every(blankPara) ? c : this.refilled(c, []))), r.rect.r0, r.rect.g0)
+    const text = this.cellText(r.bi, undefined)
+    for (const cell of cells) if (!cell.blocks.every(blankPara)) text.put(cell, [])
+    const last = this.history[this.history.length - 1]
+    this.together(() => text.write('delete'))
+    const gc = gridOf(r.t).at(r.rect.r0, r.rect.g0)
+    const at = { pa: `${r.bi}.${gc?.ri ?? r.rect.r0}.${gc?.ci ?? 0}.0`, o: 0 }
+    const sel = { a: at, f: at }
+    const done = this.history[this.history.length - 1]
+    if (done !== last) done.selAfter = sel
+    this.pendingSel = sel
+    this.emitState(sel)
   }
 
   /** Suggesting: marks all that cells of the table at `bi` hold deleted, objects too; the cells stay, and so does a table in one */
@@ -3443,9 +3453,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
-   * Text put in cells of table `bi`. With a `mark`, what a cell held stays, as deleted: `put` then adds only the
-   * paragraphs that are new to it, and `write` changes those it has, each as any edit of text does. (Written with the
-   * table, what somebody else types in them at the same moment would be lost.)
+   * Text put in cells of table `bi`. `put` leaves a cell's existing paragraphs in place and `write` edits them, each as
+   * any edit of text does. (Written with the table, what somebody else types in them at the same moment would be lost.)
+   * With a `mark`, what a cell held stays, as deleted, and `put` adds only the paragraphs that are new to it.
    */
   private cellText(bi: number, mark: TrackMark | undefined, objects = this.tracksOnly || this.cutting) {
     const marks = !this.client.info?.imported
@@ -3457,9 +3467,16 @@ export class DocxEditor implements RichHost<Paragraph> {
       put: (cell: TableCell, blocks: Block[]): TableCell => {
         const full = this.refilled(cell, blocks)
         const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
-        if (!mark || !was.length) return full
-        // (the text that stays is in the paragraph it was in: behind what comes in, where a mark stays as well)
+        if (!was.length) return full
         const next = full.blocks as Paragraph[]
+        if (!mark) {
+          next[0] = was.length > 1
+            ? { ...this.withRuns(was[0], next[0].runs as RRun[]), orig: was.flatMap((p) => this.origOf(p)), end: was[was.length - 1].end }
+            : this.withRuns(was[0], next[0].runs as RRun[])
+          if (was.length !== next.length || was.some((p, i) => !sameContent(p, next[i]))) edits.push([was, next])
+          return cell
+        }
+        // (the text that stays is in the paragraph it was in: behind what comes in, where a mark stays as well)
         const k = marks && !was.slice(0, -1).every(own) ? next.length - 1 : 0
         next[k] = { ...was.find((p, i) => i === was.length - 1 || !own(p))!, runs: next[k].runs, edited: true }
         // (all of what the cell held is replaced, whatever the two have in common)
@@ -3472,11 +3489,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (out.length > was.length) text.more = true
         return { ...cell, blocks: out.map((p) => was[old.indexOf(p)] ?? p) }
       },
-      write: () => {
+      write: (label = mark ? 'strike' : 'paste') => {
         const at = new Map(this.parasIn(bi, bi).map((pa) => [this.para(pa)!, pa]))
         for (const [was, next] of edits) {
           const pas = was.map((p) => at.get(p)!)
-          this.replace(pas, next, { a: { pa: pas[0], o: 0 }, f: { pa: pas[0], o: 0 } }, { label: 'strike', want: true })
+          this.replace(pas, next, { a: { pa: pas[0], o: 0 }, f: { pa: pas[0], o: 0 } }, { label, want: true, ...(mark ? {} : { keep: [0, 0] as [number, number] }) })
         }
       },
     }
@@ -4664,10 +4681,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = { pa: `${now.bi}.${ri}.${ci}.${blocks.length - 1}`, o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) }
       return { a: at, f: at }
     }
-    if (!mark) return put(filled.t, end(filled.t.rows[ri].cells[ci]))
     const last = this.history[this.history.length - 1]
     this.together(() => {
-      if (text.more || filled.t.rows.length > now.t.rows.length || gridOf(filled.t).nCols > gridOf(now.t).nCols) put(grownBy(now.t, filled.t, mark), end(filled.t.rows[ri].cells[ci]))
+      if (text.more || filled.t.rows.length > now.t.rows.length || gridOf(filled.t).nCols > gridOf(now.t).nCols)
+        put(mark ? grownBy(now.t, filled.t, mark) : filled.t, end(filled.t.rows[ri].cells[ci]))
       text.write()
     })
     const sel = end(this.tableAt(now.bi)!.rows[ri].cells[ci])
