@@ -900,7 +900,7 @@ function cutPages(
     }
     // a drop cap or a floating table waits for the paragraph it goes with. (Not a table that is higher than a page, calls
     // a footnote, stands in unequal columns or is of an endnote: it is in the flow)
-    const cap = b.t === 'p' && wraps ? capOf(b) : undefined
+    const cap = b.t === 'p' && wraps && !setup?.widths ? capOf(b) : undefined
     const floating = wraps && b.t === 'tbl' && b.fl && !(uneven && setup?.widths) && !(footnotes?.ends !== undefined && i >= footnotes.ends)
     if (setup && (cap || floating) && (pend.length || anchorComes(blocks, i, count, (j) => gone(blocks, j)))) {
       const [h, l] = sizeOf(b)

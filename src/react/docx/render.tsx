@@ -71,6 +71,11 @@ export interface RenderCtx {
   noteId?: string
   /** drawing a note, by its `data-note`: its own mark leads back to the reference ('' while it is measured) */
   noteBack?: string
+  /**
+   * in a section whose columns are not equal, where the pages give no strips: what text goes round stays in the line,
+   * and a drop cap is a paragraph of its own (not in a table cell, which places its floats itself)
+   */
+  inLine?: boolean
   /** in a table cell: how wide its text is (px), for the floats placed by the cell */
   cellWidth?: number
   /** editing: a column edge of the top-level table `bi` was dragged */
@@ -323,7 +328,7 @@ function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
   let low = high(ctx.sz, usual)
   let out: CSSProperties | undefined
   for (const x of p.runs) {
-    if (ctx.float && takesNoRoom(x)) continue
+    if (lifted(x, ctx)) continue
     // (what else stands in a paragraph has a size of its own, or sets its text by the paragraph's)
     if (x.t !== 'text' && x.t !== 'field' && x.t !== 'ref') return undefined
     if (x.t !== 'field' && !x.text) continue
@@ -592,6 +597,10 @@ function ShapeView({ x, ctx }: { x: Extract<Inline, { t: 'shape' }>; ctx: Render
   )
 }
 
+/** whether this object is drawn out of the line here (see `takesNoRoom`) */
+const lifted = (x: Inline, ctx: RenderCtx): x is Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float } =>
+  !!ctx.float && takesNoRoom(x) && !(ctx.inLine && !ctx.cell && x.fl.wrap !== 'none')
+
 /** the context of what a float holds: in its own box, not in a cell that would cut it, and nothing of it floats again */
 const held = new WeakMap<RenderCtx, RenderCtx>()
 function heldIn(ctx: RenderCtx): RenderCtx {
@@ -783,7 +792,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
     ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
-  if (!bare && ctx.float && takesNoRoom(x)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
+  if (!bare && lifted(x, ctx)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
   switch (x.t) {
     case 'text': {
       const tc = x.tc
@@ -981,7 +990,7 @@ function cellStrips(p: Paragraph, ctx: RenderCtx, space: Space): string | undefi
  */
 function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string; strips?: string }) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
-  const floats = ctx.float ? p.runs.filter((x) => takesNoRoom(x)) : []
+  const floats = p.runs.filter((x) => lifted(x, ctx))
   const onlyFloats = floats.length > 0 && floats.length === p.runs.length
   const visible = p.runs.length > 0 && !onlyFloats
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
@@ -1009,10 +1018,10 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   Object.assign(style, strut ?? low)
   // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
   // one in the margin takes none anywhere; elsewhere it floats
-  const cap = capOf(p)
+  const cap = ctx.inLine && !ctx.cell ? undefined : capOf(p)
   if (cap) {
-    const paged = ctx.float === 'body' && !ctx.cell && !ctx.web
-    // (the web page has the margins of the pages: a letter of the margin stands in it there too)
+    // (on paper and in the web page too: those are the pages as on screen, with the next paragraph's strips)
+    const paged = ctx.float === 'body' && !ctx.cell
     const aside = !!cap.margin
     Object.assign(style, { width: 'max-content', textAlign: 'left' })
     if (!paged && !aside) Object.assign(style, { float: 'left', marginRight: pt(cap.space) })
@@ -1074,7 +1083,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       }
     }
     // (the floats of a paragraph a page cuts are on the page it starts on, wherever their characters are)
-    else if (first && !last && o >= (to ?? 0) && ctx.float && !ctx.measuring && takesNoRoom(x))
+    else if (first && !last && o >= (to ?? 0) && ctx.float && !ctx.measuring && lifted(x, ctx))
       runs.push(<span key={i} className="de-float-of" data-float={o} data-drawn="" contentEditable={ctx.editable ? false : undefined}><Floating x={x} ctx={inner} o={o} obj={{}} /></span>)
     o += n
   })

@@ -490,6 +490,56 @@ describe('editing beside a float with text round it', () => {
     expect(v.errors).toEqual([])
   })
 
+  const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3"/><w:spacing w:before="0" w:after="0" w:line="759" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="76"/></w:rPr><w:t>T</w:t></w:r></w:p>'
+
+  test('the web page has the lines beside a drop cap where the screen has them', async () => {
+    const { v } = await open({ body: text(1) + cap + para(run(sentence(60))) + holding(wrapped({ h: 4, x: 0 })) })
+    // where the first lines of the paragraphs beside the letter and the picture begin, in their paragraph (the web page
+    // has no file of the test's font: where the lines end is not compared)
+    const starts = `[...document.querySelectorAll('.de-p')].slice(2, 4).map((p) => {
+      const range = document.createRange()
+      range.selectNodeContents(p.querySelector('[data-o]'))
+      const z = p.getBoundingClientRect().width / p.offsetWidth
+      return [...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round((r.left - p.getBoundingClientRect().left) / z)).filter((x) => x < 300).slice(0, 3)
+    })`
+    const screen = await v.page.evaluate(starts)
+    const { text: html } = await v.downloadAs('Web page')
+    const web = await v.ctx.newPage()
+    await web.setContent(html)
+    expect(await web.evaluate(starts)).toEqual(screen)
+    expect(v.errors).toEqual([])
+  })
+
+  test('in columns of unequal width no text is under a float or a drop cap', async () => {
+    const cols = '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="3000" w:space="567"/><w:col w:w="6071"/></w:cols>'
+    const { v } = await open({ body: text(1) + cap + para(run(sentence(30))) + holding(wrapped({ x: 0 })) + text(3), sectPr: A4(cols) })
+    const covered = await v.page.evaluate(() => {
+      const range = document.createRange()
+      const paras = [...document.querySelectorAll<HTMLElement>('.de-page-body [data-pa]')]
+      // (the picture, and the glyph of the letter)
+      const letter = paras[1].querySelector('[data-o]')!
+      const over = [document.querySelector('.de-page-body img')!.getBoundingClientRect()]
+      range.selectNodeContents(letter)
+      const glyph = range.getBoundingClientRect()
+      let n = 0
+      for (const p of paras.filter((_, i) => i !== 1)) {
+        const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+        for (let t = walk.nextNode() as Text | null; t; t = walk.nextNode() as Text | null)
+          for (let i = 0; i < t.length; i++) {
+            range.setStart(t, i)
+            range.setEnd(t, i + 1)
+            const r = range.getClientRects()[0]
+            if (!r || !/[a-z]/.test(t.data[i])) continue
+            const [x, y] = [r.left + r.width / 2, r.top + r.height / 2]
+            if ([...over, glyph].some((m) => x > m.left + 1 && x < m.right - 1 && y > m.top + 1 && y < m.bottom - 1)) n++
+          }
+      }
+      return n
+    })
+    expect(covered).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
   test('a key press costs no more in a long document than in a short one', async () => {
     const press = async (n: number) => {
       const body = text(2) + para(run('start ') + wrapped({ h: 4, x: 0 }) + run(sentence(40))) + text(n)
