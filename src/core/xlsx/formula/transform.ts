@@ -82,6 +82,15 @@ export function translator(text: string): (dr: number, dc: number) => string {
   }
 }
 
+/**
+ * A formula after a sort took its cell `dr` rows on: as a copy of it, but, as in Excel, what it reads of another sheet
+ * stays what it is. `home`: its own sheet, which it may name.
+ */
+export function sortedFormula(text: string, dr: number, home?: string): string {
+  if (!dr) return text
+  return rewrite(text, (t) => (t.t !== 'ref' || (t.ref.sheet !== undefined && !(home !== undefined && sameSheet(t.ref.sheet, home))) ? undefined : translateRef(t, dr, 0)))
+}
+
 /** New [lo, hi] after inserting (delta>0) / deleting (delta<0) at `at`; null when entirely deleted. */
 function shiftSpan(lo: number, hi: number, at: number, delta: number, max: number): [number, number] | null {
   if (delta > 0) {
@@ -283,6 +292,7 @@ export function refsIn(text: string): RefAddr[] {
  * `sweep`: for the formula of a rule (conditional format, validation), which is written for one cell and read by
  * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
  * sweep), and follows only when all of those are in the block.
+ * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`).
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
   return rewrite(op.own && !sameSheet(was, home) && sameSheet(was, op.from) ? nameSheets(text, op.from, op.own) : text, (t) => {
@@ -291,18 +301,59 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
     const sheet = a.sheet ?? was
     const s = sweep ?? NO_SWEEP
     // the first and last row (column) read, by any of the cells the formula is read for
+    const rows = [Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)), Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1))]
+    const cols = [Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)), Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1))]
+    const here = sameSheet(sheet, op.from)
+    // (whole columns / rows are in a block that reaches from the first row / column to the last)
     const inside =
-      sameSheet(sheet, op.from) && (a.kind === 'cell' || a.kind === 'area') &&
-      Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)) >= op.r0 && Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1)) <= op.r1 &&
-      Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)) >= op.c0 && Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1)) <= op.c1
+      here && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : rows[0] >= op.r0 && rows[1] <= op.r1) && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : cols[0] >= op.c0 && cols[1] <= op.c1)
+    // (the cells of a rule read more than the reference says: an end is taken along only where each of them reads it)
+    const swept = (!(a.ar0 && a.ar1) && s.r0 !== s.r1) || (!(a.ac0 && a.ac1) && s.c0 !== s.c1)
+    const ends = !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
     const target = inside ? op.to : sheet
     const local = sameSheet(target, home) && !(keep && a.sheet !== undefined)
     // as written: nothing of it moved, and it names its sheet as it has to
-    if (!inside && (a.sheet === undefined) === local) return undefined
+    if (!inside && !ends && (a.sheet === undefined) === local) return undefined
     const goes = (fixed: boolean, by: number) => (op.fixed && !fixed ? 0 : by)
-    const b: RefAddr = inside ? { ...a, r0: a.r0 + goes(a.ar0, op.dr), r1: a.r1 + goes(a.ar1, op.dr), c0: a.c0 + goes(a.ac0, op.dc), c1: a.c1 + goes(a.ac1, op.dc) } : { ...a }
+    const by = ends ?? (inside ? ALL_ENDS : NO_ENDS)
+    const b: RefAddr = {
+      ...a,
+      r0: a.r0 + (by.r0 ? goes(a.ar0, op.dr) : 0),
+      r1: a.r1 + (by.r1 ? goes(a.ar1, op.dr) : 0),
+      c0: a.c0 + (by.c0 ? goes(a.ac0, op.dc) : 0),
+      c1: a.c1 + (by.c1 ? goes(a.ac1, op.dc) : 0),
+    }
+    // (whole columns have no row to move, whole rows no column)
+    if (a.kind === 'cols') [b.r0, b.r1] = [a.r0, a.r1]
+    if (a.kind === 'rows') [b.c0, b.c1] = [a.c0, a.c1]
     return fmtRef({ ...b, sheet: local ? undefined : target }, !local && a.sheet !== undefined && sameSheet(a.sheet, target) ? t.sheetText : undefined)
   })
+}
+
+/** which of the four bounds of a reference move */
+type Ends = { r0?: boolean; r1?: boolean; c0?: boolean; c1?: boolean }
+const ALL_ENDS: Ends = { r0: true, r1: true, c0: true, c1: true }
+const NO_ENDS: Ends = {}
+
+/**
+ * The end of a range that a move takes along, as Excel does: the block holds that whole end (the last rows, across all
+ * the range's columns) and goes further out, straight away from the other one. Moved inwards, past the other end, to
+ * the side, or holding only a part of the end, the range stays what it is.
+ */
+export function stretched(a: Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1' | 'kind'>, op: MoveOp): Ends | undefined {
+  if (a.kind === 'cell') return undefined
+  const end = (dr: number, lo: number, hi: number, from: number, to: number): 'lo' | 'hi' | undefined =>
+    dr > 0 && from <= hi && to >= hi && from > lo ? 'hi' : dr < 0 && from <= lo && to >= lo && to < hi ? 'lo' : undefined
+  // (whole columns have no first or last row, whole rows no first or last column)
+  if (op.dr && !op.dc && a.kind !== 'cols' && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : op.c0 <= a.c0 && op.c1 >= a.c1)) {
+    const e = end(op.dr, a.r0, a.r1, op.r0, op.r1)
+    return e && (e === 'hi' ? { r1: true } : { r0: true })
+  }
+  if (op.dc && !op.dr && a.kind !== 'rows' && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : op.r0 <= a.r0 && op.r1 >= a.r1)) {
+    const e = end(op.dc, a.c0, a.c1, op.c0, op.c1)
+    return e && (e === 'hi' ? { c1: true } : { c0: true })
+  }
+  return undefined
 }
 
 /** whether a sheet qualifier names the sheet: alone, or as an end of a 3-D reference `First:Last` */

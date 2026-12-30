@@ -113,7 +113,7 @@ describe('DOCX shapes on screen', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('floating shapes stand where the page has them, behind or over the text; pictures in groups are shown', async () => {
+  test('floating shapes and pictures stand where the page has them, behind or over the text; pictures in groups are shown', async () => {
     const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape'
     const WPG = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup'
     const pos = (tag: string, from: string, at: number | string) => `<wp:${tag} relativeFrom="${from}">${typeof at === 'string' ? `<wp:align>${at}</wp:align>` : `<wp:posOffset>${at}</wp:posOffset>`}</wp:${tag}>`
@@ -142,13 +142,15 @@ describe('DOCX shapes on screen', () => {
         const r = e.getBoundingClientRect()
         return { x: (r.left - from.left) / z, y: (r.top - from.top) / z, right: (r.right - from.left) / z, bottom: (r.bottom - from.top) / z, w: r.width / z }
       }
-      const [behind, line, orange] = [...page.querySelectorAll('.de-float')].map(rel)
+      const [behind, line, orange] = [...page.querySelectorAll('.de-float:not(.de-float-pic, .de-float-row)')].map(rel)
       const tabbed = [...page.querySelectorAll('.de-p')].find((p) => p.textContent!.includes('left'))!
       return { behind, line, orange, first: rel(page.querySelector('img')!), tabbed: rel(tabbed.querySelector('.de-pic')!), width: (page as HTMLElement).offsetWidth, height: (page as HTMLElement).offsetHeight }
     })
     const cm = 96 / 2.54
-    // (a group of one picture is that picture, in the line as before)
+    // (a group of one picture is that picture, at its place on the page)
     expect(got.first.w).toBeCloseTo(3 * cm, 0)
+    expect(got.first.x).toBeCloseTo(10 * cm, 0)
+    expect(got.first.y).toBeCloseTo(6 * cm, 0)
     expect(got.behind.x).toBeCloseTo(96 + 6 * cm, 0)
     expect(got.line.right).toBeCloseTo(got.width - 96, 0)
     expect(got.orange.x).toBeCloseTo(16 * cm, 0)
@@ -156,7 +158,7 @@ describe('DOCX shapes on screen', () => {
     // the cropped picture ends at the right tab's stop
     expect(got.tabbed.right).toBeCloseTo(96 + 600, 0)
     // behind the text, and over the paper
-    const shot = await v.page.locator('.de-page-inner .de-float').first().screenshot()
+    const shot = await v.page.locator('.de-page-inner .de-float:not(.de-float-pic, .de-float-row)').first().screenshot()
     const blueSeen = await v.page.evaluate(async (b) => {
       const img = await createImageBitmap(new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]))
       const c = new OffscreenCanvas(img.width, img.height).getContext('2d')!

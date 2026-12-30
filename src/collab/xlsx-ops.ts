@@ -1,14 +1,14 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
-import { columnRenamer, renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
+import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from '../core/xlsx/formula'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
-import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
+import { blockSize, carryCut, cutBlock, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import { findLinks } from '../core/url'
 import type { CommentOp } from './comments'
-import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
+import { cuts, followPeer, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
 /**
  * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
@@ -101,9 +101,20 @@ type Operation =
    * before revision 12) is dropped by them, as it was then. `block`: `target` wrote its cells as one block (a paste, a
    * fill, a sort).
    */
-  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true }
+  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true; peers?: Peer[] }
   /** a comment set / deleted; a thread's cell moves with inserted / deleted rows and columns */
   | (CommentOp & { id: string })
+
+/**
+ * Of another operation of the same step, what tells whether a change of rows, columns or sheets made at the same moment
+ * leaves it to be taken back: with it, one that cannot be takes the whole step along (`need`: also one whose sheet went,
+ * as the clear of cells cut, without which they would be nowhere).
+ */
+export interface Peer {
+  rec: XRec
+  block?: true
+  need?: true
+}
 
 export const STRUCTURAL = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols'])
 
@@ -146,13 +157,14 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const s = shiftSpan(op.at, op.at + op.n - 1, at, n)
       return s ? { ...op, at: s[0], n: s[1] - s[0] + 1 } : null
     }
+    case 'clear':
     case 'merge':
     case 'unmerge':
-    case 'clear':
     case 'link':
     case 'validate': {
       const range = shiftRange(op.range, axis, at, n)
-      return range ? { ...op, range } : null
+      if (!range) return null
+      return op.op === 'clear' && op.cut ? { ...op, range, cut: shiftRange(op.cut, axis, at, n) ?? range } : { ...op, range }
     }
     case 'fill': {
       const range = shiftRange(op.range, axis, at, n)
@@ -307,7 +319,7 @@ function sortedRow(range: Range, order: number[]): (r: number, c0: number, c1?: 
  * `order[i]`): what it writes to a cell of one of those rows goes where the row went, a formula it types reading the
  * cells it read. Typed at the same moment as the sort, it was meant for the row, not for the place.
  */
-function overSort(op: XOp, range: Range, order: number[]): XOp {
+function overSort(op: XOp, range: Range, order: number[], name?: string): XOp {
   if (order.length !== range.r1 - range.r0 + 1) return op
   const row = sortedRow(range, order)
   if (op.t === 'set') {
@@ -316,7 +328,7 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
       const r = row(c.r, c.c)
       if (r === c.r) return c
       changed = true
-      const input = isFormula(c) ? '=' + translateFormula(c.input.slice(1), r - c.r, 0) : c.input
+      const input = isFormula(c) ? '=' + sortedFormula(c.input.slice(1), r - c.r, name) : c.input
       return { ...c, r, input }
     })
     return changed ? { ...op, cells } : op
@@ -434,9 +446,20 @@ function transformRevert(op: Extract<XOp, { t: 'revert' }>, prior: XOp): XOp | n
   const change = changeOf(prior)
   if (!change || op.rec === undefined || op.rec === null) return op
   if (!readableRecord(op.rec)) return null
-  if (op.block && change.kind === 'shift' && change.path === op.rec.sheet && cuts(op.rec.range, change.axis, change.at, change.n)) return null
+  const cutThrough = (x: XRec, block: boolean | undefined) => !!block && change.kind === 'shift' && change.path === x.sheet && cuts(x.range, change.axis, change.at, change.n)
+  if (cutThrough(op.rec, op.block)) return null
   const rec = followRecord(op.rec, change)
-  return rec && { ...op, rec }
+  if (!rec) return null
+  if (op.peers === undefined) return { ...op, rec }
+  if (!Array.isArray(op.peers)) return null
+  const peers: Peer[] = []
+  for (const p of op.peers) {
+    if (!p || !readableRecord(p.rec) || cutThrough(p.rec, p.block)) return null
+    const next = followPeer(p.rec, change)
+    if (next === 'stuck' || (next === 'gone' && p.need)) return null
+    if (next !== 'gone') peers.push({ ...p, rec: next })
+  }
+  return { ...op, rec, peers }
 }
 
 /** `op` adjusted to apply after `prior` (deterministic) */
@@ -459,7 +482,7 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   // the block a cut is to move is where `prior` put it (the same rule as for a cut waiting to be pasted: `carryCut`)
   const change = relocationOf(prior)
   if (change && op.t === 'sheet' && op.op.op === 'paste' && op.op.moved && !(change.kind === 'drop' && change.sheet === op.sheet)) return followCutOf(op, op.op, prior, change)
-  if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order)
+  if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order, prior.name)
   if (prior.t === 'book') {
     if (prior.op.op === 'delete') {
       // What was asked of the sheet is asked of nothing: a sheet added since may have its file name. (A sheet added
@@ -643,7 +666,8 @@ export function footprints(op: XOp): Foot[] {
         const dest: Range = { r0: o.range.r0, c0: o.range.c0, r1: Math.max(o.range.r1, last), c1: Math.max(o.range.c1, o.range.c0 + w - 1) }
         const out: Foot[] = [{ sheet: op.sheet, range: dest }]
         // (the cells cleared where they were: those carried, see `cutFrom`)
-        const g = o.moved && o.from ? cutFrom(o) : undefined
+        // (and the empty ones at their end: a table that holds something there does not go)
+        const g = o.moved && o.from ? cutBlock(o) : undefined
         if (g) out.push({ sheet: o.from.sheet, range: { ...g, r1: Math.max(g.r0, g.r1), c1: Math.max(g.c0, g.c1) } })
         return out
       }

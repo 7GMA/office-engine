@@ -373,6 +373,7 @@ export const de: Strings = {
     originalSize: 'Originalgröße',
     replaceImage: 'Bild ersetzen',
     replaceImageMenu: 'Bild ersetzen…',
+    selectBehind: 'Objekt hinter dem Text auswählen',
     downloadImage: 'Bild herunterladen',
     deleteImage: 'Bild löschen',
     imageHead: 'Bild',
@@ -688,6 +689,7 @@ export const de: Strings = {
     arrayMerge: 'Diese Zellen enthalten eine Matrixformel: Sie können nicht verbunden werden.',
     tableMerge: 'Diese Zellen gehören zu einer Tabelle: Zellen einer Tabelle können nicht verbunden werden.',
     tableHeader: 'Die Kopfzeile einer Tabelle bleibt bei ihrer Tabelle: Löschen Sie die ganze Tabelle, oder nehmen Sie die Kopfzeile vom Löschen oder Sortieren aus.',
+    tableOverlap: 'Eine Tabelle kann nicht auf eine andere Tabelle, den Filter des Blatts oder verbundene Zellen verschoben werden: Wählen Sie eine andere Stelle.',
     pivotPart: 'Diese Zellen gehören zu einer PivotTable, die aus ihren Quelldaten erzeugt wird: Sie kann hier weder überschrieben, verbunden, sortiert, geteilt noch entfernt werden.',
     insertKept: 'Die eingefügten Zeilen oder Spalten enthalten inzwischen eingegebene Daten und bleiben deshalb. Löschen, falls sie nicht gebraucht werden.',
     linkPart: 'Ein Link liegt auf mehr Zellen, als sich auftrennen lassen: Ändern Sie alle Zellen, auf denen er liegt, oder keine davon.',
@@ -814,6 +816,7 @@ export const de: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
+    overCells: 'Was Sie angeklickt haben, liegt über den Zellen. Klicken Sie auf eine Zelle, um etwas einzugeben.',
     cellLocked: 'Diese Zelle ist gesperrt und das Blatt ist geschützt. Heben Sie den Blattschutz auf (in Excel), um sie zu ändern.',
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     fitGivenUp: 'Das Anpassen wurde nicht abgeschlossen: Zeilen oder Spalten haben sich beim Messen verschoben. Versuchen Sie es erneut.',
@@ -935,6 +938,7 @@ export const de: Strings = {
   },
 
   pptx: {
+    noSlides: 'Keine Folien',
     show: 'Bildschirmpräsentation',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Folie ${slide.toLocaleString(locale)} von ${count.toLocaleString(locale)}`,
     slides: 'Folien',
@@ -1079,6 +1083,7 @@ export const de: Strings = {
     deleteThreadTitle: 'Diese Unterhaltung löschen?',
     deleteCommentText: 'Die Antwort wird für alle entfernt.',
     deleteThreadText: 'Der Kommentar und seine Antworten werden für alle entfernt.',
+    tooLong: (most: number, now: number) => `Ein Kommentar fasst höchstens ${most.toLocaleString('de-DE')} Zeichen, dieser hat ${now.toLocaleString('de-DE')}: Er wurde nicht gespeichert.`,
     saveFailed: (message: string) => `Der Kommentar konnte nicht gespeichert werden: ${message}`,
     textGone: 'Der kommentierte Text ist nicht mehr vorhanden',
     openDraft: 'Entwurf öffnen',

@@ -512,7 +512,8 @@ export class Calc {
         if (!own && !other) continue
         const r = Math.floor(key / MAX_COL)
         const c = key % MAX_COL
-        const taken = on && ((r > r0 && r <= r1) || (c > c0 && c <= c1 && r >= now.r0 && r <= r1))
+        // (its own row is read from other sheets too; a column taken in holds its own cells only)
+        const taken = (r > r0 && r <= r1) || (on && c > c0 && c <= c1 && r >= now.r0 && r <= r1)
         if (!other && !taken) continue
         const a = this.ast(sheet, key)
         const how = a ? this.readsTable(a, sheet, name, changed) : 0
@@ -596,12 +597,11 @@ export class Calc {
     if (depth > 8 || (!this.wb.names.size && !this.wb.tables.length)) return acc
     const r = Math.floor(key / MAX_COL)
     const c = key % MAX_COL
-    const on = this.wb.sheets[sheet]?.name
     for (const n of namesIn(a)) {
       if (!n.call && n.sheet === undefined && n.name.includes('[')) {
         const sr = parseStructured(n.name)
         const tb = sr && this.table(sr.table, sheet, r, c)
-        const rg = sr && tb ? resolveStructured(sr, tb, tb.sheet === on ? r : -1) : null
+        const rg = sr && tb ? resolveStructured(sr, tb, r) : null
         if (tb && rg && rg !== 'row') acc.refs.push({ sheet: tb.sheet, ...rg })
         continue
       }
