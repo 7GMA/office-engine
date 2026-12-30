@@ -5,7 +5,7 @@ import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import type { Range, SheetOp, XlsxEditResult } from '../src/core/xlsx/types'
-import { at, book, openBook, rows, type BookSpec, type CellSpec, type Opened } from './xlsx-builder'
+import { at, book, openBook, rows, unzip, type BookSpec, type CellSpec, type Opened } from './xlsx-builder'
 
 const range = (ref: string): Range => {
   const [a, b = a] = ref.split(':').map(at)
@@ -226,6 +226,9 @@ describe('in a room', () => {
       await Promise.all(first === 'a' ? [m(), f()] : [f(), m()])
       await settle()
       expect((await cells('A1'))[0]).toMatch(/\d+\/\d+/)
+      // (the formats are numbered as they come: every copy saves the same file)
+      const [x, y] = await Promise.all([a, b].map(async (c) => (await unzip((await c.call('save')) as Blob)).text('xl/styles.xml')))
+      expect(x).toBe(y)
       await a.call('xlsx.undo')
       await settle()
       expect((await cells('A1', 'B1')).map((x) => !!x)).toEqual([false, true])
