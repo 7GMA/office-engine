@@ -1255,7 +1255,7 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
     await v.typeCell('L24', 'b')
     await v.selectRange('K24', 'L24')
     await v.pick('Merge cells', 'Merge all')
-    expect(await v.toast()).toMatch(/only the upper-left/i)
+    expect(await v.toast()).toMatch(/only the first value of each merged cell/i)
     await shownIs(v, 'K24', 'a')
     await v.page.keyboard.press('ControlOrMeta+z')
     await v.page.waitForTimeout(400)
