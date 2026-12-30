@@ -34,6 +34,8 @@ export interface RRun {
   h?: number
   /** the marks of a field the run has: `b` begin, `s` separate, `e` end (DOCX) */
   fc?: string
+  /** with `s`: the link the field makes of its result (DOCX) */
+  link?: string
 }
 
 /** the run of the file `r` stands where it stands: what a content control goes by */
@@ -350,26 +352,31 @@ function matchMark(runs: RRun[], i: number, d: 1 | -1, open: string, close: stri
 }
 
 /**
- * The fields of `was` that make a link of their result, gone from `now` (the same paragraph, edited) where none of that
- * result is in that link any more: their marks and instructions are the runs to take out, by index in `now`.
+ * The fields that make a link of their result, one inside another before it: the result is the runs [from, to), the
+ * characters [a, b). `own`: the runs that go with the link, its marks and its instruction (not a field in the result).
  */
-export function deadFields(was: RRun[], now: RRun[]): Set<number> {
-  const out = new Set<number>()
-  const linked = (runs: RRun[], from: number, to: number) => runs.slice(from + 1, to).some((r) => r.lk?.startsWith('f:'))
-  was.forEach((mark, s) => {
-    if (!mark.fc?.endsWith('s')) return
-    const e = matchMark(was, s + 1, 1, 'b', 'e')
-    const at = now.indexOf(mark)
-    if (e < 0 || at < 0 || !linked(was, s, e)) return
-    const end = now.indexOf(was[e])
-    const begin = matchMark(now, at - 1, -1, 'e', 'b')
-    if (end < 0 || begin < 0 || linked(now, at, end)) return
-    // (the instruction is between the two marks: nothing of it shows)
-    for (let k = begin; k <= at; k++) if (quiet(now[k])) out.add(k)
-    out.add(end)
+export function linkFields<R extends RRun>(runs: R[]): { from: number; to: number; a: number; b: number; own: R[] }[] {
+  const out: { from: number; to: number; a: number; b: number; own: R[] }[] = []
+  const open: { begin: number; from: number; a: number }[] = []
+  let o = 0
+  runs.forEach((r, i) => {
+    const end = o + rlen(r)
+    for (const c of r.fc ?? '') {
+      const f = open[open.length - 1]
+      if (c === 'b') open.push({ begin: i, from: 0, a: 0 })
+      else if (c === 's' && r.link && f) Object.assign(f, { from: i + 1, a: end })
+      else if (c === 'e') {
+        open.pop()
+        if (f?.from && f.from < i) out.push({ from: f.from, to: i, a: f.a, b: o, own: [...runs.slice(f.begin, f.from).filter(quiet), r] })
+      }
+    }
+    o = end
   })
   return out
 }
+
+/** the one of these the run `i` is in, the innermost */
+export const linkFieldAt = (runs: RRun[], i: number) => linkFields(runs).find((f) => f.from <= i && i < f.to)
 
 /**
  * Where text put in at caret `o` goes, so that it is no part of a field: the marks of a field take no room, so the start
