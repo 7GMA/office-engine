@@ -603,7 +603,7 @@ export const de: Strings = {
     selectedRows: 'die ausgewählten Zeilen',
     selectedCols: 'die ausgewählten Spalten',
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `${n} Bereiche ausgewählt: ${list}${more ? ' und weitere' : ''}; aktive Zelle ${active}`,
-    mergeDropped: (n: number, undo: string) => `Beim Verbinden bleibt nur der Wert oben links: ${n === 1 ? 'ein anderer Wert wurde' : `${n} andere Werte wurden`} entfernt. Rückgängig (${undo}) stellt ${n === 1 ? 'ihn' : 'sie'} wieder her.`,
+    mergeDropped: (n: number, undo: string) => `Beim Verbinden bleibt je Zelle nur der erste Wert: ${n === 1 ? 'ein anderer Wert wurde' : `${n} andere Werte wurden`} entfernt. Rückgängig (${undo}) stellt ${n === 1 ? 'ihn' : 'sie'} wieder her.`,
     replacedCells: (n: number) => (n ? `${n} Zelle${n > 1 ? 'n' : ''} geändert.` : 'Keine Zelle wurde geändert.'),
     replaceLeft: (n: number) => `${n} mit diesem Text ${n > 1 ? 'blieben' : 'blieb'} unverändert: Ergebnis einer Formel, ein Datum oder eine Zeit, die keine mehr wären, Teil eines Zahlenformats, eine Zahl, die gleich bleibt, oder in einer vom Filter ausgeblendeten Zeile.`,
     cell: 'Zelle',

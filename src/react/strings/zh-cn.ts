@@ -612,7 +612,7 @@ export const zhCn: Strings = {
     selectedCols: '所选列',
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `已选择 ${n} 个区域：${list}${more ? ' 等' : ''}；活动单元格 ${active}`,
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
-    mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域左上角的值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
+    mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域的第一个值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
     replacedCells: (n: number) => (n ? `已更改 ${n} 个单元格。` : '没有更改任何单元格。'),
     replaceLeft: (n: number) => `另有 ${n} 个含此文本的单元格保持不变：公式结果、替换后不再是日期或时间的日期或时间、数字格式的一部分、读法不变的数字，或位于被筛选隐藏的行中。`,
     /** the cell's input field */
