@@ -263,7 +263,8 @@
  * - 123: the links of text boxes and form controls on other sheets follow the rows, columns and cells of the one they name
  * - 124: a duration of 24 hours or more typed in a cell is a number (`[h]:mm:ss`, also over a time of day), and one filled
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
- *   paragraph keeps its page break when the insertion before it is rejected in the review of a move
+ *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
+ *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
  */
 export const OPS_REV = 124
 
