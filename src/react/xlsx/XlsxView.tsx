@@ -4087,6 +4087,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    */
   const handOver = (w: Walk) => {
     store.walk = null
+    // (what follows another name typed is for cells only a grid can find: it is not written into those of the first)
+    const named = w.queue.findIndex((g) => 'run' in g && g.from === 'place')
+    if (named >= 0) {
+      const lost = new Held(sid, { r: 0, c: 0 }, { name: '', c0: 0, c1: 0 })
+      lost.queue = w.queue.splice(named)
+      lost.outcome = 'refused'
+      store.leave(lost)
+      store.away(lost)
+    }
     if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g || 'run' in g)) return
     const at = isDrawn() ? s.sel : wanted.current
     const h = new Held(sid, { r: at?.ar ?? 0, c: at?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
@@ -4226,6 +4235,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const play = (g: Gathered) => {
     const insert = (v: string) =>
       setEdit((p) => (p ? { ...p, value: p.value.slice(0, p.caret) + v + p.value.slice(p.caretEnd), caret: p.caret + v.length, caretEnd: p.caret + v.length, sync: p.sync + 1, point: undefined } : p))
+    // (`Space` comes as the text it types: on a checkbox it turns it, as the key does when nothing waits)
+    if ('text' in g && g.text === ' ' && !edit && editable && boxAt(act.r, act.c)) return void (!refuseAside() && inStep(turnSelected))
     if ('text' in g) return edit ? insert(g.text) : void (!refuseAside() && startEdit(g.text))
     if ('paste' in g) return edit ? insert(g.paste) : void (!refuseAside() && pasteText(g.paste, g.html))
     if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
@@ -5025,6 +5036,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmtRange = () => meantRange(sel, rect)
   const fmtRanges = () => (many ? areasOf(sel).map(meantOf) : fmtRange())
   const fmt = (patch: FmtPatch) => {
+    // (kept from a field of the toolbar, and read only since)
+    if (!editableNow.current) return Promise.resolve(false)
     if (patch.clear) pendingFmt.current = null
     return fmtAt(fmtRanges(), patch)
   }
@@ -5044,9 +5057,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   })
   const toggling = useRef<Promise<unknown>>(Promise.resolve())
   /** every checkbox of `ranges` to one value: ticked, but all unticked where one is ticked (as Excel turns several) */
-  const turnBoxes = (ranges: Range[]) => {
-    if (!s.done) return
-    const sheet = place()
+  const turnBoxes = (ranges: Range[], sheet = place()) => {
+    if (!s.done || !editableNow.current) return Promise.resolve()
     // (one turn after the other: a second press reads what the first wrote)
     toggling.current = toggling.current
       .then(async () => {
@@ -5056,12 +5068,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         await run(client.call('xlsx.set', sheet, cells.map(({ r, c }) => ({ r, c, input }))))
       })
       .catch(sayRefused)
+    return toggling.current
   }
+  /** `Space` on a box */
+  const turnSelected = () => turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
   /** a click on a box turns that one; with a key held it only selects, as on the cell beside it */
   const turnClicked = (e: React.MouseEvent, r: number, c: number) => {
     if (edit || !s.done || e.shiftKey || addsRange(e, isApple())) return
-    turnBoxes([{ r0: r, c0: c, r1: r, c1: c }])
+    // (behind what is kept for something under way, as the press on its cell is)
+    const on = place()
+    inOrder((grid) => grid.turnBox({ r0: r, c0: c, r1: r, c1: c }, on))
   }
+  const turnBox = (range: Range, sheet: number) => void inStep(() => turnBoxes([range], sheet))
   /** whether the cell (r, c) is drawn as a checkbox */
   const boxAt = (r: number, c: number) => {
     const cell = store.row(sheet, r)?.find((x) => x[0] === c)
@@ -5651,7 +5669,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (turns) {
       e.preventDefault()
-      if (!e.repeat) turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
+      if (!e.repeat) void turnSelected()
     } else if (e.key === 'F2') {
       e.preventDefault()
       void startEdit()
@@ -6974,7 +6992,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   const viewRef = useRef<HTMLDivElement>(null)
   /** what outlives the render it was made in calls the grid as it is now */
-  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd, goTo, openMenu, formatNow }
+  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd, goTo, openMenu, formatNow, turnBox }
   const api = useRef(latest)
   api.current = latest
 

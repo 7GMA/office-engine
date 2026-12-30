@@ -4,6 +4,7 @@
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { book, rows } from '../test/xlsx-builder'
+import { checks } from '../test/xlsx-checkbox-book'
 import { testTime, useBrowser, viewer, type Params, type Viewer } from './harness'
 
 useBrowser()
@@ -547,3 +548,60 @@ test('in a room: rows another person puts in meanwhile, and the sheet named or t
   await a.ctx.close()
   await b.ctx.close()
 }, testTime(90_000))
+
+test('the grid gone before the name is found: what was typed behind a click or another name is not in its cells', async () => {
+  for (const then of ['click', 'name'] as const) {
+    const v = await open()
+    await v.clickCell('A5')
+    await go(v, 'Rates')
+    if (then === 'click') await v.clickCell('D9')
+    else await go(v, 'E8')
+    await v.page.keyboard.type('mine')
+    await v.page.keyboard.press('Enter')
+    await v.page.locator('.de-tab[role=tab]').filter({ hasText: 'Third' }).click()
+    // (what is written nowhere is said)
+    if (then === 'name') expect(await v.toast()).toContain('mine')
+    await answer(v)
+    await v.page.waitForTimeout(300)
+    await v.page.locator('.de-tab[role=tab]').filter({ hasText: 'Data' }).click()
+    await becomes(v, [], then === 'click' ? ['D9=mine'] : [])
+    expect(v.errors).toEqual([])
+    await v.ctx.close()
+  }
+})
+
+test('a size that waited is not set in a sheet that is read only by then', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await setSize(v, '20')
+  await v.page.evaluate(() => window.__setProps({ editable: false }))
+  await answer(v)
+  await v.page.waitForTimeout(600)
+  expect(await points(v, 'B3')).toBe(11)
+  expect(v.errors).toEqual([])
+})
+
+test('a checkbox turned by Space or a click while a name is looked up: in its turn, not typed over', async () => {
+  const names = '<definedName name="One">S!$B$3</definedName><definedName name="Three">S!$B$2:$B$4</definedName>'
+  const src = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await (await book(checks({ names }))).arrayBuffer()).toString('base64')}`
+  const ticked = (v: Viewer) => v.page.locator('[role=checkbox]').evaluateAll((all) => all.slice(0, 3).map((x) => x.getAttribute('aria-checked') === 'true'))
+  const v = await open({ src })
+  await v.clickCell('A2')
+  await go(v, 'One')
+  await v.page.keyboard.press('Space')
+  await v.page.waitForTimeout(200)
+  await answer(v)
+  await v.page.waitForTimeout(800)
+  expect(await ticked(v)).toEqual([true, true, true])
+  await v.ctx.close()
+  const w = await open({ src })
+  await w.clickCell('A2')
+  await go(w, 'Three')
+  await w.page.keyboard.press('Delete')
+  await w.page.locator('[role=checkbox]').first().click()
+  await answer(w)
+  await w.page.waitForTimeout(800)
+  expect(await ticked(w)).toEqual([true, false, false])
+  expect([...v.errors, ...w.errors]).toEqual([])
+})
