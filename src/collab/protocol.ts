@@ -264,6 +264,13 @@
 export const OPS_REV = 122
 
 /**
+ * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
+ * the room. An operation of before may have come from such a copy, and then came to nothing in it and in every other
+ * that read the file so: it does so still in one that reads it in pages. (Who had the sheet whole moved the rows.)
+ */
+export const WHOLE_REV = 121
+
+/**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
