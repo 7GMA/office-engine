@@ -41,6 +41,7 @@ import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type Spot, type Story } from './walk'
 import { notesList } from './NotesList'
+import { flowDocument } from './flow-doc'
 import { domKey, MeasureNotes, PageFoot, setEndSizes, useNoteIds, usePageNotes, type PageNotesView } from './page-notes'
 import { numbered as numberedBlocks, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
 import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } from '../../core/docx/page-values'
@@ -1627,17 +1628,38 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       const notes = (await client.call('docx.notes')) as Notes
       const props = await client.call('props')
+      if (web) {
+        // one continuous page that reflows, not the pages of the screen (see flow-doc.tsx)
+        const body = noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks
+        const ctxOf = (i: number): RenderCtx => {
+          const n = numbered[i]
+          const fmt = n && sectionAt(i).sx?.pgFmt
+          const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
+            kind === 'PAGE' ? pageNumber(n?.number ?? 1, numFormat(instr, fmt)) : pageNumber((pages.length && (isSectionPages(instr) ? n?.sectionPages : n?.docPages)) || 1, numFormat(instr, undefined))
+          return { client, page: i, pages: pages.length, field, measuring: false, editable: false, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, web: true, t: str }
+        }
+        const partOf = (part: Block[], i: number) => {
+          const n = numbered[i]
+          return pageBlocks(part, { page: n.number, fmt: sectionAt(i).sx?.pgFmt, pages: n.docPages || 1, sectionPages: n.sectionPages || 1, section: n.sec + 1, styled: (id, last) => styledOn(styled, i, id, last) })
+        }
+        const flow = flowDocument({ blocks: body, meta: shownMeta, secs, pages, numbered, ctxOf, partOf, docStyle })
+        return {
+          after: notesList(body, notes, { ...ctxOf(0), flow: { width: (secs[secs.length - 1].page.w - secs[secs.length - 1].page.ml - secs[secs.length - 1].page.mr) * PX, page: secs[secs.length - 1].page } }, { ...docStyle, ...flow.last }, meta?.back),
+          size: flow.size,
+          margin: flow.margin,
+          lang: lang ?? props.lang,
+          title: props.title,
+          node: flow.node,
+          flow: { css: flow.css, width: flow.width },
+        }
+      }
       return {
-        // (on paper each note is at its page; the web page, which has no pages to read them by, lists them at its end)
-        after: web ? notesList(noteNums ? numberedBlocks(st.blocks, noteNums) : st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, sz: meta?.sz, font: meta?.font, web: true, t: str }, docStyle, meta?.back) : undefined,
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
         lang: lang ?? props.lang,
         title: props.title,
         node: pages.flatMap((p, i) => {
-          // (the web page has no page that holds only notes: they are all in its list)
-          if (web && i && p.start >= total) return []
           const box = boxes[i]
           const paper = names.size > 1 ? names.get(sizes[i]) : undefined
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
@@ -1651,7 +1673,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
             // (the sheet left empty for a section to begin on an odd or even page)
             numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
-              <PageView index={i} count={pages.length} places={places} slice={web ? p : (p.all ?? p)} blocks={web ? st.blocks : allBlocks} meta={shownMeta!} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={web || !notesView ? undefined : { ...notesView, ids: '' }} />
+              <PageView index={i} count={pages.length} places={places} slice={p.all ?? p} blocks={allBlocks} meta={shownMeta!} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={notesView && { ...notesView, ids: '' }} />
             </div>,
           ]
         }),

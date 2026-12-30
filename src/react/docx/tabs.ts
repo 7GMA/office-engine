@@ -96,7 +96,7 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       const e = n as Element
       const whole = e.matches('img, math, svg, .de-pic, .de-ddgm, .de-rule, .de-tbox')
       // (what floats over the page takes no width)
-      const floats = e.matches('.de-float, .de-float-of')
+      const floats = e.matches('.de-float, .de-float-of, .de-flow-float, .de-flow-strut')
       if (whole && !floats) add([e.getBoundingClientRect()])
       if (whole || floats) walker.currentNode = lastIn(e)
       continue
@@ -472,4 +472,68 @@ export function layoutTabs(root: ParentNode | null | undefined) {
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
   layoutParas(paras)
   for (const pel of apart) layoutParas([pel])
+}
+
+/** `k` shares of the paragraph's width and `c` px */
+const fluid = (k: number, c: number) => `calc(${+(k * 100).toFixed(3)}cqw ${c < 0 ? '-' : '+'} ${Math.abs(c).toFixed(2)}px)`
+
+/**
+ * The tabs laid out by `layoutTabs`, for a page that is read at other widths (the web page, which runs no script): each
+ * gap is said in CSS by what it was for. A tab to the right edge or the middle goes there on every narrower line;
+ * another one keeps its width while the text after it fits, and gives way where it does not.
+ */
+export function flowTabs(root: ParentNode) {
+  const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('[data-cap]') && tabsOf(p).some((t) => t.hasAttribute('data-on')))
+  // (the margins and held text of a stop past the edge: they are of one width of line)
+  for (const pel of paras) {
+    for (const t of tabsOf(pel)) t.style.marginLeft = ''
+    for (const el of pel.querySelectorAll<HTMLElement>('[data-held]')) {
+      delete el.dataset.held
+      el.style.removeProperty('--docx-held')
+    }
+  }
+  const writes: (() => void)[] = []
+  for (const pel of paras) {
+    const view = pel.ownerDocument.defaultView!
+    const cs = view.getComputedStyle(pel)
+    const px = (v: string) => parseFloat(v) || 0
+    const rtl = cs.direction === 'rtl'
+    const box = pel.getBoundingClientRect()
+    const pad = [px(cs.paddingLeft) + px(cs.borderLeftWidth), px(cs.paddingRight) + px(cs.borderRightWidth)]
+    const width = box.width - pad[0] - pad[1]
+    const tabs = tabsOf(pel)
+    /** where the text after the tab before starts on this line, as a measure and as it is said */
+    let last: { top: number; at: number; k: number; c: number } | undefined
+    for (const [i, t] of tabs.entries()) {
+      const r = t.getBoundingClientRect()
+      const x = rtl ? box.right - pad[1] - r.right : r.left - box.left - pad[0]
+      const gap = r.width
+      const after = widthBetween(pel, t, tabs[i + 1])
+      const same = last && Math.abs(r.top - last.top) < r.height / 2 ? last : undefined
+      const [k, c] = same ? [same.k, same.c + x - same.at] : [0, x]
+      const end = x + gap + after
+      // (what the tab's own space takes without a gap set)
+      const bare = gap - px(t.style.getPropertyValue('--docx-gap'))
+      // (before the start of the lines, in a hanging indent, which a narrower page makes smaller)
+      const from = k ? c : Math.max(0, c)
+      // (never quite nothing: a number stays apart from the text before it)
+      const most = (share: number, taken: number) => `min(${gap.toFixed(2)}px, max(${Math.min(gap, 6).toFixed(2)}px, ${fluid(share - k, -(from + taken) - 0.5)}))`
+      let want: string
+      let next: { k: number; c: number }
+      if (end >= width - 2) {
+        want = most(1, after)
+        next = { k: 1, c: -after }
+      } else if (after && Math.abs(x + gap + after / 2 - width / 2) < 2) {
+        want = most(0.5, after / 2)
+        next = { k: 0.5, c: -after / 2 }
+      } else {
+        want = most(1, after)
+        next = { k, c: c + gap }
+      }
+      last = { top: r.top, at: x + gap, ...next }
+      writes.push(() => t.style.setProperty('--docx-flow-gap', `calc(${want} - ${bare.toFixed(2)}px)`))
+    }
+    writes.push(() => (pel.dataset.flowTabs = ''))
+  }
+  for (const write of writes) write()
 }

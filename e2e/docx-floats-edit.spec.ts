@@ -522,7 +522,7 @@ describe('a click on a float', () => {
 })
 
 describe('a float on paper and in a web page', () => {
-  test('is where the page on screen has it', async () => {
+  test('is where the page on screen has it on paper, and by its paragraph in a web page', async () => {
     const v = await open(p(run('one')) + p(run('two '), pic({ hRel: 'margin', x: 4, y: 3 }), pic({ hRel: 'page', x: 2, vRel: 'page', y: 20, behind: true })) + p(run('three')))
     const boxes = (root: string) =>
       `[...document.querySelectorAll('${root} .de-float img')].map((i) => { const r = i.getBoundingClientRect(); const p = i.closest('.de-page-inner').getBoundingClientRect(); const z = p.width / i.closest('.de-page-inner').offsetWidth; return [Math.round((r.left - p.left) / z), Math.round((r.top - p.top) / z), Math.round(r.width / z)] })`
@@ -530,10 +530,18 @@ describe('a float on paper and in a web page', () => {
     expect(screen.length).toBe(2)
     const { text } = await v.downloadAs('Web page')
     const web = await v.ctx.newPage()
+    await web.setViewportSize({ width: 1280, height: 800 })
     await web.setContent(text)
-    await web.waitForTimeout(300)
-    const there = (await web.evaluate(boxes('body'))) as number[][]
-    for (let i = 0; i < 2; i++) for (let k = 0; k < 3; k++) expect(Math.abs(there[i][k] - screen[i][k])).toBeLessThanOrEqual(2)
+    // (the web page reflows: each stands by its paragraph, the first at its offsets from the margin and the paragraph)
+    const there = await web.evaluate(() => [...document.querySelectorAll('.de-flow-float')].map((f) => {
+      const [r, p] = [f.querySelector('img')!.getBoundingClientRect(), f.closest('.de-p')!.getBoundingClientRect()]
+      return { x: r.left - p.left, y: r.top - p.top, w: r.width, behind: getComputedStyle(f).zIndex }
+    }))
+    expect(there.map((f) => f.behind)).toEqual(['1', '-1'])
+    const cm = 96 / 2.54
+    expect(Math.abs(there[0].x - 4 * cm)).toBeLessThanOrEqual(2)
+    expect(Math.abs(there[0].y - 3 * cm)).toBeLessThanOrEqual(2)
+    expect(Math.abs(there[0].w - screen[0][2])).toBeLessThanOrEqual(1)
     await v.page.evaluate((b) => {
       const made = new MutationObserver((list) => {
         for (const m of list) for (const n of m.addedNodes) if (n instanceof HTMLIFrameElement) {

@@ -28,6 +28,7 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
 import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
+import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './flow'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
 import { bandsOf, capOf } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
@@ -52,6 +53,8 @@ export interface RenderCtx {
   addSpace?: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
   web?: boolean
+  /** for the web page: the text is not on pages, and reflows (see `flow.tsx`) */
+  flow?: Flow
   /** shown again (a header row on a later page): no id and no heading element a second time */
   repeat?: boolean
   /** in a table cell */
@@ -379,7 +382,7 @@ export function spaceAround(b: Block | undefined, prev: Block | undefined, next:
   return { above: before, below: after }
 }
 
-function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
+function paraCss(ps: ParaStyle, { above, below }: Space, flow?: boolean): CSSProperties {
   // 'distribute': justified, and the last line is stretched as well (text-align-last does it where the browser knows it)
   const dist = ps.align === 'distribute'
   // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right.) One
@@ -399,6 +402,19 @@ function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
     ...lineSpacing(ps),
   }
   if (ps.shd) css.background = cssColor(ps.shd)
+  // (a page that reflows: indents only as far as there is room)
+  if (flow) {
+    const both = left > 0 && right > 0
+    const pad = left > 0 ? indentCss(left, both) : '0px'
+    if (left > 0) css.paddingLeft = pad
+    if (right > 0) css.paddingRight = indentCss(right, both)
+    if (left < 0) css.marginLeft = outdentCss(left)
+    if (right < 0) css.marginRight = outdentCss(right, '0px', true)
+    const first = ps.indFirst ?? 0
+    // (a hanging indent goes back over the padding of the start; where that side is outdented, into what is left of its margin)
+    const start = ps.bidi ? (css.marginRight ?? css.paddingRight) : (css.marginLeft ?? css.paddingLeft)
+    if (first) css.textIndent = first > 0 ? `min(${first}pt, 30%)` : outdentCss(first, String(start ?? '0px'), !!ps.bidi)
+  }
   return css
 }
 
@@ -408,7 +424,7 @@ function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
  * past them by their distance from the text; the text stays where it is without borders. Paragraphs one below the
  * other with the same borders share one (`frame`, see `framed`). `first`, `last`: the parts of one that a page break cuts.
  */
-function paraBoxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean): CSSProperties {
+function paraBoxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean, flow?: boolean): CSSProperties {
   const { ps } = p
   const { joinTop, joinBottom, hang } = frame
   const layers: string[] = []
@@ -418,7 +434,12 @@ function paraBoxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: bool
     if (shown.layer) layers.push(shown.layer)
     return shown.border
   }
-  const side = (x: ParaStyle['bLeft'], ind: number | undefined, out: number) => `${+(Math.max(0, ind ?? 0) - out - (x ? x.w + (x.space ?? 0) : 0)).toFixed(3)}pt`
+  const side = (x: ParaStyle['bLeft'], ind: number | undefined, out: number) => {
+    const past = out + (x ? x.w + (x.space ?? 0) : 0)
+    // (where an indent is narrowed to the room there is, the box is too, see `paraCss`)
+    if (flow && ind && ind > 0) return `calc(${indentCss(ind, (ps.indL ?? 0) > 0 && (ps.indR ?? 0) > 0)} - ${+past.toFixed(3)}pt)`
+    return `${+(Math.max(0, ind ?? 0) - past).toFixed(3)}pt`
+  }
   // (of a right-to-left paragraph the start is its right, see `paraCss`)
   const [indL, indR] = ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]
   const room = borderRoom(ps, joinTop, joinBottom)
@@ -461,6 +482,7 @@ const readFrame = (s: string): Framed => {
 function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string; own?: string }) {
   const url = useMediaUrl(ctx.client, target, !ctx.measuring)
   const size = { width: `${w}pt`, height: `${h}pt` }
+  if (ctx.flow && url === 'unsupported') size.width = `min(${w}pt, 100%)`
   if (ctx.measuring || !url) return <span className="de-img-missing" style={{ ...size, borderStyle: 'none' }} />
   if (url === 'unsupported') {
     return (
@@ -469,7 +491,8 @@ function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; 
       </span>
     )
   }
-  const img = <img src={url} data-oe-own={own} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  const img = <img src={url} data-oe-own={own} alt={alt ?? ''} style={ctx.flow ? pictureCss(w, h) : { ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  if (ctx.flow) return img
   // (in a table cell a picture wider than the cell is cut at its edge, see `.de-tbl .de-pic`: not over the next cell)
   return ctx.cell ? <span className="de-pic" style={{ width: size.width }}>{img}</span> : img
 }
@@ -482,6 +505,12 @@ const shapeClass = (ctx: RenderCtx) => (ctx.cell ? 'de-ddgm de-cut' : 'de-ddgm')
 
 /** a drawing of a `w:pict` beside its picture, at its own size */
 function Beside({ ctx, d }: { ctx: RenderCtx; d: DiagramModel }) {
+  if (ctx.flow)
+    return (
+      <Fit w={d.box.w} h={d.box.h} className="de-ddgm">
+        <DiagramView el={d} client={ctx.client} live />
+      </Fit>
+    )
   return (
     <span className={shapeClass(ctx)} style={{ width: d.box.w, height: d.box.h }}>
       {!ctx.measuring && <DiagramView el={d} client={ctx.client} live />}
@@ -500,18 +529,25 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
   const rot = x.group ? undefined : x.look?.rot
   const room = turnedSize(x.w, x.h, rot)
   const boxed = !!(el || x.group || x.beside || rot)
+  // (while measuring, a turned picture is the room it takes)
+  const drawn = rot && ctx.measuring ? null : el ? (
+    <PicView el={el} client={ctx.client} live own={own} />
+  ) : group ? (
+    <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
+  ) : x.group ? null : (
+    // (inside a drawing of a fixed size, which shrinks as a whole in a page that reflows)
+    <Img ctx={ctx.flow ? { ...ctx, flow: undefined } : ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+  )
+  const named = { role: 'img', 'aria-label': labelOf(x.alt, ...(x.group?.alts ?? [])) ?? '' }
   const shown = x.hidden ? null : !boxed ? (
     <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
+  ) : ctx.flow ? (
+    <Fit w={room.w * PX} h={room.h * PX} className="de-pic" attrs={named}>
+      {drawn}
+    </Fit>
   ) : (
-    <span className="de-pic" style={{ width: `${room.w}pt`, height: `${room.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
-      {/* (while measuring, a turned picture is the room it takes) */}
-      {rot && ctx.measuring ? null : el ? (
-        <PicView el={el} client={ctx.client} live own={own} />
-      ) : group ? (
-        <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
-      ) : x.group ? null : (
-        <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
-      )}
+    <span className="de-pic" style={{ width: `${room.w}pt`, height: `${room.h}pt` }} {...named}>
+      {drawn}
     </span>
   )
   if (!x.beside) return shown
@@ -544,6 +580,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
     return () => seen.disconnect()
   }, [watched])
   const drawing = x.drawing && grows && tall > (x.h * 4) / 3 + 1 ? grown(x.drawing, grows, tall).drawing : x.drawing
+  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} />
   let at = 0
   return (
     <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
@@ -579,6 +616,65 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         )
       })}
     </span>
+  )
+}
+
+/**
+ * A text box in a page that reflows. One with one upright text is as wide as there is room, its text wraps in it and
+ * it is as high as that takes, its drawing stretched behind. Any other keeps its layout, made smaller as a whole.
+ */
+function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+  const frames = framesOf(x)
+  const f = frames[0]
+  const one = frames.length === 1 && !f.vert && !f.box.rot && !f.box.flipV && !!x.w
+  const named = labelOf(x.alt, ...(x.alts ?? []))
+  const attrs = { ...obj, ...(named ? { role: 'group', 'aria-label': named } : {}) }
+  const blocks = (from: number, n: number, width: number) => {
+    const inner: RenderCtx = { ...ctx, cellWidth: width, flow: { ...ctx.flow!, width } }
+    return x.blocks.slice(from, from + n).map((b, i, all) => <BlockView key={from + i} block={b} ctx={inner} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />)
+  }
+  const drawing = x.drawing && (
+    <span className="de-ddgm de-draw" style={{ width: x.drawing.w, height: x.drawing.h, ...(one ? { transform: `scale(tan(atan2(100cqw, ${x.drawing.w}px)), tan(atan2(100cqh, ${x.drawing.h}px)))`, transformOrigin: '0 0' } : {}) }}>
+      <DiagramView el={x.drawing} client={ctx.client} live />
+    </span>
+  )
+  const frameCss = (k: number): CSSProperties => {
+    const g = frames[k]
+    const [l, t, r, b] = g.margins
+    const [il, it, ir, ib] = g.ins
+    const turn = (g.box.rot ?? 0) + (g.box.flipV ? 180 : 0)
+    return {
+      padding: `${it}px ${ir}px ${ib}px ${il}px`,
+      justifyContent: g.anchor === 'ctr' ? 'safe center' : g.anchor === 'b' ? 'safe flex-end' : undefined,
+      ...(g.vert ? { writingMode: g.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl' } : {}),
+      ...(turn % 360 ? { transform: `rotate(${turn}deg)`, transformOrigin: `${g.box.w / 2 - l}px ${g.box.h / 2 - t}px` } : {}),
+      ...(g.color ? { color: cssColor(g.color) } : inkOver(g.fill)),
+      ...(one ? { position: 'relative', margin: `${t}px ${r}px ${b}px ${l}px`, minHeight: Math.max(0, g.box.h - t - b) } : { position: 'absolute', left: g.box.x + l, top: g.box.y + t, width: Math.max(0, g.box.w - l - r), height: Math.max(0, g.box.h - t - b) }),
+    }
+  }
+  if (one)
+    return (
+      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), width: '100%', maxWidth: `${x.w}pt` }}>
+        {drawing && <span className="de-flow-back">{drawing}</span>}
+        <span className="de-tframe" style={frameCss(0)}>
+          {blocks(0, f.n, Math.max(1, f.box.w - f.margins[0] - f.margins[2] - f.ins[0] - f.ins[2]))}
+        </span>
+      </span>
+    )
+  let at = 0
+  return (
+    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={objExact(exact)}>
+      {drawing}
+      {frames.map((g, k) => {
+        const from = at
+        at += g.n
+        return (
+          <span key={k} className="de-tframe" style={frameCss(k)}>
+            {blocks(from, g.n, Math.max(1, g.box.w - g.margins[0] - g.margins[2]))}
+          </span>
+        )
+      })}
+    </Fit>
   )
 }
 
@@ -640,6 +736,17 @@ function Floating({ x, ctx, o, obj, mark }: { x: Extract<Inline, { t: 'img' | 'b
         <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
       )}
     </FloatOnPage>
+  )
+}
+
+/** an object with text around it, or over or behind the text, in a page that reflows (see `FlowFloat`) */
+function FlowObject({ x, ctx, o, obj }: { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; ctx: RenderCtx; o: number; obj: Record<string, unknown> }) {
+  const flow = ctx.flow!
+  const { w, h } = floatSize(x, ctx.cellWidth)
+  return (
+    <FlowFloat fl={x.fl} w={w} h={h} f={{ ...flow, width: ctx.cellWidth ?? flow.width, cell: ctx.cell }} attrs={{ ...obj, ...(x.t === 'shape' && x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }} className={x.t === 'img' && x.beside ? 'de-flow-row' : undefined} sz={ctx.sz}>
+      <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
+    </FlowFloat>
   )
 }
 
@@ -793,6 +900,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
   if (!bare && lifted(x, ctx)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
+  if (!bare && ctx.flow && takesNoRoom(x)) return <FlowObject x={x} ctx={ctx} o={o} obj={obj} />
   switch (x.t) {
     case 'text': {
       const tc = x.tc
@@ -882,7 +990,13 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={ctx.flow ? pictureCss(x.w, x.h) : { width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (ctx.flow && (x.diagram || (x.wm && x.w && x.h)))
+        return (
+          <Fit w={x.w * PX} h={x.h * PX} className="de-ddgm" attrs={{ ...obj, ...(x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }}>
+            <ShapeView x={x} ctx={ctx} />
+          </Fit>
+        )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram || (x.wm && x.w && x.h))
         return (
@@ -891,7 +1005,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           </span>
         )
       return x.label ? (
-        <span {...obj} className="de-ph" style={{ width: `${x.w}pt`, height: `${x.h}pt` }}>
+        <span {...obj} className="de-ph" style={{ width: ctx.flow ? `min(${x.w}pt, 100%)` : `${x.w}pt`, height: `${x.h}pt` }}>
           {x.label}
         </span>
       ) : (
@@ -993,7 +1107,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const floats = p.runs.filter((x) => lifted(x, ctx))
   const onlyFloats = floats.length > 0 && floats.length === p.runs.length
   const visible = p.runs.length > 0 && !onlyFloats
-  const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
+  const style = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) Object.assign(style, { fontFamily: p.markFont, '--docx-ratio': lineRatio(p.markFont) })
@@ -1001,7 +1115,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   // (nor is a float kept inside it: it goes over and under what its own place says)
   const boxed = frame && !markOnly(p) ? (p.ps.shd ? (floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
-  if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined))
+  if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined, !!ctx.flow))
   // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
   if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
   const first = from === 0
@@ -1022,15 +1136,24 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   if (cap) {
     // (on paper and in the web page too: those are the pages as on screen, with the next paragraph's strips)
     const paged = ctx.float === 'body' && !ctx.cell
-    const aside = !!cap.margin
+    // (a page that reflows has no margin a letter is sure to have room in)
+    const aside = !!cap.margin && !ctx.flow
     Object.assign(style, { width: 'max-content', textAlign: 'left' })
     if (!paged && !aside) Object.assign(style, { float: 'left', marginRight: pt(cap.space) })
     // (on the pages it is measured as high as it is: `paginate` needs that)
     else if (!(paged && ctx.measuring)) Object.assign(style, { height: 0, minHeight: 0, marginBottom: 0, position: 'relative', zIndex: 1 })
     if (aside && !ctx.measuring) style.translate = `calc(-100% - ${cap.space}pt) 0`
   }
+  // (where a page that reflows is printed: see `flow-doc.tsx`)
+  if (ctx.flow) {
+    if (p.ps.keepNext) style.breakAfter = 'avoid'
+    if (p.ps.keepLines) style.breakInside = 'avoid'
+  }
   // the room floats take of its lines: what the pages give it, or in a cell what its own floats take
   const beside = gone ? undefined : (strips ?? (from ? undefined : cellStrips(p, ctx, space)))
+  // (a tab that hangs past the end of a line, see `.de-flow-tabbed`: not where the paragraph draws out of its box itself,
+  // as with borders or a first line further out than the others)
+  const tabbed = !!ctx.flow && boxed === undefined && -(p.ps.indFirst ?? 0) <= ((p.ps.bidi ? p.ps.indR : p.ps.indL) ?? 0) && p.runs.some((x) => x.t === 'text' && x.text.includes('\t'))
   const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
   if (round?.textIndent) style.textIndent = round.textIndent
   // (nor does the caret go into one that is hidden whole)
@@ -1056,8 +1179,16 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const Tag = (level ? `h${level}` : 'div') as 'div'
   let o = 0
   const runs: ReactNode[] = []
+  // (in a page that reflows, a floating picture or shape goes first: it stands by the top of its paragraph, and has no
+  // text whose place in the order counts)
+  const ahead: ReactNode[] = []
   p.runs.forEach((x, i) => {
     const n = x.t === 'text' ? x.text.length : 1
+    if (ctx.flow && x.t !== 'box' && takesNoRoom(x)) {
+      ahead.push(<InlineView key={i} x={x} ctx={inner} o={o} />)
+      o += n
+      return
+    }
     const a = Math.max(from, o)
     const b = Math.min(to ?? Infinity, o + n)
     if (b > a || (n === 0 && first && last)) {
@@ -1095,7 +1226,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       aria-posinset={role && item ? item[1] : undefined}
       aria-setsize={role && item ? item[2] : undefined}
       data-li={ctx.web && item ? `${item[0]} ${listItem(p)?.bullet ? 'ul' : 'ol'}` : undefined}
-      className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}${gone ? ' de-gone' : ''}`}
+      className={`${ctx.flow && (p.pb || p.br?.col) ? (p.pb ? 'de-flow-page ' : 'de-flow-column ') : ''}${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}${gone ? ' de-gone' : ''}${tabbed ? ' de-flow-tabbed' : ''}`}
       data-boxed={boxed || undefined}
       data-strut={low ? '' : undefined}
       data-least={p.ps.line && p.ps.lineRule === 'atLeast' ? '' : undefined}
@@ -1114,6 +1245,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
       {round?.floats}
+      {ahead}
       {first && p.marker && (
         <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
       )}
@@ -1127,7 +1259,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         ) : (
           '\u200B'
         ))}
-      {last && (onlyFloats || endsInBreak(p)) && (
+      {last && (onlyFloats || endsInBreak(p) || (!!ahead.length && !runs.length)) && (
         <span data-o={o} data-empty="" style={{ ...(exact ? EXACT : {}), fontSize: pt(p.markSz) ?? (exact ? EXACT.fontSize : undefined), fontFamily: p.markFont ?? (exact ? EXACT.fontFamily : undefined) }}>
           {'\u200B'}
         </span>
@@ -1193,7 +1325,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   const shown = fit?.cols ?? t.cols
   /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   const gap = t.look?.gap ?? 0
-  const colW = (w: number, i: number) => (fit || !gap ? css(w) : css(Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))))
+  // (in a page that reflows the columns are shares of the table, which is as wide as there is room)
+  const colW = (w: number, i: number) => {
+    const own = fit || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
+    return ctx.flow && !fit && total ? `${+((own / total) * 100).toFixed(3)}%` : css(own)
+  }
   const frame = tableFrame(t)
   const style: CSSProperties = {
     ...(gap ? { borderCollapse: 'separate', borderSpacing: `${gap}pt`, borderTop: frame?.t, borderRight: frame?.r, borderBottom: frame?.b, borderLeft: frame?.l } : {}),
@@ -1204,6 +1340,16 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
   else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
+  if (ctx.flow) {
+    const indent = side !== 'center' && side !== 'right' && t.indL && !t.align ? t.indL : 0
+    // (one to the left of the text is moved there with its box, see `FlowTable`: the box would cut it)
+    if (indent < 0) delete style.marginLeft
+    else if (indent) style.marginLeft = indentCss(indent, false)
+    // (a right-to-left one stands at its side by itself)
+    else if (t.bidi && side === 'right') style.marginLeft = 'auto'
+    const wide = String(style.width)
+    style.width = `min(${wide}, ${indent > 0 ? `calc(100% - ${style.marginLeft})` : '100%'})`
+  }
   // (a floating one is put where it stands by what holds it)
   if (floated) style.margin = 0
   const end = Math.min(to ?? t.rows.length, t.rows.length)
@@ -1274,7 +1420,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     // (a hidden row is not one the cell goes over)
     if (rowSpan > 1) rowSpan = Math.max(1, shownRows(t, ri, ri + rowSpan))
     /** the height a row of exact height leaves the content: what is over it is cut */
-    const exact = under.length && under.every((r) => r.exact && r.h) ? under.reduce((a, r) => a + r.h!, 0) + gap * (under.length - 1) - c.pad[0] - c.pad[2] - (lineW(c.borders.t) + lineW(c.borders.b)) / (gap ? 1 : 2) : undefined
+    // (a page that reflows cuts no text: a row is at least as high as the file says)
+    const exact = !ctx.flow && under.length && under.every((r) => r.exact && r.h) ? under.reduce((a, r) => a + r.h!, 0) + gap * (under.length - 1) - c.pad[0] - c.pad[2] - (lineW(c.borders.t) + lineW(c.borders.b)) / (gap ? 1 : 2) : undefined
     const start = !copy && !rest && ri === from ? fromRow?.cur[ci] : undefined
     const stop = !copy && !rest && ri === end - 1 ? toRow?.cur[ci] : undefined
     const shown = rest ? [] : cellBlocks(c, ri, ci, start, stop, copy)
@@ -1353,7 +1500,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     return (
       // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
       // header without it, and the page the rows stand on may not be drawn)
-      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined }}>
+      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined, ...(ctx.flow && row.cantSplit ? { breakInside: 'avoid' } : {}) }}>
         {cells}
       </tr>
     )
@@ -1402,6 +1549,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
         return <div key={i} className="de-col-resize" contentEditable={false} style={{ [t.bidi ? 'right' : 'left']: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
+  // (not where a cell of them goes on into the rows below: it would end with the group)
+  const onTop = ctx.flow && heads < t.rows.length && t.rows.slice(0, heads).every((r, ri) => r.cells.every((c) => ri + c.rowSpan <= heads)) ? heads : 0
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
     <table className="de-tbl" aria-label={t.alt} dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
@@ -1412,9 +1561,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           ))}
         </colgroup>
       )}
+      {/* (printed from the web page, the header rows are on every sheet the table goes over) */}
+      {onTop > 0 && <thead>{Array.from({ length: onTop }, (_, ri) => rowView(ri, end, false))}</thead>}
       <tbody>
         {from > 0 && Array.from({ length: Math.min(head, from) }, (_, ri) => rowView(ri, head, true))}
-        {Array.from({ length: end - from }, (_, k) => rowView(from + k, end, false))}
+        {Array.from({ length: end - from - onTop }, (_, k) => rowView(from + onTop + k, end, false))}
       </tbody>
     </table>
   )
@@ -1433,6 +1584,25 @@ interface RowParts {
   fromRow?: RowBreak
   toRow?: RowBreak
   units?: (RowUnits | undefined)[]
+}
+
+/** a table in a page that reflows: in a box that scrolls where it cannot be narrower; a floating one as a float */
+function FlowTable({ t, ctx }: { t: Table; ctx: RenderCtx }) {
+  const flow = ctx.flow!
+  const table = <TableView t={t} ctx={ctx} floated={!!t.fl} />
+  const out = !t.align && (t.indL ?? 0) < 0 ? t.indL! : 0
+  if (!t.fl)
+    return (
+      <div className="de-flow-scroll" style={out ? { marginLeft: outdentCss(out), maxWidth: 'none' } : undefined}>
+        {table}
+      </div>
+    )
+  const width = (ctx.cellWidth ?? flow.width) * (t.fit?.pct ?? 0) || t.cols.reduce((a, b) => a + b, 0) * PX
+  return (
+    <FlowFloat fl={t.fl} w={width} h={0} f={{ ...flow, width: ctx.cellWidth ?? flow.width, cell: ctx.cell }} sz={ctx.sz}>
+      <span className="de-flow-scroll">{table}</span>
+    </FlowFloat>
+  )
 }
 
 export interface BlockViewProps extends RowParts {
@@ -1479,6 +1649,7 @@ export const BlockView = memo(function BlockView({ block, ctx, pa, above, below,
     case 'p':
       return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} strips={strips} />
     case 'tbl': {
+      if (ctx.flow) return <FlowTable t={block} ctx={ctx} />
       // a floating one takes no height, and stands where its page puts it
       const at = stand?.split(',').map(Number)
       const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
