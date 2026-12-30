@@ -528,6 +528,32 @@ describe('trend lines, error bars, the data table, drop lines', () => {
     expect((await equation(columns(trend('linear', '<c:intercept val="0"/>'), x.map((v) => 7 * v))))[0]).toBe('y = 7x')
   })
 
+  test('R² of an exponential and a power line is that of the values, not of their logarithms (#1378)', async () => {
+    const y = [2, 5, 7, 13, 28]
+    // (the numbers of Excel for Mac 16.118.1; the linear one was right)
+    expect(await equation(columns(trend('exp'), y))).toEqual(['y = 1.1724e^(0.62336x)', 'R² = 0.9901'])
+    expect(await equation(columns(trend('power'), y))).toEqual(['y = 1.7726x^1.5213', 'R² = 0.9062'])
+    expect(await equation(columns(trend('linear'), y))).toEqual(['y = 6x - 7', 'R² = 0.8451'])
+    // the squared correlation with the values of the curve, also where it is held at 1 for x = 0, and for values whose
+    // squares no number can hold
+    const { fitTrend } = await import('../src/core/xlsx/chart-stats')
+    const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length
+    const correlation = (a: number[], b: number[]) => {
+      const sum = (f: (k: number) => number) => a.reduce((s, _, k) => s + f(k), 0)
+      const [ma, mb] = [mean(a), mean(b)]
+      return sum((k) => (a[k] - ma) * (b[k] - mb)) ** 2 / (sum((k) => (a[k] - ma) ** 2) * sum((k) => (b[k] - mb) ** 2))
+    }
+    const x = [1, 2, 3, 4, 5]
+    for (const t of [{ type: 'exp' }, { type: 'exp', intercept: 1 }, { type: 'power' }]) {
+      const fit = fitTrend(t as never, x, y)!
+      expect(fit.r2).toBeCloseTo(correlation(y, x.map((v) => fit.at(v))), 12)
+      for (const scale of [1e-300, 1e300])
+        if (!('intercept' in t)) expect(fitTrend(t as never, x, y.map((v) => v * scale))!.r2).toBeCloseTo(fit.r2, 10)
+    }
+    // equal values lie on their line, whatever kind it is of
+    for (const type of ['exp', 'power', 'linear', 'log']) for (const n of [2, 5, 20, 33]) expect(fitTrend({ type } as never, Array.from({ length: n }, (_, k) => k + 1), Array.from({ length: n }, () => 0.1))!.r2).toBe(1)
+  })
+
   test('a polynomial over dates as X keeps its curve on the points', async () => {
     const xs = [45000, 45001, 45002, 45003, 45004, 45005, 45006, 45007]
     const ys = xs.map((x) => (x - 45003) ** 3)
