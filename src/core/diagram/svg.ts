@@ -287,9 +287,12 @@ export function withoutTags(s: string, start: RegExp = TAG_START): string {
   return last ? out + s.slice(last) : s
 }
 
+/** UML stereotypes / guillemets (`<<include>>` -> `«include»`) before tag stripping sees `<include>`. */
+export const guillemets = (s: string): string => s.replace(/<<([^<>\n]+)>>/g, '«$1»')
+
 /** Mermaid / PlantUML / DOT label text: entity codes, <br>, markdown-string quotes, tags dropped. */
 export function labelText(s: string): string {
-  return withoutTags(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n'))
+  return withoutTags(guillemets(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n')))
     .replace(/#(\d+);/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
     .replace(/#([a-z]+);/gi, (m, name: string) => ({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" })[name.toLowerCase()] ?? m)
     .replace(/&(quot|amp|lt|gt|nbsp|apos|#\d+);/g, (m, e: string) =>
