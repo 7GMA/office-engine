@@ -16,16 +16,24 @@ const FILE = (() => {
   return Buffer.from(zipSync(z))
 })()
 /** `slow`: what changes a slide reaches the worker so many ms later; `lose`: a shape put in is refused */
-async function open(slow = 0, lose = false) {
+async function open(slow = 0, lose = false, page?: string) {
   const v = await viewer(
-    { src: 'gen/ins.pptx', editable: true, onSave: true },
+    page ? {} : { src: 'gen/ins.pptx', editable: true, onSave: true },
     {
+      page,
       setup: async (v) => {
         await v.page.route('**/gen/ins.pptx', (r) => r.fulfill({ body: FILE }))
         await v.page.addInitScript(hold, { slow, lose })
       },
     },
   )
+  if (page)
+    await v.page.evaluate(() => {
+      const wc = document.getElementById('wc')!
+      wc.style.height = '700px'
+      wc.setAttribute('editable', '')
+      wc.setAttribute('src', 'gen/ins.pptx')
+    })
   await v.page.locator('.de-slide-frame [data-top="10"]').first().waitFor()
   return v
 }
@@ -167,6 +175,40 @@ test('Save clicked while a word is composed in the new shape: the word is in the
   await v.page.keyboard.type(' Nam')
   await until(v, [...OLD, 'Việt Nam'])
   expect(await saved(v)).toEqual([...OLD, 'Việt Nam'])
+  expect(v.errors).toEqual([])
+})
+
+test.each([['the page', undefined], ['<office-viewer>', 'embed.html']])('a field of the page around the viewer (%s) clicked meanwhile keeps the keyboard', async (_, page) => {
+  const v = await open(700, false, page)
+  await v.page.evaluate(() => {
+    const field = document.createElement('input')
+    field.id = 'host'
+    field.style.cssText = 'position: fixed; top: 0; right: 0; z-index: 99'
+    document.body.append(field)
+  })
+  // (a letter at a time, as a hand types: in a shadow root the caret comes a moment after the letter)
+  const type = async (text: string) => {
+    for (const c of text) {
+      await v.page.keyboard.type(c)
+      await v.page.waitForTimeout(150)
+    }
+  }
+  await edit(v, '')
+  await type('!')
+  let old = ['Questions!', 'Other']
+  for (const away of [true, false]) {
+    await v.pick('Insert', 'Rectangle')
+    await v.page.keyboard.type('Our')
+    if (away) await v.page.locator('#host').click()
+    await v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').nth(old.length).waitFor()
+    await v.page.locator('.de-shape-sel').waitFor()
+    await v.page.waitForTimeout(300)
+    await type(' plan')
+    await v.page.waitForTimeout(1500)
+    old = [...old, away ? 'Our' : 'Our plan']
+    expect(await texts(v)).toEqual(old)
+    expect(await v.page.locator('#host').inputValue()).toBe(' plan')
+  }
   expect(v.errors).toEqual([])
 })
 

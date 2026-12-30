@@ -35,6 +35,7 @@ import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
 import { docOf, winOf } from '../common/dom'
+import { nobodyFocused } from '../common/focus'
 
 interface SlideCache {
   models: Map<number, SlideModel>
@@ -1096,7 +1097,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const view = lookedAt.current.path
     const elsewhere = () => editor.active || !!selRef.current || lookedAt.current.path !== view || comingNow.current.at(-1) !== mine
     /** its field has the keyboard, or nobody has (the Save of the bar takes it out, to end a composition) */
-    const typedHere = () => [mine.field, null, docOf(scrollRef.current).body].includes(focused() as HTMLTextAreaElement | null)
+    const typedHere = () => focused() === mine.field || nobodyFocused(scrollRef.current)
     /** its field goes, `then` is done with it, and the keyboard it had stays with the slides */
     const leave = (then: () => void) => {
       const had = typedHere()
