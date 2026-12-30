@@ -129,8 +129,11 @@ export class XlsxCollabWorker {
     if (list && at >= 0) list.splice(at, 1)
   }
 
-  /** `kind`: a local op (or one replayed) may be taken back, a remote one never is (see `ApplyKind`) */
-  async apply(op: XOp, kind: ApplyKind = 'local'): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
+  /**
+   * `kind`: a local op (or one replayed) may be taken back, a remote one never is (see `ApplyKind`). `before`: it was
+   * made before revision `WHOLE_REV`
+   */
+  async apply(op: XOp, kind: ApplyKind = 'local', before = false): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
     // a pasted text that would reach what is below a filtered list: refused where it is made, before anything changes and
     // in the one call that makes it, so that what is sent after it comes after it
     if (kind === 'local' && op.t === 'set' && op.around) {
@@ -149,10 +152,12 @@ export class XlsxCollabWorker {
             : undefined
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
+    this.ed.asBefore = before
     try {
       const out = await this.applyMarked(op, styles, marks, kind, inputs)
       return grows ? { ...out, carried: { ...out.carried, grows } } : out
     } finally {
+      this.ed.asBefore = false
       this.ed.markEnd()
     }
   }
@@ -218,6 +223,12 @@ export class XlsxCollabWorker {
     // (what a change of rows, columns or sheets finds: gone once it is made)
     const found = isStructural(op) ? this.found(op) : undefined
     let res: XlsxEditResult | null
+    /** (a sheet read by pages until now: a view treats it as any other from here on, and reads its rows again) */
+    const nowWhole = (): number[] => {
+      const whole = this.ed.tookWhole()
+      for (const sheet of whole?.sheets ?? []) this.emit({ ...this.ed.layout(sheet), recalc: true })
+      return whole?.recalc ?? []
+    }
     // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
     // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
     // columns inserted or deleted, which are asked about before they are sent (`vet`) and applied here when the hub has
@@ -227,11 +238,14 @@ export class XlsxCollabWorker {
       res = await this.run(run)
     } catch (e) {
       keep()
+      nowWhole()
       if (e instanceof SkipOp) return { res: null, rec: null }
       throw e
     } finally {
       this.ed.unchecked = false
     }
+    const again = nowWhole()
+    if (again.length && res) res.recalc = [...new Set([...(res.recalc ?? []), ...again])]
     // a filter goes to the others with the range it was put on here: their sheets may reach further or less far now
     if (op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact) {
       const f = this.wb.sheetsData.get(this.index(op.sheet))?.filter

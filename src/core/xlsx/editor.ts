@@ -55,6 +55,7 @@ import { MergeIndex } from './merge-index'
 import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   followColumns,
+  followingCells,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
@@ -163,6 +164,12 @@ export interface Change {
   rules?: { sheet: number; range?: Range; byRule?: boolean; before: DataValidation[]; after: DataValidation[] }[]
   /** the format (style index) of cells before and after, by cell key; -1: no cell (the change made one to hold a format) */
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
+  /**
+   * Whole columns formatted: the cells with their column's format go with it, and are not among those of `restyle` (made
+   * where the sheet is read by pages, see `followColumns`); false: each cell is there. A copy that takes the change back
+   * goes by this, not by how it holds the sheet itself.
+   */
+  byColumn?: boolean
   /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
   filtered?: boolean
   /** the change typed the formula that says how the workbook reads the dates such formulas leave open: the day first, or not (it was the other) */
@@ -201,6 +208,7 @@ export interface XRec {
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
   filtered?: boolean
+  byColumn?: boolean
   dayFirst?: boolean
   styles: Record<number, XfSpec>
 }
@@ -217,6 +225,18 @@ export interface Grown {
   calc: [col: number, prev: string | null, next: string | null][]
   names: [col: number, name: string][]
   cf?: boolean
+}
+
+type Restyle = NonNullable<Change['restyle']>
+
+/** the cells of both, one after the other */
+function restyles(a: Restyle, b: Restyle): Restyle {
+  const keys = new Float64Array(a.keys.length + b.keys.length)
+  const [before, after] = [new Int32Array(keys.length), new Int32Array(keys.length)]
+  keys.set(a.keys), keys.set(b.keys, a.keys.length)
+  before.set(a.before), before.set(b.before, a.keys.length)
+  after.set(a.after), after.set(b.after, a.keys.length)
+  return { keys, before, after }
 }
 
 /** numbers as runs of equal steps: [first, step, count, …] */
@@ -1532,6 +1552,11 @@ export class XlsxEditor {
    * applied as it was there, whatever this copy holds by now, so that no copy refuses what another applied.
    */
   unchecked = false
+  /**
+   * With `unchecked`: the operation is of a revision (`WHOLE_REV`) at which rows moved in a sheet read by pages went to
+   * the room before anyone was asked, and failed in every copy: in the history of such a room they still do.
+   */
+  asBefore = false
   /** inputs of `setCells` whose edit was asked about as a whole (a clear, a merge) */
   private asked = new WeakSet<CellInput[]>()
 
@@ -1539,6 +1564,12 @@ export class XlsxEditor {
   private denyCut(sheet: number, d: SheetData, edit: CellEdit) {
     const why = !this.unchecked && cutBy(d, this.wb.sheets[sheet].name, edit, this.wb.tables, this.wb.pivots)
     if (why) throw new Error(why)
+  }
+
+  /** rows and columns move in a sheet held whole only: said to who asks for it, done for the room (see `holdWhole`) */
+  private async moving(d: SheetData): Promise<void> {
+    if (this.unchecked && !this.asBefore) return this.holdWhole(d)
+    throw new Error(`Rows and columns cannot be inserted or deleted in a sheet of ${(d.maxRow + 1).toLocaleString()} rows (its rows are read from the file as they are shown)`)
   }
 
   /** `denyCut`, for each operation on a sheet */
@@ -1683,6 +1714,7 @@ export class XlsxEditor {
     for (const given of ops) {
       const op = this.leavingOut(d, given)
       this.guardOp(d, op)
+      if (d.pages && (op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols')) await this.moving(d)
       this.denyCutOp(sheet, d, op)
       await this.denyLinkPart(sheet, d, op)
       if (op.op === 'paste') await this.denyPaste(d, op)
@@ -3309,9 +3341,40 @@ export class XlsxEditor {
     }
     for (const [x, list] of spans) {
       const mine = x === d ? edited : []
-      // (an operation of a room is applied as it was where it was made: not refused here for the room it takes)
-      await (this.unchecked ? x.pages!.ensureAll([...list, ...mine], [], lease) : x.pages!.ensureAll(list, mine, lease))
+      if (!this.unchecked) {
+        await x.pages!.ensureAll(list, mine, lease)
+        continue
+      }
+      // An operation of a room is applied as it was where it was made: not refused here for the memory it takes. The rows
+      // it writes are needed, all of the sheet if it must be; those a formula reads are where they fit (`recompute` says
+      // of the others that they do not).
+      const spans = [[...list, ...mine], mine].find((s) => x.pages!.fits(s))
+      if (spans) await x.pages!.ensureAll(spans, [], lease)
+      else await this.holdWhole(x)
     }
+  }
+
+  /** the sheets, read from their files by pages before, that an operation of a room had held whole (see `holdWhole`) */
+  private madeWhole = new Set<SheetData>()
+
+  /**
+   * `d`, whose rows are read from its file by pages, is held whole from here on: for an operation of the room that moves
+   * its rows, or writes more of them than the pages may hold. It was made by someone who has the sheet whole: who joined
+   * from a snapshot, a workbook, has no text file to read pages of. A copy that left it out would hold another document.
+   */
+  private async holdWhole(d: SheetData): Promise<void> {
+    await d.pages?.all()
+    if (!d.pages) return
+    d.pages = undefined
+    this.madeWhole.add(d)
+  }
+
+  /** the sheets that are held whole since this was asked last, their formulas computed again: some read more than there was room for */
+  tookWhole(): { sheets: number[]; recalc: number[] } | undefined {
+    if (!this.madeWhole.size) return
+    const sheets = [...this.madeWhole].map((d) => this.indexOf(d)).filter((i) => i >= 0)
+    this.madeWhole.clear()
+    return { sheets, recalc: this.recalcAll() }
   }
 
   /** what the edit under way has brought into memory, to stay there until it is made */
@@ -3540,6 +3603,7 @@ export class XlsxEditor {
     // (the new formats are read first: the step looks at what they ask of a row's height)
     const added = this.restyled(ed, before)
     const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
+    if (wholeCols) this.undoStack[this.undoStack.length - 1].byColumn = follows
     res.styles = added
     return skipping(res, skip)
   }
@@ -3733,10 +3797,16 @@ export class XlsxEditor {
       }
     }
     // (before the cells with a format of their own are given theirs: see `format`)
-    if (d.pages && ch.lay?.cols) {
+    if (ch.lay?.cols && (ch.byColumn ?? !!d.pages)) {
       const cols = layoutState(d).colInfo!
       applyDelta(d, { cols: ch.lay.cols }, which)
-      followColumns(d.rows, cols, d.colInfo)
+      if (d.pages) followColumns(d.rows, cols, d.colInfo)
+      else {
+        // (in a sheet held whole each is a cell given another format: written so, and rolled back so)
+        const cells = followingCells(d.rows, cols, d.colInfo)
+        if (which === 'prev') this.restyle(d, cells, 'next')
+        else [ch.restyle, ch.byColumn] = [ch.restyle ? restyles(cells, ch.restyle) : cells, false]
+      }
     }
     if (ch.restyle) this.restyle(d, ch.restyle, which)
     this.apply(d, ch.cells, which)
@@ -3847,7 +3917,10 @@ export class XlsxEditor {
     // whole column are more than fit. A sort moves every one.)
     if (d.pages) {
       const rows = [...new Set([...ch.cells.map((c) => c.key), ...(ch.restyle?.keys ?? [])].map((k) => Math.floor(k / MAX_COL)))]
-      await this.hold([...rows.map((r) => ({ sheet: ch.sheet, r0: r, r1: r })), ...(ch.sort ? [{ sheet: ch.sheet, r0: ch.range.r0, r1: ch.range.r1 }] : [])])
+      const spans = [...rows.map((r): [number, number] => [r, r]), ...(ch.sort ? [[ch.range.r0, ch.range.r1] as [number, number]] : [])]
+      // (its pages are those of edited rows already: only a step of somebody else's asks for room)
+      if (this.unchecked) await this.hold([], d, spans)
+      else await this.hold(spans.map(([r0, r1]) => ({ sheet: ch.sheet, r0, r1 })))
     }
     // Only the cells that still hold what this change left in them: one somebody changed since is theirs (undoing
     // a change of one's own does not take away what others typed after it).
@@ -3929,6 +4002,7 @@ export class XlsxEditor {
         after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
       },
       filtered: ch.filtered,
+      byColumn: ch.byColumn,
       parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
       grown: ch.grown,
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
@@ -4042,6 +4116,7 @@ export class XlsxEditor {
     if (ch.moved) out.moved = ch.moved
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
+    if (ch.byColumn !== undefined) out.byColumn = ch.byColumn
     if (ch.dayFirst !== undefined) out.dayFirst = ch.dayFirst
     if (ch.sheetwide) out.sheetwide = true
     return out
@@ -4261,6 +4336,7 @@ export class XlsxEditor {
       ch.cm = { before: was, after: now }
     }
     if (x.filtered) ch.filtered = true
+    if (typeof x.byColumn === 'boolean') ch.byColumn = x.byColumn
     if (typeof x.dayFirst === 'boolean') ch.dayFirst = x.dayFirst
     if (x.sheetwide) ch.sheetwide = true
     if (!ok) return undefined
@@ -4406,7 +4482,7 @@ export class XlsxEditor {
       case 'deleteRows':
       case 'insertCols':
       case 'deleteCols': {
-        if (d.pages) throw new Error(`Rows and columns cannot be inserted or deleted in a sheet of ${(d.maxRow + 1).toLocaleString()} rows (its rows are read from the file as they are shown)`)
+        if (d.pages) await this.moving(d)
         const others = await this.allSheets()
         const axis = op.op.endsWith('Rows') ? 'row' : 'col'
         if (op.op.startsWith('insert') && overflows(d, axis, op.at, op.n)) {
@@ -4500,28 +4576,38 @@ export class XlsxEditor {
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
-        // (merged, the cells of a block but its first lose their values)
-        if (op.op === 'merge') await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !blocks.some((b) => r === b.r0 && c === b.c0))
+        // like Excel: only the top-left value of each merged block survives
+        const clear: CellInput[] = []
+        if (op.op === 'merge') {
+          const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
+          await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
+          // (read off the file where the rows are not in memory: those that lose nothing need no room there)
+          await this.cellsIn(d, R, [], (r, row, k) => {
+            const c = row[k] as number
+            if (row[k + 2] !== '' && !stays(r, c)) clear.push({ r, c, input: '' })
+          })
+        }
+        const redo = this.redoStack
         const res = lay(() => {
           setMerge(d, R, false)
           if (op.op === 'merge') for (const b of blocks) setMerge(d, b, true)
         }, R)
-        if (op.op === 'merge') {
-          // like Excel: only the top-left value of each merged block survives
-          const clear: CellInput[] = []
-          for (const b of blocks)
-            for (let r = b.r0; r <= b.r1; r++)
-              for (let c = b.c0; c <= b.c1; c++) if ((r !== b.r0 || c !== b.c0) && getEntry(d, r, c) && getEntry(d, r, c)?.[1] !== '') clear.push({ r, c, input: '' })
-          if (clear.length) {
-            this.asked.add(clear)
+        if (clear.length) {
+          this.asked.add(clear)
+          try {
             await this.enter(sheet, clear, {})
-            const last = this.undoStack.pop()!
-            const merged = this.undoStack[this.undoStack.length - 1]
-            merged.cells = last.cells
-            // (and with the values the links of the cells, for Undo too)
-            Object.assign(merged, { links: last.links, relinked: last.relinked })
-            if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
+          } catch (e) {
+            // (refused, for a formula that reads them reads more rows than fit, say: nothing is merged either)
+            this.undoOne()
+            this.redoStack = redo
+            throw e
           }
+          const last = this.undoStack.pop()!
+          const merged = this.undoStack[this.undoStack.length - 1]
+          merged.cells = last.cells
+          // (and with the values the links of the cells, for Undo too)
+          Object.assign(merged, { links: last.links, relinked: last.relinked })
+          if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
         }
         return res
       }
@@ -5040,11 +5126,12 @@ export class XlsxEditor {
       if (!row || inRuns(skip, r)) return
       for (let k = colAt(row, R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) each(r, row, k)
     }
-    if (d.pages) {
+    const { pages } = d
+    if (pages) {
       // a sheet read from its file by pages: each page read for the look
-      const size = d.pages.size
+      const { size } = pages
       for (let p = Math.floor(R.r0 / size); p * size <= R.r1; p++) {
-        const rows = await d.pages.peek(p)
+        const rows = await pages.peek(p)
         for (let k = 0; k < rows.length; k++) if (p * size + k >= R.r0 && p * size + k <= R.r1) scan(p * size + k, rows[k])
       }
     } else for (let r = R.r0; r <= R.r1; r++) scan(r, d.rows[r])
@@ -5872,7 +5959,8 @@ export class XlsxEditor {
     const cells = (x: SheetData) => x.rows.reduce((n, row) => n + (row ? row.length >> 2 : 0), 0)
     // (what is being made of the copy counts as three times its cells, beside all that are there: copies made before too)
     const room = () => 4 * COPY_CELLS - [...this.wb.sheetsData.values()].reduce((n, x) => n + cells(x), 0)
-    if (d.pages || (d.fromText && 3 * cells(d) > room())) throw new Error(COPY_LARGE)
+    // (somebody else's copy is made here too: they had room for it)
+    if (d.pages || (!this.unchecked && d.fromText && 3 * cells(d) > room())) throw new Error(COPY_LARGE)
     if (this.wb.loaders.has(this.wb.sheets[index].path) || needsWrite(d)) this.wb.denyPartial(index)
   }
 
@@ -5995,6 +6083,8 @@ export class XlsxEditor {
       case 'duplicate': {
         const src = sheets[op.index]
         if (!src) throw new Error(`No sheet #${op.index}`)
+        const paged = this.wb.sheetsData.get(op.index)
+        if (this.unchecked && paged?.pages) await this.holdWhole(paged)
         this.denyCopy(op.index)
         // the sheet as it is now: its XML with the edits made here written in (what a save would write)
         const sd = this.wb.sheetsData.get(op.index)
