@@ -136,6 +136,8 @@ interface Entry {
   keep?: [head: number, tail: number]
   /** see `Splice` (an edit of one paragraph in several places) */
   cuts?: Splice[]
+  /** what a tracked edit removed and put in, for the room when it is undone or redone as it is (see `bring`) */
+  trackedCuts?: Splice[]
   /** paragraphs a page break cuts: which part of its paragraph the first one is (none: the first) */
   part?: number
   /** a part of the review of this move: the parts of one move are undone together or not at all ('': see `settleSent`) */
@@ -1185,8 +1187,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
     const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1] + (opts.after ?? 0)
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
+    let trackedCuts: Splice[] | undefined
     if (this.tracking && opts.history !== false && !opts.marked && !UNTRACKED.has(opts.label ?? '')) {
       const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.tracksOnly || this.cutting)
+      trackedCuts = r.cuts
       next = r.next
       sel = r.sel
       // (what the edit takes out is still there)
@@ -1231,10 +1235,12 @@ export class DocxEditor implements RichHost<Paragraph> {
         last.t = now
         last.at = ++this.tick
         last.keep = last.keep && opts.keep && [Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])]
+        // (the cuts were those of the first letter, not of all that was typed)
+        delete last.trackedCuts
       } else {
         let part = 0
         if (before[0].pb) for (let i = at - 1; i >= 0 && sameBlock(list[i], before[0]); i--) part++
-        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, cuts: opts.cuts, ...(part ? { part } : {}), ...(this.settling !== undefined ? { move: this.settling } : {}) })
+        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, cuts: opts.cuts, ...(trackedCuts ? { trackedCuts } : {}), ...(part ? { part } : {}), ...(this.settling !== undefined ? { move: this.settling } : {}) })
         if (this.history.length > 500 && !this.batch) this.history.shift()
       }
       this.future = []
@@ -1246,7 +1252,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // rebase, puts them back as they were, not with the id they took)
     const over = overAlike(before, next, opts.keep)
     const keep = opts.keep && opts.keep[0] >= 0 ? ([opts.keep[0], moved.reduce((n, [p]) => n + plen(p.runs as RRun[]) + 1, opts.keep[1])] as [number, number]) : undefined
-    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts })
+    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts ?? trackedCuts })
     // a collaborator's paragraphs may come with the look a style had before it changed
     if (opts.label === 'collab') this.catchUp()
     this.pendingSel = sel
@@ -2179,6 +2185,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const list = e[side]
     const now = pas.map((pa) => this.para(pa)!)
     const last = list[list.length - 1]
+    const cuts = e.cuts ?? e.trackedCuts
     const parts = this.partsAfter(pas[0], pas.length, list)
     const back = this.coming(e, list, now)
     if (!back.list.length && list.length) return undefined
@@ -2189,7 +2196,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const end = shiftPa(pas[0], back.list.length - 1)
     const within = (p: Pos): Pos => (back.held.length && this.cmp(p.pa, end) > 0 ? { pa: end, o: plen(back.list[back.list.length - 1].runs as RRun[]) } : p)
     const sel = moveSel(side === 'before' ? e.selBefore : e.selAfter, e.pas[0], pas[0])
-    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && e.cuts ? (side === 'before' ? undone(e.cuts) : e.cuts) : undefined })
+    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && cuts ? (side === 'before' ? undone(cuts) : cuts) : undefined })
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
@@ -2272,7 +2279,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replace(pas, [next], sel, { history: false, label: 'undo', want: true, keep: overAll(e), cuts: back2?.cuts })
     // (from the entry's before to its after, as its cuts are)
     const cuts = back2 && (undo ? undone(back2.cuts) : back2.cuts)
-    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e), ...(cuts ? { cuts } : {}) }
+    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e), trackedCuts: undefined, ...(cuts ? { cuts } : {}) }
   }
 
   /** after a batch: the caret or selection at `sel`, the state told */
