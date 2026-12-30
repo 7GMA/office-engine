@@ -23,6 +23,25 @@ const undo = (o: Opened) => o.engine.call('xlsx.undo', [])
 const redo = (o: Opened) => o.engine.call('xlsx.redo', [])
 
 describe('a block that holds one end of a range takes it along (#1224)', () => {
+  test('a selection that ends in empty cells is cut whole: a whole column, and rows past the last one used', async () => {
+    const o = await open({ sheets: [{ name: 'S', rows: rows([[1, null, null, { f: 'SUM(A:A)' }], [2, null, null, { f: 'SUM(A1:A9)' }], [3]]) }] })
+    const cut = async (src: string, to: string) => {
+      const clip = (await o.engine.call('xlsx.copy', [0, range(src), true])) as XlsxClip
+      const [d, g] = [at(to), clip.range]
+      const [h, w] = clip.size ?? [clip.cells.length, clip.cells[0].length]
+      await o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: d.r, c0: d.c, r1: d.r + h - 1, c1: d.c + w - 1 }, cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: g.r0, c0: g.c0 }, moved: true, clears: true }])
+    }
+    await cut('A1:A1048576', 'B1')
+    expect(await formulas(o, 0, 'D1', 'D2')).toEqual(['=SUM(B:B)', '=SUM(B1:B9)'])
+    expect(await shown(o, 0, 'D1', 'D2')).toEqual(['6', '6'])
+    await undo(o)
+    expect(await formulas(o, 0, 'D1', 'D2')).toEqual(['=SUM(A:A)', '=SUM(A1:A9)'])
+    // (A3:A9: the cells are A3 alone, the block ends where the selection does)
+    await cut('A3:A9', 'A5')
+    expect(await formulas(o, 0, 'D2')).toEqual(['=SUM(A1:A11)'])
+    expect(await shown(o, 0, 'D2')).toEqual(['6'])
+  })
+
   const moved = (text: string, src: string, to: string, sheets = ['S', 'S']) => {
     const g = range(src)
     const d = at(to)

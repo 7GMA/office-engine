@@ -146,3 +146,16 @@ describe('a row inserted below a range with rules in a room', () => {
     expect(await same([r.a, r.b])).toEqual(start)
   }, 30000)
 })
+
+test('a whole column cut in a room: what names it follows in both copies, and back with Undo', async () => {
+  const { a, b } = await two()
+  await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: range('H1'), cells: [[[2, 'SUM(B:B)', 0, 'SUM(B:B)']]], from: { sheet: 'xl/worksheets/sheet1.xml', r0: 0, c0: 7 } })
+  await same([a, b])
+  const clip = (await a.client.call('xlsx.copy', 0, range('B1:B1048576'), true)) as XlsxClip
+  await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: range('J1:J1048576'), cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: 0, c0: 1 }, moved: true, clears: true })
+  await same([a, b])
+  expect((await b.client.call('xlsx.cell', 0, 0, 7))?.formula).toBe('=SUM(J:J)')
+  await a.client.call('xlsx.undo')
+  await same([a, b])
+  expect((await b.client.call('xlsx.cell', 0, 0, 7))?.formula).toBe('=SUM(B:B)')
+})

@@ -5439,7 +5439,7 @@ export class XlsxEditor {
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
-    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...cutFrom(op), dr, dc } : undefined
+    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
     const given = op.styles
@@ -5553,6 +5553,19 @@ export class XlsxEditor {
     // (the tables are drawn where they are now)
     if (tables) res.layout = this.layout(sheet)
     return res
+  }
+
+  /**
+   * The block a cut moves, for what names its cells. What was selected may end in empty cells, which the clipboard does
+   * not carry: they are of the block while they are empty still (a collaborator may have put something there since).
+   */
+  private movedBlock(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, block: { h: number; w: number }): Range {
+    const cells = cutFrom(op)
+    const all = { ...cells, r1: Math.max(cells.r1, cells.r0 + block.h - 1), c1: Math.max(cells.c1, cells.c0 + block.w - 1) }
+    const filled = this.wb.sheetsData.get(sheet)?.rows.some(
+      (row, r) => r >= all.r0 && r <= all.r1 && !!row && row.some((c, k) => k % 4 === 0 && (c as number) >= all.c0 && (c as number) <= all.c1 && (r > cells.r1 || (c as number) > cells.c1)),
+    )
+    return filled ? cells : all
   }
 
   /** what the links of the cells of `areas` say, by cell */
