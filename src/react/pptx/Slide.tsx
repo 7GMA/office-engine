@@ -7,7 +7,7 @@ import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
-import { parseColor, parsePath, transformPath } from '../../core/draw/path'
+import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
 import { isSymbolFont, symbolShown, symbolTyped } from '../../core/symbol'
 import { openHref } from '../../core/url'
@@ -674,16 +674,18 @@ function EffectsFilter({ id, fx, w, h, x = 0, y = 0, alone }: { id: string; alon
   )
 }
 
+/** in a box placed and turned as `b`: what puts a thing back where the slide has it */
+const fromBox = (b: Box) => `translate(${b.w / 2}px, ${b.h / 2}px) rotate(${-(b.rot ?? 0)}deg) translate(${-b.w / 2 - b.x}px, ${-b.h / 2 - b.y}px)`
+
 /**
  * The part of the slide's background under the path `d` of a shape at `box`: a box of the slide's size, put back where
  * the slide is, seen through the outline. The shape's turn and flips move the outline, not what shows in it.
  */
 function Under({ d, box, slide: [w, h], fill, url, tile }: { d: string; box: Box; slide: [number, number]; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
   const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
-  const back = `translate(${box.w / 2}px, ${box.h / 2}px) rotate(${-(box.rot ?? 0)}deg) translate(${-box.w / 2 - box.x}px, ${-box.h / 2 - box.y}px)`
   return (
     <div className="de-under" style={{ position: 'absolute', inset: 0, clipPath: clipPathOf(box.flipH || box.flipV ? pathData(transformPath(parsePath(d), flip)) : d) }}>
-      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: back, background: 'var(--de-page, #fff)' }}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: fromBox(box), background: 'var(--de-page, #fff)' }}>
         <div style={{ position: 'absolute', inset: 0, ...fillCss(fill, url, tile, [w, h]) }} />
       </div>
     </div>
@@ -1159,13 +1161,17 @@ function GroupView({ fx, els, depth, client, live, editing, draw }: { fx: GroupF
   const { shadow: sh, effects: { glow, soft } = {} } = fx
   const apart = apartIn(els, depth)
   const cast = !!sh && (apart || slanted(sh))
+  // (the shadow is worked out in the space of the group, turned as it is; the filter of the page is not turned)
+  const at = cast ? boundsOf(els, fx.rot) : box
+  const turn = rotate(fx.rot ?? 0, 0, 0)
+  const moved = sh && { ...sh, dx: turn[0] * sh.dx + turn[2] * sh.dy, dy: turn[1] * sh.dx + turn[3] * sh.dy }
   // Soft edges take away letters that stand on nothing thick (a box with no fill, an unfilled table, text out of its
   // shape), and would take the caret too: while a text in the group is typed in, it is drawn without them (its elements
   // stay, only their filter goes)
   const typed = editing && els.some((e) => 'sid' in e && e.sid === editing.sid) ? editing : undefined
   const edges = typed ? undefined : soft
   const own = apart ? undefined : glow
-  const filter = [(own || edges) && `url(#${id})`, !cast && shadowCss(sh).filter].filter(Boolean).join(' ')
+  const filter = [(own || edges) && `url(#${id})`, !cast && shadowCss(moved).filter].filter(Boolean).join(' ')
   const effects = (name: string, fx: Effects, alone?: boolean) => <EffectsFilter id={id + name} fx={fx} alone={alone} x={box.x - pad} y={box.y - pad} w={box.w + 2 * pad} h={box.h + 2 * pad} />
   const copy = () => (
     <Copied.Provider value={true}>
@@ -1175,10 +1181,10 @@ function GroupView({ fx, els, depth, client, live, editing, draw }: { fx: GroupF
   return (
     <>
       {cast && (
-        <div style={{ position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h, pointerEvents: 'none' }}>
-          <CastShadow shadow={sh} box={box} pad={pad}>
+        <div style={{ position: 'absolute', ...boxStyle(at), pointerEvents: 'none' }}>
+          <CastShadow shadow={sh} box={at} pad={pad}>
             {(glow || edges) && effects('s', { glow, soft: edges })}
-            <div style={{ position: 'absolute', left: -box.x, top: -box.y, filter: glow || edges ? `url(#${id}s)` : undefined }}>{copy()}</div>
+            <div style={{ position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: fromBox(at), filter: glow || edges ? `url(#${id}s)` : undefined }}>{copy()}</div>
           </CastShadow>
         </div>
       )}

@@ -263,7 +263,9 @@ export interface TextBody {
 export interface GroupFx {
   /** one group's, the same on all it holds */
   key: string
+  /** in the group's own space, as a shape's is in the shape's: turned by `rot` with the group */
   shadow?: Shadow
+  rot?: number
   /** glow and soft edges (PowerPoint draws no inner shadow of a group) */
   effects?: Effects
 }

@@ -46,11 +46,14 @@ test('each element says which groups with effects hold it, the outermost first (
   expect([a, b, c].map((el) => el.t === 'shape' && (el.shadow ?? el.effects))).toEqual([undefined, undefined, undefined])
 })
 
-test('a direction that turns with the group is turned with it (#1164)', async () => {
+test('a direction that turns with the group is mirrored and turned with it (#1164)', async () => {
   const turned = (attrs: string, fx: string) => group(2, xfrm(0, 0, 200, 100, ' rot="5400000" flipH="1"', same(0, 0, 200, 100)), fx.replace('<a:outerShdw', `<a:outerShdw${attrs}`), rect(4, 0) + rect(5, 100))
-  for (const [attrs, dx, dy] of [['', 0, 10], [' rotWithShape="0"', 10, 0]] as const) {
-    const sh = (await open(turned(attrs, SHADOW))).model.els[0].grpFx![0].shadow!
-    expect([Math.round(sh.dx) + 0, Math.round(sh.dy) + 0]).toEqual([dx, dy])
+  // (in the group's own space; on the slide 10 px up, and 10 to the right)
+  for (const [attrs, dx, dy, css] of [['', -10, 0, '0px -10px'], [' rotWithShape="0"', 0, -10, '10px 0px']] as const) {
+    const { model } = await open(turned(attrs, SHADOW))
+    const { shadow, rot } = model.els[0].grpFx![0]
+    expect([Math.round(shadow!.dx) + 0, Math.round(shadow!.dy) + 0, rot]).toEqual([dx, dy, 90])
+    expect(html(model)).toContain(`drop-shadow(${css} `)
   }
 })
 

@@ -124,20 +124,21 @@ class SlideDrawer {
       const members = els.slice(from, to)
       const held: DrawItem[] = []
       const items = await this.elements(members, depth + 1, held)
-      const box = boundsOf(members)
-      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items: held }]
+      // (in the group's own space, turned as it is, as a shape's effects are)
+      const box = boundsOf(members, fx.rot)
+      const own: DrawItem[] = [{ t: 'group', transform: fromBox(box), items: held }]
       const light = this.glowOf(fx.effects)
       const glow = light && (await this.groupCast(light, own, box, 'glow'))
       if (glow) {
         // The shadows of this group and of those around it are made of its glow too: one in fewer rings, and not of the
         // glows in it (each group in a group would have some ten times as much to draw)
         const plain = await this.groupCast(light, own, box, 'plain')
-        const item: DrawItem = { t: 'group', transform: translate(box.x, box.y), items: plain?.t === 'group' ? plain.items : [] }
+        const item: DrawItem = { t: 'group', transform: boxMatrix(box), items: plain?.t === 'group' ? plain.items : [] }
         this.glows.add(item)
         held.unshift(item)
       }
       const under = [fx.shadow ? await this.groupCast(fx.shadow, own, box) : null, glow].filter((i) => !!i)
-      if (under.length) out.push({ t: 'group', transform: translate(box.x, box.y), items: under })
+      if (under.length) out.push({ t: 'group', transform: boxMatrix(box), items: under })
       for (const item of items) out.push(item)
       for (const item of held) bare?.push(item)
     }
@@ -340,7 +341,7 @@ class SlideDrawer {
   private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
     const placed = multiply(flip, boxMatrix(box))
     // (a flip is its own inverse)
-    const back = multiply(multiply(translate(-box.x, -box.y), rotate(-(box.rot ?? 0), box.w / 2, box.h / 2)), flip)
+    const back = multiply(fromBox(box), flip)
     const at = transformPath(d, placed)
     const slide = { x: 0, y: 0, ...this.under }
     return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
@@ -870,6 +871,9 @@ function boxMatrix(b: Box): Matrix {
   if (b.rot) m = rotate(b.rot, b.w / 2, b.h / 2)
   return multiply(m, translate(b.x, b.y))
 }
+
+/** and back */
+const fromBox = (b: Box): Matrix => multiply(translate(-b.x, -b.y), rotate(-(b.rot ?? 0), b.w / 2, b.h / 2))
 
 /** `linear-gradient(Adeg, c p%, …)` / `radial-gradient(circle at X% Y%, …)` as the engine writes them, over `box` as CSS spans them */
 export function gradient(css: string, box: { x: number; y: number; w: number; h: number }): Paint | null {

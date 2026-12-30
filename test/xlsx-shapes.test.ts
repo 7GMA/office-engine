@@ -245,3 +245,13 @@ test('a group with a shadow casts one for all it holds; a chart says it is in th
   expect(red((await pages(engine))[0])).toBeGreaterThan(0)
   expect(red((await pages((await of('')).engine))[0])).toBe(0)
 })
+
+test('the shadow of a flipped shape is mirrored with it, unless it is not to turn with the shape', async () => {
+  const dx = async (more: string, kind = 'outerShdw') => {
+    const shadow = `<a:effectLst><a:${kind} dist="${10 * EMU}" dir="0"${more}><a:srgbClr val="FF0000"/></a:${kind}></a:effectLst>`
+    const { list } = await drawingsOf(anchor(sp('t', `${xfrm(0, 0, 60, 100).replace('<a:xfrm', '<a:xfrm flipH="1"')}${geom('rect')}${fill('00FF00')}${shadow}`), [0, 0], [4, 5]))
+    const [el] = list[0].els!
+    return el.t === 'shape' && (el.shadow ?? el.effects?.inner)?.dx
+  }
+  expect([await dx(''), await dx(' rotWithShape="0"'), await dx('', 'innerShdw')]).toEqual([-10, 10, -10])
+})

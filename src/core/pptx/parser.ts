@@ -1730,37 +1730,44 @@ class SlideRenderer {
     if (ic) {
       const dist = length(inner!.a.dist)
       const dir = ((num(inner!.a.dir, 0)! / 60000) * Math.PI) / 180
-      out.inner = { c: ic, blur: length(inner!.a.blurRad), dx: +(dist * Math.cos(dir)).toFixed(3), dy: +(dist * Math.sin(dir)).toFixed(3) }
+      // (drawn before the turn; it has no `rotWithShape`: it is mirrored and turned with its shape always)
+      out.inner = { c: ic, blur: length(inner!.a.blurRad), dx: +((box.flipH ? -1 : 1) * dist * Math.cos(dir)).toFixed(3), dy: +((box.flipV ? -1 : 1) * dist * Math.sin(dir)).toFixed(3) }
     }
     return Object.keys(out).length ? out : undefined
   }
 
-  /** a shape's outer shadow */
-  private shadow(chain: XEl[], effectRef: XEl | undefined, rot = 0): Shadow | undefined {
+  /** the outer shadow of a shape, a picture or a group at `box` */
+  private shadow(chain: XEl[], effectRef: XEl | undefined, box: Pick<Box, 'rot' | 'flipH' | 'flipV'> = {}): Shadow | undefined {
     const { list, phClr } = this.effectList(chain, effectRef)
     const sh = kid(list, 'outerShdw')
     if (!sh) return undefined
     const c = colorOf(sh, this.cc(phClr))
     if (!c) return undefined
     const dist = emuToPx(num(sh.a.dist, 0))
-    // drawn in the shape's own space: a shadow that does not turn with the shape is turned back by its turn
+    // Drawn in the shape's own space, before its turn. A shadow that turns with the shape is mirrored with it too, all of
+    // it: where it falls, its slant and the point it is scaled about. One that does not is turned back by the turn.
+    const rot = box.rot ?? 0
     const turns = sh.a.rotWithShape === undefined || sh.a.rotWithShape === '1' || sh.a.rotWithShape === 'true'
+    const [mx, my] = [turns && box.flipH ? -1 : 1, turns && box.flipV ? -1 : 1]
     const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
     const sx = num(sh.a.sx, 100000)! / 100000
     const sy = num(sh.a.sy, 100000)! / 100000
     // (a slant of a quarter turn would be a line without end)
-    const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89))
+    const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89) * mx * my)
+    const other: Record<string, string> = { ...(mx < 0 ? { l: 'r', r: 'l' } : {}), ...(my < 0 ? { t: 'b', b: 't' } : {}) }
+    const said = sh.a.algn || 'b'
+    const algn = said === 'ctr' ? said : said.replace(/[lrtb]/g, (side) => other[side] ?? side)
     return {
       c,
       blur: Math.max(0, emuToPx(num(sh.a.blurRad, 0))),
-      dx: +(dist * Math.cos(dir)).toFixed(3),
-      dy: +(dist * Math.sin(dir)).toFixed(3),
+      dx: +(mx * dist * Math.cos(dir)).toFixed(3),
+      dy: +(my * dist * Math.sin(dir)).toFixed(3),
       ...(sx !== 1 ? { sx } : {}),
       ...(sy !== 1 ? { sy } : {}),
       ...(kx ? { kx } : {}),
       ...(ky ? { ky } : {}),
       ...(!turns && rot && (sx !== 1 || sy !== 1 || kx || ky) ? { still: true as const } : {}),
-      ...(sh.a.algn && sh.a.algn !== 'b' ? { algn: sh.a.algn } : {}),
+      ...(algn !== 'b' ? { algn } : {}),
     }
   }
 
@@ -2347,7 +2354,7 @@ class SlideRenderer {
     const held = el.n === 'wsp' ? path(el, 'txbx', 'txbxContent') : undefined
     const unseen = (!fill || fill.t === 'none') && !stroke && !text
     if (unseen && !clicked && !held) return
-    const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
+    const shadow = this.shadow(chain, kid(style, 'effectRef'), box)
     const effects = this.outlineEffects(chain, kid(style, 'effectRef'), box)
     // a shape of a diagram's drawing says where its text stands (`txXfrm`, turned as it is): a box of its own for it
     const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
@@ -2385,7 +2392,7 @@ class SlideRenderer {
       ...(paths ? { paths } : {}),
       ...(fx ? { fx } : {}),
       video,
-      ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box.rot)),
+      ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box)),
       ...((effects) => (effects ? { effects } : {}))(this.outlineEffects(chain, path(el, 'style', 'effectRef'), box)),
     })
   }
@@ -2450,19 +2457,12 @@ class SlideRenderer {
     if (!list || out.length === start) return
     // (read as a shape's own list is)
     const chain = [styleEl('grpSp', [styleEl('spPr', [list])])]
-    const rot = box?.rot ?? 0
-    // worked out in the group's space, drawn in the slide's: a direction that turns with the group is turned here
-    const turned = <T extends { dx: number; dy: number }>(v: T): T => {
-      const [cos, sin] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180)]
-      return rot ? { ...v, dx: +(v.dx * cos - v.dy * sin).toFixed(3), dy: +(v.dx * sin + v.dy * cos).toFixed(3) } : v
-    }
-    let shadow = this.shadow(chain, undefined, rot)
-    shadow &&= turned(shadow)
+    const shadow = this.shadow(chain, undefined, box)
     const { glow, soft } = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start))) ?? {}
     const effects: Effects | undefined = glow || soft ? { ...(glow ? { glow } : {}), ...(soft ? { soft } : {}) } : undefined
     if (!shadow && !effects) return
     if (soft) for (let k = start; k < out.length; k++) unshadow(out[k])
-    const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}) }
+    const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow, ...(box?.rot ? { rot: box.rot } : {}) } : {}), ...(effects ? { effects } : {}) }
     // (each level is a filter of all inside it: a file may nest hundreds)
     for (let k = start; k < out.length; k++) if ((out[k].grpFx?.length ?? 0) < MAX_EFFECT_GROUPS) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
   }
