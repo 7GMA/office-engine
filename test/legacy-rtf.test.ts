@@ -1302,3 +1302,9 @@ describe('a page background with a fill of another kind', () => {
     expect(texts((await open(rtf)).paras)).toEqual(['text'])
   })
 })
+
+test('drop caps (\\dropcapli, \\dropcapt)', async () => {
+  const xml = await part(doc(String.raw`\pard\keepn\dropcapli3\dropcapt1 D\par\pard\dropcapli2\dropcapt2 M\par\pard rop\par`))
+  expect(xml).toContain('w:dropCap="drop" w:lines="3"')
+  expect(xml).toContain('w:dropCap="margin" w:lines="2"')
+})

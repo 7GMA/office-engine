@@ -518,3 +518,67 @@ describe('editing beside a float with text round it', () => {
     expect(long).toBeLessThan(short * 3 + 20)
   }, 120000)
 })
+
+describe('drop caps stand on screen as in the PDF', () => {
+  // (a letter no other word of these documents has)
+  const cap = (kind = 'drop') => `<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap="${kind}" w:lines="3" w:hSpace="144" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:before="0" w:after="0" w:line="900" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="72"/></w:rPr><w:t>Q</w:t></w:r></w:p>`
+  const without = (pages: string[][]) => pages.map((p) => p.map((l) => l.replaceAll('Q', '')).filter(Boolean))
+  /** where the letter is on screen and in the PDF, and the lines of both but for it */
+  const compare = async (doc: Doc) => {
+    const { v, pages } = await open(doc)
+    expect(without(await shown(v))).toEqual(without(printed(pages)))
+    const all = (items: DrawItem[]): DrawItem[] => items.flatMap((i) => (i.t === 'group' ? all(i.items) : [i]))
+    const pdf = pages.flatMap((page, n) => all(page.items).flatMap((i) => (i.t === 'text' && i.text === 'Q' ? [{ page: n, x: i.x }] : [])))
+    const got = await v.page.evaluate(() =>
+      [...document.querySelectorAll('.de-pages .de-page-inner')].flatMap((page, n) => {
+        const from = page.getBoundingClientRect()
+        const z = from.width / (page as HTMLElement).offsetWidth || 1
+        return [...page.querySelectorAll('.de-page-body [data-pa] [data-o]')].filter((el) => el.textContent === 'Q').map((el) => ({ page: n, x: (el.getBoundingClientRect().left - from.left) / z }))
+      }),
+    )
+    expect(got.length).toBe(pdf.length)
+    got.forEach((g, i) => {
+      expect(g.page).toBe(pdf[i].page)
+      expect(Math.abs(g.x - pdf[i].x)).toBeLessThan(1)
+    })
+    expect(v.errors).toEqual([])
+    return v
+  }
+
+  test('dropped and in the margin, at the top of a page and near its foot', async () => {
+    for (const [before, kind] of [[1, 'drop'], [3, 'margin'], [22, 'drop'], [25, 'drop']] as const) {
+      const v = await compare({ body: text(before) + cap(kind) + para(run(sentence(90))) + text(3) })
+      await v.ctx.close()
+    }
+  }, 120000)
+
+  test('in a table cell, dropped and in the margin', async () => {
+    for (const kind of ['drop', 'margin']) {
+      // (the second column, so that there is a place left of it)
+      const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+      const body = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell(para(run('left')))}${cell(cap(kind) + para(run(sentence(60))))}</w:tr></w:tbl>${text(2)}`
+      const v = await compare({ body })
+      await v.ctx.close()
+    }
+  }, 120000)
+
+  test('the letter is text: typed over, deleted and saved, the frame kept', async () => {
+    const { v } = await open({ body: text(1) + cap() + para(run(sentence(60))) }, { onSave: true })
+    const letter = v.page.locator('.de-page-body [data-pa="1"] [data-o]')
+    const next = v.page.locator('.de-page-body [data-pa="2"]')
+    await letter.click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type('u')
+    await v.page.waitForTimeout(400)
+    expect(await letter.innerText()).toBe('Qu')
+    const wide = await next.locator('.de-wrap').last().evaluate((el) => parseFloat((el as HTMLElement).style.width))
+    await v.page.keyboard.press('Backspace')
+    await v.page.waitForTimeout(400)
+    expect(await letter.innerText()).toBe('Q')
+    expect(await next.locator('.de-wrap').last().evaluate((el) => parseFloat((el as HTMLElement).style.width))).toBeLessThanOrEqual(wide)
+    const { bytes } = await v.save()
+    const zip = new OpcPackage(await ZipArchive.open(new BlobSource(new Blob([new Uint8Array(bytes)]))))
+    expect(await (await zip.blob('word/document.xml')).text()).toContain('w:dropCap="drop"')
+    expect(v.errors).toEqual([])
+  }, 60000)
+})

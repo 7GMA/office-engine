@@ -95,6 +95,54 @@ describe('the strips the screen keeps free beside floats', () => {
   })
 })
 
+describe('a drop cap (w:framePr w:dropCap)', () => {
+  // (a letter of 36 pt is 48 px wide, in a line 48 px high: three lines of the text; 144 twips between are 9.6 px)
+  const cap = (kind: 'drop' | 'margin', text = 'Q') => `<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap="${kind}" w:lines="3" w:hSpace="144" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="72"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`
+  const lines = (p: Page) => {
+    const at = new Map<number, number>()
+    for (const t of texts(p)) if (t.text.startsWith('aaa')) at.set(Math.round(t.y), Math.min(t.x, at.get(Math.round(t.y)) ?? Infinity))
+    return [...at].sort((a, b) => a[0] - b[0]).map(([, x]) => x)
+  }
+
+  test('dropped: the next paragraph goes round it for its height', async () => {
+    const [p] = await layout(cap('drop') + para(words(200)))
+    expect(word(p, 'Q').x).toBeCloseTo(96, 0)
+    const xs = lines(p)
+    for (const x of xs.slice(0, 3)) expect(x).toBeCloseTo(96 + 48 + 9.6, 0)
+    for (const x of xs.slice(3)) expect(x).toBeCloseTo(96, 0)
+    // (it takes no height of its own)
+    const [alone] = await layout(para(words(200)))
+    expect(texts(p).find((t) => t.text.startsWith('aaa'))!.y).toBeCloseTo(texts(alone)[0].y, 0)
+  })
+
+  test('in the margin: left of the column, the text as it was', async () => {
+    const [p] = await layout(cap('margin') + para(words(100)))
+    expect(word(p, 'Q').x).toBeCloseTo(96 - 48 - 9.6, 0)
+    for (const x of lines(p)) expect(x).toBeCloseTo(96, 0)
+  })
+
+  test('in a table cell', async () => {
+    const [p] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${cap('drop')}${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    const xs = lines(p)
+    expect(xs[0]).toBeCloseTo(word(p, 'Q').x + 48 + 9.6, 0)
+    expect(xs[3]).toBeCloseTo(word(p, 'Q').x, 0)
+    // (it takes no height of its own, in a cell either)
+    const [alone] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    expect(word(p, 'aaa').y).toBeCloseTo(word(alone, 'aaa').y, 0)
+  })
+
+  test('in the margin of a table cell: left of the text of the cell', async () => {
+    const [p] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${cap('margin')}${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    expect(word(p, 'Q').x).toBeCloseTo(word(p, 'aaa').x - 48 - 9.6, 0)
+  })
+
+  test('a paragraph the body text was joined into is an ordinary one', async () => {
+    const [p] = await layout(cap('drop', words(20)) + para('after'))
+    expect(word(p, 'after').y).toBeGreaterThan(texts(p)[0].y + 40)
+    expect(word(p, 'after').x).toBeCloseTo(96, 0)
+  })
+})
+
 describe('the lines beside a float', () => {
   test('keep their pitch, in a paragraph with space before it too', async () => {
     const [p] = await layout(`${para('first')}<w:p><w:pPr><w:spacing w:before="480"/></w:pPr>${anchor({ w: 75, h: 90 })}${run(words(80))}</w:p>`)

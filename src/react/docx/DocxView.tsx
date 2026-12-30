@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { capOf } from '../../core/docx/wrap'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageBorders, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
@@ -1063,6 +1064,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         const grown = Object.fromEntries(Array.from(c.querySelectorAll<HTMLElement>('[data-grown]'), (x) => [x.dataset.grown, unscaled(x.getBoundingClientRect().height, k)]))
         l = { ...l, grown }
       }
+      if (l && c && q.b.t === 'p' && capOf(q.b)) l = { ...l, cap: unscaled(c.getBoundingClientRect().width, k) }
       // (where the marks of footnotes are, for the notes to go with their lines)
       if (l && c && q.b.t === 'tbl') l = { ...l, notes: tableNotes(c, l, k) }
       else if (l && c) l = { ...l, notes: paraNotes(c, l.ys, k) }

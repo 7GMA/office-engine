@@ -119,6 +119,8 @@ export interface ParaStyle {
   /** widow / orphan control (w:widowControl); absent: on, as in Word */
   widowControl?: boolean
   pageBreakBefore?: boolean
+  /** a drop cap (w:framePr w:dropCap): beside the next paragraph, or in the margin; `space`: between them, pt */
+  cap?: { margin?: boolean; space: number }
   outline?: number
   contextual?: boolean
   /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */

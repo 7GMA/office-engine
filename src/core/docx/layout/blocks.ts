@@ -16,7 +16,7 @@ import { shownCell, tableFrame, tableSide, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
-import { lineRoom, type Placed } from '../wrap'
+import { lineRoom, type Placed, capFloat, capOf } from '../wrap'
 import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
@@ -316,6 +316,29 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
       const [prev, next] = [shown[i - 1], shown[i + 1]]
       // (only a cell's text is nested in something)
       const space = spaceOf(b, prev, next, env.addSpace, depth > 0)
+      const cap = capOf(b)
+      if (cap) {
+        const pb = await paraBox(env, { ...b, ps: { ...b.ps, align: 'left' } }, width, f, boxHang(env, shown, i), space, prev, next, undefined, past)
+        const h = partH(pb, 0, pb.lines.length)
+        const w = (pb.lines[0]?.inked ?? 0) + pb.m.padL
+        if (!cap.margin) {
+          floats.push({ x: 0, y, w, h, fl: capFloat(cap.space) })
+          around = true
+          low = Math.max(low, y + h)
+        }
+        const dx = cap.margin ? -w - cap.space * PX : 0
+        parts.push({
+          y,
+          ...(cap.margin || limit !== undefined ? {} : { low: h }),
+          draw: (x, yy, sink) => void drawPara(pb, 0, pb.lines.length, x + dx, yy, sink),
+          // (it is stacked as no height: what comes next begins where it does)
+          take: (from, room, how) => {
+            const part = takePara(pb, from as Pos | undefined, room, how)
+            return part.none ? part : { ...part, h: 0, draw: (x, yy, sink) => part.draw(x + dx, yy, sink) }
+          },
+        })
+        continue
+      }
       let placed: Map<FloatObj, { x: number; y: number }> | undefined
       let reach: number | undefined
       if (byCell && b.runs.some((x) => 'fl' in x && x.fl)) {

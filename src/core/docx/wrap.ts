@@ -2,9 +2,24 @@
  * Where a line of text can stand beside the floating objects that text goes around. One rule for the pages of a PDF, the
  * cells of its tables, and the pages on screen. All lengths are px but the distances of a float (pt).
  */
-import type { Float } from './types'
+import type { Float, ParaStyle, Paragraph } from './types'
 
 const PX = 96 / 72
+
+/**
+ * The drop cap a paragraph is: the letter or first word that stands large beside the paragraph after it, and takes no
+ * height of its own. Only a few characters of plain text are one: a paragraph that body text was joined into is an
+ * ordinary one again. (A right-to-left one is drawn as an ordinary paragraph.)
+ */
+export function capOf(p: Paragraph): ParaStyle['cap'] {
+  if (!p.ps.cap || p.ps.bidi) return
+  let n = 0
+  for (const x of p.runs) {
+    if (x.t !== 'text') return
+    n += x.text.length
+  }
+  return n && n <= 20 ? p.ps.cap : undefined
+}
 
 /** a floating object where it stands */
 export interface Placed {
@@ -14,6 +29,9 @@ export interface Placed {
   h: number
   fl: Float
 }
+
+/** a drop cap as the float text goes around: on its right, `space` pt off */
+export const capFloat = (space: number): Float => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square', side: 'right', dist: [0, space, 0, 0] })
 
 /** the widest stretch the floats leave of [x, x + w) for a line from `y`, h high; `below`: where the lowest of them ends */
 function stretch(floats: readonly Placed[], x: number, w: number, y: number, h: number): { best?: [number, number]; below: number } {

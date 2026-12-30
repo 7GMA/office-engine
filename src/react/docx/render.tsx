@@ -29,7 +29,7 @@ import { DiagramView, PicView } from '../pptx/Slide'
 import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
-import { bandsOf } from '../../core/docx/wrap'
+import { bandsOf, capOf } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
 import { WordArtView } from './wordart'
 import { dict } from '../../core/dict'
@@ -1007,6 +1007,18 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const exact = !!strut
   const low = visible && !exact ? strutFont(p, ctx) : undefined
   Object.assign(style, strut ?? low)
+  // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
+  // one in the margin takes none anywhere; elsewhere it floats
+  const cap = capOf(p)
+  if (cap) {
+    const paged = ctx.float === 'body' && !ctx.cell && !ctx.web
+    const aside = !!cap.margin && !ctx.web
+    Object.assign(style, { width: 'max-content', textAlign: 'left' })
+    if (!paged && !aside) Object.assign(style, { float: 'left', marginRight: pt(cap.space) })
+    // (on the pages it is measured as high as it is: `paginate` needs that)
+    else if (!(paged && ctx.measuring)) Object.assign(style, { height: 0, minHeight: 0, marginBottom: 0, position: 'relative', zIndex: 1 })
+    if (aside && !ctx.measuring) style.translate = `calc(-100% - ${pt(cap.space)}) 0`
+  }
   // the room floats take of its lines: what the pages give it, or in a cell what its own floats take
   const beside = gone ? undefined : (strips ?? (from ? undefined : cellStrips(p, ctx, space)))
   const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined

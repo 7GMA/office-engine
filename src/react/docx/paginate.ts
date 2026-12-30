@@ -1,7 +1,7 @@
 import { gone } from '../../core/docx/hidden'
 import { floatSize, placeObject, wrapsText } from '../../core/docx/layout/place'
 import { beside, spaceOf } from '../../core/docx/spacing'
-import { bandsOf, type Placed } from '../../core/docx/wrap'
+import { bandsOf, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { encodeStrips } from './beside'
 import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../../core/docx/keep-rows'
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
@@ -171,6 +171,8 @@ export interface Lines {
   at?: (number | undefined)[]
   /** paragraph: how high each of its text boxes with text going round it is where higher than it says, by its character */
   grown?: Record<number, number>
+  /** how wide a drop cap is */
+  cap?: number
   /** table: how many leading rows repeat at the top of each following page (w:tblHeader) */
   head?: number
   /** table: row boundaries it does not break at (a merged cell going on below them would not fit above) */
@@ -822,6 +824,22 @@ function cutPages(
       ink = y
     }
     mark = floats.length
+    // a drop cap takes no height: it is a float beside what comes after it, and goes to the next page where it does not
+    // fit on this one
+    const cap = b.t === 'p' && wraps ? capOf(b) : undefined
+    if (cap && setup) {
+      const [h, l] = sizeOf(b)
+      if (h > bottom() - y + EPS && !atTop()) advance(i, 0)
+      cur.end = i + 1
+      cur.to = cur.toRow = undefined
+      if (!cap.margin) {
+        const box = (number?.number ?? pages.length + 1) % 2 === 0 && setup.evenBox ? setup.evenBox : setup.box
+        const columns = columnsIn(box)
+        const c = columns[Math.min(col, columns.length - 1)]
+        floats.push({ x: (box.ml + c.x) * PX, y: (cur.area?.mt ?? box.mt) * PX + y, w: l?.cap ?? 0, h, fl: capFloat(cap.space) })
+      }
+      continue
+    }
     around(i, b)
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)

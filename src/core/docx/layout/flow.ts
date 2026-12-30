@@ -16,8 +16,8 @@ import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled,
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { holdOnPage, placeObject } from './place'
-import { lineRoom, type Placed } from '../wrap'
-import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
+import { lineRoom, type Placed, capFloat, capOf } from '../wrap'
+import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
@@ -843,6 +843,11 @@ class Flow {
       for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
       return i
     }
+    const cap = capOf(p)
+    if (cap) {
+      await this.placeCap(p, blocks, i, cap)
+      return i
+    }
     let k = 0
     let pb: PBox | null = null
     /** takes the paragraph's floats off the page it leaves */
@@ -975,6 +980,19 @@ class Flow {
       await this.advance()
     }
     return i
+  }
+
+  /** a drop cap: drawn where the next paragraph begins, which goes around it (one in the margin stands left of it) */
+  private async placeCap(p: Paragraph, blocks: Block[], i: number, cap: NonNullable<ParaStyle['cap']>): Promise<void> {
+    const box = await this.box({ ...p, ps: { ...p.ps, align: 'left' } }, blocks, i, this.frame, null)
+    const h = partH(box, 0, box.lines.length)
+    if (h > this.room + 0.01 && !this.atTop) await this.advance()
+    const { page, frame } = this
+    const w = (box.lines[0]?.inked ?? 0) + box.m.padL
+    const space = cap.space * PX
+    drawPara(box, 0, box.lines.length, cap.margin ? frame.x - w - space : frame.x, page.y, this.sinkOf(page), false)
+    if (!cap.margin) page.floats.push({ x: frame.x, y: page.y, w, h, fl: capFloat(cap.space) })
+    this.mark(page)
   }
 
   private floatKey(p: Paragraph, n: number): string {
