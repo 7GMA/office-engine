@@ -379,8 +379,9 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
     return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}), ...(at.names !== undefined ? { names: at.names } : {}) } } }
   }
   const { moved: _, ...plain } = op
+  const names = at.names ?? (at.sheet === op.from.sheet ? undefined : at.sheet)
   // (a name no sheet has stands for the sheet pasted on, where that is not the one cut from)
-  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), kept: true } }
+  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), ...(names !== undefined ? { from: { ...op.from, names } } : {}), kept: true } }
 }
 
 /** the columns `op` renamed; none where a peer sent something else in their place */

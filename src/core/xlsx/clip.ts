@@ -167,6 +167,9 @@ type Step = { shift: ShiftOp & { sheet: string }; lines: CopyLines } | { map: (f
 /** `names` of cells that went from their sheet to sheet `to` */
 const namesOf = (at: Pick<PendingCut, 'sheet' | 'names'>, to: string) => (at.sheet === to ? {} : { names: at.names ?? at.sheet })
 
+/** `sheet` and `names` of cells when sheet `gone` is deleted: a path that no sheet has, as the next one added may get its path */
+const without = (at: Pick<PendingCut, 'sheet' | 'names'>, gone: string) => ({ sheet: at.sheet === gone ? '' : at.sheet, ...(at.names === gone ? { names: '' } : {}) })
+
 /** where cells copied are: their sheet and lines */
 type Copied = Pick<PendingCut, 'sheet' | 'name' | 'names'> & { lines: CopyLines }
 
@@ -188,7 +191,7 @@ function copyStep(copy: Copied, change: CutChange, nameOf: (path: string) => str
   if (change.kind === 'drop') {
     const gone = name(change.sheet)
     // (copied from the sheet deleted: the next one to have its file name is another)
-    return { copy: change.sheet === copy.sheet ? { ...copy, sheet: '' } : copy, ...(gone === undefined ? {} : { step: { map: (f: string) => dropSheetInFormula(f, gone, change.order) } }) }
+    return { copy: change.sheet === copy.sheet || change.sheet === copy.names ? { ...copy, ...without(copy, change.sheet) } : copy, ...(gone === undefined ? {} : { step: { map: (f: string) => dropSheetInFormula(f, gone, change.order) } }) }
   }
   // (a sort puts the cells of a copy elsewhere and moves their relative references with them: pasted, they are the same)
   if (change.kind === 'sort') return { copy }
@@ -388,7 +391,7 @@ export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: stri
   } else if (change.kind === 'drop') {
     const gone = name(change.sheet)
     // (cut from the sheet deleted: the next one to have its file name is another)
-    if (change.sheet === cut.sheet) next.sheet = ''
+    Object.assign(next, without(cut, change.sheet))
     // (of the sheet deleted, the references name it before it goes: written for another sheet, moving nothing)
     const named: MoveOp = { from: '?', to: '?', r0: 0, c0: 0, r1: 0, c1: 0, dr: 0, dc: 0 }
     if (gone !== undefined) next.cells = mapClip(cut.cells, (f, keep) => dropSheetInFormula(change.sheet === cut.sheet ? moveRefsInFormula(f, named, '?', cut.name, keep) : f, gone, change.order))

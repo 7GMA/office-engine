@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
+import { carryCut, copiedBlock, pendingCut } from '../src/core/xlsx/clip'
 import { DocumentClient } from '../src/core/worker/client'
 import type { Range, XlsxClip } from '../src/core/xlsx/types'
 import { Rng } from './collab-fuzz-lib'
@@ -133,6 +134,26 @@ test('two people cut the cell at once, to two other sheets: both read the name o
   for (const { client, collab } of people) {
     for (const sheet of [1, 2]) expect(await client.call('xlsx.cell', sheet, 3, 5)).toMatchObject({ formula: '=SUM(North!Local)+North!B2', value: '300' })
     collab.close()
+  }
+})
+
+test('cells whose first sheet is deleted take no name of the next sheet that has its file name', async () => {
+  for (const cut of [false, true]) {
+    const o = await openBook(await file('<definedName name="Local" localSheetId="1">South!$B$2:$B$3</definedName>'))
+    await o.set(0, 'D2', '=SUM(Local)')
+    const clip = (await o.engine.call('xlsx.copy', [0, at(1, 3)])) as XlsxClip
+    const [north, south] = [clip.sheet, ((await o.engine.call('xlsx.copy', [1, at(1, 3)])) as XlsxClip).sheet]
+    const nameOf = (path: string) => (path === north ? 'North' : 'South')
+    let c = cut ? pendingCut(clip.cells, north, 'North', 1, 3) : copiedBlock({ ...clip, sheet: north, range: at(1, 3), rows: [1] }, 'North')
+    // (moved to South by somebody else, then North is deleted and South duplicated: the duplicate is sheet1.xml)
+    c = carryCut(c, { kind: 'move', from: north, to: south, range: at(1, 3), dr: 3, dc: 0 }, nameOf)
+    expect(c.names).toBe(north)
+    c = carryCut(c, { kind: 'drop', sheet: north, order: ['North', 'South', "It's far"] }, nameOf)
+    await o.engine.call('xlsx.bookOp', [{ op: 'delete', index: 0 }])
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+    expect(((await o.engine.call('xlsx.copy', [1, at(1, 3)])) as XlsxClip).sheet).toBe(north)
+    await o.engine.call('xlsx.sheetOp', [2, { op: 'paste', range: at(1, 3), cells: c.cells, from: { sheet: c.sheet, names: c.names, r0: 4, c0: 3 } }])
+    expect([await formula(o, 2), await o.shown(2, 1, 3)]).toEqual(['=SUM(Local)', '#NAME?'])
   }
 })
 
