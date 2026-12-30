@@ -84,6 +84,8 @@ import { Repeat } from '../edit/repeat'
 import { sheetCommand } from './sheet-keys'
 
 const BLOCK = 128
+/** a stretch of rows over fewer blocks than this is read whole, the hidden ones with it */
+const WHOLE_SPAN = 32
 /** the height of the column headings */
 const HEAD_H = 22
 const MAX_SCROLL_PX = 12_000_000
@@ -224,6 +226,21 @@ function colStylesOf(cols: SheetProgress['colInfo']): [number, number, number][]
     const st = Number(ci.x?.style ?? 0)
     if (st > 0) out.push([ci.min, ci.max, st])
   }
+  return out
+}
+
+/**
+ * The blocks to read for the rows r0..r1. Of a long stretch, only those with a row that shows, and those of its two
+ * ends: rows hidden by the hundred thousand between two that show would be more blocks than are kept, each read again
+ * as soon as it is thrown out. (What is wanted of a hidden row, the text of a merged cell, is asked for by itself.)
+ */
+function blocksOf(axis: Axis, r0: number, r1: number): number[] {
+  const first = Math.floor(r0 / BLOCK)
+  const last = Math.floor(r1 / BLOCK)
+  if (last - first < WHOLE_SPAN) return Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => first + i)
+  const out = [first]
+  for (let r = axis.next((first + 1) * BLOCK); r < last * BLOCK; r = axis.next((out[out.length - 1] + 1) * BLOCK)) out.push(Math.floor(r / BLOCK))
+  out.push(last)
   return out
 }
 
@@ -544,7 +561,7 @@ class XlsxStore {
     const s = this.sheet(p.sheet)
     if (p.defaultRowH !== undefined && !s.header) {
       s.header = true
-      s.rowAxis.def = p.defaultRowH || 20
+      s.rowAxis = new Axis(p.defaultRowH || 20, p.zeroHeight ? 0 : undefined)
       s.colAxis.def = p.defaultColW || 64
       for (const ci of p.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
       s.colStyles = colStylesOf(p.colInfo)
@@ -586,7 +603,7 @@ class XlsxStore {
     const s = this.sheet(sheet)
     s.asked = [Math.min(r0, s.asked?.[0] ?? r0), Math.max(r1, s.asked?.[1] ?? r1)]
     if (!s.header && !s.done) return
-    for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(r1 / BLOCK); b++) {
+    for (const b of blocksOf(s.rowAxis, r0, r1)) {
       const cached = s.blocks.get(b)
       if (s.inflight.has(b)) continue
       if (cached && !cached.stale && (cached.complete || (cached.rowsAt === s.rows && !s.done))) continue
@@ -707,7 +724,7 @@ class XlsxStore {
     if (res.layout) {
       const l = res.layout
       s.layouts++
-      s.rowAxis = new Axis(l.defaultRowH || s.rowAxis.def)
+      s.rowAxis = new Axis(l.defaultRowH || s.rowAxis.def, l.zeroHeight ? 0 : undefined)
       s.colAxis = new Axis(l.defaultColW || s.colAxis.def)
       for (const ci of l.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
       s.colAxis.scale = colScale(s)
@@ -1855,10 +1872,7 @@ function walked(s: SheetState, sel: Selection, go: Go): Selection | null {
   // (a range whose rows or columns are all hidden is passed over, as hidden cells are)
   const hidden = (a: Area) => {
     const g = selectedCells(a, s.merges)
-    const none = (axis: Axis, from: number, to: number) => {
-      for (let i = from; i <= to; i++) if (axis.size(i)) return false
-      return true
-    }
+    const none = (axis: Axis, from: number, to: number) => axis.next(from) > to
     return none(s.rowAxis, g.r0, g.r1) || none(s.colAxis, g.c0, g.c1)
   }
   let to = at
@@ -2178,7 +2192,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const viewH = Math.max(0, size.h - HH)
   // the rows / columns frozen, as far as they are shown: see `frozenShown`
   const frozen = { rows: frozenShown(rowAxis, s.frozen.rows, viewH), cols: frozenShown(colAxis, s.frozen.cols, viewW) }
-  rowAxis.count = Math.max(s.rows + (s.done ? 20 : 1), Math.ceil(viewH / rowAxis.def) + 1, frozen.rows + 1, sel.fr + 2, drawn.rows + 1)
+  rowAxis.count = Math.max(s.rows + (s.done ? 20 : 1), rowAxis.end(), Math.ceil(viewH / rowAxis.def) + 1, frozen.rows + 1, sel.fr + 2, drawn.rows + 1)
   colAxis.count = Math.max(s.cols + 3, 26, Math.ceil(viewW / Math.max(1, colAxis.def)) + 1, frozen.cols + 1, sel.fc + 2, drawn.cols + 1)
   const frozenW = colAxis.pos(frozen.cols)
   const frozenH = rowAxis.pos(frozen.rows)
@@ -2220,7 +2234,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   useEffect(() => {
     if (frozen.rows) store.ensure(sheet, rowAxis.skip, frozen.rows - 1)
     store.ensure(sheet, Math.max(0, r0 - margin), r1 + Math.max(40, margin))
-    for (const m of visMerges) if (m.r0 < r0) store.ensure(sheet, m.r0, m.r0)
+    // (what a merged cell shows is in its first row: above the view, or hidden in a stretch that is not read whole)
+    for (const m of visMerges) store.ensure(sheet, m.r0, m.r0)
   })
 
   useEffect(() => {
@@ -2394,7 +2409,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     let grew = false
     const fit: { r: number; base: number; cells: CellOut[]; setRows?: boolean }[] = []
     for (const [a, b] of [[rowAxis.skip, frozen.rows - 1], [Math.max(frozen.rows, r0 - margin), Math.min(rowAxis.count - 1, r1 + margin)]]) {
-      for (let r = a; r <= b; r++) {
+      for (const r of rowAxis.shown(a, b)) {
         const block = s.blocks.get(Math.floor(r / BLOCK))
         if (!block || block.stale || (!block.complete && !block.rows.has(r))) continue
         // (a hidden row is not fitted: it would show again)
@@ -2413,7 +2428,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (held) {
       // (read and fitted: the view is held by what is in it again. Rows past the sheet's last are never asked for)
       let read = true
-      for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(Math.min(r1, s.rows - 1) / BLOCK); b++) read &&= s.blocks.has(b) && !s.blocks.get(b)!.stale
+      for (const b of blocksOf(rowAxis, r0, Math.min(r1, s.rows - 1))) read &&= s.blocks.has(b) && !s.blocks.get(b)!.stale
       if (read) pin.current = null
     }
     if (!grew) return
@@ -2599,23 +2614,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the lines of the borders about the cells [rr0, rr1] × [cc0, cc1] */
   function edges(rr0: number, rr1: number, cc0: number, cc1: number, rowSide: [number, number], colSide: [number, number], ox: number, oy: number): Line[] {
     // the shown rows / columns, with the one before and the one after
-    const shown = (axis: Axis, a: number, b: number) => {
-      let before = a - 1
-      while (before >= 0 && !axis.size(before)) before--
-      const list = [before]
-      for (let i = a; i <= b; i++) if (axis.size(i)) list.push(i)
-      let after = b + 1
-      while (after < MAX_ROWS && !axis.size(after)) after++
-      list.push(after)
-      return list
-    }
+    const shown = (axis: Axis, a: number, b: number) => [axis.prev(a - 1), ...axis.shown(a, b), Math.min(MAX_ROWS, axis.next(b + 1))]
     const rows = shown(rowAxis, rr0, rr1)
     const cols = shown(colAxis, cc0, cc1)
     const near = s.merges.filter((m) => m.r1 >= rows[0] && m.r0 <= rows[rows.length - 1] && m.c1 >= cols[0] && m.c0 <= cols[cols.length - 1])
     const merged = new Map<number, Merge>()
     for (const m of near)
-      for (let r = Math.max(m.r0, rows[0]); r <= Math.min(m.r1, rows[rows.length - 1]); r++)
-        for (let c = Math.max(m.c0, cols[0]); c <= Math.min(m.c1, cols[cols.length - 1]); c++) merged.set(r * 16384 + c, m)
+      for (const r of rowAxis.shown(Math.max(m.r0, rows[0]), Math.min(m.r1, rows[rows.length - 1])))
+        for (const c of colAxis.shown(Math.max(m.c0, cols[0]), Math.min(m.c1, cols[cols.length - 1]))) merged.set(r * 16384 + c, m)
     const own = (r: number, c: number, side: Side) => {
       const said = store.look(sheet, r, c)?.css
       return lineOf(said?.[side] !== undefined ? said : styles[styleAt(r, c)], side)
@@ -2673,8 +2679,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const m of visMerges) {
       if (m.r1 < rr0 || m.r0 > rr1 || m.c1 < cc0 || m.c0 > cc1) continue
       anchors.push(m)
-      for (let r = Math.max(m.r0, rr0); r <= Math.min(m.r1, rr1); r++)
-        for (let c = Math.max(m.c0, cc0); c <= Math.min(m.c1, cc1); c++) covered.add(r * 16384 + c)
+      for (const r of rowAxis.shown(Math.max(m.r0, rr0), Math.min(m.r1, rr1)))
+        for (const c of colAxis.shown(Math.max(m.c0, cc0), Math.min(m.c1, cc1))) covered.add(r * 16384 + c)
     }
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
@@ -2866,12 +2872,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // the places without a cell in rows / columns that have a format of their own show it (a fill, borders)
     const block = (r: number) => s.blocks.get(Math.floor(r / BLOCK))
     if (s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
-      for (let r = rr0; r <= rr1; r++) {
+      for (const r of rowAxis.shown(rr0, rr1)) {
         const own = block(r)?.own.get(r)
         if (!own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
         const row = store.drawnRow(sheet, r)
         const has = row?.length ? new Set(row.map((x) => x[0])) : undefined
-        for (let c = cc0; c <= cc1; c++) {
+        for (const c of colAxis.shown(cc0, cc1)) {
           if (has?.has(c) || covered.has(r * 16384 + c)) continue
           const st = own || store.placeStyle(sheet, r, c)
           if ((st && shows(styles[st])) || store.look(sheet, r, c)) out.push(cellEl(r, [c, '', st, 0]))
@@ -2879,7 +2885,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
     }
     const near = s.merges.filter((m) => m.r1 >= rr0 && m.r0 <= rr1)
-    for (let r = rr0; r <= rr1; r++) {
+    for (const r of rowAxis.shown(rr0, rr1)) {
       const row = store.drawnRow(sheet, r)
       if (!row) continue
       const { cells, at, stops } = rowIndex(row)
@@ -2904,7 +2910,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (right !== undefined && right > cc1 + after) draw(at.get(right)!)
     }
     // a cell that holds nothing but its sparkline is painted for it, under the texts that run over it
-    for (let r = rr0; sparks.rows.size && r <= rr1; r++) {
+    for (const r of sparks.rows.size ? rowAxis.shown(rr0, rr1) : []) {
       for (const c of sparks.rows.get(r)?.keys() ?? []) {
         if (c < cc0 || c > cc1 || covered.has(r * 16384 + c) || painted.get(r)?.includes(c)) continue
         out.push(cellEl(r, [c, '', store.placeStyle(sheet, r, c), 0]))
@@ -2914,8 +2920,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (s.gridLines) {
       // under the cells: a fill covers them, and those a text runs over are left out
       const lines: ReactNode[] = []
-      for (let r = rr0; r <= rr1; r++) lines.push(<div key={'h' + r} className="de-gl-h" style={{ top: rowAxis.pos(r + 1) - oy - 1 }} />)
-      for (let c = cc0; c <= cc1; c++) {
+      for (const r of rowAxis.shown(rr0, rr1)) lines.push(<div key={'h' + r} className="de-gl-h" style={{ top: rowAxis.pos(r + 1) - oy - 1 }} />)
+      for (const c of colAxis.shown(cc0, cc1)) {
         const x = colAxis.pos(c + 1) - ox - 1
         const rows = crossed.get(c)
         if (!rows) {
@@ -3080,7 +3086,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const flt = s.filter
     if (flt && flt.range.r0 >= rr0 && flt.range.r0 <= rr1 && rowAxis.size(flt.range.r0) > 0) {
       const fr0 = flt.range.r0
-      for (let c = Math.max(cc0, flt.range.c0); c <= Math.min(cc1, flt.range.c1); c++) {
+      for (const c of colAxis.shown(Math.max(cc0, flt.range.c0), Math.min(cc1, flt.range.c1))) {
         const sz = Math.min(18, rowAxis.size(fr0) - 2, colAxis.size(c) - 2)
         if (sz < 8) continue
         const on = flt.cols.includes(c)
@@ -3177,9 +3183,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   function colHeaders(key: string, cc0: number, cc1: number, ox: number, left: number, w: number) {
     if (w <= 0) return null
     const out: ReactNode[] = []
-    for (let c = cc0; c <= cc1; c++) {
+    for (const c of colAxis.shown(cc0, cc1)) {
       const cw = colAxis.size(c)
-      if (!cw) continue
       out.push(
         <div key={c} data-col={c} role="columnheader" aria-colindex={c + 2} className={rects.some((g) => c >= g.c0 && c <= g.c1) ? 'de-head-c de-head-on' : 'de-head-c'} style={{ [start]: colAxis.pos(c) - ox, top: MH, width: cw, height: headH }}>
           {colName(c)}
@@ -3198,9 +3203,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   function rowHeaders(key: string, rr0: number, rr1: number, oy: number, top: number, h: number) {
     if (h <= 0) return null
     const out: ReactNode[] = []
-    for (let r = rr0; r <= rr1; r++) {
+    for (const r of rowAxis.shown(rr0, rr1)) {
       const rh = rowAxis.size(r)
-      if (!rh) continue
       const owned = ownedBy(r)
       out.push(
         <div key={r} role="row" aria-rowindex={r + 2} aria-owns={owned}>
@@ -4114,13 +4118,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const top = Math.max(from, held)
       const end = axis.pos(top) + view
       let to = (end >= axis.total() ? axis.count : axis.index(end)) - 1
-      while (to > top + 1 && !axis.size(to)) to--
+      if (to > top + 1) to = Math.max(top + 1, axis.prev(to))
       return Math.max(1, to - from)
     }
     const start = axis.pos(from + 1) - view
     let to = start <= 0 ? 0 : axis.index(start - 1) + 1
-    while (to < from - 1 && !axis.size(to)) to++
+    if (to < from - 1) to = Math.min(from - 1, axis.next(to))
     return Math.min(-1, to - from)
+  }
+
+  /**
+   * The row or column a move by `d` from `from` to `to` ends on: `to`, or when that is hidden the next shown one
+   * further on; where none is, the last shown one on the way, else `from`, or when that is hidden (a sheet opens on A1)
+   * the shown one next to it. (What is typed into a hidden cell is not seen.)
+   */
+  const stepped = (axis: Axis, to: number, from: number, d: number): number => {
+    const on = d < 0 ? axis.prev(to) : axis.next(to)
+    if (on >= 0 && on < axis.count) return on
+    const last = from === to ? from : from < to ? Math.max(from, axis.prev(to)) : Math.min(from, axis.next(to))
+    if (!axis.hidden(last)) return last
+    const near = d < 0 ? axis.next(from) : axis.prev(from)
+    return near >= 0 && near < axis.count ? near : from
   }
 
   const moveBy = (dr: number, dc: number, extend: boolean) => {
@@ -4131,12 +4149,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     let c = baseC + dc
     if (m && dr > 0) r = m.r1 + dr
     if (m && dc > 0) c = m.c1 + dc
-    r = Math.max(0, Math.min(rowAxis.count - 1, r))
-    c = Math.max(0, Math.min(colAxis.count - 1, c))
-    while (r > 0 && rowAxis.size(r) === 0 && dr < 0) r--
-    while (rowAxis.size(r) === 0 && r < rowAxis.count - 1) r++
-    while (c > 0 && colAxis.size(c) === 0 && dc < 0) c--
-    while (colAxis.size(c) === 0 && c < colAxis.count - 1) c++
+    r = stepped(rowAxis, Math.max(0, Math.min(rowAxis.count - 1, r)), baseR, dr)
+    c = stepped(colAxis, Math.max(0, Math.min(colAxis.count - 1, c)), baseC, dc)
     if (extend) extendTo(r, c, { dr, dc })
     else moveTo(r, c)
     scrollIntoView(r, c)
@@ -4166,12 +4180,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * cell that does not show.)
    */
   const shownOn = (axis: Axis, to: number, from: number): number => {
-    const back = to >= from ? -1 : 1
-    let i = to
-    while (axis.size(i) === 0 && i !== from && i + back >= 0 && i + back < axis.count) i += back
+    const on = to >= from ? axis.prev(to) : axis.next(to)
+    if (to >= from ? on >= from : on <= from) return on
     // (none on the way: the first one past it)
-    while (axis.size(i) === 0 && i - back >= 0 && i - back < axis.count) i -= back
-    return i
+    return to >= from ? Math.min(axis.count - 1, axis.next(from)) : Math.max(0, axis.prev(from))
   }
 
   const gotoCell = (r: number, c: number, extend: boolean) => {
@@ -4406,7 +4418,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const range of Array.isArray(ranges) ? ranges : [ranges]) {
       // (not asked of the blocks: the edit just laid out may have dropped them all)
       if (s.setRows) found.push([range.r0, range.r1])
-      else for (const m of s.merges) if (m.r0 >= range.r0 && m.r0 <= range.r1 && m.c0 <= range.c1 && m.c1 >= range.c0) found.push([m.r0, m.r0])
+      else for (const m of s.merges) if (m.r1 === m.r0 && m.r0 >= range.r0 && m.r0 <= range.r1 && m.c0 <= range.c1 && m.c1 >= range.c0) found.push([m.r0, m.r0])
     }
     // (joined where they touch or overlap: a row is read and measured once, however many ranges hold it)
     const spans: [number, number][] = []
@@ -4416,22 +4428,30 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       else spans.push([r0, r1])
     }
     if (!spans.length) return
-    await fit('row', undefined, async (go) => {
+    const measure = async (go: () => Promise<boolean>): Promise<SheetOp | 'widened' | undefined> => {
       const live = s
       /** rows one after another of one height are one entry */
       const sizes: [number, number, number][] = []
       // to the last row that holds something or has a height of its own: a column selected whole ends far past it
       let end = live.rows - 1
       for (const r of live.rowBase.keys()) if (r > end) end = r
+      /** the widths the text was first wrapped in, by column */
+      const widths = new Map<number, number>()
+      const widthOf = (c: number) => {
+        const w = live.colAxis.own(c)
+        if (!widths.has(c)) widths.set(c, w)
+        return w
+      }
+      const widened = () => [...widths].some(([c, w]) => live.colAxis.own(c) !== w)
       for (const [r0, r1] of spans) {
-        for (let from = r0; from <= Math.min(r1, end); from += FIT_CHUNK) {
+        // (hidden rows are not fitted: a long stretch of them is not read either)
+        for (let from = live.rowAxis.next(r0, 0); from <= Math.min(r1, end) && !widened(); from = live.rowAxis.next(from + FIT_CHUNK, 0)) {
           const last = Math.min(r1, end, from + FIT_CHUNK - 1)
           const own = new Set<number>()
           const held = await rowsOf(from, last, own)
-          for (let r = from; r <= last; r++) {
+          for (let r = live.rowAxis.next(from, 0); r <= last; r = live.rowAxis.next(r + 1, 0)) {
             if (!(await go())) return
             const cells = held.get(r) ?? []
-            if (live.rowAxis.hidden(r)) continue
             let h = 0
             // whether the row is one that is not fitted by itself, and needs its height written
             let unfitted = live.setRows
@@ -4448,19 +4468,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 const px = fontPx(css.fontSize, basePx)
                 if (fontRowHeight(px, basePx)) line = Math.max(line, Math.ceil(px * 1.2) + 3)
               }
-              if (!text) continue
+              if (!text || (!css.textRotate && css.whiteSpace !== 'pre-wrap')) continue
+              const merge = live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1)
+              // (a cell merged over several rows has them all to show its text: it says the height of none)
+              if (merge && merge.r1 > merge.r0) continue
               if (css.textRotate) {
                 const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
                 h = Math.max(h, turned)
-                if (!own.has(r) && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
-              } else if (css.whiteSpace === 'pre-wrap') {
+                if (!own.has(r) && cellAsks('turned', merge, false)) now = Math.max(now, turned)
+              } else {
                 // (a merged cell has the width of all its columns; with all of them hidden it shows nothing to make room for)
-                const merge = live.merges.find((m) => m.r0 === r && m.c0 === c)
-                let width = live.colAxis.own(c)
-                for (let k = c + 1; merge && k <= merge.c1; k++) width += live.colAxis.own(k)
-                if (merge && !width) continue
+                const across = merge && merge.c0 === c ? merge : undefined
+                let width = widthOf(c)
+                for (let k = c + 1; across && k <= across.c1; k++) width += widthOf(k)
+                if (across && !width) continue
                 h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - 6, kind !== 1))
-                unfitted ||= kind !== 1 && !!merge
+                unfitted ||= kind !== 1 && !!across
               }
             }
             h = Math.max(h, line)
@@ -4473,7 +4496,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           }
         }
       }
-      if (sizes.length) return { op: 'rowHeights', rows: sizes, ...(joins === undefined ? {} : { joins }) }
+      if (widened()) return 'widened'
+      return sizes.length ? { op: 'rowHeights', rows: sizes, ...(joins === undefined ? {} : { joins }) } : undefined
+    }
+    // (a column made wider or narrower meanwhile wraps the text another way: measured again, for the widths of now)
+    await fit('row', undefined, async (go) => {
+      let op = await measure(go)
+      while (op === 'widened') op = await measure(go)
+      return op
     })
   }
 
@@ -5980,9 +6010,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /**
    * After Replace of the one cell `m`, the `at`th match: the search goes on behind it, also when it still matches (cat
-   * replaced by cats). Asked of the worker for the sheet as it is now: the count shown may still be that of before.
+   * replaced by cats); before it when the matches were being gone through upward (`back`). Asked of the worker for the
+   * sheet as it is now: the count shown may still be that of before.
    */
-  const findOn = async (m: FindMatch, at: number) => {
+  const findOn = async (m: FindMatch, at: number, back: boolean) => {
     const opts = { ...findOpts, shown: store.signs }
     let stays = false
     /** rows of a sheet still being read are yet to be searched */
@@ -5998,11 +6029,40 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         r0 = res.rows
       }
     }
-    let next = await first(m.r, (x) => x.r > m.r || x.c > m.c)
-    // (none among the rows read, and more to come: the first of the sheet is not the next one)
-    const waits = !next && more
-    const idx = next || waits ? at + (stays ? 1 : 0) : 0
-    if (!waits) next ??= await first(0, () => true)
+    /** the match before `m`, else the last one (`m` itself where no other is left), and its place among them */
+    const previous = async (): Promise<[FindMatch | undefined, number]> => {
+      const before = (x: FindMatch) => x.r < m.r || (x.r === m.r && x.c < m.c)
+      let found: FindMatch | undefined
+      let self: FindMatch | undefined
+      let n = 0
+      for (let r0 = 0; ; ) {
+        const res = await client.call('xlsx.findPart', place(), find.q, opts, { ms: 50, r0, limit: 20_000 })
+        for (const x of res.matches) {
+          // (past `m` with one before it: that one)
+          if (!before(x) && found && before(found)) return [found, n - 1]
+          if (x.r === m.r && x.c === m.c) {
+            stays = true
+            self = x
+          } else {
+            found = x
+            n++
+          }
+        }
+        // (one after `m` is the last of the sheet: `m` is counted before it, where it still matches)
+        if (res.done || res.rows === r0) return found ? [found, n - 1 + (stays && !before(found) ? 1 : 0)] : [self, 0]
+        r0 = res.rows
+      }
+    }
+    let next: FindMatch | undefined
+    let idx: number
+    if (back) [next, idx] = await previous()
+    else {
+      next = await first(m.r, (x) => x.r > m.r || x.c > m.c)
+      // (none among the rows read, and more to come: the first of the sheet is not the next one)
+      const waits = !next && more
+      idx = next || waits ? at + (stays ? 1 : 0) : 0
+      if (!waits) next ??= await first(0, () => true)
+    }
     // (the bar was closed, or another word typed, meanwhile: nothing is moved)
     if (!findNow.current.open || findNow.current.q !== find.q) return
     setFind((f) => ({ ...f, idx }))
@@ -6815,14 +6875,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             focusGrid()
           }}
           onUndo={(again) => void step(again ? 'redo' : 'undo')}
-          onReplace={async (text, all) => {
+          onReplace={async (text, all, back) => {
             const at = Math.min(find.idx, (found?.total ?? 0) - 1)
             // (all of them needs none held; one of them is asked for where it is not)
             const m = all ? undefined : await finder.current?.matchAt(at).catch(() => undefined)
             if (!all && !m) return
             void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, m && { r: m.r, c: m.c })).then((done) => {
               // (also from a match that is not replaced in, a result of a formula, or Replace would stay on it)
-              if (done && m) void findOn(m, at).catch(() => {})
+              if (done && m) void findOn(m, at, back).catch(() => {})
               if (done && all) {
                 const { cells, left, long } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total, long: undefined }
                 setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left), long && str.xlsx.replaceTooLong(long.slice(0, 3).join(', '), long.length - 3)].filter(Boolean).join(' '))

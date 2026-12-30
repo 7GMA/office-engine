@@ -291,6 +291,12 @@ export class RowAttrMap extends Map<number, RowAttrs> {
   }
 }
 
+/**
+ * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
+ * of an entry. (Under `zeroHeight` an entry that only says the row is shown says much: without it the row is hidden.)
+ */
+export const rowSays = (a: RowAttrs): boolean => a.ht !== undefined || !!a.hidden || !!a.kept || !!a.shown || !!a.x
+
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
@@ -445,6 +451,47 @@ export class SheetData implements MarkHolder {
   customRowH = false
   /** `<sheetFormatPr zeroHeight>`: Excel hides the rows the file has no element for */
   zeroHeight = false
+  /** whether row `r` is hidden; `a`: what is said of it, or would be */
+  rowHidden(r: number, a: RowAttrs | null | undefined = this.rowAttrs.get(r)): boolean {
+    return !!a?.hidden || (this.zeroHeight && !a?.shown)
+  }
+  /** makes row `r` one that is shown: what was noted of hiding it goes */
+  showRow(r: number) {
+    const cur = this.rowAttrs.get(r)
+    if (!cur && !this.zeroHeight) return
+    const { hidden: _h, kept: _k, fold: _f, ...rest } = cur ?? {}
+    if (this.zeroHeight) rest.shown = true
+    this.keepRow(r, rest)
+  }
+  /** keeps `a` as what is said of row `r`, or nothing where it says nothing (see `rowSays`) */
+  keepRow(r: number, a: RowAttrs) {
+    if (rowSays(a)) this.rowAttrs.set(r, a)
+    else this.rowAttrs.delete(r)
+  }
+  /**
+   * Shows every row from `first` on of a sheet that hides the rows its file does not list: the sheet no longer does,
+   * and those above that did not show are marked hidden instead.
+   */
+  showFrom(first: number) {
+    const above: number[] = []
+    for (let r = 0; r < first; r++) if (this.rowHidden(r)) above.push(r)
+    this.zeroHeight = false
+    for (const [r, a] of this.rowAttrs) {
+      const { shown: _, ...rest } = a
+      if (r >= first) {
+        delete rest.hidden
+        delete rest.kept
+        delete rest.fold
+      }
+      this.keepRow(r, rest)
+      this.dirtyRows.add(r)
+    }
+    for (const r of above) {
+      this.rowAttrs.set(r, { ...this.rowAttrs.get(r), hidden: true })
+      this.dirtyRows.add(r)
+    }
+    this.dirtyView = true
+  }
   frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** the sheet's view shows each formula in place of its value (`showFormulas`) */
@@ -687,13 +734,15 @@ class SheetHandler implements SaxHandler {
         const ht = ooxmlCapped(a.ht, 0, MAX_ROW_HEIGHT_PT)
         const x = keep(a, ROW_KEEP)
         const auto = ht !== undefined && a.customHeight !== '1' && a.customHeight !== 'true'
-        if (hidden || ht !== undefined || x) this.d.rowAttrs.set(this.row, { ht, ...(auto ? { auto } : {}), hidden: hidden || undefined, x })
+        // (where rows without an element are hidden, being there is what shows one)
+        const shown = this.d.zeroHeight && !hidden
+        if (hidden || shown || ht !== undefined || x) this.d.rowAttrs.set(this.row, { ht, ...(auto ? { auto } : {}), hidden: hidden || undefined, x, ...(shown ? { shown: true as const } : {}) })
         this.rowHasHt = hidden || ht !== undefined
         this.rowMaxPt = 0
         if (hidden) this.newSizes.push([this.row, 0])
-        else if (ht !== undefined) {
-          const px = Math.round((ht * 4) / 3)
-          if (px !== this.d.defaultRowH) this.newSizes.push([this.row, px])
+        else if (ht !== undefined || shown) {
+          const px = ht !== undefined ? Math.round((ht * 4) / 3) : this.d.defaultRowH
+          if (px !== this.d.defaultRowH || shown) this.newSizes.push([this.row, px])
         }
         return
       }
@@ -1087,10 +1136,22 @@ class SstHandler implements SaxHandler {
   private runs: TextRun[] | null = null
   private run: TextRun | null = null
   private inPr = false
-  constructor(private color: (a: Attrs) => string | undefined = () => undefined) {}
-  open(name: string, a: Attrs): boolean | void {
+  /** the content of the strings of `keep`, by index, as the file has it (but for the phonetic guides) */
+  kept = new Map<number, string>()
+  private raw = ''
+  private self = false
+  constructor(
+    private color: (a: Attrs) => string | undefined = () => undefined,
+    private keep?: Set<number>,
+  ) {}
+  open(name: string, a: Attrs, selfClosing = false): boolean | void {
+    if (this.keep?.has(this.strings.length) && name !== 'si' && name !== 'rPh' && name !== 'phoneticPr') {
+      this.raw += openTag(name, a, selfClosing)
+      this.self = selfClosing
+    }
     if (name === 'si') {
       this.cur = ''
+      this.raw = ''
       this.runs = null
     } else if (name === 't') {
       this.capture = true
@@ -1117,11 +1178,16 @@ class SstHandler implements SaxHandler {
     }
   }
   close(name: string): void {
+    if (this.keep?.has(this.strings.length) && name !== 'si' && name !== 'rPh' && name !== 'phoneticPr') {
+      this.raw += this.self ? '' : `</${name}>`
+      this.self = false
+    }
     if (name === 't') this.capture = false
     else if (name === 'rPr') this.inPr = false
     else if (name === 'r') this.run = null
     else if (name === 'si') {
       const runs = this.runs?.filter((r) => r.t)
+      if (this.keep?.has(this.strings.length)) this.kept.set(this.strings.length, this.raw)
       // (a string of one font is a plain one)
       if (runs?.some((r) => r.own)) this.rich.set(this.strings.length, runs.map((r) => ({ ...r, t: decodeX(r.t) })))
       this.strings.push(decodeX(this.cur))
@@ -1129,6 +1195,7 @@ class SstHandler implements SaxHandler {
     }
   }
   text(t: string): void {
+    if (this.keep?.has(this.strings.length)) this.raw = held(this.raw, escText(t))
     if (!this.capture) return
     this.cur = held(this.cur, t)
     if (this.runs?.length) this.runs[this.runs.length - 1].t += t
@@ -1517,7 +1584,7 @@ export class XlsxWorkbook {
     for (const [i, a] of d.rowAttrs) {
       const level = Math.min(7, Number(a.x?.outlineLevel) || 0)
       const collapsed = a.x?.collapsed === '1' || a.x?.collapsed === 'true'
-      if (level > 0 || collapsed) rows.push({ i, level, collapsed, hidden: !!a.hidden, px: a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(i) ?? d.defaultRowH) })
+      if (level > 0 || collapsed) rows.push({ i, level, collapsed, hidden: d.rowHidden(i, a), px: a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(i) ?? d.defaultRowH) })
     }
     return rows.sort((a, b) => a.i - b.i)
   }
@@ -1677,6 +1744,15 @@ export class XlsxWorkbook {
       this.inlineRuns.set(x, runs)
     }
     return runs ?? undefined
+  }
+
+  /** the content of the `<si>` of each shared string in `of`, as the file has it: read again, for the few asked */
+  async sharedRuns(of: Set<number>): Promise<Map<number, string>> {
+    const rel = relOfType(this.rels, 'sharedStrings')
+    if (!of.size || !rel || !this.pkg.has(rel.target)) return new Map()
+    const h = new SstHandler((a) => this.runColor(a), of)
+    await parseXmlStream(await this.pkg.stream(rel.target), h)
+    return h.kept
   }
 
   private loadSst(onProgress?: (loaded: number, total: number) => void): Promise<void> {
@@ -1855,10 +1931,7 @@ export class XlsxWorkbook {
       // what computing them built (a parsed formula per cell) is not kept for a document that may only be read
       this.calc.invalidate(true)
       // the sheets shown meanwhile show the values as they are now
-      for (const i of sheets) {
-        const d = this.sheetsData.get(i)
-        if (d?.done) this.onValues?.({ ...this.snapshot(i, d, [], false), recalc: true })
-      }
+      this.valuesChanged(sheets)
     }
     // one at a time; a sheet read after a pass (added, imported) gets the next
     const next = (this.stale ?? Promise.resolve()).then(run, run)
@@ -1867,6 +1940,14 @@ export class XlsxWorkbook {
       if (this.stale === next) this.stale = undefined
     })
     return next
+  }
+
+  /** tells the views that formulas of `sheets` were computed outside an edit */
+  valuesChanged(sheets: Iterable<number>) {
+    for (const i of sheets) {
+      const d = this.sheetsData.get(i)
+      if (d?.done) this.onValues?.({ ...this.snapshot(i, d, [], false), recalc: true })
+    }
   }
 
   /** resolves once the values being computed after reading sheets are in (`computeStale`) */
@@ -1891,6 +1972,7 @@ export class XlsxWorkbook {
       p.colInfo = d.colInfo
       p.defaultColW = d.defaultColW
       p.defaultRowH = d.defaultRowH
+      if (d.zeroHeight) p.zeroHeight = true
       p.frozen = d.frozen
       p.gridLines = d.gridLines
       p.showFormulas = d.showFormulas
@@ -2147,7 +2229,7 @@ export class XlsxWorkbook {
     // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
     let lost = 0
     const scan = (cols: [number, number][], r: number, row: unknown[]) => {
-      if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
+      if (hiddenRows && filteredRow(filters, r, d.rowHidden(r))) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         if (!inColumns(cols, c)) continue
@@ -2286,7 +2368,7 @@ export class XlsxWorkbook {
       for (let r = start; r <= limit; r++) {
         if (d.pages) await this.ensure(d, r, r)
         if (!held(r, c, c).size) break
-        if (filteredRow(lists, r, !!d.rowAttrs.get(r)?.hidden)) continue
+        if (filteredRow(lists, r, d.rowHidden(r))) continue
         const now = held(r, range.c0, range.c1)
         if (over && [...now].some((x) => !over!.has(x))) break
         over = now
@@ -2880,7 +2962,7 @@ function hiding(runs: CondRun[], cols: number[]): CondRun[] {
 /** pixel heights of every non-default row: explicit heights / hidden rows win over font-grown ones */
 export function rowSizesOf(d: SheetData): [number, number][] {
   const out: [number, number][] = []
-  for (const [r, px] of d.autoRowH) if (!d.rowAttrs.has(r)) out.push([r, px])
-  for (const [r, a] of d.rowAttrs) if (a.ht !== undefined || a.hidden || d.autoRowH.has(r)) out.push([r, a.hidden ? 0 : a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(r) ?? d.defaultRowH)])
+  for (const [r, px] of d.autoRowH) if (!d.rowAttrs.has(r) && !d.zeroHeight) out.push([r, px])
+  for (const [r, a] of d.rowAttrs) if (a.ht !== undefined || a.hidden || a.shown || d.autoRowH.has(r)) out.push([r, d.rowHidden(r, a) ? 0 : a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(r) ?? d.defaultRowH)])
   return out
 }

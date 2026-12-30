@@ -257,15 +257,11 @@
  * - 121: a copy that reads a very large CSV in pages applies what only a sheet held whole can do (rows and columns
  *   inserted or deleted, rows sorted or written past what it may hold), and nobody asks for the first while their own
  *   copy reads it so: see `WHOLE_REV`
+ * - 122: *Replace* in a cell whose text has parts with fonts of their own keeps those parts (`replaceInRuns`): a copy of
+ *   before would make the cell plain. A sheet that hides the rows its file does not list (`zeroHeight`) hides them, its
+ *   digest tells which were shown since, and unhiding all from a row on says so of the sheet
  */
-export const OPS_REV = 121
-
-/**
- * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
- * the room. An operation of before may have come from such a copy, and then came to nothing in it and in every other
- * that read the file so: it does so still in one that reads it in pages. (Who had the sheet whole moved the rows.)
- */
-export const WHOLE_REV = 121
+export const OPS_REV = 122
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
