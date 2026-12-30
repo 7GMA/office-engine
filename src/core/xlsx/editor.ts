@@ -62,8 +62,9 @@ import { rowSays,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
+import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, FAULT_MESSAGE, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 import { replaceInRuns } from './runs'
 
@@ -475,6 +476,8 @@ interface InputContext {
   locale?: string
   /** the year of a date typed without one; 0: not typed now (see `SetOptions.year`) */
   year: number
+  /** what a formula typed here is read with */
+  book?: Book
 }
 
 /** `SetOptions` of a shared edit: `given`, its inputs say what they were read as where they were typed */
@@ -528,19 +531,19 @@ function amountFormat(n: TypedNumber): string {
 
 /** whether text reads as a formula that reads a cell or calls a function (what makes "+A1+B1" one, and not "-5" or "- item") */
 /**
- * A formula as it is entered: with the parentheses it leaves open closed ("=SUM(A1:A3" → "=SUM(A1:A3)", as Excel
- * does). Undefined when it does not parse: one that ends where something must follow ("=1+", "=A1&", "=\"open text")
- * is not a formula yet, and one with a mistake before its end ("=A1+*2", "=)") is one the file cannot hold, as Excel
- * repairs such a file (`parseInput`). Either is kept as the text typed.
+ * A formula with the parentheses it leaves open closed ("=SUM(A1:A3" → "=SUM(A1:A3)", as Excel does), and what was
+ * meant written as Excel reads it (`plainSigns`). Undefined when it does not parse: one that ends where something must
+ * follow ("=1+", "=A1&", "=\"open text") is not a formula yet, and one with a mistake before its end ("=A1+*2", "=)")
+ * is one the file cannot hold, as Excel repairs such a file (`parseInput`).
  */
-function typedFormula(f: string): string | undefined {
-  let text = f
+function closedFormula(f: string, book?: Book): string | undefined {
+  let text = plainSigns(f, book)
   for (let closed = 0; closed <= 64; closed++) {
     try {
       parseFormula(text)
-      return text
+      return renameCellNames(text)
     } catch (e) {
-      if (!(e instanceof FormulaSyntaxError)) return f
+      if (!(e instanceof FormulaSyntaxError)) return text
       // an open text, a mistake or a token where none may be: as typed it is no formula that reads
       if (e.message === 'unterminated string' || e.pos !== -1) return undefined
       // (-1: the formula ended where more was expected: an argument list or a group left open, or an operator with nothing after it)
@@ -548,6 +551,24 @@ function typedFormula(f: string): string | undefined {
     }
   }
   return undefined
+}
+
+/** a formula as it is entered. Undefined when it is none that Excel reads (`excelFault`): it is kept as the text typed. */
+function typedFormula(f: string, book?: Book): string | undefined {
+  const text = closedFormula(f, book)
+  return text === undefined || excelFault(text, book) ? undefined : text
+}
+
+/** why a typed input is no formula Excel takes, where there is something to say of it (`input` as typed) */
+function faultOf(input: string, book: Book): string | undefined {
+  if (!/^[=+\-@]/.test(input.startsWith('=') ? input : input.trim()) || SIGNED_TIME.test(input.trim())) return undefined
+  const t = input.startsWith('=') ? input.slice(1) : input.trim().replace(/^@/, '')
+  // (only what would be taken for a formula: "- item" and "-5" are not asked about)
+  if (!input.startsWith('=') && !readsOrCalls(t)) return undefined
+  const f = closedFormula(t, book)
+  const fault = f === undefined ? undefined : excelFault(f, book)
+  if (!fault || fault.kind === 'grammar') return undefined
+  return fault.name === undefined ? FAULT_MESSAGE[fault.kind] : `${fault.name}: ${FAULT_MESSAGE[fault.kind]}`
 }
 
 /** what a formula holds of a limit it breaks: the deepest run of functions inside one another, and the first limit broken */
@@ -655,7 +676,7 @@ function readsOrCalls(text: string): boolean {
 function isFormulaTyped(input: string): boolean {
   if (input.startsWith('=')) return true
   const t = input.trim()
-  return t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && readsOrCalls(t[0] === '@' ? t.slice(1) : t)
+  return t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && !SIGNED_TIME.test(t) && readsOrCalls(t[0] === '@' ? t.slice(1) : t)
 }
 
 /** whether `text` is a sum or a product of numbers as written ("+1+1", "-5+3"), which Excel enters as a formula */
@@ -763,7 +784,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // an apostrophe marks what follows as text, and is no part of it
   if (input.startsWith("'") && ctx.year !== 0) return { e: [T_STR, input.slice(1), style], quote: true }
   if (input.startsWith('=') && input.length > 1) {
-    const f = typedFormula(input.slice(1))
+    const f = typedFormula(input.slice(1), ctx.book)
     // not a formula yet ("=1+"): the text typed, which a file can hold (a formula that does not read cannot: Excel repairs the file)
     return f === undefined ? { e: [T_STR, input, style] } : { e: [T_STR, '=' + f, style], f }
   }
@@ -771,10 +792,12 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   const general = !ctx.fmt || /^general$/i.test(ctx.fmt)
   // "+A1+B1", "-A1", "@SUM(A1:A3)": a formula as a numeric keypad (or Lotus) starts one. Only what reads a cell or
   // calls a function: "-5" is a number, "- item" and "+84 912 345 678" are text.
-  if (t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@')) {
-    const f = t[0] === '@' ? t.slice(1) : t
+  // ("-5:00" is an offset from a time, not the rows 5 to 0)
+  if (t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && !SIGNED_TIME.test(t)) {
+    const typed = t[0] === '@' ? t.slice(1) : t
+    const f = asExcel(typed, ctx.book)
     // (+1-800-555-1234, +84-91-234-5678: a phone number, which Excel would take for a sum)
-    if (readsOrCalls(f) || (t[0] !== '@' && ctx.year !== 0 && !isPhone(t) && !readTyped(t, ctx.locale) && sumsNumbers(f, numberSyntax(ctx.locale).decimal))) return { e: [T_STR, '=' + f, style], f }
+    if ((readsOrCalls(typed) || (t[0] !== '@' && ctx.year !== 0 && !isPhone(t) && !readTyped(t, ctx.locale) && sumsNumbers(typed, numberSyntax(ctx.locale).decimal))) && !excelFault(f, ctx.book)) return { e: [T_STR, '=' + f, style], f }
   }
   if (ERROR_INPUT.test(t)) return { e: [T_ERR, t.toUpperCase(), style] }
   // a number in the separators of the locale it is typed in (a number too large to be one, 1e999, stays the text
@@ -835,7 +858,7 @@ function reading(input: string, p: Parsed, dayFirst?: boolean): { input: string;
  * The cell for an input that says what it was read as: nothing of the text is read with this machine's data. What it
  * says comes from another machine and is checked: a reading that is none leaves the input as text.
  */
-function readInput(input: string, read: unknown, style: number, fmt: string): Parsed {
+function readInput(input: string, read: unknown, style: number, fmt: string, book: Book): Parsed {
   if (input === '') return { e: style ? [T_EMPTY, '', style] : null }
   const text: Parsed = { e: [T_STR, input, style] }
   // (formatted as Text meanwhile: it holds text)
@@ -853,7 +876,7 @@ function readInput(input: string, read: unknown, style: number, fmt: string): Pa
     case "'":
       return { ...text, quote: true }
     case 'f': {
-      const f = input.startsWith('=') && input.length > 1 ? typedFormula(input.slice(1)) : undefined
+      const f = input.startsWith('=') && input.length > 1 ? typedFormula(input.slice(1), book) : undefined
       return f === undefined ? text : { e: [T_STR, `=${f}`, style], f }
     }
     default:
@@ -2363,8 +2386,8 @@ export class XlsxEditor {
       const no = await this.pastedBelow(sheet, inputs)
       if (no || !opts.validate) return no
     }
-    // (first the limits of a formula: a file that holds one over them is one Excel repairs)
-    const formulas = inputs.filter(({ input }) => maybeOver(input))
+    // (first what Excel cannot read of a formula, and its limits: a file that holds such a one is one Excel repairs)
+    const formulas = inputs.filter(({ input }) => maybeOver(input) || (input.length > 1 && /^\s*[=+\-@]/.test(input)))
     if (formulas.length) {
       await this.ready()
       const d = this.sheet(sheet)
@@ -2375,7 +2398,7 @@ export class XlsxEditor {
         const ctx = this.inputContext(st, opts)
         // (a cell formatted as Text takes a formula as the text it is)
         if (ctx.fmt === '@') continue
-        if (!said.has(input)) said.set(input, overExcelLimit(input, parseInput(input, st, ctx).f))
+        if (!said.has(input)) said.set(input, (maybeOver(input) ? overExcelLimit(input, parseInput(input, st, ctx).f) : undefined) ?? faultOf(input, ctx.book!))
         const message = said.get(input)
         if (message) return { r, c, message }
       }
@@ -2458,7 +2481,7 @@ export class XlsxEditor {
   }
 
   private inputContext(st: number, opts: SetOptions): InputContext {
-    return { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear() }
+    return { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -2676,7 +2699,7 @@ export class XlsxEditor {
       if (input !== '' && input[0] !== "'" && isHeader(r, c)) p = { e: [T_STR, input, st] }
       else if (asText?.has(key) && input !== '') p = { e: [T_STR, input, st], quote: true }
       else if (carried) {
-        p = readInput(input, x.read, st, xfs[st]?.numFmt ?? '')
+        p = readInput(input, x.read, st, xfs[st]?.numFmt ?? '', this.wb.formulaBook())
         // (a number that came with its format: the cell gets it, whatever format it has here)
         if (p.e?.[0] === T_NUM && typeof fmt === 'string' && fmt && fmt.length <= 255) p.want = fmt
       }
@@ -3174,9 +3197,10 @@ export class XlsxEditor {
     if (calc && calc.r >= first && calc.r <= end && calc.c >= t.c0 && calc.c <= to.c1 && !d.dynamic.has(calc.r * MAX_COL + calc.c)) {
       // (the cell typed holds it already; a sort made at the same moment may have moved it, and the rest is relative)
       for (let r = first; r <= end; r++) if (!filled(r, calc.c)) fill(r, calc.c, translateFormula(calc.f, r - calc.r, 0))
-      const own = withFunctionPrefixes(translateFormula(calc.f, first - calc.r, 0), t.name)
+      const column = formulaForFile(translateFormula(calc.f, first - calc.r, 0), this.wb.formulaBook(), t.name)
+      const own = 'f' in column ? column.f : null
       const had = calcs[calc.c - t.c0] ?? null
-      if (own !== had) {
+      if (own !== null && own !== had) {
         formulas.set(calc.c - t.c0, own)
         set.push([calc.c, had, own])
       }
@@ -4920,7 +4944,7 @@ export class XlsxEditor {
         if (op.rule) {
           // the list these cells all had, edited: its messages are the file's own, and stay
           const had = validationAt(d.validations, R.r0, R.c0)
-          next.push(listValidation(R, op.rule, had?.ranges.some((g) => g.r0 <= R.r0 && g.r1 >= R.r1 && g.c0 <= R.c0 && g.c1 >= R.c1) ? had : undefined))
+          next.push(listValidation(R, op.rule, had?.ranges.some((g) => g.r0 <= R.r0 && g.r1 >= R.r1 && g.c0 <= R.c0 && g.c1 >= R.c1) ? had : undefined, this.wb.formulaBook()))
         }
         // nothing to take away: nothing to undo either
         else if (next.length === d.validations.length && next.every((v, i) => v === d.validations[i])) return { sheet, range }
@@ -7211,6 +7235,10 @@ async function dropUnusedPivotCaches(pkg: XlsxWorkbook['pkg'], main: string, roo
   await pkg.removeParts(gone)
 }
 
+/** the error values a `<v>` may hold: of the others (`#SPILL!`, `#CALC!`) Excel writes `#VALUE!` and a rich value beside it */
+const CELL_ERRORS = new Set(['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#GETTING_DATA'])
+const errorValue = (v: unknown) => (CELL_ERRORS.has(String(v)) ? String(v) : '#VALUE!')
+
 /**
  * A cell as the model has it. What the file held of it that the model has no place for (`d.xtra`: the metadata of a
  * rich value, the runs of an inline string, a data table, the always-calculate flags of a formula) is written back
@@ -7240,10 +7268,13 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
     if (dynamic) s += ` cm="${wb.dynamicRecord}"`
     // (one cell is named alone, as Excel names it)
     const cells = arr ? `${colName(arr.c0)}${arr.r0 + 1}${arr.r1 > arr.r0 || arr.c1 > arr.c0 ? `:${colName(arr.c1)}${arr.r1 + 1}` : ''}` : ''
-    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${d.xtra.get(key)?.f ?? ''}>${escText(withFunctionPrefixes(f, f.includes('[') ? tableAt(wb, d, r, c) : undefined))}</${P}f>`
+    const written = formulaForFile(f, wb.formulaBook(), f.includes('[') ? tableAt(wb, d, r, c) : undefined)
+    // (nothing of it that Excel would read: the text stays, and the file opens)
+    if ('text' in written) return `<${P}c r="${ref}"${s} t="inlineStr"><${P}is><${P}t xml:space="preserve">${escText(xText(written.text))}</${P}t></${P}is></${P}c>`
+    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${d.xtra.get(key)?.f ?? ''}>${escText(written.f)}</${P}f>`
     if (t === T_NUM) return `<${P}c r="${ref}"${s}>${fx}<${P}v>${String(v)}</${P}v></${P}c>`
     if (t === T_BOOL) return `<${P}c r="${ref}"${s} t="b">${fx}<${P}v>${v ? 1 : 0}</${P}v></${P}c>`
-    if (t === T_ERR) return `<${P}c r="${ref}"${s} t="e">${fx}<${P}v>${escText(String(v))}</${P}v></${P}c>`
+    if (t === T_ERR) return `<${P}c r="${ref}"${s} t="e">${fx}<${P}v>${escText(errorValue(v))}</${P}v></${P}c>`
     // (a formula typed and not computed yet holds its own text as value; a result that starts with "=" is a result)
     if (t === T_STR && String(v) !== '=' + f) return `<${P}c r="${ref}"${s} t="str">${fx}<${P}v>${escText(xText(String(v)))}</${P}v></${P}c>`
     return `<${P}c r="${ref}"${s}>${fx}</${P}c>`
@@ -7264,7 +7295,7 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
     case T_BOOL:
       return `<${P}c r="${ref}"${s} t="b">${dt}<${P}v>${v ? 1 : 0}</${P}v></${P}c>`
     case T_ERR:
-      return `<${P}c r="${ref}"${s} t="e">${dt}<${P}v>${escText(String(v))}</${P}v></${P}c>`
+      return `<${P}c r="${ref}"${s} t="e">${dt}<${P}v>${escText(errorValue(v))}</${P}v></${P}c>`
     case T_DATE:
       return `<${P}c r="${ref}"${s} t="d">${dt}<${P}v>${escText(String(v))}</${P}v></${P}c>`
     default:
@@ -7315,13 +7346,14 @@ const LIST_CHECK_MAX = 100_000
  * The validation that gives the cells of `range` a list. `had`: the list they had, whose messages and alert stay
  * (they are the file's own) where the rule does not say otherwise.
  */
-function listValidation(range: Range, rule: ListRule, had: DataValidation | undefined): DataValidation {
+function listValidation(range: Range, rule: ListRule, had: DataValidation | undefined, book: Book): DataValidation {
   let f1: string
   if (rule.source !== undefined) {
     f1 = rule.source.trim().replace(/^=/, '')
     try {
-      if (!f1) throw new Error('empty')
-      parseFormula(f1)
+      f1 = asExcel(f1, book)
+      // (an array written in the source is no list Excel takes: its values are given as values)
+      if (!f1 || parseFormula(f1).type === 'array' || excelFault(f1, book)) throw new Error('empty')
     } catch {
       throw new Error(LIST_SOURCE_BAD)
     }
@@ -7365,7 +7397,7 @@ function revalue(cell: RNode, e: Entry | null, P: string, wb: XlsxWorkbook) {
   let text: string
   if (t === T_NUM) text = String(v)
   else if (t === T_BOOL) [type, text] = ['b', v ? '1' : '0']
-  else if (t === T_ERR) [type, text] = ['e', String(v)]
+  else if (t === T_ERR) [type, text] = ['e', errorValue(v)]
   else if (t === T_SST || t === T_STR) [type, text] = ['str', t === T_SST ? (wb.sst[v as number] ?? '') : String(v)]
   else return
   setAttr(cell, 't', type)
@@ -7829,7 +7861,14 @@ class RowPatcher {
       return { at, text: /^\s*<([\w.-]+:)?dataValidations\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1dataValidations>)/.exec(xml.slice(at))?.[0] ?? '' }
     }
     const follow = (n: RChild[]) => followRest(n, ...this.followed())
-    let list = this.d.validations
+    // (a rule's formulas as a file holds them: see `ruleForFile`)
+    const tables = this.wb.tables.map((t) => t.name)
+    const book = this.wb.formulaBook()
+    const filed = (f: string | undefined) => (f === undefined ? undefined : ruleForFile(f, tables, book))
+    let list = this.d.validations.map((v) => {
+      const [f1, f2] = [filed(v.f1), filed(v.f2)]
+      return f1 === v.f1 && f2 === v.f2 ? v : { ...v, ...(f1 !== undefined ? { f1 } : {}), ...(f2 !== undefined ? { f2 } : {}) }
+    })
     // the extension list's: the `<ext>` that holds them, as the file has it and as it is now
     const EXT = /<((?:[\w.-]+:)?)ext\b[^>]*>\s*<((?:[\w.-]+:)?)dataValidations\b[^>]*>[\s\S]*?<\/\2dataValidations>\s*<\/\1ext>/
     const held = EXT.exec(source)?.[0]

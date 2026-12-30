@@ -6,6 +6,10 @@
  * functions get the `_xlfn.` prefix Excel stores them with.
  */
 import { dict } from '../../dict'
+import { foreignFormula } from '../../xlsx/formula/excel'
+import { quoteSheet } from '../../xlsx/formula/refs'
+
+export { quoteSheet }
 
 /** Excel 2010+ functions: stored with `_xlfn.` (or `_xlfn._xlws.`) in XLSX */
 const XLFN = new Set(
@@ -46,12 +50,6 @@ export function excelFunction(name: string): string {
   // and functions Excel does not have (ORG.OPENOFFICE.…) the way it keeps those it does not know
   if (XLFN.has(n) || n.startsWith('ORG.') || n.startsWith('COM.')) return `_xlfn.${n}`
   return n
-}
-
-/** a sheet name as a formula writes it: quoted unless a plain word that isn't a cell reference */
-export function quoteSheet(name: string): string {
-  if (/^[A-Za-z_\u00c0-\uffff][\w.\u00c0-\uffff]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) && !/^R\d*C\d*$/i.test(name)) return name
-  return `'${name.replace(/'/g, "''")}'`
 }
 
 interface Endpoint {
@@ -139,6 +137,11 @@ const ERRORS = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/
  * `sheetName` maps sheet names (some are renamed to fit Excel's rules).
  */
 export function excelFormula(src: string, sheetName?: (s: string) => string): string | undefined {
+  const f = translated(src, sheetName)
+  return f === undefined ? undefined : foreignFormula(f)
+}
+
+function translated(src: string, sheetName?: (s: string) => string): string | undefined {
   let f = src.trim()
   const ns = /^([a-z][\w-]*):(?==)/i.exec(f)
   if (ns) {
