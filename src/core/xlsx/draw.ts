@@ -32,7 +32,7 @@ import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, print
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
-import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span } from './textrun'
+import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span, boxState } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
@@ -1208,6 +1208,7 @@ export class SheetDrawer {
       const left = at(x, w)
       fills.push(...this.fill(css, left, y, w, h))
       const inset = await this.decorate(texts, key(m.r0, m.c0), css, left, y, w, h)
+      texts.push(...this.checkbox(cell, css, left + inset, y, w - inset, h))
       if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, left + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
@@ -1241,6 +1242,7 @@ export class SheetDrawer {
         const w = this.colAxis.size(c)
         fills.push(...this.fill(css, at(x, w), y, w, h))
         await this.decorate(texts, key(r, c), css, at(x, w), y, w, h)
+        texts.push(...this.checkbox(row.cells.get(c), css, at(x, w), y, w, h))
         edge(lineAt(lineOf(css, 'borderTop'), r, c, 'borderTop'), x, y, x + w, y)
         edge(lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
         edge(lineAt(lineOf(css, 'borderLeft'), r, c, 'borderLeft'), x, y, x, y + h)
@@ -1461,6 +1463,20 @@ export class SheetDrawer {
     }
   }
 
+  /** the box of a checkbox cell, aligned as the grid aligns it; nothing for any other cell */
+  private checkbox(cell: CellOut | undefined, css: CellCss, x: number, y: number, w: number, h: number): DrawItem[] {
+    const on = cell && boxState(css, cell[3], cell[1], cell[6])
+    if (on === undefined) return []
+    const size = Math.min(fontPx(css.fontSize, this.basePx) * 1.1, w, h)
+    const bx = css.textAlign === 'left' ? x + PAD_X : css.textAlign === 'right' ? x + w - PAD_X - size : x + (w - size) / 2
+    const by = css.alignItems === 'flex-start' ? y + 1 : css.alignItems === 'center' ? y + (h - size) / 2 : y + h - PAD_B - size
+    const color = this.runStyle(css, cell![4]).color!
+    const stroke = (width: number): StrokeStyle => ({ paint: { t: 'color', color }, width })
+    const u = size / 16
+    const tick: DrawItem = { t: 'path', d: [{ k: 'M', x: bx + 4 * u, y: by + 8.5 * u }, { k: 'L', x: bx + 6.7 * u, y: by + 11.2 * u }, { k: 'L', x: bx + 12 * u, y: by + 5.3 * u }], stroke: stroke(2 * u) }
+    return [{ t: 'path', d: rectPath(bx + u, by + u, size - 2 * u, size - 2 * u), stroke: stroke(1.5 * u) }, ...(on ? [tick] : [])]
+  }
+
   private width(text: string, style: RunStyle): Promise<number> {
     return textLine(this.opts.fonts, text, style, { onMissing: (f) => this.missing(f) }).then((t) => t.width)
   }
@@ -1498,6 +1514,8 @@ export class SheetDrawer {
     const [, raw, , kind, color] = cell
     // (a format of nothing but a fill, `**`, has no text and still shows)
     if (!raw && !cell[7]?.[1].trim()) return { items: [] }
+    // (drawn with the fills and borders: see `checkbox`)
+    if (boxState(css, kind, raw, cell[6]) !== undefined) return { items: [] }
     const style = this.runStyle(css, color)
     const padL = css.paddingLeft !== undefined ? fontPx(css.paddingLeft, PAD_X) : PAD_X
     const padR = css.paddingRight !== undefined ? fontPx(css.paddingRight, PAD_X) : PAD_X

@@ -70,7 +70,7 @@ const WRITES = new Set<string>([
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
-  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf',
+  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf', 'xlsx.checks',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.whole', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
@@ -460,6 +460,8 @@ export class Engine {
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
+      case 'xlsx.checks':
+        return this.xed().checks(args[0] as number, args[1] as Range[])
       case 'xlsx.formatOf':
         return this.xed().formatOf(args[0] as number, args[1] as Range)
       case 'xlsx.formats':

@@ -180,3 +180,13 @@ export function crossedColumns(left: number, right: number, x0: number, x1: numb
   }
   return out
 }
+
+/**
+ * Whether a cell is drawn as a checkbox, and ticked: of a checkbox's format, holding TRUE or FALSE, or nothing (not a
+ * formula that gives an empty text: `held`). Any other value is shown as it is. `kind` and `held` are those of `CellOut`.
+ */
+export function boxState(css: CellCss | undefined, kind: number, value: string, held?: unknown): boolean | undefined {
+  if (!css?.checkbox) return undefined
+  if (kind === 2 && (value === 'TRUE' || value === 'FALSE')) return value === 'TRUE'
+  return value === '' && !held ? false : undefined
+}

@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { boxSize, CellBox } from './checkbox'
 import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE, TABLE_OVERLAP, FAULT_MESSAGE } from '../../core/xlsx/types'
@@ -55,7 +56,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
-import { boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
+import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
@@ -2772,7 +2773,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
     const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
-      const [c, value, si, kind, format, parts, , filled] = cell
+      const [c, value, si, kind, format, parts, held, filled] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
@@ -2792,9 +2793,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
+      // a checkbox in place of TRUE or FALSE (its value is what formulas and copies have)
+      const box = asFormulas || look?.hide || look?.text !== undefined ? undefined : boxState(css, kind, value, held)
       // (one shrunk to its cell is shown whole; what a rule writes has its own number format)
       const fitted = kind === 1 && raw && (rot || !shrinkToFit) ? fittedNumber(raw, cw - taken, ch, css, look?.text === undefined ? meta.formats[si] : '0') : undefined
-      const text = shownText(fitted?.text ?? raw, css)
+      const text = box === undefined ? shownText(fitted?.text ?? raw, css) : ''
       // (the side of the cell its text is at, and whether it reads right to left: `textrun.ts`)
       const rtl = readsRtl(css, kind, raw)
       const justify = JUSTIFY[cellAlign(css, kind, raw)] || 'flex-start'
@@ -2869,6 +2872,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         textAlign: (textAlign as CSSProperties['textAlign']) ?? (rtl ? (cellAlign(css, kind, raw) as CSSProperties['textAlign']) : undefined),
         direction: rtl ? 'rtl' : css.direction ? 'ltr' : undefined,
       }
+      // (a box is in the middle of its cell, as TRUE is, unless the cell is aligned)
+      if (box !== undefined && !textAlign) style.justifyContent = 'center'
       if (color) style.color = cssColor(color)
       if (taken) style.paddingLeft = pads.left + taken
       // (a word wider than its cell breaks, as on the printed page)
@@ -2939,7 +2944,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           {/* (in the cell, so over its fill and under its text; of a merged cell, as large as the whole of it) */}
           {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: cw - 1, height: ch - 1 }, str)}
           {/* (a value its bar or icon stands for is not seen, and still said) */}
-          {text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
+          {box !== undefined ? <CellBox on={box} size={boxSize(fontPx(css.fontSize, basePx))} label={str.xlsx.checkbox} onTurn={editable ? (e) => turnClicked(e, r, c) : undefined} /> : text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
             <span className="de-spread">
               <span>{text.slice(0, spread[0])}</span>
               <span className="de-spread-gap" aria-hidden data-with={spread[1].trim() ? spread[1].repeat(Math.min(1000, Math.ceil(cw / 2))) : undefined} />
@@ -4852,7 +4857,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = cell?.value ?? ''
     setFormatting({ held, format: sharedFormat(formats, ranges), sample: value !== '' && Number.isFinite(Number(value)) && cell?.type !== 'string' ? Number(value) : value || 1234.5678 })
   }
-  const clearRange = () => store.lastCommand.command((g) => g.clearRange(), () => void (many ? onEach(areasOf(sel).map((a): SheetOp => ({ op: 'clear', range: meantOf(a) }))) : sheetOp({ op: 'clear', range: fmtRange() })))
+  const toggling = useRef<Promise<unknown>>(Promise.resolve())
+  /** every checkbox of `ranges` to one value: ticked, but all unticked where one is ticked (as Excel turns several) */
+  const turnBoxes = (ranges: Range[]) => {
+    if (!s.done) return
+    const sheet = place()
+    // (one turn after the other: a second press reads what the first wrote)
+    toggling.current = toggling.current
+      .then(async () => {
+        const cells = await client.call('xlsx.checks', sheet, ranges)
+        if (!cells.length) return
+        const input = cells.some((x) => x.on) ? 'FALSE' : 'TRUE'
+        await run(client.call('xlsx.set', sheet, cells.map(({ r, c }) => ({ r, c, input }))))
+      })
+      .catch(sayRefused)
+  }
+  /** a click on a box turns that one; with a key held it only selects, as on the cell beside it */
+  const turnClicked = (e: React.MouseEvent, r: number, c: number) => {
+    if (edit || !s.done || e.shiftKey || addsRange(e, isApple())) return
+    turnBoxes([{ r0: r, c0: c, r1: r, c1: c }])
+  }
+  /** whether the cell (r, c) is drawn as a checkbox */
+  const boxAt = (r: number, c: number) => {
+    const cell = store.row(sheet, r)?.find((x) => x[0] === c)
+    const look = store.look(sheet, r, c)
+    return !!cell && !look?.hide && look?.text === undefined && boxState(lookCss(styles[cell[2]], look) as Record<string, string | number>, cell[3], cell[1], cell[6]) !== undefined
+  }
+  const clearRange = () => store.lastCommand.command((g) => g.clearRange(), () => void (many ? onEach(areasOf(sel).map((a): SheetOp => ({ op: 'clear', range: meantOf(a), checks: true }))) : sheetOp({ op: 'clear', range: fmtRange(), checks: true })))
   /** `focus`: the grid takes the focus back (the built-in toolbar); a host's control keeps it */
   const fmtAt = (range: Range | Range[], patch: FmtPatch, focus = true) => {
     if (Array.isArray(range) && !fewEnough(range.length)) return Promise.resolve(false)
@@ -5226,9 +5257,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (any other key is the grid's; a modifier pressed alone is the start of one, as Alt of Alt+Down)
       if (e.key !== 'Shift' && e.key !== 'Alt' && e.key !== 'Control' && e.key !== 'Meta') setListAt(null)
     }
+    // Space turns the checkboxes of the selection where the active cell is one
+    const turns = editable && e.key === ' ' && !ctrl && !e.altKey && !e.shiftKey && !e.metaKey && !e.nativeEvent.isComposing && boxAt(act.r, act.c)
     if (editable && isAside()) {
       const empties = e.key === 'Delete' || (e.key === 'Backspace' && !ctrl) || (whole && ctrl && e.key === '-')
-      const writes = e.key === 'F2' || repeatKey(e) || (mod && !e.altKey && (k === 'd' || k === 'r' || (k === 'y' && !store.history.redo))) || (ctrl && !e.altKey && e.code === 'Semicolon') || (e.altKey && e.code === 'Equal')
+      const writes = turns || e.key === 'F2' || repeatKey(e) || (mod && !e.altKey && (k === 'd' || k === 'r' || (k === 'y' && !store.history.redo))) || (ctrl && !e.altKey && e.code === 'Semicolon') || (e.altKey && e.code === 'Equal')
       if (empties || writes) {
         e.preventDefault()
         refuseAside()
@@ -5421,7 +5454,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (!e.repeat) stamp(e.shiftKey)
       return
     }
-    if (e.key === 'F2') {
+    if (turns) {
+      e.preventDefault()
+      if (!e.repeat) turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
+    } else if (e.key === 'F2') {
       e.preventDefault()
       void startEdit()
     } else if (e.key === 'Delete') {

@@ -707,6 +707,7 @@ export const en = {
     sortHeadKeep: 'Keep it on top',
     sortHeadSort: 'Sort it too',
     filterOn: 'Create a filter',
+    checkbox: 'Checkbox',
     filterOff: 'Remove filter',
     filterTable: 'These cells are part of a table, which has a filter of its own.',
     arrayPart: 'This would change part of an array formula, which is one formula for all of its cells. Change, clear or delete all of them together, and insert rows or columns outside it.',

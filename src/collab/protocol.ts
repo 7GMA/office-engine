@@ -311,7 +311,9 @@
  * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
  *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.
  * - 131: a workbook computed with "precision as displayed" (`calcPr fullPrecision="0"`) holds what its number formats
- *   show: of formulas and of what is typed, and anew when a format changes. A copy of before keeps every digit.
+ *   show: of formulas and of what is typed, and anew when a format changes. A copy of before keeps every digit. And a
+ *   `clear` by the Delete key (`checks`) unticks checkboxes, or takes them away with their format: a copy of before
+ *   empties the cells and keeps the boxes.
  */
 export const OPS_REV = 131
 

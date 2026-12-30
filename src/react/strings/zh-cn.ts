@@ -694,6 +694,7 @@ export const zhCn: Strings = {
     sortHeadKeep: '保留在顶部',
     sortHeadSort: '一起排序',
     filterOn: '创建筛选',
+    checkbox: '复选框',
     filterOff: '移除筛选',
     filterTable: '这些单元格属于一个表格，该表格有自己的筛选。',
     arrayPart: '此操作会更改数组公式的一部分，而数组公式是其所有单元格共用的一个公式。请将这些单元格一起更改、清除或删除，并在其范围之外插入行或列。',

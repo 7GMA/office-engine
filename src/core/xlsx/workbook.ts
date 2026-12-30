@@ -23,6 +23,7 @@ import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
 import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { checkboxComplements } from './checkbox'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
@@ -1406,6 +1407,8 @@ export class XlsxWorkbook {
   pivots: PivotInfo[] = []
   /** the cell metadata records (`cm`, counted from 1) that mark a dynamic array formula */
   dynamicCm = new Set<number>()
+  /** the values of `xfComplement i` that make a cell a checkbox (`checkbox.ts`) */
+  checkboxes = new Set<number>()
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
@@ -1474,8 +1477,11 @@ export class XlsxWorkbook {
     const themeRel = relOfType(rels, 'theme')
     const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
     const stylesPath = stylesPartOf(pkg, rels)
-    const stylesRoot = stylesPath ? await pkg.xml(stylesPath) : undefined
-    const styles = parseSheetStyles(stylesRoot, theme)
+    // (with its `extLst`, where a format says it is a checkbox)
+    const stylesRoot = stylesPath && pkg.has(stylesPath) ? parseXml(await pkg.text(stylesPath)) : undefined
+    const bagRel = relOfType(rels, 'FeaturePropertyBag')
+    const checkboxes = checkboxComplements(bagRel && pkg.has(bagRel.target) ? await pkg.xml(bagRel.target).catch(() => undefined) : undefined)
+    const styles = parseSheetStyles(stylesRoot, theme, checkboxes)
     const indexed = customIndexed(stylesRoot)
     // where the file comes by ranges, a color is no reason to fetch a sheet, or to hold the opening back: asked for
     // afterwards (`tabColors`)
@@ -1513,6 +1519,7 @@ export class XlsxWorkbook {
       return new Map<string, ExternalSheet>()
     })
     wb.dayFirst = await readDateOrder(pkg).catch(() => false)
+    wb.checkboxes = checkboxes
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)

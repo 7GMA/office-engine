@@ -24,6 +24,7 @@ import { ofDateColumn, withTime } from '../date-columns'
 import { countsOn, dateSyntax, DURATION, readDateTime, serialFrom1904, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
+import { XF_COMPLEMENT_URI } from './checkbox'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import { HORIZONTAL, LINE_STYLES, PATTERNS, VERTICAL } from './types'
 import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied, PastedSheetCell } from './types'
@@ -973,6 +974,25 @@ function edgesAt(lines: NonNullable<FmtPatch['lines']>, R: Range, r: number, c: 
   return out
 }
 
+/** the `xfComplement` of a format (`checkbox.ts`), with the `ext` around it */
+function complementOf(xf: RNode): { ext: RNode; named: RNode } | undefined {
+  const list = kidOf(xf, 'extLst')
+  const ext = list && kidsOf(list).find((k) => getAttr(k, 'uri') === XF_COMPLEMENT_URI)
+  const named = ext && kidOf(ext, 'xfComplement')
+  return named ? { ext: ext!, named } : undefined
+}
+
+/** the format without its complement: no checkbox */
+function dropComplement(xf: RNode): void {
+  const box = complementOf(xf)
+  if (!box) return
+  const list = kidOf(xf, 'extLst')!
+  list.c = list.c.filter((c) => c !== box.ext)
+  if (!kidsOf(list).length) xf.c = xf.c.filter((c) => c !== list)
+  // (written as a format that never had one is, so that it is found as the same)
+  if (!xf.c.length) xf.self = true
+}
+
 /** whether cells, rows or columns can have other formats before the change than after it */
 const reformats = (ch: Change) => !!(ch.restyle || ch.lay || ch.full || ch.follow) || ch.cells.some((c) => (c.prev?.[2] ?? 0) !== (c.next?.[2] ?? 0))
 
@@ -1191,7 +1211,12 @@ class StyleEditor {
     return this.intern('cellXfs', xf)
   }
 
-  derive(xfIndex: number, patch: FmtPatch): number {
+  derive(xfIndex: number, patch: FmtPatch & { checkbox?: false }): number {
+    // (a checkbox taken away from a cell that has none: the cell's format as it is, not the first one like it)
+    if (patch.checkbox === false && Object.keys(patch).length === 1) {
+      const had = this.entries(this.section('cellXfs'), 'xf')[xfIndex]
+      if (!had || !complementOf(had)) return xfIndex
+    }
     if (patch.numFmt !== undefined) this.onNumFmt?.()
     const key = xfIndex + JSON.stringify(patch)
     const hit = this.cache.get(key)
@@ -1273,6 +1298,7 @@ class StyleEditor {
       setOrdered(xf, prot, 'protection', ['alignment', 'protection', 'extLst'])
       setAttr(xf, 'applyProtection', '1')
     }
+    if (patch.checkbox === false) dropComplement(xf)
     if (patch.numFmt !== undefined) {
       setAttr(xf, 'numFmtId', String(this.numFmtId(patch.numFmt)))
       setAttr(xf, 'applyNumberFormat', '1')
@@ -2828,7 +2854,7 @@ export class XlsxEditor {
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
   /** `moved`: the cells among `inputs` that take, instead of an input, what another cell holds (both by their keys): see `take` */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>): Promise<XlsxEditResult> {
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>, unbox?: Set<number>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2913,6 +2939,8 @@ export class XlsxEditor {
           setRowHeight(d, r, r, Math.max(need, font))
         }
       }
+      // (a checkbox taken away by Delete)
+      if (e && unbox?.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], { checkbox: false })
       // (a cell that gets its first link looks like one)
       if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       const had = d.xtra.size ? d.xtra.get(key) : undefined
@@ -3620,7 +3648,7 @@ export class XlsxEditor {
   private restyled(ed: StyleEditor, before: number): NonNullable<XlsxEditResult['styles']> {
     const xml = ed.xml()
     this.wb.pkg.setPart(this.stylesPath!, xml)
-    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
+    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme, this.wb.checkboxes)
     return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt, ...(x.local ? { local: x.local } : {}) }))
   }
 
@@ -4915,7 +4943,7 @@ export class XlsxEditor {
     const xml = ed.xml()
     if (xml === before) return
     this.wb.pkg.setPart(this.stylesPath!, xml)
-    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
+    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme, this.wb.checkboxes)
   }
 
   /** a format of this workbook as content, to send it to others (see `XfSpec`) */
@@ -5268,7 +5296,7 @@ export class XlsxEditor {
           d.dirtyView = true
         })
       case 'clear': {
-        return skipping(await this.clear(sheet, d, op.range, op.skip, op.cut, op.keeps), op.skip)
+        return skipping(await this.clear(sheet, d, op.range, op.skip, op.cut, op.keeps, op.checks), op.skip)
       }
       case 'paste':
         return skipping(await this.paste(sheet, d, op), op.skip)
@@ -5666,14 +5694,22 @@ export class XlsxEditor {
     return this.headed(sheet).flatMap((t) => (t.part && holdsRange(block, t) ? [t.part] : []))
   }
 
-  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = [], cut?: Range, keeps?: string[]): Promise<XlsxEditResult> {
+  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = [], cut?: Range, keeps?: string[], checks?: boolean): Promise<XlsxEditResult> {
     // (of a cut: the headers of the tables that lie whole in it stay, see `SheetOp`)
     const kept = cut ? this.headed(sheet).filter((t) => holdsRange(cut, t) || (Array.isArray(keeps) && !!t.part && keeps.includes(t.part))) : []
     const inputs: CellInput[] = []
     const many = () => new Error(`Too many cells to clear at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()}): clear fewer rows or columns at a time, or delete them`)
+    // checkboxes, by Delete: the ticked ones are unticked and stay; with none ticked, they go (as Excel does)
+    const boxes = checks ? await this.checksIn(d, range, skip) : []
+    const ticked = boxes.some((x) => x.on)
+    // (on a protected sheet that does not let its cells be formatted, a checkbox stays)
+    const flag = d.protection?.formatCells
+    const gone = !ticked && (!d.protection || flag === '0' || flag === 'false') ? new Set(boxes.map((x) => x.r * MAX_COL + x.c)) : undefined
+    const unticked = new Set(ticked ? boxes.map((x) => x.r * MAX_COL + x.c) : [])
     await this.cellsIn(d, range, skip, (r, row, k) => {
       const c = row[k] as number
       if (row[k + 1] === T_EMPTY && !d.formulas.has(r * MAX_COL + c)) return
+      if (unticked.has(r * MAX_COL + c)) return
       if (kept.some((t) => r === t.r0 && c >= t.c0 && c <= t.c1)) return
       if (inputs.push({ r, c, input: '' }) > MAX_CELLS_AT_ONCE) throw many()
     })
@@ -5681,13 +5717,40 @@ export class XlsxEditor {
     const links = await this.sheetLinks(sheet)
     const areas = links ? rowsLeft(range, skip) : []
     const linked = links?.within(areas, MAX_CELLS_AT_ONCE) ?? []
+    for (const x of boxes) if (x.on) inputs.push({ r: x.r, c: x.c, input: 'FALSE' })
+    // (an empty box is not among the cells with contents, and goes too)
+    if (gone) for (const x of boxes) if (getEntry(d, x.r, x.c)?.[0] === T_EMPTY) inputs.push({ r: x.r, c: x.c, input: '' })
     if (!inputs.length && !linked.length) return { sheet, range }
     this.asked.add(inputs)
     const steps = this.undoStack.length
-    const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas })
+    const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas }, undefined, undefined, gone)
     const taken = new Set([...kept.map((t) => t.part), ...(Array.isArray(keeps) ? keeps : [])])
     if (taken.size && this.undoStack.length > steps) this.undoStack.at(-1)!.columns = await this.columnsNow(taken)
     return res
+  }
+
+  /** the checkboxes of `range` that can be turned: not those a formula or an array gives their value */
+  private async checksIn(d: SheetData, range: Range, skip: RowRuns): Promise<{ r: number; c: number; on: boolean }[]> {
+    const out: { r: number; c: number; on: boolean }[] = []
+    const sheet = this.indexOf(d)
+    const xfs = this.wb.styles.xfs
+    await this.cellsIn(d, range, skip, (r, row, k) => {
+      const c = row[k] as number
+      const t = row[k + 1]
+      if (!xfs[row[k + 3] as number]?.css.checkbox || (t !== T_BOOL && t !== T_EMPTY)) return
+      if (d.formulas.has(r * MAX_COL + c) || this.wb.calc.spilledAt(sheet, r * MAX_COL + c) || this.arrayCell(d, r, c)) return
+      if (out.push({ r, c, on: t === T_BOOL && !!row[k + 2] }) > MAX_CELLS_AT_ONCE) throw new Error(`Too many checkboxes to turn at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()})`)
+    })
+    return out
+  }
+
+  /** the checkboxes of `ranges` a key or a click turns: those of rows a filter does not hide */
+  async checks(sheet: number, ranges: Range[]): Promise<{ r: number; c: number; on: boolean }[]> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const out = new Map<number, { r: number; c: number; on: boolean }>()
+    for (const g of ranges.slice(0, MAX_JOINED)) for (const x of await this.checksIn(d, g, this.filteredRows(d, g.r0, g.r1))) out.set(x.r * MAX_COL + x.c, x)
+    return [...out.values()]
   }
 
   private async columnsNow(parts: Set<string | undefined>): Promise<ColumnsThen[]> {

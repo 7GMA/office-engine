@@ -1,4 +1,5 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
+import { boxSize, CellBox } from './checkbox'
 import { byCell, sparklineEl } from './sparklines'
 import { drawingBox, PrintedDrawing, readDrawings, type ShownDrawing } from './drawings'
 import { rotated, tilted } from './turned'
@@ -13,7 +14,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
-import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom } from '../../core/xlsx/textrun'
+import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, boxState } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { findLinks, openHref } from '../../core/url'
@@ -409,19 +410,21 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (covered.has(key(r, c))) return
       const m = anchors.get(key(r, c))
       const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
-      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, , filled] = cell ?? []
+      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, held, filled] = cell ?? []
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, checkbox: _check, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const rot = Number(textRotate ?? 0)
       const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
       const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
-      const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      // (a place without a cell draws no box, as in the grid)
+      const box = !cell || look?.hide || look?.text !== undefined ? undefined : boxState(own, kind, value, held)
+      const text = look?.hide || box !== undefined ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       const rtl = readsRtl(own, kind, raw)
       const align = cellAlign(own, kind, raw)
       // the columns the text may be seen over, by the rule of the grid and the PDF
@@ -432,7 +435,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
-      let content: ReactNode = text
+      let content: ReactNode = box === undefined ? text : <CellBox on={box} size={boxSize(fontPx(own.fontSize, basePx))} label={t.xlsx.checkbox} />
       // (each run of a rich text with its own font)
       const inRuns = !!parts && look?.text === undefined && !!text
       if (inRuns) content = parts.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>)
@@ -525,7 +528,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)
-      if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
+      if (box !== undefined && !own.textAlign) style.textAlign = 'center'
+      else if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
       const valign = VALIGN[alignItems as string]
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
