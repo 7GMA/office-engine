@@ -1076,6 +1076,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       out.push({ text: file.lines[k], eol: file.eols[k] })
     }
   }
+  // (a rule `---` as the first line would begin front matter the file did not have, and what follows would not show)
+  if (!file.front && /^---[ \t]*$/.test(out[0]?.text ?? '') && out.some((l, k) => k > 0 && /^(---|\.\.\.)[ \t]*$/.test(l.text))) out[0] = { ...out[0], text: '***' }
   const usual = file.eols.find((e) => e) ?? '\n'
   const ended = !file.eols.length || !!file.eols[file.eols.length - 1]
   return { text: out.map((l, i) => l.text + (i < out.length - 1 ? l.eol || usual : ended ? l.eol || usual : '')).join(''), ranges, texts }

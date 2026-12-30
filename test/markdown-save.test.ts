@@ -1558,3 +1558,35 @@ describe('the blocks of a document', () => {
     }
   })
 })
+
+// ---------------------------------------------------------------- what Save writes is what the page shows
+
+/** the file saved after `change`: its bytes and what is named */
+async function after(md: string, change: (d: Doc) => unknown) {
+  const d = await open(md)
+  await change(d)
+  await d.settled()
+  const out = await save(md, d)
+  d.client.destroy()
+  return out
+}
+/** the paragraph that is `word` selected whole, for the operations that take the selection from the view */
+const whole = (d: Doc, word: string) => {
+  const [pa, p] = find(d, word)
+  const sel = { a: { pa, o: 0 }, f: { pa, o: textOf(p).length } }
+  d.ed.input.sel = () => sel
+  d.ed.input.lastSel = sel
+  return sel
+}
+describe('a rule is never the first line of a file that had no front matter (#1273)', () => {
+  const MD = '# Draft\n\n---\n\nFirst.\n\n---\n\nThank you.\n'
+  test('the title above it deleted: the rule is written *** and all is read back', async () => {
+    const out = await after(MD, (d) => opDelete(d.ed, whole(d, 'Draft')))
+    expect(out).toEqual({ text: '***\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+    expect(shown(out.text)).toEqual(['rule', 'p First.', 'rule', 'p Thank you.'])
+  })
+  test('a file with front matter keeps it, and its rule', async () => {
+    const out = await after(`---\nt: 1\n---\n\n${MD}`, (d) => opDelete(d.ed, whole(d, 'Draft')))
+    expect(out).toEqual({ text: '---\nt: 1\n---\n\n---\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+  })
+})
