@@ -321,8 +321,10 @@
  *   edit over the other's. A border set or cleared on an edge of a sheet is that of both cells beside it. A formula pasted
  *   on another sheet names the sheet of the names it uses. A row put in below the header rows of a table says that it is
  *   none of them (`header: false`).
+ * - 136: a header or footer the dialog makes anew in bold says so of complex scripts too (`w:bCs`), as a line it changes
+ *   already did: a copy of before writes `w:b` alone.
  */
-export const OPS_REV = 135
+export const OPS_REV = 136
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

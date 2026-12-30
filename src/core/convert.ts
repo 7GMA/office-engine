@@ -837,10 +837,11 @@ function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away'], shade =
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
   // (said to be off too: in a heading, whose style has them, a run of a web page may be neither)
-  if (set.b) x += '<w:b/>'
-  else if (set.b === false) x += '<w:b w:val="0"/>'
-  if (set.i) x += '<w:i/>'
-  else if (set.i === false) x += '<w:i w:val="0"/>'
+  // (bold and italic of complex scripts, Hebrew and Arabic among them, are properties of their own)
+  if (set.b) x += '<w:b/><w:bCs/>'
+  else if (set.b === false) x += '<w:b w:val="0"/><w:bCs w:val="0"/>'
+  if (set.i) x += '<w:i/><w:iCs/>'
+  else if (set.i === false) x += '<w:i w:val="0"/><w:iCs w:val="0"/>'
   if (set.strike) x += '<w:strike/>'
   const color = officeHex(set.color)
   if (color) x += `<w:color w:val="${color}"/>`
@@ -889,7 +890,7 @@ function headingStyles(): string {
     x +=
       `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/>` +
       `<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="${n <= 2 ? 360 : 240}" w:after="${n <= 2 ? 120 : 80}"/><w:outlineLvl w:val="${k}"/></w:pPr>` +
-      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
+      `<w:rPr>${headingLook(n).b ? '<w:b/><w:bCs/>' : ''}${headingLook(n).i ? '<w:i/><w:iCs/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
   })
   return x
 }
