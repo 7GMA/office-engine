@@ -291,7 +291,10 @@
  *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
  *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them.
  *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell
- *   is written for the cell it goes into
+ *   is written for the cell it goes into. An HTML file is read into another document: its lists have levels,
+ *   colors by name and the look of table rows count.
+ *   In a sheet, a negative number that rounds to zero is shown without a sign: `TEXT()` and filters of a copy of before
+ *   would give another text
  */
 export const OPS_REV = 127
 
