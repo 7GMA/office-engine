@@ -2373,7 +2373,7 @@ export class RichInput {
    * would give React the paragraph it still believes is there. Taking the focus away and back is the one way a page has
    * to end a composition, so the host hears a blur and a focus with such an edit.
    */
-  settle() {
+  private settle() {
     const root = this.root
     if (!root || !this.composing) return
     flushSync(() => {

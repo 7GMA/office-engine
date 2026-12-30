@@ -97,19 +97,19 @@ const saved = async (v: Viewer) => {
 }
 /** each a word that is typed, or a key */
 const press = async (v: Viewer, keys: string[]) => {
-  for (const k of keys) await (/^[A-Z][A-Za-z]+(\+|$)/.test(k) && k !== 'Our' ? v.page.keyboard.press(k) : v.page.keyboard.type(k))
+  for (const k of keys) await (/^[A-Z][A-Za-z]+(\+|$)/.test(k) && !['Our', 'Or', 'We'].includes(k) ? v.page.keyboard.press(k) : v.page.keyboard.type(k))
 }
 const OLD = ['Questions and answers', 'Other']
 
-test('what is typed and pressed while the new shape is on its way is done to that one, in its order', async () => {
+test('what is typed while the new shape is on its way is in that one', async () => {
   const v = await open(700)
   const cases: [string, string[], string[]][] = [
     ['Rectangle', ['Our', 'Enter', 'plann', 'Backspace'], ['Our\nplan']],
     ['Text box', ['Our', ' plan'], ['Our plan']],
     ['Rectangle', ['Enter', 'Our'], ['Our']],
     ['Rectangle', ['Our', 'Escape', ' plan'], ['Our plan']],
-    ['Rectangle', ['Our', 'Escape', 'Delete'], []],
-    ['Rectangle', ['Delete'], []],
+    ['Rectangle', ['Or', 'ArrowLeft', 'u'], ['Our']],
+    ['Text box', ['Or', 'ControlOrMeta+a', 'We', 'Enter'], ['We\n']],
   ]
   let old = OLD
   await edit(v)
@@ -117,8 +117,6 @@ test('what is typed and pressed while the new shape is on its way is done to tha
     await edit(v, '')
     await v.pick('Insert', name)
     await press(v, keys)
-    // (it is there before it is deleted)
-    await v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').nth(old.length).waitFor()
     await until(v, [...old, ...want].map((t) => t.replace('\n', '')))
     expect(await saved(v)).toEqual([...old, ...want])
     old = [...old, ...want]
@@ -155,17 +153,49 @@ test('what an input method is composing when a shape is put in stays in its text
 })
 
 test('another text clicked meanwhile keeps the keys that follow; what was typed before is in the new shape', async () => {
+  for (const name of ['Rectangle', 'Text box']) {
+    const v = await open(700)
+    await edit(v)
+    await v.pick('Insert', name)
+    await press(v, ['Our', 'Enter', 'plann', 'Backspace'])
+    await v.page.locator('.de-slide-frame[data-slide="1"]').getByText('Other').first().click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type('s')
+    await until(v, ['Questions and answers', 'Others', 'Ourplan'])
+    await v.page.keyboard.type('!')
+    await until(v, ['Questions and answers', 'Others!', 'Ourplan'])
+    expect(await saved(v)).toEqual(['Questions and answers', 'Others!', 'Our\nplan'])
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('another slide chosen meanwhile stays in view with the keyboard; what was typed before is in the new shape', async () => {
   const v = await open(700)
   await edit(v)
   await v.pick('Insert', 'Rectangle')
   await v.page.keyboard.type('Our')
-  await v.page.locator('.de-slide-frame[data-slide="1"]').getByText('Other').first().click()
-  await v.page.keyboard.press('End')
-  await v.page.keyboard.type('s')
-  await until(v, ['Questions and answers', 'Others', 'Our'])
-  await v.page.keyboard.type('!')
-  await until(v, ['Questions and answers', 'Others!', 'Our'])
-  expect(await saved(v)).toEqual(['Questions and answers', 'Others!', 'Our'])
+  await v.page.locator('.de-thumb').nth(1).click()
+  await v.page.waitForTimeout(2500)
+  expect(await v.page.evaluate(() => [document.querySelectorAll('.de-shape-sel, .de-shape-type, .de-txt-edit').length, !!document.activeElement?.closest('.de-thumbs')])).toEqual([0, true])
+  expect(await saved(v)).toEqual([...OLD, 'Our'])
+  expect(v.errors).toEqual([])
+})
+
+test('a save while the shape is on its way has the text, the shape and what was typed for it', async () => {
+  const v = await open(700)
+  await edit(v)
+  await v.pick('Insert', 'Rectangle')
+  await v.page.keyboard.type('Our')
+  await v.page.keyboard.press('ControlOrMeta+s')
+  await v.waitEvent('save', 1)
+  await v.page.keyboard.type(' plan')
+  await until(v, [...OLD, 'Our plan'])
+  await edit(v, '')
+  await v.pick('Insert', 'Diamond')
+  await v.page.keyboard.type('two')
+  const { engine } = await openFile((await v.save()).bytes)
+  const model = (await engine.call('pptx.slide', [0])) as { els: { text?: { paras: { runs: { text: string }[] }[] } }[] }
+  expect(model.els.map((x) => x.text?.paras[0].runs.map((r) => r.text).join('') ?? '')).toEqual([...OLD, 'Our plan', 'two'])
   expect(v.errors).toEqual([])
 })
 
