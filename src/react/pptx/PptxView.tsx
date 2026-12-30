@@ -1146,7 +1146,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const slideDo = (kind: SlideCmd, i: number) => {
     if (kind === 'add') void slideAction({ op: 'add', after: i }, i + 1)
     else if (kind === 'duplicate') void slideAction({ op: 'duplicate', index: i }, i + 1)
-    else if (kind === 'delete') void slideAction({ op: 'delete', index: i }, Math.max(0, i - 1))
+    else if (kind === 'delete')
+      void slideAction({ op: 'delete', index: i }, Math.max(0, i - 1)).then(() => {
+        // (deleted by a menu or a button, the keyboard may be nowhere: with one slide left there is no list to have it)
+        const at = focused()
+        if (meta.count === 1 && (!at || at === docOf(scrollRef.current).body || rootRef.current?.contains(at))) scrollRef.current?.focus({ preventScroll: true })
+      })
     else if (kind === 'up') i > 0 && void slideAction({ op: 'move', from: i, to: i - 1 }, i - 1)
     else if (kind === 'down') i < meta.count - 1 && void slideAction({ op: 'move', from: i, to: i + 1 }, i + 1)
     else if (kind === 'hide') void slideAction({ op: 'hide', index: i, hidden: !modelOf(i)?.hidden }, i)
@@ -1408,6 +1413,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // ---- the slide list ----
   const listRef = useRef<HTMLDivElement>(null)
+  /** the list had the keyboard when React let go of it: asked while its node is still in the page */
+  const listHadFocus = useRef(false)
   /** the slide copied or cut in the list; `token` is what the clipboard holds of it */
   const slideClip = useRef<{ token: string; part: string; cut: boolean }>(undefined)
   const dragSlide = useRef<number>(undefined)
@@ -1690,6 +1697,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   useEffect(() => {
     const field = typeRef.current
     if (field && focused() === scrollRef.current) field.focus({ preventScroll: true })
+  })
+  // the list of slides goes with the second slide (and in a narrow view): the keyboard it had goes to the slides,
+  // where Undo and the keys of the slides are read
+  useLayoutEffect(() => {
+    if (listHadFocus.current && !listRef.current) scrollRef.current?.focus({ preventScroll: true })
+    listHadFocus.current = false
   })
   const hadField = useRef(false)
   useLayoutEffect(() => {
@@ -1977,6 +1990,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       {showThumbs && (
         <div
           ref={(el) => {
+            if (!el && listRef.current?.contains(focused())) listHadFocus.current = true
             thumbRef.current = el
             listRef.current = el
           }}
