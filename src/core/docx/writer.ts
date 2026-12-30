@@ -14,7 +14,7 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
+  attrText, clone, declareIgnorable, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
@@ -41,7 +41,7 @@ import type {
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
-import { MC_NS, mathOmml, OE_NS } from '../math/omml'
+import { mathOmml, OE_NS } from '../math/omml'
 import { hash128, hash128Bytes, hexOf } from '../hash'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -5664,20 +5664,8 @@ export const withoutMdMarks = (xml: string): string => xml.replace(/<oe:md(?:Mar
 /** the root of the main part declares the TeX namespace */
 export const withMathNs = (xml: string): string => withIgnorable(xml, 'oe', OE_NS)
 
-/** the root of the main part declares the namespace `ns` as `prefix`, ignorable (Markup Compatibility), as Word wants one it may not know */
+/** the root of the main part declares the namespace `ns` as `prefix`, ignorable */
 function withIgnorable(xml: string, prefix: string, ns: string): string {
   const m = /<(?:[\w.-]+:)?document\b[^>]*>/.exec(xml)
-  if (!m) return xml
-  let tag = m[0]
-  const add = (attr: string) => (tag = tag.replace(/\s*\/?>$/, (end) => ` ${attr}${end}`))
-  if (!new RegExp(`\\sxmlns:${prefix}\\s*=`).test(tag)) add(`xmlns:${prefix}="${ns}"`)
-  let mc = new RegExp(`\\sxmlns:([\\w.-]+)\\s*=\\s*["']${MC_NS.replace(/[.]/g, '\\.')}["']`).exec(tag)?.[1]
-  if (!mc) {
-    mc = /\sxmlns:mc=/.test(tag) ? 'mce' : 'mc'
-    add(`xmlns:${mc}="${MC_NS}"`)
-  }
-  const ign = new RegExp(`\\s${mc}:Ignorable\\s*=\\s*["']([^"']*)["']`).exec(tag)
-  if (!ign) add(`${mc}:Ignorable="${prefix}"`)
-  else if (!ign[1].split(/\s+/).includes(prefix)) tag = tag.replace(ign[0], ` ${mc}:Ignorable="${`${ign[1]} ${prefix}`.trim()}"`)
-  return xml.slice(0, m.index) + tag + xml.slice(m.index + m[0].length)
+  return m ? xml.slice(0, m.index) + declareIgnorable(m[0], prefix, ns) + xml.slice(m.index + m[0].length) : xml
 }
