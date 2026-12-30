@@ -339,6 +339,8 @@ export interface Methods {
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
   /** what the cells of a range have of their formats; what they differ in is left out (`CellFormat`) */
+  /** the checkboxes of `ranges` that can be turned, and whether each is ticked */
+  'xlsx.checks'(sheet: number, ranges: Range[]): { r: number; c: number; on: boolean }[]
   'xlsx.formatOf'(sheet: number, range: Range): CellFormat
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock

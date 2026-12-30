@@ -21,8 +21,9 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { checkboxComplements } from './checkbox'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
@@ -317,6 +318,8 @@ export const rowSays = (a: RowAttrs): boolean => a.ht !== undefined || !!a.hidde
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** of a workbook computed with "precision as displayed": the number a cell of style `style` holds for `v` */
+  asShown?: (v: number, style: number) => number
   /** how the fields of the text file it is being read from are read (`RowSink.read`) */
   read?: RowSink['read']
   /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
@@ -1405,6 +1408,8 @@ export class XlsxWorkbook {
   lockStructure = false
   /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
   iterate?: { count: number; delta: number }
+  /** `<calcPr fullPrecision="0">`, Excel's "Set precision as displayed": a cell holds what its number format shows of it */
+  precisionAsShown = false
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1413,6 +1418,8 @@ export class XlsxWorkbook {
   pivots: PivotInfo[] = []
   /** the cell metadata records (`cm`, counted from 1) that mark a dynamic array formula */
   dynamicCm = new Set<number>()
+  /** the values of `xfComplement i` that make a cell a checkbox (`checkbox.ts`) */
+  checkboxes = new Set<number>()
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
@@ -1498,8 +1505,11 @@ export class XlsxWorkbook {
     const themeRel = relOfType(rels, 'theme')
     const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
     const stylesPath = stylesPartOf(pkg, rels)
-    const stylesRoot = stylesPath ? await pkg.xml(stylesPath) : undefined
-    const styles = parseSheetStyles(stylesRoot, theme)
+    // (with its `extLst`, where a format says it is a checkbox)
+    const stylesRoot = stylesPath && pkg.has(stylesPath) ? parseXml(await pkg.text(stylesPath)) : undefined
+    const bagRel = relOfType(rels, 'FeaturePropertyBag')
+    const checkboxes = checkboxComplements(bagRel && pkg.has(bagRel.target) ? await pkg.xml(bagRel.target).catch(() => undefined) : undefined)
+    const styles = parseSheetStyles(stylesRoot, theme, checkboxes)
     const indexed = customIndexed(stylesRoot)
     // where the file comes by ranges, a color is no reason to fetch a sheet, or to hold the opening back: asked for
     // afterwards (`tabColors`)
@@ -1523,6 +1533,7 @@ export class XlsxWorkbook {
       const delta = Number(calcPr.iterateDelta ?? 0.001)
       wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
     }
+    wb.precisionAsShown = calcPr.fullPrecision === '0' || calcPr.fullPrecision === 'false'
     wb.active = active
     wb.indexedColors = indexed
     wb.tabColorsLater = later
@@ -1536,6 +1547,7 @@ export class XlsxWorkbook {
       return new Map<string, ExternalSheet>()
     })
     wb.dayFirst = await readDateOrder(pkg).catch(() => false)
+    wb.checkboxes = checkboxes
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1873,6 +1885,8 @@ export class XlsxWorkbook {
       return existing.loading ?? Promise.resolve()
     }
     const d = new SheetData()
+    // (the table of styles as it is then: it grows with what is edited)
+    if (this.precisionAsShown) d.asShown = (v, style) => roundAsShown(v, this.styles.xfs[style]?.numFmt)
     this.sheetsData.set(index, d)
     d.hearing.push({ emit, onBytes })
     const path = this.sheets[index]?.path

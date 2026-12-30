@@ -2946,8 +2946,9 @@ export class Calc {
         const v = filled[0][0]
         if ((dynamic && (filled.length > 1 || filled[0].length > 1)) || (v instanceof FormulaError && ctx.missed?.has(v.code))) throw new NoTable()
         // (as a cell holds it: nothing is 0)
-        if (rg) filled.forEach((row, i) => row.forEach((v, j) => known.set(idOf(s, (rg.r0 + i) * MAX_COL + rg.c0 + j), v ?? 0)))
-        else known.set(id, v ?? 0)
+        const set = (k: number, v: Value) => known.set(idOf(s, k), shownValue(x, k, v ?? 0))
+        if (rg) filled.forEach((row, i) => row.forEach((v, j) => set((rg.r0 + i) * MAX_COL + rg.c0 + j, v)))
+        else set(key, v)
       } catch (e) {
         if (e instanceof EvalSignal) throw e
         if (e instanceof UnsupportedFormula) throw new NoTable()
@@ -3309,6 +3310,15 @@ function empty(d: SheetData, key: number): boolean {
   return held
 }
 
+/** `v` as the cell `key` holds it: what its format shows of it, in a workbook computed with "precision as displayed" */
+function shownValue<V extends Value>(d: SheetData, key: number, v: V): V | number {
+  if (typeof v !== 'number' || !d.asShown) return v
+  const row = d.rows[Math.floor(key / MAX_COL)]
+  const k = row ? colAt(row, key % MAX_COL) : 0
+  const style = row && row[k] === key % MAX_COL ? (row[k + 3] as number) : 0
+  return style ? d.asShown(v, style) : v
+}
+
 /** sets the value of a formula cell; false when it is the one it had */
 function store(d: SheetData, key: number, v: Value): boolean {
   const r = Math.floor(key / MAX_COL)
@@ -3325,7 +3335,7 @@ function store(d: SheetData, key: number, v: Value): boolean {
     val = v.code
   } else if (typeof v === 'number') {
     t = T_NUM
-    val = Number.isFinite(v) ? v : 0
+    val = Number.isFinite(v) ? shownValue(d, key, v) : 0
   } else if (typeof v === 'boolean') {
     t = T_BOOL
     val = v ? 1 : 0

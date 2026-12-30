@@ -849,7 +849,7 @@ export type SheetOp =
    * `keeps`: those tables (their parts) as the one who cut had them, whose headers are left wherever a change made
    * meanwhile has put them: what a header cell says must not turn on the order two copies apply operations in.
    */
-  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows; cut?: Range; keeps?: string[] }
+  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows; cut?: Range; keeps?: string[]; checks?: boolean }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.

@@ -682,6 +682,7 @@ export const de: Strings = {
     sortHeadKeep: 'Oben lassen',
     sortHeadSort: 'Mitsortieren',
     filterOn: 'Filter erstellen',
+    checkbox: 'Kontrollkästchen',
     filterOff: 'Filter entfernen',
     filterTable: 'Diese Zellen gehören zu einer Tabelle, die ihren eigenen Filter hat.',
     arrayPart: 'Damit würde ein Teil einer Matrixformel geändert, die eine einzige Formel für alle ihre Zellen ist. Alle zusammen ändern, leeren oder löschen; Zeilen oder Spalten außerhalb davon einfügen.',

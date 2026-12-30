@@ -815,6 +815,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cf-axis { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed; }
 .de-cf-icon { position: absolute; }
 .de-cf-bars ~ span, .de-cf-icon ~ span { position: relative; }
+.de-check { display: inline-block; flex: none; line-height: 0; vertical-align: middle; }
+.de-cell .de-check:not([aria-readonly]) { cursor: pointer; }
 .de-cf-said, .de-pdf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .de-head-c,
 .de-head-r {
