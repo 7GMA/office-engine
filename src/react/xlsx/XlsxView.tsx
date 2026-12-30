@@ -3466,12 +3466,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * be put right. A name is looked up by the worker, which may be busy for seconds: what is typed, pressed or clicked
    * meanwhile is for the place named, not for the cell selected until then, and waits for it (`Walk`).
    */
-  const gotoText = (text: string) => new Promise<boolean | null>((told) => inTurn((grid) => grid.goTo(text).then(told), true))
+  const gotoText = (text: string) =>
+    new Promise<boolean | null>((told) => {
+      // (at once, also where this place waits for one before it: the next key is for the cells)
+      focusGrid()
+      inTurn((grid) => grid.goTo(text).then(told), true)
+    })
   const goTo = async (text: string): Promise<boolean | null> => {
     const grid = scrollRef.current?.closest('.de-xlsx')
     const w = startWalk()
     w.steps++
-    focusGrid()
     try {
       return arriveAt(text, addressed(text, meta.sheets, place()) ?? (await client.call('xlsx.placeOf', place(), text, act).catch(() => undefined)), grid, w)
     } finally {
@@ -3544,7 +3548,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   // ---------------------------------------------------------------- editing
 
-  const focusGrid = () => ((editable ? editRef.current : null) ?? scrollRef.current)?.focus({ preventScroll: true })
+  /** what was kept is played, and the keyboard is by now in a field of the toolbar or of the page: it stays there */
+  const awayMeanwhile = () => {
+    const now = draining.current && (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
+    return !!now && now !== docOf(now).body && leaves(now)
+  }
+  const focusGrid = () => awayMeanwhile() || ((editable ? editRef.current : null) ?? scrollRef.current)?.focus({ preventScroll: true })
   const selectSheet = () => setSel({ ar: 0, ac: 0, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' })
   /**
    * Ctrl/⌘+A, as in Excel: the block of filled cells the active one is in, the whole sheet when that is selected
@@ -3714,7 +3723,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return begin(initial, '\u0000', 'enter')
     }
     // (hidden, on a sheet that is not protected: read while that was not known yet)
-    const known = !!detailState && detailState.r === ar && detailState.c === ac && !(detailState.d?.hidden && !s.unlocked)
+    // (played right behind another edit of what was kept: the cell as that one leaves it)
+    const before = draining.current && unanswered.current
+    const known = !before && !!detailState && detailState.r === ar && detailState.c === ac && !(detailState.d?.hidden && !s.unlocked)
     let d = known ? detailState.d : undefined
     // (asked again for the same cell, F2 twice or the formula bar after it: what was typed so far goes on to this one,
     // and the first is not called back)
@@ -3723,6 +3734,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!known) {
       const wait = { typed, sheet: sid, r: ar, c: ac }
       opening.current = wait
+      if (before) await Promise.race([before, new Promise((r) => setTimeout(r, EDIT_WAIT))])
       d = await client.call('xlsx.cell', place(), ar, ac).catch(() => undefined)
       // (another edit begun meanwhile comes first; the reader gone elsewhere or out by Escape is not called back)
       if (pendingEdit() !== wait) return
@@ -3730,7 +3742,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       typed = wait.typed
     }
     const current = shown(d, ar, ac)
-    begin(current + typed, current, 'edit', d?.hidden)
+    const open = () => begin(current + typed, current, 'edit', d?.hidden)
+    // (drawn at once where it was waited for: what is kept goes on into this edit, not over the cell)
+    if (known) open()
+    else flushSync(open)
   }
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
@@ -4008,6 +4023,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (w.gone) lostWith(w.gone)
     walkOver(w)
   }
+  /** text played last, and the keyboard elsewhere by now: entered, as when a cell being typed in is left */
+  const leaveEdit = () => void (awayMeanwhile() && !opening.current && flushSync(() => api.current.commit()))
   const drainWalk = () => {
     const w = store.walk
     if (!w || w.busy || draining.current) return
@@ -4020,6 +4037,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (!g) break
         flushSync(() => api.current.play(g))
       }
+      leaveEdit()
     } finally {
       draining.current = false
     }
@@ -4040,6 +4058,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (!g) break
         flushSync(() => api.current.play(g))
       }
+      leaveEdit()
     } finally {
       draining.current = false
     }
@@ -4313,6 +4332,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const el = inputEl()
     if (!el) return
     if (unasked.current) return void (unasked.current = false)
+    if (awayMeanwhile()) return
     const root = el.getRootNode() as Document | ShadowRoot
     if (root.activeElement !== el) el.focus({ preventScroll: true })
     else if (edit.sync && el === editRef.current && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) {
@@ -4876,7 +4896,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // them reaches every row, those still being read and those another copy of a room has added
   const fmtRange = () => meantRange(sel, rect)
   const fmtRanges = () => (many ? areasOf(sel).map(meantOf) : fmtRange())
-  const fmt = (patch: FmtPatch) => fmtAt(fmtRanges(), patch)
+  const fmt = (patch: FmtPatch) => {
+    if (patch.clear) pendingFmt.current = null
+    return fmtAt(fmtRanges(), patch)
+  }
   const openFormatCells = async () => {
     if (!editable || !s.done) return
     const ranges = chosen()
@@ -4992,12 +5015,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return changed
   }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
+    // (played right behind another of what was kept, or a command of the host: the cell does not show that one yet)
+    if (draining.current || pendingFmt.current) return formatNow({ op: 'toggle', mark: ({ b: 'bold', i: 'italic', u: 'underline', strike: 'strike' } as const)[k] }, true)
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
     fmt({ [k]: !on })
   }
   /** Undo or Redo, by a button too: behind what is kept for something under way */
   const takeBack = (kind: 'undo' | 'redo') => {
     if (!draining.current && store.walk) return gather({ back: kind })
+    pendingFmt.current = null
     store.taking++
     void step(kind).finally(() => store.taking--)
   }
@@ -5026,16 +5052,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (a sheet has no width to fit: `fit` is 100%)
     setZoom: (z) => store.zoomTo(sheet, z === 'fit' ? 1 : z),
     undo: () => {
-      pendingFmt.current = null
       if (editable) undo()
     },
     redo: () => {
-      pendingFmt.current = null
       if (editable) redo()
     },
     format: (c) => inTurn((grid) => grid.formatNow(c)),
   })
-  const formatNow = (c: FormatCommand) => {
+  const formatNow = (c: FormatCommand, focus = false) => {
     const p = pendingFmt.current && pendingFmt.current.sel === selKey ? pendingFmt.current : null
     const now = p ? p.fmt : cellFmt
     const patch = editable && cellPatch(c, now)
@@ -5044,7 +5068,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     q.fmt = marksAfter(c, now)
     q.waiting++
     pendingFmt.current = q
-    void fmtAt(fmtRanges(), patch, false).finally(() => {
+    void fmtAt(fmtRanges(), patch, focus).finally(() => {
       q.waiting--
     })
   }

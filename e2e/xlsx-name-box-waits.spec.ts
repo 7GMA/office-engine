@@ -2,9 +2,9 @@
  * #1372: the worker may be busy (a large sheet still being read, a recalculation) when a place is typed in the Name box.
  * An address needs no answer of it; for a name, what is done meanwhile waits and is for the cells named.
  */
-import { expect, test } from 'bun:test'
+import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { book, rows } from '../test/xlsx-builder'
-import { useBrowser, viewer, type Params, type Viewer } from './harness'
+import { testTime, useBrowser, viewer, type Params, type Viewer } from './harness'
 
 useBrowser()
 
@@ -54,6 +54,27 @@ const open = async (params: Params = {}) => {
   return v
 }
 const answer = (v: Viewer, fail = false) => v.page.waitForFunction((fail) => (window as unknown as { __answer: (fail: boolean) => boolean }).__answer(fail), fail, { timeout: 10_000 })
+/** in a room the question itself waits: a real answer is never older than the edits shown before it */
+const asks = (v: Viewer) =>
+  v.page.addInitScript(() => {
+    const held: (() => void)[] = []
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, m: { method?: string }, ...more: never[]) {
+      if (m?.method === 'xlsx.placeOf') return void held.push(() => post.call(this, m, ...more))
+      return post.call(this, m, ...more)
+    } as typeof post
+    ;(window as unknown as { __send: () => boolean }).__send = () => {
+      const one = held.shift()
+      one?.()
+      return !!one
+    }
+  })
+const send = (v: Viewer) => v.page.waitForFunction(() => (window as unknown as { __send: () => boolean }).__send(), null, { timeout: 10_000 })
+const remove = async (v: Viewer, sheet: string) => {
+  await v.page.locator('.de-tab[role=tab]').filter({ hasText: sheet }).click({ button: 'right' })
+  await v.page.locator('.de-ctx').getByText('Delete sheet').click()
+  await v.page.locator('[role=alertdialog] button', { hasText: 'Delete' }).click()
+}
 const box = (v: Viewer) => v.page.locator('.de-fx-ref input')
 const says = (v: Viewer, text: string) => v.page.waitForFunction((t) => document.querySelector('.de-fx-ref')?.textContent === t, text, { timeout: 5000 })
 const go = async (v: Viewer, text: string) => {
@@ -187,6 +208,43 @@ test('a name of cells on another sheet: what waited is done there', async () => 
   expect(v.errors).toEqual([])
 })
 
+test('each goes by what the one before it left, and a field typed in when the answer comes keeps the keyboard', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await button(v, 'Bold').click()
+  await button(v, 'Bold').click()
+  await v.page.keyboard.type('put')
+  await v.page.keyboard.press('Enter')
+  // (behind a place typed after it, which waits too: the keys are for the cells all the same)
+  await go(v, 'C6')
+  await v.page.keyboard.type('six')
+  await v.page.keyboard.press('Enter')
+  await go(v, 'C6')
+  await v.page.locator('.de-fx-input').click()
+  await v.page.keyboard.type('!')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await says(v, 'C7')
+  await becomes(v, [], ['B2=put', 'C6=six!'])
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await button(v, 'Bold').click()
+  await v.page.keyboard.type('text')
+  await v.page.locator('input[aria-label="Font size"]').click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.type('2')
+  await answer(v)
+  await says(v, 'Rates')
+  await becomes(v, ['B2', 'B3', 'B4'], ['B2=text', 'C6=six!'])
+  await v.page.keyboard.type('0')
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForFunction(() => getComputedStyle(document.querySelector('.de-cell[id$="-2-1"]')!).fontSize.startsWith('26'))
+  expect([await points(v, 'B2'), await points(v, 'A5')]).toEqual([20, 11])
+  await becomes(v, ['B2', 'B3', 'B4'], ['B2=text', 'C6=six!'])
+  expect(v.errors).toEqual([])
+})
+
 test('a menu and the formula bar opened meanwhile are of the cells they are for', async () => {
   const v = await open()
   await v.clickCell('A5')
@@ -295,3 +353,89 @@ test('a sheet that is only read, and a save, wait for the name too', async () =>
   await becomes(v, [], ['B2=saved'])
   expect(v.errors).toEqual([])
 })
+
+test('the Menu key opens the menu at the cell named', async () => {
+  const v = await open()
+  await v.clickCell('A9')
+  await go(v, 'Rates')
+  await v.page.keyboard.press('ContextMenu')
+  await answer(v)
+  await v.page.locator('.de-ctx').waitFor()
+  await says(v, 'Rates')
+  // (where it opens without a wait too)
+  const waited = await v.page.locator('.de-ctx').boundingBox()
+  await v.page.keyboard.press('Escape')
+  await v.clickCell('B2')
+  await v.page.keyboard.press('ContextMenu')
+  await v.page.locator('.de-ctx').waitFor()
+  expect(waited).toEqual(await v.page.locator('.de-ctx').boundingBox())
+  expect(v.errors).toEqual([])
+})
+
+const PORT = 20_100 + Math.floor(Math.random() * 800)
+const HTTP = `http://localhost:${PORT}`
+let server: ReturnType<typeof Bun.spawn> | null = null
+beforeAll(async () => {
+  server = Bun.spawn(['bun', 'scripts/collab-server.ts'], { env: { ...process.env, PORT: String(PORT) }, stdout: 'ignore', stderr: 'inherit' })
+  for (let i = 0; i < 100; i++) {
+    const up = await fetch(HTTP).then((r) => r.ok, () => false)
+    if (up) return
+    await Bun.sleep(50)
+  }
+  throw new Error('collab server did not start')
+})
+afterAll(() => server?.kill())
+
+test('in a room: rows another person puts in meanwhile, and the sheet named or the one shown deleted', async () => {
+  const id = 'name-' + Math.random().toString(36).slice(2, 8)
+  await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: await (await file()).arrayBuffer(), headers: { 'X-File-Name': 'n.xlsx' } })
+  const join = async (user: string) => {
+    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'n.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user, base: 0, editable: true }, { wait: false, viewport: { width: 1100, height: 600 }, setup: asks })
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 40_000 })
+    await v.page.locator('.de-cell').first().waitFor()
+    return v
+  }
+  const a = await join('Ann')
+  const b = await join('Bob')
+  await a.clickCell('A9')
+  await go(a, 'Rates')
+  await button(a, 'Bold').click()
+  await a.page.keyboard.type('typed')
+  await a.page.keyboard.press('Enter')
+  await b.page.locator('.de-head-r').filter({ hasText: /^1$/ }).first().click({ button: 'right' })
+  await b.page.locator('.de-ctx').getByText(/^Insert 1 row above|^Insert row above/).click()
+  await a.waitShown('A2', 'a1')
+  await send(a)
+  for (const v of [a, b]) await v.waitShown('B3', 'typed')
+  expect(await a.shown('B2')).toBe('b1')
+  await says(a, 'Rates')
+  expect((await state(a)).bold).toEqual(['B3', 'B4', 'B5'])
+  // the sheet a name is on goes: there is no such place, and the cell selected is left as it is
+  await a.clickCell('A9')
+  await go(a, 'Away')
+  await a.page.keyboard.press('Delete')
+  await remove(b, 'Second one')
+  await a.page.waitForFunction(() => document.querySelectorAll('.de-tab[role=tab]').length === 2)
+  await send(a)
+  await a.page.waitForFunction(() => document.querySelector('.de-toast')?.textContent?.includes('Away'))
+  expect(await a.shown('A9')).toBe('a8')
+  // the sheet shown goes: said to be entered nowhere, and the viewer goes on
+  await a.page.keyboard.press('Escape')
+  await a.clickCell('A9')
+  await go(a, 'Rates')
+  await a.page.keyboard.type('nowhere')
+  await a.page.keyboard.press('Enter')
+  await remove(b, 'Data')
+  await a.page.waitForFunction(() => document.querySelectorAll('.de-tab[role=tab]').length === 1)
+  await send(a)
+  await a.page.waitForTimeout(300)
+  await a.clickCell('B1')
+  await button(a, 'Bold').click()
+  await a.page.keyboard.type('here')
+  await a.page.keyboard.press('Enter')
+  await b.waitShown('B1', 'here')
+  expect(await b.shown('A1')).toBe('t')
+  expect([...a.errors, ...b.errors]).toEqual([])
+  await a.ctx.close()
+  await b.ctx.close()
+}, testTime(90_000))
