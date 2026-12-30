@@ -1,10 +1,18 @@
 import { describe, expect, test } from 'bun:test'
+import { Cfb } from '../src/core/legacy/cfb'
 import { geomXml, presetOf } from '../src/core/legacy/art/geometry'
 import { P, type Props } from '../src/core/legacy/art/props'
 import { isTextShape, warpXml } from '../src/core/legacy/art/wordart'
+import { docToDocx } from '../src/core/legacy/doc'
+import { pptToPptx } from '../src/core/legacy/ppt'
+import { rtfToDocx } from '../src/core/legacy/rtf'
 import { adjValues, geomDef, geomPaths, shapeParts } from '../src/core/pptx/geometry'
 import { parsePath } from '../src/core/draw/path'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { parseXml } from '../src/core/xml'
+import { DocBuilder } from './doc-builder'
+import { defaultMaster, fixed, PptBuilder, shape } from './ppt-builder'
 
 /*
  * The adjust values of a binary shape are converted to those of the DrawingML preset of its type (or, where no preset
@@ -235,5 +243,59 @@ describe('adjusted shapes of binary drawings (#1343)', () => {
     expect(isTextShape(135) || isTextShape(176)).toBe(false)
     expect(warpXml(144, props([]), 200, 100)).toBe('<a:prstTxWarp prst="textArchUp"><a:avLst><a:gd name="adj" fmla="val 10800000"/></a:avLst></a:prstTxWarp>')
     expect(warpXml(172, props([10800]), 200, 100)).toContain('fmla="val 50000"')
+  })
+})
+
+/** a trapezoid flipped, turned by 30° and with its own slant, as each of the three formats says it */
+const FLIPPED = {
+  async DOC() {
+    const d = new DocBuilder()
+    d.p([d.shape({ spt: 8, rect: [1000, 1000, 5000, 3000], flags: 0x40, props: [[0x4, 30 * 65536], [P.adjustValue, 2700]] }), { text: 'x' }])
+    return [await docToDocx(Cfb.open(d.build())), 'word/document.xml'] as const
+  },
+  async RTF() {
+    const sp = Object.entries({ shapeType: 8, rotation: 30 * 65536, fFlipH: 1, adjustValue: 2700 }).map(([n, v]) => `{\\sp{\\sn ${n}}{\\sv ${v}}}`).join('')
+    const rtf = String.raw`{\rtf1\ansi\pard x{\shp{\*\shpinst\shpleft1000\shptop1000\shpright5000\shpbottom3000\shpbxcolumn\shpbypara\shpwr3` + sp + '}}\\par}'
+    return [await rtfToDocx(new TextEncoder().encode(rtf)), 'word/document.xml'] as const
+  },
+  async PPT() {
+    const b = new PptBuilder()
+    b.master(defaultMaster())
+    b.slide({ shapes: [shape({ spt: 8, at: [576, 576, 2304, 1152], flags: 0x40, props: [[0x4, fixed(30)], [P.adjustValue, 2700]] })] })
+    return [await pptToPptx(Cfb.open(b.build())), 'ppt/slides/slide1.xml'] as const
+  },
+}
+
+describe('a flipped, turned and adjusted shape, from the file (#1343)', () => {
+  test.each(Object.keys(FLIPPED) as (keyof typeof FLIPPED)[])('%s', async (format) => {
+    const [blob, part] = await FLIPPED[format]()
+    const xml = await (await ZipArchive.open(new BlobSource(blob))).text(part)
+    // (turned then flipped in the file, flipped then turned in DrawingML: 330° there)
+    expect(xml).toContain('<a:xfrm rot="19800000" flipH="1">')
+    // (wide at the top: the slant of the file at its foot)
+    expect(xml).toContain('<a:pt x="21600" y="0"/></a:lnTo><a:lnTo><a:pt x="18900" y="21600"/></a:lnTo><a:lnTo><a:pt x="2700" y="21600"/>')
+    // the text stays between the slanted sides
+    expect(xml).toContain('<a:gd name="il" fmla="*/ w 2250 21600"/><a:gd name="it" fmla="*/ h 3600 21600"/><a:gd name="ir" fmla="*/ w 19350 21600"/><a:gd name="ib" fmla="*/ h 18000 21600"/>')
+    expect(xml).toContain('<a:rect l="il" t="it" r="ir" b="ib"/>')
+  })
+})
+
+describe('the text rectangle of a written-out outline', () => {
+  const written = [8, 17, 23, 76, 83, 89, 90, 91, 99, 182]
+
+  test.each(written)('shape type %i: its corners are inside the outline', (spt) => {
+    const xml = geomXml(spt, props([]), 200, 100, true)
+    const n = Object.fromEntries([...xml.matchAll(/name="(i[ltrb])" fmla="\*\/ [wh] (\d+) 21600"/g)].map((m) => [m[1], Number(m[2])]))
+    expect(n.il < n.ir && n.it < n.ib).toBe(true)
+    const lines = outline(xml, D, D)
+    /** by crossings of a ray to the right (a corner on the outline counts: the points are taken a little inward) */
+    const inside = (x: number, y: number) => lines.reduce((odd, line) => line.reduce((o, a, i) => {
+      const b = line[(i + 1) % line.length]
+      return (a[1] > y) !== (b[1] > y) && x < a[0] + ((y - a[1]) / (b[1] - a[1])) * (b[0] - a[0]) ? !o : o
+    }, odd), false)
+    const corners = [[n.il + 20, n.it + 20], [n.ir - 20, n.it + 20], [n.il + 20, n.ib - 20], [n.ir - 20, n.ib - 20]]
+    // (the circular arrow is a part of a ring: its text is in the circle, as the ring's is)
+    if (spt === 99) expect(corners.map(([x, y]) => Math.hypot(x - C, y - C) < C)).toEqual(Array(4).fill(true))
+    else expect(corners.map(([x, y]) => inside(x, y))).toEqual(Array(4).fill(true))
   })
 })

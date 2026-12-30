@@ -231,6 +231,11 @@ export function adjustments(spt: number, props: Props, w: number, h: number): st
   return values.map((v, i) => `<a:gd name="${names[i]}" fmla="val ${Number.isFinite(v) ? Math.round(Math.max(-2147483647, Math.min(2147483647, v))) : 0}"/>`).join('')
 }
 
+/*
+ * Where the numbers of the outlines below are from: the file format's own defaults of the adjust values and its
+ * formulas, as Word writes them into the v:shapetype of each shape type. The text rectangles (TEXT_AREAS) are worked out
+ * here from those outlines. Nothing is taken from another program's source.
+ */
 /** shape types whose binary outline no preset can have: written out, in the shape's own 21600 × 21600 space */
 const OUTLINES: Record<number, (v: (i: number, def: number) => number) => string> = {
   // the trapezoid stands on its short side, the preset's on its long one
@@ -299,6 +304,35 @@ const STRETCHED: typeof OUTLINES = {
     const left = a + 21600 - b
     return polygon([[0, left + 21600 - b], [left, left + 21600 - b], [left, c], [a, c], [mid, 0], [21600, c], [b, c], [b, 21600], [0, 21600]])
   },
+}
+/** left, top, right, bottom of the text of a written-out outline, in its 21600 × 21600 space: the part of it text fits in */
+const TEXT_AREAS: Record<number, (v: (i: number, def: number) => number) => number[]> = {
+  // (between the slanted sides, at the height where they are closest)
+  8: (v) => {
+    const x = (Math.max(0, Math.min(10800, v(0, 5400))) * 5) / 6
+    return [x, 3600, 21600 - x, 18000]
+  },
+  // inside the rounded corners, above the tail
+  17: () => [1052, 1052, 20548, 16998],
+  // the level part of the arrow
+  91: (v) => {
+    const top = Math.max(0, Math.min(6079, v(1, 2900)))
+    return [12427, top, v(0, 15100), 12158 - top]
+  },
+  // the square inside the circle
+  99: () => [3163, 3163, 18437, 18437],
+  23: () => [3163, 3163, 18437, 18437],
+  // the bar between the side arrows
+  182: (v) => {
+    const b = Math.max(0, Math.min(10800, v(1, 8600)))
+    const t = ((21600 - Math.max(0, Math.min(10800, v(0, 6500)))) * Math.max(0, Math.min(21600, v(2, 6200)))) / 21600
+    return [t, b, 21600 - t, 21600 - b]
+  },
+  76: (v) => [v(2, 4300), v(1, 8600), 21600 - v(2, 4300), 21600 - v(1, 8600)],
+  // the box of a callout
+  83: (v) => [v(0, 5400), v(0, 5400), 21600 - v(0, 5400), 21600 - v(0, 5400)],
+  89: (v) => [v(2, 6200), v(0, 9340) + 21600 - v(1, 18500), v(1, 18500), v(1, 18500)],
+  90: (v) => [0, v(0, 9340) + 2 * (21600 - v(1, 18500)), v(1, 18500), 21600],
 }
 const polygon = (points: [number, number][]) => `${move(...points[0])}${points.slice(1).map(([x, y]) => line(x, y)).join('')}<a:close/>`
 const pt = (x: number, y: number) => `<a:pt x="${Math.round(x)}" y="${Math.round(y)}"/>`
@@ -414,13 +448,24 @@ const clampCoord = (v: number) => Math.max(-27273042, Math.min(27273042, Math.ro
 const i16 = (b: Uint8Array, k: number) => ((b[k] | (b[k + 1] << 8)) << 16) >> 16
 const i32 = (b: Uint8Array, k: number) => b[k] | (b[k + 1] << 8) | (b[k + 2] << 16) | (b[k + 3] << 24)
 
-const custGeom = (paths: string) => `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst>${paths}</a:pathLst></a:custGeom>`
+/** `area`: the text rectangle in the 21600 × 21600 space; without one, or with one that is empty, the whole frame */
+function custGeom(paths: string, area?: number[]): string {
+  const [l, t, r, b] = (area ?? []).map((n) => Math.round(Math.max(0, Math.min(21600, n))))
+  const own = l < r && t < b
+  // (the numbers of a:rect are lengths of the shape: guides give them as parts of its width and height)
+  const gd = own ? ([['il', 'w', l], ['it', 'h', t], ['ir', 'w', r], ['ib', 'h', b]] as const).map(([name, of, n]) => `<a:gd name="${name}" fmla="*/ ${of} ${n} 21600"/>`).join('') : ''
+  const rect = own ? 'l="il" t="it" r="ir" b="ib"' : 'l="l" t="t" r="r" b="b"'
+  return `<a:custGeom><a:avLst/><a:gdLst>${gd}</a:gdLst><a:ahLst/><a:cxnLst/><a:rect ${rect}/><a:pathLst>${paths}</a:pathLst></a:custGeom>`
+}
 
 /** the geometry of a shape of the frame `w` × `h`: an arc, a freeform, or a preset with its adjust values */
 export function geomXml(spt: number, props: Props, w: number, h: number, filled: boolean): string {
   if (spt === 19) return arcPath(props, filled)
   const outline = OUTLINES[spt] ?? (Math.abs(w - h) > 0.02 * Math.min(w, h) ? STRETCHED[spt] : undefined)
-  if (outline) return custGeom(`<a:path w="21600" h="21600">${outline((i, def) => (props.get(P.adjustValue + i) ?? def) | 0)}</a:path>`)
+  if (outline) {
+    const v = (i: number, def: number) => (props.get(P.adjustValue + i) ?? def) | 0
+    return custGeom(`<a:path w="21600" h="21600">${outline(v)}</a:path>`, TEXT_AREAS[spt]?.(v))
+  }
   const free = spt === 0 ? freeformPath(props) : undefined
   if (free) return custGeom(`<a:path w="${free.w}" h="${free.h}">${free.d}</a:path>`)
   return `<a:prstGeom prst="${presetOf(spt)}"><a:avLst>${adjustments(spt, props, w, h)}</a:avLst></a:prstGeom>`
