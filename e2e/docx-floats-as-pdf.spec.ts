@@ -521,27 +521,39 @@ describe('editing beside a float with text round it', () => {
   test('the web page has the text round it too', async () => {
     const { v } = await open(doc())
     const { text: html } = await v.downloadAs('Web page')
-    expect(html).toContain('class="de-wrap"')
+    // (a float of the browser: the page reflows, so the strips of the screen's width are of no use to it)
+    const web = await v.ctx.newPage()
+    await web.setContent(html)
+    expect(await web.locator('.de-flow-side').evaluate((e) => getComputedStyle(e).float)).toBe('left')
     expect(v.errors).toEqual([])
   })
 
   const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3"/><w:spacing w:before="0" w:after="0" w:line="759" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="76"/></w:rPr><w:t>T</w:t></w:r></w:p>'
 
-  test('the web page has the lines beside a drop cap where the screen has them', async () => {
+  test('the web page has the lines beside a drop cap and a picture, not under them', async () => {
     const { v } = await open({ body: text(1) + cap + para(run(sentence(60))) + holding(wrapped({ h: 4, x: 0 })) })
-    // where the first lines of the paragraphs beside the letter and the picture begin, in their paragraph (the web page
-    // has no file of the test's font: where the lines end is not compared)
-    const starts = `[...document.querySelectorAll('.de-p')].slice(2, 4).map((p) => {
-      const range = document.createRange()
-      range.selectNodeContents(p.querySelector('[data-o]'))
-      const z = p.getBoundingClientRect().width / p.offsetWidth
-      return [...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round((r.left - p.getBoundingClientRect().left) / z)).filter((x) => x < 300).slice(0, 3)
-    })`
-    const screen = await v.page.evaluate(starts)
     const { text: html } = await v.downloadAs('Web page')
     const web = await v.ctx.newPage()
     await web.setContent(html)
-    expect(await web.evaluate(starts)).toEqual(screen)
+    // how far right of the letter, and of the picture, the first lines of the text beside each begin
+    const past = await web.evaluate(() => {
+      const lines = (p: Element) => {
+        const range = document.createRange()
+        // (the first piece of each line of its text, the float's not among it)
+        const found = new Map<number, DOMRect>()
+        for (const span of p.querySelectorAll(':scope > span[data-o]:not([data-obj])')) {
+          range.selectNodeContents(span)
+          for (const r of range.getClientRects()) if (r.width > 8 && !found.has(Math.round(r.top))) found.set(Math.round(r.top), r)
+        }
+        return [...found.values()].slice(0, 3)
+      }
+      const paras = [...document.querySelectorAll('.de-p')]
+      const right = (e: Element) => e.getBoundingClientRect().right
+      return [lines(paras[2]).map((r) => r.left - right(document.querySelector('[data-cap]')!)), lines(paras[3]).map((r) => r.left - right(document.querySelector('.de-flow-side img')!))]
+    })
+    expect(Math.min(...past.map((x) => x.length))).toBeGreaterThanOrEqual(2)
+    expect(Math.min(...past.flat())).toBeGreaterThan(-1)
+    expect(Math.max(...past.flat())).toBeLessThan(12)
     expect(v.errors).toEqual([])
   })
 
@@ -833,22 +845,21 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('printed and in the web page it stands as on screen; a margin letter stands in the margin', async () => {
+  test('in the web page it stands at its side, and a margin letter is a drop cap in the text', async () => {
     const cap = '<w:p><w:pPr><w:framePr w:dropCap="margin" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="page"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
     const { v } = await open({ body: text(2) + floating(1, `${TEXT} w:tblpXSpec="right" w:tblpY="1"`) + text(3) + cap + text(3) })
     const { text: html } = await v.downloadAs('Web page')
     const web = await v.ctx.newPage()
     await web.setContent(html)
     const at = await web.evaluate(() => {
-      const page = document.querySelector('.de-page-inner')!.getBoundingClientRect()
-      const table = document.querySelector('.de-float-tbl table')!.getBoundingClientRect()
+      const table = document.querySelector('.de-flow-side table')!.getBoundingClientRect()
       const letter = document.querySelector('[data-cap]')!.getBoundingClientRect()
-      const body = document.querySelector('.de-page-body')!.getBoundingClientRect()
-      return { table: table.right - body.right, letter: letter.right - body.left, page: letter.left - page.left }
+      const column = document.querySelector('.de-p')!.getBoundingClientRect()
+      return { table: table.right - column.right, letter: letter.left - column.left }
     })
     expect(Math.abs(at.table)).toBeLessThanOrEqual(2)
-    expect(at.letter).toBeLessThanOrEqual(0)
-    expect(at.page).toBeGreaterThan(0)
+    // (a page that reflows has no margin a letter is sure to have room in)
+    expect(Math.abs(at.letter)).toBeLessThanOrEqual(1)
   })
 })
 

@@ -484,6 +484,8 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (moved) {
       lastEdit.current = moved.lastEdit
+      // (moved before the document of the source as it is now was built: it is built here)
+      if (srcFormat && codeNow.current !== null && previewStale()) reloadTimer.current = setTimeout(() => previewLatest.current(codeNow.current!), 0)
       return
     }
     if (opened?.live) return
