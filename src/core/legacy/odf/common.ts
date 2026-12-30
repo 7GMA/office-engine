@@ -504,3 +504,30 @@ export function odfProps(metaRoot: ONode | undefined): DocProps | undefined {
     custom,
   }
 }
+
+// ---------------------------------------------------------------- tab stops
+
+export interface Tab {
+  val: 'left' | 'center' | 'right' | 'decimal' | 'clear'
+  /** points from the paragraph's left indent */
+  pos: number
+  leader?: string
+}
+
+const TAB_TYPE: Record<string, Tab['val']> = dict({ left: 'left', center: 'center', right: 'right', char: 'decimal' })
+
+const LEADER: Record<string, string> = dict({ '.': 'dot', '-': 'hyphen', _: 'underscore', '·': 'middleDot', '…': 'dot' })
+
+/** the stops of a `style:tab-stops` element, their positions as the file has them */
+export function tabStops(el: ONode): Tab[] {
+  return children(el, 'style:tab-stop').flatMap((t): Tab[] => {
+    const pos = toPt(t.attrs['style:position'])
+    if (pos === undefined) return []
+    const tab: Tab = { val: TAB_TYPE[t.attrs['style:type'] ?? 'left'] ?? 'left', pos }
+    const lt = t.attrs['style:leader-text'] ?? t.attrs['style:leader-char']
+    const lstyle = t.attrs['style:leader-style']
+    if (lt && lt !== ' ') tab.leader = LEADER[lt] ?? 'dot'
+    else if (lstyle && lstyle !== 'none') tab.leader = lstyle === 'solid' ? 'underscore' : lstyle === 'dash' || lstyle === 'long-dash' ? 'hyphen' : 'dot'
+    return [tab]
+  })
+}

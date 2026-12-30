@@ -4,7 +4,7 @@
  * text body properties; master text styles.
  */
 import { escAttr, escText } from '../../raw'
-import { changeCase, children, toHex, toPt, type ONode } from './common'
+import { changeCase, children, toHex, toPt, type ONode, tabStops } from './common'
 import { attr, emu, fontName, isDark, overlay, solid, type OdpStyles, type Props } from './odp-style'
 import { dict } from '../../dict'
 import { autoNumType } from './number-kinds'
@@ -397,13 +397,26 @@ const ALGN: Record<string, string> = dict({ start: 'l', left: 'l', center: 'ctr'
 
 /** paragraph properties: attributes and children (spacing, bullet) of a:pPr / a:lvlNpPr */
 /** paragraph properties; `color` is the color of the text a label without its own takes */
-function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: number, color: string): { attrs: string; kids: string } {
+const TAB_ALGN = { left: 'l', center: 'ctr', right: 'r', decimal: 'dec', clear: 'l' }
+
+/** `a:tabLst`. DrawingML counts the stops from the text box's edge, Impress from the paragraph's indent. */
+function tabLstXml(tabs: ONode, indent: number): string {
+  const stops = tabStops(tabs)
+    .map((t) => ({ pos: Math.min(51206400, Math.max(0, emu(indent + t.pos))), algn: TAB_ALGN[t.val] }))
+    .sort((a, b) => a.pos - b.pos)
+    .slice(0, 32)
+  return `<a:tabLst>${stops.map((t) => `<a:tab pos="${t.pos}" algn="${t.algn}"/>`).join('')}</a:tabLst>`
+}
+
+function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: number, color: string, tabsRelative: boolean): { attrs: string; kids: string } {
   const [marL, indent] = indents(pp, label, labeled)
   let attrs = ` marL="${emu(marL)}" indent="${emu(indent)}"`
   // (ODF's default is `start`: of a right-to-left paragraph that is the right)
   const rtl = !!pp.p['style:writing-mode']?.startsWith('rl')
   attrs += ` algn="${ALGN[pp.p['fo:text-align'] ?? ''] ?? (rtl ? 'r' : 'l')}"`
   if (rtl) attrs += ' rtl="1"'
+  const every = toPt(pp.p['style:tab-stop-distance'])
+  if (every !== undefined && every > 0) attrs += ` defTabSz="${Math.min(51206400, emu(every))}"`
   let kids = ''
   const lh = pp.p['fo:line-height']
   if (lh?.endsWith('%')) {
@@ -426,6 +439,7 @@ function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: num
     if (label.kind === 'bullet') kids += `<a:buFont typeface="${escAttr(label.font ?? 'Arial')}"/><a:buChar char="${escAttr(label.char ?? '•')}"/>`
     else kids += `<a:buAutoNum type="${label.autoType}"${label.start && label.start !== 1 ? ` startAt="${label.start}"` : ''}/>`
   } else kids += '<a:buNone/>'
+  if (pp.tabs) kids += tabLstXml(pp.tabs, tabsRelative ? marL : 0)
   return { attrs, kids }
 }
 
@@ -504,7 +518,7 @@ export function paragraphsXml(container: ONode, frame: TextFrame, env: TextEnv, 
     }
     const sz = fontSize(pp.t)
     const first = segs.find((g) => g.text.trim())
-    const { attrs, kids } = pPrParts(pp, label, para.label, sz, textColor(first?.t ?? pp.t, env))
+    const { attrs, kids } = pPrParts(pp, label, para.label, sz, textColor(first?.t ?? pp.t, env), styles.tabsRelative)
     const lvl = at ? ` lvl="${at}"` : ''
     if (metrics) {
       const widths = [0]
@@ -578,7 +592,7 @@ export function fitScale(metrics: ParaMetric[], w: number, h: number): [number, 
 /** a:lvlNpPr of a master text style: paragraph properties, label of the list level and default run properties */
 export function lvlXml(n: number, pp: Props, list: ONode | undefined, env: TextEnv, labeled = true): string {
   const label = labelOf(levelStyle(list, n), env.styles)
-  const { attrs, kids } = pPrParts(pp, label, labeled, fontSize(pp.t), textColor(pp.t, env))
+  const { attrs, kids } = pPrParts(pp, label, labeled, fontSize(pp.t), textColor(pp.t, env), env.styles.tabsRelative)
   return `<a:lvl${n}pPr${attrs}>${kids}${rPrXml('defRPr', pp.t, env)}</a:lvl${n}pPr>`
 }
 
