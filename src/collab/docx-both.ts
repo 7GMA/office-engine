@@ -8,7 +8,8 @@
  * between them. What both left stays, what one of them took out is gone, what each put stands at its place: the same
  * whichever comes first.
  */
-import type { Block, Inline, Paragraph } from '../core/docx/types'
+import { carriedApart } from '../core/docx/carried'
+import type { Block, Carried, Inline, Paragraph } from '../core/docx/types'
 import type { Moved } from '../react/docx/DocxEditor'
 import { paraEdit, type ParaEdit } from '../react/docx/merge'
 import { normalize, plen, runsText, sliceRuns, type RRun } from '../react/edit/rich'
@@ -431,16 +432,20 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
 
   // whose bookmarks and comments of the file each paragraph has: they are where the text of theirs went
   const carried = (p: Paragraph) => p.orig ?? (p.pid === (p.from ?? p.pid) ? [p.pid!] : [])
-  const orig = out.map((): number[] => [])
-  const placed = new Set<number>()
+  let orig = out.map((): Carried[] => [])
+  const placed = new Set<Carried>()
+  const said: [number, Carried][] = []
   for (const { of } of [...out.filter((m) => !m.start), ...out, ...last.starts, ...(last === A ? B : A).starts])
     if (isPara(of))
       for (const id of carried(of)) {
-        const k = home.get(id) ?? home.get(of.pid!)
-        if (k === undefined || placed.has(id)) continue
+        const k = home.get(id as number) ?? home.get(of.pid!)
+        if (k === undefined) continue
+        said.push([k, id])
+        if (placed.has(id)) continue
         placed.add(id)
         orig[k].push(id)
       }
+  orig = carriedApart(orig, said, (k) => out[k].runs)
 
   // what `prior` left, and which of it is as it left it
   const theirs = !('t' in prior) ? prior.next : prior.t === 'blocks' ? prior.next : []
@@ -481,7 +486,7 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     for (const r of m.runs) {
       const part = marks(r)?.of as Paragraph | undefined
       // (a part after a page break goes with the paragraph before it)
-      if (part) all.push([part.pid === pid ? part : { ...part, pid, from: of.from ?? pid }, []])
+      if (part) all.push([part.pid === pid && !part.orig && !all[0][0].orig ? part : { ...part, pid, ...(part.pid === pid ? {} : { from: of.from ?? pid }), orig: all[0][0].orig }, []])
       else all[all.length - 1][1].push(r)
     }
     return { blocks: all.map(([p, runs]): Block => ({ ...p, runs: normalize(runs) as Inline[], edited: true, ...(p.caret && runs.length ? { caret: undefined } : {}) })), as: false, start: m.start, from }

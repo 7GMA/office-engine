@@ -8,6 +8,7 @@ import { fixMoves, hasMoves } from './moves'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
 import { markBound } from './bound'
+import { carriedFrom, carriedInOrder, carriedMarks, carriedPid } from './carried'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
@@ -1052,6 +1053,8 @@ interface PointMark {
   /** a comment range with nothing in it, as it is written */
   xml?: string
   start: boolean
+  /** the kind and id of a range, the same at its start and its end */
+  key?: string
 }
 
 /**
@@ -1063,7 +1066,8 @@ interface PointMark {
  */
 function pointMarks(doc: DocxDocument, spec: ParaSpec) {
   const queues: { pid: number; list: PointMark[]; i: number; runs: number }[] = []
-  for (const pid of spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])) {
+  const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
+  for (const pid of carriedInOrder(has, carriedFrom(spec.parts.flat()))) {
     const op = origPara(doc, pid)
     if (!op) continue
     const list: PointMark[] = []
@@ -1097,11 +1101,12 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
       // (the run of a range's reference is no content of it)
       if (RUN_LIKE.has(l) && !(l === 'r' && kidOf(c, 'commentReference') && kidsOf(c).every((x) => local(x.q) === 'rPr' || local(x.q) === 'commentReference'))) covered++
       if (RUN_LIKE.has(l)) runs++
-      else if (START_MARKS.has(l)) list.push({ at: runs, node: c, start: true })
-      else if (END_MARKS.has(l)) list.push({ at: runs, node: c, start: false })
+      else if (START_MARKS.has(l) || END_MARKS.has(l)) list.push({ at: runs, node: c, start: START_MARKS.has(l), key: `${l.replace(/(Start|End)$/, '')} ${getAttr(c, prefixOf(c.q) + 'id')}` })
       return RUN_STOP.has(l)
     }, DOCX_UNDERSTOOD)
-    if (list.length) queues.push({ pid, list, i: 0, runs })
+    // (one without any too: what stood before its text is of the paragraph joined before it)
+    const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
+    if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs })
   }
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
   return {
@@ -4941,12 +4946,65 @@ function rangesIn(xml: string): Map<string, { start?: number; end?: number; many
 }
 
 /**
+ * The body `xml` with those ends of the bookmarks `keys` that went with deleted rows put at what is left of their text: a
+ * start before the first paragraph of the file that is still there after it, an end after the last one before it (Word). A
+ * bookmark of no text by now is left as it is, with one end. Undefined: none is put.
+ */
+function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnType<typeof rangesIn>): string | undefined {
+  const nodes = parseRaw(xml)
+  const order = doc.order()
+  const paras = collectParasRaw(nodes)
+  if (order.length !== paras.length || serialize(nodes) !== xml) return undefined
+  const place = new Map(order.map((pid, i) => [pid, paras[i].node]))
+  /** the paragraphs of the file, and the ends of these bookmarks in them */
+  const file: number[] = []
+  const ends = new Map<string, { at: number; node: RNode }>()
+  for (const item of [...doc.itemParas.keys()].sort((a, b) => a - b)) {
+    const locs = doc.items[item].includes('bookmark') && [...rangesIn(doc.items[item]).keys()].some((k) => keys.has(k)) ? collectParasRaw(parseItem(doc, item)) : []
+    doc.itemParas.get(item)!.forEach((pid, ord) => {
+      if (locs[ord])
+        walkOoxml(locs[ord].node, (c) => {
+          const m = /^bookmark(Start|End)$/.exec(local(c.q))
+          const key = `bookmark ${getAttr(c, prefixOf(c.q) + 'id')} ${m?.[1]}`
+          if (m && !ends.has(key)) ends.set(key, { at: file.length, node: c })
+        }, DOCX_UNDERSTOOD)
+      file.push(pid)
+    })
+  }
+  const put: { key: string; list: RChild[]; mark: RNode }[] = []
+  for (const key of keys) {
+    const [start, end] = [ends.get(`${key} Start`), ends.get(`${key} End`)]
+    if (!start || !end) continue
+    for (const [gone, by, side] of [[start, 1, 'start'], [end, -1, 'end']] as const) {
+      if (now.get(key)?.[side] !== undefined) continue
+      let i = gone.at
+      while (i >= start.at && i <= end.at && !place.has(file[i])) i += by
+      const p = i >= start.at && i <= end.at ? place.get(file[i]) : undefined
+      if (!p) break
+      const mark = { ...gone.node }
+      p.c.splice(side === 'start' ? p.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1 : p.c.length, 0, mark)
+      p.self = false
+      put.push({ key, list: p.c, mark })
+    }
+  }
+  const text = serialize(nodes)
+  const ranges = rangesIn(text)
+  const some = put.filter(({ key, list, mark }) => {
+    const { start = 0, end = 0 } = ranges.get(key) ?? {}
+    const has = /<(?:[\w.-]+:)?(?:t|sym|drawing|pict|object)(?=[\s>/])/.test(text.slice(start, end))
+    if (!has) list.splice(list.indexOf(mark), 1)
+    return has
+  })
+  return some.length ? serialize(nodes) : undefined
+}
+
+/**
  * The ranges of the tables the editor wrote again, or deleted, as the body `xml` can have them. Of a range the file has
  * whole, no end stands alone: one that went with what was deleted (in a paragraph, between cells) takes the other, wherever
- * that is. One whose end came to stand before its start (paragraphs moved into a merged cell) keeps its name, empty, where
- * it starts. An id the file marks more than one range with (some programs write that) does not say which end goes with
- * which start: those are left as they are. And a bookmark of some columns of a table (w:colFirst, w:colLast) covers its rows whole once columns moved: the
- * numbers would name others.
+ * that is, but for a bookmark some of whose text is left (see `endsPut`). One whose end came to stand before its start
+ * (paragraphs moved into a merged cell) keeps its name, empty, where it starts. An id the file marks more than one range
+ * with (some programs write that) does not say which end goes with which start: those are left as they are. And a bookmark
+ * of some columns of a table (w:colFirst, w:colLast) covers its rows whole once columns moved: the numbers would name others.
  */
 function fixRanges(doc: DocxDocument, xml: string): string {
   if (!doc.itemXml.size) return xml
@@ -4965,8 +5023,11 @@ function fixRanges(doc: DocxDocument, xml: string): string {
       ours.delete(key)
       shifted.delete(key)
     }
-  const now = rangesIn(xml)
+  let now = rangesIn(xml)
   const whole = (r: { start?: number; end?: number } | undefined) => r?.start !== undefined && r.end !== undefined && r.start < r.end
+  const cut = new Set([...ours].filter((k) => k.startsWith('bookmark ') && whole(file.get(k)) && (now.get(k)?.start === undefined || now.get(k)!.end === undefined)))
+  const put = cut.size ? endsPut(doc, xml, cut, now) : undefined
+  if (put !== undefined) now = rangesIn((xml = put))
   const broken = new Set([...ours].filter((k) => whole(file.get(k)) && now.has(k) && !whole(now.get(k))))
   if (!broken.size && !shifted.size) return xml
   /** the ends of the broken ranges that have both, to be put right after their starts */

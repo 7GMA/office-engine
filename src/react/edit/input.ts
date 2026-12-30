@@ -54,6 +54,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   /** the link that goes on over the start (-1) or the end (1) of this paragraph: a page break in it cuts it (DOCX) */
   linkPast?(pa: string, dir: 1 | -1): string | undefined
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
+  /** what `p`, now at `pas`, has beside its text (bookmarks) goes with the text: cut at `o`, what is before that is in `first` now and what is after it in `last` */
+  carryOver?(pas: string[], p: P, o: number, first: P, last: P): [P, P]
   join(a: P, b: P, runs: RRun[]): P
   /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
   unseen?(pa: string): boolean
@@ -605,6 +607,7 @@ export function opInsertRuns(
     cur = props?.[i] ? props[i](b0) : b0
   }
   out.push(cur)
+  if (host.carryOver) [out[0], out[out.length - 1]] = host.carryOver(plan.pas, p, o, out[0], cur)
   // (of the last paragraph nothing changed, nor of the line break before it)
   if (after) out.push(after)
   host.replace(after ? [...plan.pas, next!] : plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: after ? 0 : plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, after ? plen(after.runs) + 1 : plen(right)] })
@@ -734,12 +737,14 @@ export function opEnter(host: RichHost, sel: Sel) {
     // (before the text of the item: an empty one comes above it, and it keeps its own box, ticked or not)
     const o = plan.at.o > boxed ? plan.at.o : 0
     const [l, r] = splitRuns(p.runs, o)
-    const [a, b] = host.split(p, o ? l : box, o ? normalize([...box, ...r]) : r, o >= plen(p.runs))
+    const halves = host.split(p, o ? l : box, o ? normalize([...box, ...r]) : r, o >= plen(p.runs))
+    const [a, b] = host.carryOver?.(plan.pas, p, o, ...halves) ?? halves
     host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: boxed }), { label: 'enter', keep: [o, plen(r)] })
     return
   }
   const [l, r] = splitRuns(p.runs, plan.at.o)
-  const [a, b] = host.split(p, l, r, plan.at.o >= plen(p.runs))
+  const halves = host.split(p, l, r, plan.at.o >= plen(p.runs))
+  const [a, b] = host.carryOver?.(plan.pas, p, plan.at.o, ...halves) ?? halves
   host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: 0 }), { label: 'enter', keep: [plan.at.o, plen(r)] })
 }
 

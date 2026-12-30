@@ -131,6 +131,13 @@ export interface ParaStyle {
 export type SrcRef = [pid: number, run: number, obj?: number]
 
 /**
+ * The marks between the runs of paragraph `pid` of the file: all of them (the number), or those between two places in it,
+ * as `pid:from-to`. A place is a number of runs before it, and a half is in the run after those: `12:-3` is what stands in
+ * paragraph 12 before its fourth run, `12:3.5-` what stands after a cut in that run.
+ */
+export type Carried = number | string
+
+/**
  * run children that become an object of their own in the model (local names). A field's marks and instruction are among
  * them: one that shares its run with text or with another has its own piece all the same, so that there is one form of a
  * field for all that reads the model
@@ -554,8 +561,8 @@ export interface Paragraph {
   // ---- editor bookkeeping (main thread) ----
   /** template paragraph (original pid) */
   from?: number
-  /** original paragraphs whose bookmarks/comments this one carries */
-  orig?: number[]
+  /** what this one has of the paragraphs of the file beside their text: their bookmarks and other marks between the runs */
+  orig?: Carried[]
   /** paragraph-level changes */
   pd?: ParaDirty
   /** changed since load */
@@ -622,7 +629,7 @@ type SpecContent =
 export interface ParaSpec {
   pid: number
   from: number
-  orig?: number[]
+  orig?: Carried[]
   pd?: ParaDirty
   /** page-break separated parts */
   parts: SpecRun[][]

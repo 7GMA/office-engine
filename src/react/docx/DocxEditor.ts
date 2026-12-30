@@ -9,12 +9,13 @@ import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, goesWith, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { saidSpace } from '../../core/docx/spacing'
+import { carriedCut, carriedFrom, carriedOnce, carriedPid, carriedPlace } from '../../core/docx/carried'
 import { everyScript, wholeLook } from '../../core/docx/scripts'
 import { mirrored } from '../../core/docx/styles'
 import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
-  Block, BlockPlace, CanonStyle, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, Carried, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
@@ -952,9 +953,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (head.length || tail.length) {
       const whole: Paragraph[] = [
         // (what a paragraph is made of is said by its first part)
-        ...head.map((p, i) => (i ? p : { ...p, orig: joined.orig, edited: true })),
+        ...head.map((p) => ({ ...p, orig: joined.orig, edited: true })),
         joined,
-        ...tail.map((p) => ({ ...p, pid: joined.pid, from: joined.from ?? joined.pid, edited: true })),
+        ...tail.map((p) => ({ ...p, pid: joined.pid, from: joined.from ?? joined.pid, orig: joined.orig, edited: true })),
       ]
       // what is between them goes, and then the text, as in any deletion over paragraphs: in a room that one finds its
       // place beside what someone writes meanwhile in the parts that stay, a change of blocks does not
@@ -1004,7 +1005,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { t: 'text', text: '', s, ...(src ? { src } : {}), ...(d ? { d } : {}) }
   }
 
-  private origOf(p: Paragraph): number[] {
+  private origOf(p: Paragraph): Carried[] {
     return p.orig ?? (p.pid === (p.from ?? p.pid) ? [p.pid!] : [])
   }
 
@@ -1061,9 +1062,28 @@ export class DocxEditor implements RichHost<Paragraph> {
     return [a, b]
   }
 
+  carryOver(pas: string[], p: Paragraph, o: number, first: Paragraph, last: Paragraph): [Paragraph, Paragraph] {
+    if (!p.holds && !p.bm?.length && !p.orig?.length) return [first, last]
+    // (the parts a page break cuts it in are one paragraph: those before are with what is before, those after with the rest)
+    const { list, at } = this.container(pas[0])!
+    const parts = (from: number, by: 1 | -1, pid: number | undefined) => {
+      let k = from
+      while (samePara(list[k], { pid } as Paragraph)) k += by
+      return list.slice(...(by > 0 ? [from, k] : [k + 1, from + 1])).flatMap((b) => carriedFrom((b as Paragraph).runs))
+    }
+    const [l, r] = splitRuns(p.runs as RRun[], o)
+    const before = [...parts(at - 1, -1, p.pid), ...carriedFrom(l)]
+    const after = [...carriedFrom(r), ...parts(at + pas.length, 1, (list[at + pas.length - 1] as Paragraph).pid)]
+    // (all of it with what is after an Enter at the start: nothing is left before it)
+    const start = !o && !samePara(list[at - 1], p)
+    const [a, b] = carriedCut(this.origOf(p), (pid) => (start ? -Infinity : carriedPlace(before, after, pid)))
+    if (!b.length) return [first, last]
+    return [{ ...first, orig: a, ...(a.length ? {} : { bm: undefined, bmAt: undefined, holds: undefined }) }, { ...last, orig: b, ...(p.holds ? { holds: true } : {}) }]
+  }
+
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
     // (two parts of one, with the page break between them gone: what it carries is there once)
-    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], end: b.end, ...(b.holds ? { holds: true } : {}) }
+    const p: Paragraph = { ...this.withRuns(a, runs), orig: carriedOnce([...this.origOf(a), ...this.origOf(b)]), end: b.end, ...(b.holds ? { holds: true } : {}) }
     // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
     const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
@@ -1122,12 +1142,29 @@ export class DocxEditor implements RichHost<Paragraph> {
     for (let k = from; k < list.length; k++) {
       const b = list[k]
       if (b.t !== 'p' || b.pid !== lastB.pid || !b.pb) break
-      list[k] = { ...b, pid: lastN.pid, from: lastN.from ?? lastN.pid, edited: true }
+      list[k] = { ...b, pid: lastN.pid, from: lastN.from ?? lastN.pid, orig: lastN.orig, edited: true }
       // (nobody edited it: undo and redo of the steps around this one still know it, see `sameNow`)
       this.converted(b, list[k] as Paragraph)
       moved.push([b, list[k] as Paragraph])
     }
     return moved
+  }
+
+  /**
+   * The parts of a paragraph a page break cuts say all the same of what it has beside its text: those from `from` on, one
+   * way (`by`), say what `now`, the edited one next to them, says. As they were, and as they are.
+   */
+  private agreeParts(list: Block[], from: number, by: 1 | -1, now: Block | undefined): [Paragraph, Paragraph][] {
+    const moved: [Paragraph, Paragraph][] = []
+    if (now?.t !== 'p' || now.pid === undefined) return moved
+    for (let k = from; samePara(list[k], now); k += by) {
+      const b = list[k] as Paragraph
+      if (b.orig === now.orig || b.orig?.join() === now.orig?.join()) continue
+      const p = (list[k] = { ...b, orig: now.orig, edited: true })
+      this.converted(b, p)
+      moved.push([b, p])
+    }
+    return by < 0 ? moved.reverse() : moved
   }
 
   /** `marked`: `next` says its tracked changes itself. `cuts`: the places of one paragraph it was changed in, in order */
@@ -1182,6 +1219,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.succeed(before, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
     const moved = this.followParts(list, at + next.length, before[before.length - 1], next[next.length - 1])
+    moved.push(...this.agreeParts(list, at + next.length, 1, next[next.length - 1]))
+    const lead = this.agreeParts(list, at - 1, -1, next[0])
     // heights: estimate from what was there, remeasure soon
     if (!c.cell) {
       next.forEach((p, i) => this.estimate(before[i] ?? before[0], p, before.length === next.length))
@@ -1221,7 +1260,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // rebase, puts them back as they were, not with the id they took)
     const over = overAlike(before, next, opts.keep)
     const keep = opts.keep && opts.keep[0] >= 0 ? ([opts.keep[0], moved.reduce((n, [p]) => n + plen(p.runs as RRun[]) + 1, opts.keep[1])] as [number, number]) : undefined
-    this.tell({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts ?? trackedCuts })
+    const was = [...lead.map((m) => m[0]), ...before, ...moved.map((m) => m[0])]
+    const now = [...lead.map((m) => m[1]), ...next, ...moved.map((m) => m[1])]
+    // (with the parts before it too, the place of the edit is not one in what is said)
+    this.tell({ kind: 'paras', before: was, next: now, ...(lead.length ? {} : { over, keep, cuts: opts.cuts ?? trackedCuts }) })
     // a collaborator's paragraphs may come with the look a style had before it changed
     if (opts.label === 'collab') this.catchUp()
     this.pendingSel = sel
@@ -4230,7 +4272,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!p || sel.f.pa.includes('.')) return
     const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
-    const [a, b] = this.split(p, l, r, false)
+    const [a, b] = this.carryOver([sel.f.pa], p, o, ...this.split(p, l, r, false))
     const b2 = { ...b, pb: true, pd: { ...(b.pd ?? {}), pageBreak: true } }
     this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [o, plen(r)] })
   }
@@ -4417,7 +4459,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     let to: { i: number; o: number }
     if (stays) {
       const first = lead.t === 'p' ? [...left, ...(mid[0] as Paragraph).runs] : left
-      const halves = this.split(p, first as RRun[], normalize([...tail, ...right]), false)
+      const cut = this.split(p, first as RRun[], normalize([...tail, ...right]), false)
+      const halves = tables && this.afterBreak(pa) ? cut : this.carryOver([pa], p, o, ...cut)
       this.movesText([p], halves.map((x) => [x.pid!, linesOf([x])]), o)
       const [a, b] = tables ? this.parted(halves[0], halves[1]) : halves
       out = [a, ...mid.slice(lead.t === 'p' ? 1 : 0), b]
@@ -4494,7 +4537,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   private adopter(clip: Clip) {
     const pids = new Map<number, number>()
     const claimed = new Set<number>()
-    for (const b of this.st.blocks) if (b.t === 'p') for (const pid of b.orig ?? []) claimed.add(pid)
+    for (const b of this.st.blocks) if (b.t === 'p') for (const c of b.orig ?? []) claimed.add(carriedPid(c)!)
     // (where the paragraphs are now, read once: asked of each in turn, a long paste takes its square)
     const there = clip.cut ? this.places() : undefined
     return (q: Paragraph, runs: Inline[]): Paragraph => {
@@ -4846,7 +4889,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       next = [t, p]
       caret = String(bi + 1)
     } else {
-      const [a, b] = this.split(p, l, r, false)
+      const cut = this.split(p, l, r, false)
+      const [a, b] = this.afterBreak(String(bi)) ? cut : this.carryOver([String(bi)], p, o, ...cut)
       this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), o)
       const [before, rest] = this.parted(a, b)
       next = [before, t, rest]

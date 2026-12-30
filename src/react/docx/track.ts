@@ -14,7 +14,8 @@
  * kind of it: pictures, text boxes, shapes (charts, lines, the marks of a field), page number fields and references. So is
  * every object that any edit puts in or takes out where a document takes tracked changes only (`objects`).
  */
-import type { Block, Inline, Paragraph, TrackMark } from '../../core/docx/types'
+import { carriedLess, carriedOnce } from '../../core/docx/carried'
+import type { Block, Carried, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
 import { normalize, plen, rlen, runsText, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
@@ -295,29 +296,33 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
 
   // (what a paragraph of the file carries, its bookmarks, goes with it: the first of several that the edit joined has it
   // of all of them, and those that stay have their own again)
-  const theirOwn = new Map(before.filter((b) => out.some((q) => q.pid === b.pid)).map((b) => [b.pid, origOf(b)]))
-  const taken = new Set([...theirOwn.values()].flat())
+  // (but for what went to the other half of one that is cut in two)
+  const given = next.filter((q) => !before.some((b) => b.pid === q.pid)).flatMap((q) => q.orig ?? [])
+  const theirOwn = new Map(before.filter((b) => out.some((q) => q.pid === b.pid)).map((b) => [b.pid, carriedLess(origOf(b), given)]))
+  const taken = [...theirOwn.values()].flat()
   out.forEach((q, k) => {
-    const orig = [...(theirOwn.get(q.pid) ?? []), ...origOf(q).filter((id) => !taken.has(id))]
+    const orig = carriedOnce([...(theirOwn.get(q.pid) ?? []), ...carriedLess(origOf(q), taken)])
     if (orig.join() !== origOf(q).join()) out[k] = { ...q, orig, edited: true }
   })
   // (one that went without a trace, the author's Enter at the start of a paragraph, gives it to the next that stays)
-  const held = new Set(out.flatMap(origOf))
-  let homeless: number[] = []
+  const held = out.flatMap(origOf)
+  let homeless: Carried[] = []
   let page = false
   for (const b of before) {
     const k = out.findIndex((q) => q.pid === b.pid)
     if (k < 0) {
-      homeless.push(...origOf(b).filter((id) => !held.has(id)))
+      homeless.push(...carriedLess(origOf(b), held))
       page ||= !!b.pb
       continue
     }
-    if (homeless.length) out[k] = { ...out[k], orig: [...new Set([...homeless, ...origOf(out[k])])], edited: true }
+    if (homeless.length) out[k] = { ...out[k], orig: carriedOnce([...homeless, ...origOf(out[k])]), edited: true }
     // (and the page break before it, where that one gave it up as the two were parted)
     if (page && !out[k].pb && out[k].pd?.pageBreak === false) out[k] = { ...out[k], pb: true, pd: { ...out[k].pd, pageBreak: true }, edited: true }
     homeless = []
     page = false
   }
+
+  for (let k = 1; k < out.length; k++) if (out[k].br && out[k].orig?.join() !== out[k - 1].orig?.join()) out[k] = { ...out[k], orig: out[k - 1].orig, edited: true }
 
   // the caret: after the kept text when it was past the removal (typing over a selection, Delete), else where it was
   // (a note's reference and its mark are one place: Delete before the two, or in the mark, is at the start as well)
@@ -500,7 +505,9 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
   for (let i = paras.length - 1; i >= 0; i--) {
     let p = paras[i]
     const to = p.pid === undefined ? undefined : moved.get(p.pid)
-    if (to) p = { ...p, pid: to.pid, from: to.from ?? to.pid, edited: true }
+    if (to) p = { ...p, pid: to.pid, from: to.from ?? to.pid, orig: to.orig, edited: true }
+    // (the parts of one paragraph say the same)
+    else if (out.length && p.pid === out[0].pid && p.orig?.join() !== out[0].orig?.join()) p = { ...p, orig: out[0].orig, edited: true }
     const left = p.end && chosen(i) ? verdict(p.end) : undefined
     if (!p.end || !chosen(i) || left === p.end) {
       out.unshift(p)
@@ -525,7 +532,7 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
       if (p.pid !== undefined && p.pid !== b.pid) moved.set(p.pid, out[0])
     }
     const pid = out[0].pid
-    for (let k = 1; k < out.length && out[k].pid === b.pid; k++) out[k] = { ...out[k], pid, from: out[0].from ?? pid, edited: true }
+    for (let k = 1; k < out.length && out[k].pid === b.pid; k++) out[k] = { ...out[k], pid, from: out[0].from ?? pid, orig: out[0].orig, edited: true }
   }
   return out
 }
