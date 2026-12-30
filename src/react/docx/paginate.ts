@@ -777,9 +777,11 @@ function cutPages(
       // a page break comes before the next block anyway
       if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
       const s = shape(b)
-      if (m > i && wraps && setup && b.t === 'p' && !(uneven && setup.widths)) {
+      // (of every paragraph but the one that asks: after a table, the first one after it counts too, as in the PDF)
+      let down = 0
+      if (m > kept && wraps && setup && b.t === 'p' && !(uneven && setup.widths)) {
         const { box, left, width } = column()
-        need += takenDown(b, LINE, left, width, box)
+        down = takenDown(b, LINE, left, width, box)
       }
       /** nothing after this block is kept with it */
       let last = false
@@ -790,9 +792,9 @@ function cutPages(
         while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
         last = !keeps[r]
         need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
-      } else if (s.ps?.keepNext) need += Math.max(s.h, low)
+      } else if (s.ps?.keepNext) need += Math.max(s.h + down, low)
       else {
-        need += Math.max(firstPart(s), low)
+        need += Math.max(firstPart(s) + down, low)
         last = true
       }
       low = 0

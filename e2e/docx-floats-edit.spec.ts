@@ -146,6 +146,35 @@ describe('the character of a float in the text', () => {
     }
   })
 
+  test('the arrows keep the order of the text in a row that a page cuts, beside a float in one of its cells', async () => {
+    const lines = (name: string) => Array.from({ length: 12 }, (_, i) => p(run(`${name}${i}`))).join('')
+    const float = pic({ wrap: '<wp:wrapSquare wrapText="bothSides"/>', hRel: 'column', x: 0, y: 0, w: 1, h: 1 })
+    const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${text}</w:tc>`
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell(lines('a'))}${cell(p(run('b'), float, run('c')) + lines('d'))}</w:tr></w:tbl>`
+    const v = await open(Array.from({ length: 40 }, () => p(run('f'))).join('') + table)
+    // (both pages of the row are drawn)
+    await v.page.setViewportSize({ width: 1600, height: 2600 })
+    await v.page.locator('.de-pages [data-pa="40.0.0.11"]').waitFor()
+    const parts = await v.page.locator('.de-pages [data-pa^="40.0.0."]').evaluateAll((all) => all.map((x) => x.closest('.de-page')!.getAttribute('data-page')))
+    expect(new Set(parts).size).toBe(2)
+    const step = async (from: string, o: number, key: string) => {
+      await at(v, from, o)
+      await press(v, key)
+      return caret(v)
+    }
+    // (on from the last paragraph the first cell has on the first page: to its next one, not into the cell beside it)
+    const cut = parts.lastIndexOf(parts[0])
+    const last = `40.0.0.${cut}`
+    expect(await step(last, `a${cut}`.length, 'ArrowRight')).toBe(`40.0.0.${cut + 1}:0`)
+    await v.page.keyboard.type('Q')
+    await v.page.waitForTimeout(200)
+    expect((await texts(v)).join('|')).toContain(`|Qa${cut + 1}|`)
+    // (back from the start of the second cell: to the end of the first one, which is on the next page)
+    const end = (await v.page.locator('.de-pages [data-pa="40.0.0.11"]').innerText()).length
+    expect(await step('40.0.1.0', 0, 'ArrowLeft')).toBe(`40.0.0.11:${end}`)
+    expect(v.errors).toEqual([])
+  })
+
   test('the arrows pass over it: every press moves the caret', async () => {
     // (float in the middle of a text, at its start, at its end, and alone in a paragraph)
     const v = await open(p(run('ab'), pic(), run('cd')) + p(pic({ y: 3 }), run('ef')) + p(run('gh'), pic({ y: 3 })) + p(pic({ y: 4 })) + p(run('ij')))

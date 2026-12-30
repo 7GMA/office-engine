@@ -337,6 +337,26 @@ describe('text goes round what floats as in the PDF', () => {
     expect([...pagesOf].sort()).toEqual([0, 1])
   })
 
+  test('a table that keeps its last row with a paragraph below its own picture goes on with it', async () => {
+    const cell = (i: number) => `<w:tr><w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${para(run(`Row${i}`), '<w:keepNext/>')}</w:tc></w:tr>`
+    const table = `<w:tbl><w:tblPr><w:tblW w:w="4500" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/></w:tblGrid>${cell(1)}${cell(2)}</w:tbl>`
+    const pagesOf = new Set<number>()
+    for (const fill of [12, 13, 14, 15, 16, 17]) {
+      seed = 12
+      const { v, pages } = await open({ body: text(fill) + table + holding(wrapped({ w: 6, h: 6, hRel: 'column', x: 1, y: 0, wrap: TOP_BOTTOM })) + text(2) })
+      expect({ fill, lines: await shown(v) }).toEqual({ fill, lines: printed(pages) })
+      pagesOf.add(pages.findIndex((p) => p.items.some((i) => i.t === 'text' && i.text.startsWith('Row2'))))
+    }
+    expect([...pagesOf].sort()).toEqual([0, 1])
+  })
+
+  test('a heading kept with a drop cap and a paragraph below its own picture stays where the PDF keeps it', async () => {
+    const caption = para(run('Caption'), '<w:keepNext/>')
+    const cap = `<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>`
+    seed = 12
+    await same({ body: text(15) + caption + cap + para(wrapped({ w: 6, h: 6, hRel: 'column', x: 1, y: 0, wrap: TOP_BOTTOM }) + run('short line')) + text(2) }, 1)
+  })
+
   test('two floats side by side, a justified text and a list beside them', async () => {
     const justified = (n: number) => Array.from({ length: n }, () => para(run(sentence(30)), '<w:jc w:val="both"/>')).join('')
     const indented = Array.from({ length: 3 }, () => para(run(sentence(30)), '<w:ind w:left="720" w:firstLine="360"/>')).join('') + Array.from({ length: 3 }, () => para(run(sentence(24)), '<w:ind w:left="1440" w:hanging="360"/>')).join('')

@@ -2595,11 +2595,17 @@ export class RichInput {
     if (sel.f.o !== (step > 0 ? plen(p.runs) : 0)) return false
     const strips = (x: Element) => !!x.querySelector(':scope > .de-wrap')
     if (step < 0 && !strips(el)) return false
-    // (in the order of the page, so into the last cell of a table before; not into what takes no place)
-    const all = [...root.querySelectorAll<HTMLElement>('[data-pa]')].filter((x) => x === el || (!x.classList.contains('de-gone') && !(x.closest('tr') as HTMLTableRowElement | null)?.hidden))
-    const to = all[all.indexOf(el) + step]
+    // (the one before or after in the order of the text, so into the last cell of a table before, and not into what takes
+    // no place. The page has the parts of a row that a page end cuts cell by cell, page by page: that is another order.)
+    let to: HTMLElement | undefined
+    for (const x of root.querySelectorAll<HTMLElement>('[data-pa]')) {
+      if (Math.sign(this.host.cmp(x.dataset.pa!, sel.f.pa)) !== step || x.classList.contains('de-gone') || (x.closest('tr') as HTMLTableRowElement | null)?.hidden) continue
+      // (of one in parts: its first where the caret goes on, its last where it goes back)
+      const c = to ? this.host.cmp(x.dataset.pa!, to.dataset.pa!) * step : -1
+      if (c < 0 || (!c && step < 0)) to = x
+    }
     const other = to && this.host.para(to.dataset.pa!)
-    if (!other || (step > 0 && !strips(to))) return false
+    if (!to || !other || (step > 0 && !strips(to))) return false
     const f = { pa: to.dataset.pa!, o: step > 0 ? 0 : plen(other.runs) }
     const next = extend ? { a: sel.a, f } : caret(f)
     // (as in `pastFloats`)
