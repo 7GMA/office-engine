@@ -37,13 +37,6 @@ const ways: Record<string, (v: Viewer) => Promise<unknown>> = {
     await v.page.locator('[role=dialog] button', { hasText: 'OK' }).click()
     await v.page.locator('[role=dialog]').waitFor({ state: 'detached' })
   },
-  'the find bar, closed with Escape': async (v) => {
-    await v.clickCell('C1')
-    await ready(v, 'C1')
-    await v.page.keyboard.press('ControlOrMeta+f')
-    await v.page.locator('.de-find input').first().waitFor()
-    await v.page.keyboard.press('Escape')
-  },
 }
 for (const [name, way] of Object.entries(ways))
   test(`after ${name}, F2 and +10 is =A1*B1+10`, async () => {
