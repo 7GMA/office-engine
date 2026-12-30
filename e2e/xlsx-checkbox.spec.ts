@@ -51,6 +51,5 @@ test('boxes are drawn, Space turns those of the selection, a click one, and Undo
   const page = await v.page.context().newPage()
   await page.setContent(text)
   expect(await page.getByRole('checkbox').evaluateAll((all) => all.map((x) => x.getAttribute('aria-checked')))).toEqual(['false', 'true', 'false', 'true', 'true'])
-  await v.page.screenshot({ path: '/private/tmp/claude-501/s/552694901724/scratchpad/xrest/checks.png' })
   await page.close()
 })

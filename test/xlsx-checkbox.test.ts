@@ -8,7 +8,7 @@ import { testFont } from './font-builder'
 import { checkboxComplements } from '../src/core/xlsx/checkbox'
 import { parseXml } from '../src/core/xml'
 import type { SheetOp, XlsxClip } from '../src/core/xlsx/types'
-import { at, book, openBook, type Opened } from './xlsx-builder'
+import { at, book, openBook, type BookSpec, type Opened } from './xlsx-builder'
 import { checks } from './xlsx-checkbox-book'
 
 const range = (ref: string) => {
@@ -91,25 +91,45 @@ describe('checkboxes', () => {
     expect((await boxes(o, 'D3:D5')).map((x) => x.on)).toEqual([false, false, false])
   })
 
-  test('the printed page draws a box for each, ticked ones with their tick, and no TRUE or FALSE', async () => {
+  /** the texts and the number of ticks on the first printed page */
+  async function printed(extra: Partial<BookSpec> = {}, more: { showFormulas?: boolean } = {}) {
     const engine = new Engine(() => {})
-    await engine.open(await book(checks()), { name: 'book.xlsx' })
+    await engine.open(await book(checks(extra)), { name: 'book.xlsx' })
     const wb = (engine as unknown as { xlsx: Parameters<typeof workbookPages>[0] }).xlsx
     const fonts = new FontBook([{ family: 'Calibri', src: testFont({ family: 'Calibri', advance: 500, space: 250 }) }])
-    const { pages } = await workbookPages(wb, [0], { fonts, part: async () => null, date: new Date(0), file: 'book.xlsx', onWarning: () => {} })
+    const { pages } = await workbookPages(wb, [0], { fonts, part: async () => null, date: new Date(0), file: 'book.xlsx', onWarning: () => {}, ...more })
     const texts: string[] = []
-    let ticks = 0
+    let [ticks, boxes] = [0, 0]
     const walk = (items: DrawItem[]) => {
       for (const it of items) {
         if (it.t === 'group') walk(it.items)
         else if (it.t === 'text') texts.push(it.text)
-        // (a tick is the one stroked path of two lines from one point)
+        // (a tick is the one stroked path of two lines from one point, a box the one of a rectangle)
         else if (it.t === 'path' && it.stroke && it.d.length === 3 && it.d[2].k === 'L') ticks++
+        else if (it.t === 'path' && it.stroke && it.d.at(-1)!.k === 'Z') boxes++
       }
     }
     walk(pages[0].items)
+    return { texts, ticks, boxes }
+  }
+
+  test('the printed page draws a box for each, ticked ones with their tick, and no TRUE or FALSE', async () => {
+    const { texts, ticks, boxes } = await printed()
     expect(texts.filter((t) => /TRUE|FALSE/.test(t))).toEqual([])
     expect(texts).toContain('n/a')
-    expect(ticks).toBe(2)
+    expect([ticks, boxes]).toEqual([2, 5])
   })
+
+  test('printed with formulas shown, the value stands there as in the grid', async () => {
+    const { texts, boxes } = await printed({}, { showFormulas: true })
+    expect(boxes).toBe(0)
+    expect(texts.filter((t) => /^(TRUE|FALSE)$/.test(t))).toEqual(['TRUE', 'FALSE', 'TRUE'])
+  })
+})
+
+test('a bag part of a hundred thousand entries does not hold the opening up', () => {
+  const root = parseXml(`<FeaturePropertyBags><bag type="XFComplements"><a>${'<bagId>1</bagId>'.repeat(100_000)}</a></bag><bag>${'<bagId k="z">0</bagId>'.repeat(100_000)}</bag></FeaturePropertyBags>`)
+  const from = performance.now()
+  expect(checkboxComplements(root).size).toBe(0)
+  expect(performance.now() - from).toBeLessThan(3000)
 })

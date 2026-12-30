@@ -895,13 +895,16 @@ async function multiLevel(cache: XEl | undefined, src: Sources): Promise<Read | 
  */
 function levelsOf(r: Read, val: Read | null): Read {
   const { cols, values, hidden, formats } = r
-  if (!cols || !values.length) return r
+  // (one column or one row is one level, whichever way the values run)
+  if (!cols || !values.length || (!r.multi && (cols === 1 || cols === values.length))) return r
   const rows = values.length / cols
   const n = val?.values.length ?? 0
   const wide = val?.cols
   // (values down a column or along a row say it; else the shape that has as many lines as there are points)
   const points = r.points || n
-  const across = wide && n > 1 && (wide === 1 || wide === n) ? wide === n : cols === points && rows !== points
+  let across = wide && n > 1 && (wide === 1 || wide === n) ? wide === n : cols === points && rows !== points
+  // (the values run one way and only the categories the other way are as many as they are)
+  if (n > 1 && (across ? cols : rows) !== n && (across ? rows : cols) === n) across = !across
   const levels = across ? rows : cols
   if (levels < 2 || levels > MAX_LEVELS) return r
   const length = across ? cols : rows

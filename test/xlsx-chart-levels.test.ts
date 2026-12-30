@@ -71,3 +71,13 @@ test('a scatter chart has no levels, and a chart that was only read is saved as 
   await o.set(0, 'C2', '5')
   expect(await (await o.save()).text('xl/charts/chart1.xml')).toContain('<c:numRef><c:f>Data!$A$2:$B$9</c:f></c:numRef>')
 })
+
+test('categories of one row or one column are one level, also where the values run the other way', async () => {
+  for (const [cat, val] of [['Data!$E$2:$L$2', 'Data!$C$2:$C$9'], ['Data!$B$2:$B$9', 'Data!$E$3:$L$3']]) {
+    for (const kind of ['numRef', 'strRef']) expect(read((await chart(ref(cat, kind), val)).series)).toEqual([QUARTERS, undefined])
+  }
+})
+
+test('two columns of categories stay two levels where the values are in a row', async () => {
+  expect(read((await chart(ref('Data!$A$2:$B$9'), 'Data!$E$3:$L$3')).series)).toEqual([QUARTERS, OUTER])
+})

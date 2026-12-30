@@ -410,7 +410,7 @@ export class SheetDrawer {
     this.asFormulas = opts.showFormulas ?? d.showFormulas
     // (a sheet that shows its formulas has them at the left, in columns twice as wide, as in Excel)
     const wide = this.asFormulas ? 2 : 1
-    this.styles = wb.styles.xfs.map((x) => (this.asFormulas ? { ...x.css, textAlign: 'left' } : x.css))
+    this.styles = wb.styles.xfs.map((x) => (this.asFormulas ? { ...x.css, textAlign: 'left', checkbox: 0 } : x.css))
     this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)

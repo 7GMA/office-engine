@@ -1163,10 +1163,11 @@ class StyleEditor {
   adopt(spec: XfSpec): number {
     if (spec.numFmt !== undefined) this.onNumFmt?.()
     const x = parseRaw(spec.xf)[0] as RNode
-    // (where the entry it was taken from had no such index, none is added: the same entry is the same text)
+    // (where the entry it was taken from had no such index, which says the first, none is added when it is the first
+    // here too: the same entry is the same text)
     const put = (section: string, attr: string, text: string | undefined) => {
-      if (text !== undefined) setAttr(x, attr, String(this.intern(section, parseRaw(text)[0] as RNode)))
-      else if (getAttr(x, attr) !== undefined) setAttr(x, attr, '0')
+      const i = text === undefined ? 0 : this.intern(section, parseRaw(text)[0] as RNode)
+      if (i || getAttr(x, attr) !== undefined) setAttr(x, attr, String(i))
     }
     put('fonts', 'fontId', spec.font)
     put('fills', 'fillId', spec.fill)
