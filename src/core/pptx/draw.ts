@@ -62,6 +62,7 @@ const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 }
 /** Lays out one slide as a page. */
 export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Promise<Page> {
   const d = new SlideDrawer(opts)
+  d.under = { w: slide.w, h: slide.h }
   const items: DrawItem[] = []
   const all = rectPath(0, 0, slide.w, slide.h)
   // the page is white under a background that lets it through
@@ -81,6 +82,8 @@ class SlideDrawer {
     (msg) => this.warn(msg),
   )
   private share: SlideShare
+  /** the slide's size, which a fill of its background spans */
+  under = { w: 0, h: 0 }
   /** tiles of tiled pictures drawn on this slide */
   private tiled = 0
 
@@ -237,6 +240,19 @@ class SlideDrawer {
     return items
   }
 
+  /**
+   * The part of the slide's background `paint` that lies under the outline `d` of a shape at `box`: drawn where the
+   * slide has it, so that the shape's turn and flips do not move it. (The page is white under a see-through one.)
+   */
+  private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
+    const placed = multiply(flip, boxMatrix(box))
+    // (a flip is its own inverse)
+    const back = multiply(multiply(translate(-box.x, -box.y), rotate(-(box.rot ?? 0), box.w / 2, box.h / 2)), flip)
+    const at = transformPath(d, placed)
+    const slide = { x: 0, y: 0, ...this.under }
+    return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
+  }
+
   private async shape(el: Extract<SlideEl, { t: 'shape' }>): Promise<DrawItem[]> {
     let { box } = el
     const items: DrawItem[] = []
@@ -278,7 +294,11 @@ class SlideDrawer {
     for (const own of outlines) {
       const d = parsePath(own.d)
       const p = { ...own, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
-      if (!isLine && el.fill && p.fill !== 'none') for (const item of await this.fill(pathFill(el.fill, p.fill), p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+      if (!isLine && el.fill && p.fill !== 'none') {
+        const paint = pathFill(el.fill, p.fill)
+        if (!paint.under) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+        else shapeItems.push(await this.backgroundUnder(paint, p.d, box, flip))
+      }
       if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail))) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })

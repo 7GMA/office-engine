@@ -3,7 +3,13 @@ import type { ChartModel } from '../xlsx/chart'
 import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
-export type Fill =
+/**
+ * `under`: the fill is the slide's background and spans the slide, not the shape: what of it lies under the shape shows
+ * (a shape of *Slide background fill*, `useBgFill`)
+ */
+export type Fill = FillPaint & { under?: true }
+
+type FillPaint =
   /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
   | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
   /**

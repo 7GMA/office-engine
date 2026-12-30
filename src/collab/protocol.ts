@@ -305,8 +305,9 @@
  *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
  *   paste that moves the table empties them. The
  *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
+ * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it
  */
-export const OPS_REV = 127
+export const OPS_REV = 130
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

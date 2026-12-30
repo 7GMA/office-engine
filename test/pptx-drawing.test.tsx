@@ -5,6 +5,8 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FontBook } from '../src/core/font/book'
 import { slidePage } from '../src/core/pptx/draw'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { shadowMatrix } from '../src/core/pptx/shadow'
 import { dashArray, withEnds } from '../src/core/pptx/lines'
 import type { SlideEl, SlideModel, Stroke } from '../src/core/pptx/types'
@@ -175,5 +177,50 @@ describe('shadows', () => {
     expect(out.match(/>cast</g)).toHaveLength(2)
     // (the copy is no run that a link, a search or a copy goes by)
     expect(out.match(/data-r="0"/g)).toHaveLength(1)
+  })
+})
+
+const PNG = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8AAQv8ZAA/0A/3dlTCXAAAAAElFTkSuQmCC'), (c) => c.charCodeAt(0))
+const IMAGE = '<Relationship Id="rIdP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/p.png"/>'
+
+describe('fills', () => {
+  const RED_BG = `<p:bg><p:bgPr>${solid('FF0000')}<a:effectLst/></p:bgPr></p:bg>`
+  const style = '<p:style><a:lnRef idx="0"><a:schemeClr val="accent1"/></a:lnRef><a:fillRef idx="3"><a:schemeClr val="accent2"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"/></p:style>'
+  const panel = sp(2, xfrm(100, 100, 200, 80, ' rot="5400000" flipH="1"') + prst('rect'), style, ' useBgFill="1"')
+
+  test('Slide background fill is the background under the shape, not the fill of its style (#1352)', async () => {
+    const m = await slide(panel, RED_BG)
+    expect(shapes(m)[0].fill).toEqual({ t: 'solid', c: '#ff0000', under: true })
+    const group = (await pdfItems(m)).find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && !!i.transform && i.items.length === 2 && i.items.every((x) => x.t === 'path'))!
+    const [a, b, c, d, e, f] = group.transform!
+    // the outline is drawn where the slide has it, and put back into the shape's space
+    const path = group.items[1] as Extract<DrawItem, { t: 'path' }>
+    expect(path.fill).toEqual({ t: 'color', color: { r: 255, g: 0, b: 0, a: 1 } })
+    const local = path.d.flatMap((p) => (p.k === 'Z' ? [] : [[Math.round(a * p.x + c * p.y + e) + 0, Math.round(b * p.x + d * p.y + f) + 0]]))
+    expect(local).toEqual([[0, 0], [200, 0], [200, 80], [0, 80]])
+    const out = html(m)
+    expect(out).toContain('rotate(-90deg)')
+    expect(out).toContain('width:1279.9679790026246px;height:720px')
+  })
+
+  test('a picture fill is placed by lengths, also where it is as wide as its box (#1393)', async () => {
+    const fill = (rect: string) => `<a:blipFill><a:blip r:embed="rIdP"/><a:stretch><a:fillRect ${rect}/></a:stretch></a:blipFill>`
+    const m = await slide(sp(2, xfrm(0, 0, 200, 100) + prst('rect') + fill('l="20000" r="-20000"')) + sp(3, xfrm(0, 200, 200, 100) + prst('ellipse') + fill('l="-25000" t="-50000"')), '', { 'ppt/media/p.png': PNG }, IMAGE)
+    const size = shapes(m).map((s) => (s.fill as { at?: number[] }).at!.map((v) => +v.toFixed(3)))
+    expect(size).toEqual([[0.2, 0, 1, 1], [-0.25, -0.5, 1.25, 1.5]])
+    // (the address of the picture is read in the browser: here only the model and the PDF)
+    const images = (await slidePage(m, { fonts: new FontBook([]), part: async () => PNG })).items
+    expect(JSON.stringify(images, (k, v) => (k === 'bytes' ? 0 : v))).toContain('"x":40,"y":0,"w":200,"h":100')
+  })
+
+  test('a fill given to such a shape takes its place, in the file too', async () => {
+    const engine = new Engine(() => {})
+    await engine.open(deck(panel, RED_BG), { name: 'a.pptx' })
+    const m = (await engine.call('pptx.shapes', [0, [{ op: 'fill', top: 2, color: '#00ff00' }]])) as SlideModel
+    expect(shapes(m)[0].fill).toEqual({ t: 'solid', c: '#00ff00' })
+    const saved = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(await saved.text('ppt/slides/slide1.xml')).not.toContain('useBgFill')
+    await engine.call('pptx.undo', [false])
+    expect(shapes((await engine.call('pptx.slide', [0])) as SlideModel)[0].fill).toMatchObject({ under: true })
   })
 })

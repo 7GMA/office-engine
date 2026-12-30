@@ -2272,6 +2272,11 @@ class SlideRenderer {
     if (!box) return
     const style = kid(el, 'style')
     let fill: Fill | undefined
+    // *Slide background fill*: the background of the slide shown, also on a shape of its layout or master
+    if (el.a.useBgFill === '1' || el.a.useBgFill === 'true') {
+      const bg = this.background()
+      if (bg) fill = { ...bg, under: true }
+    }
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
     for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
     if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)

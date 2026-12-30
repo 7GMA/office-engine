@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { decodePng } from '../src/core/draw/image'
+import { png } from '../src/core/pptx/shadow'
 import { SAMPLES, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -104,6 +105,54 @@ describe('shadows of a slide', () => {
     const under = Array.from({ length: 200 }, (_, i) => at(302 + i, 325)).filter(dark).length
     expect(under).toBeGreaterThan(20)
     expect(under).toBeLessThan(190)
+    expect(v.errors).toEqual([])
+  })
+})
+
+/** a picture of four columns: red, green, blue, black, each 50 px wide */
+async function columns() {
+  const w = 200
+  const rows = new Uint8Array(100 * (1 + w * 4))
+  for (let y = 0; y < 100; y++) for (let x = 0; x < w; x++) rows.set([[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [0, 0, 0, 255]][(x / 50) | 0], y * (1 + w * 4) + 1 + x * 4)
+  return png(w, 100, rows)
+}
+const IMAGE = '<Relationship Id="rIdP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/p.png"/>'
+const withPicture = (bytes: Uint8Array, bg = '') => (z: Record<string, Uint8Array>, xml: string) => {
+  z['ppt/media/p.png'] = bytes
+  z['ppt/slides/_rels/slide1.xml.rels'] = strToU8(strFromU8(z['ppt/slides/_rels/slide1.xml.rels']).replace('</Relationships>', `${IMAGE}</Relationships>`))
+  return xml.replace('<p:spTree>', `${bg}<p:spTree>`)
+}
+
+describe('fills of a slide', () => {
+  test('a picture fill moved by a fifth of the box is moved by that (#1393)', async () => {
+    const fill = (rect: string) => `<a:blipFill><a:blip r:embed="rIdP"/><a:stretch><a:fillRect ${rect}/></a:stretch></a:blipFill>`
+    const box = (id: number, x: number, rect: string, geom = 'rect') => sp(id, xfrm(x, 100, 200, 100) + prst(geom) + fill(rect))
+    const v = await open(box(2, 100, 'l="20000" r="-20000"') + box(3, 400, 'l="-20000" r="20000"'), withPicture(await columns()))
+    const at = await pixels(v)
+    // moved right: nothing for 40 px, then red; a strip of the last column is left
+    expect(white(at(136, 150))).toBe(true)
+    expect(at(146, 150)).toEqual([255, 0, 0])
+    expect(at(296, 150)).toEqual([0, 0, 0])
+    // moved left: green begins 10 px in; the last 40 px are empty
+    expect(at(405, 150)).toEqual([255, 0, 0])
+    expect(at(415, 150)).toEqual([0, 255, 0])
+    expect(white(at(568, 150))).toBe(true)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Slide background fill shows the background under the shape, turned or not (#1352)', async () => {
+    const bg = '<p:bg><p:bgPr><a:blipFill><a:blip r:embed="rIdP"/><a:stretch><a:fillRect/></a:stretch></a:blipFill><a:effectLst/></p:bgPr></p:bg>'
+    // over the picture a white panel, and on it two windows onto the background, one turned and flipped
+    const panel = sp(2, xfrm(0, 100, 960, 300) + prst('rect') + solid('FFFFFF'))
+    const window = (id: number, x: number, attrs = '') => sp(id, xfrm(x, 200, 160, 80, attrs) + prst('rect'), '', ' useBgFill="1"')
+    const v = await open(panel + window(3, 40) + window(4, 600, ' rot="5400000" flipV="1"'), withPicture(await columns(), bg))
+    const at = await pixels(v)
+    // the background's columns are 320 px wide: red at x < 320, blue from 640, black from 960
+    expect(at(100, 240)).toEqual([255, 0, 0])
+    // (the turned window spans 640 to 720 across and 160 to 320 down: blue there, as the background is)
+    expect(at(660, 170)).toEqual([0, 0, 255])
+    expect(at(710, 310)).toEqual([0, 0, 255])
+    expect(white(at(620, 240))).toBe(true)
     expect(v.errors).toEqual([])
   })
 })
