@@ -476,8 +476,8 @@ export function isDateFormat(fmt: string): boolean {
   return compile(fmt)[0].isDate
 }
 
-/** how many of the sections of a format are for numbers: in a date's, a last one with `@` is for text (`h:mm;@`, as Excel writes them) */
-const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[0].isDate && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
+/** how many of the sections of a format are for numbers: a last one with `@` is for text (`0.00;@`, `h:mm;@`) */
+const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
 
 /**
  * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
@@ -1141,10 +1141,14 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
 /**
  * Whether section `sec` of a format with conditions is for negative numbers alone: by its own condition, or as what is
  * left after `[>=0]`. It writes the sign itself then, as the second section of a plain format does. (Not what is left
- * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is.
+ * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is. Nor does
+ * the first section where none but one for text follows (`[<0]0;@`), or it is the word General and nothing else
+ * (`[<0]General`): recorded in Excel 16, https://github.com/XLibur/ExcelNumberFormat/pull/33.
  */
-function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
+function negativeAlone(sec: Section, secs: Section[]): boolean {
   if (sec.toks.some((t) => t.k === 'text')) return false
+  const [first, second] = secs
+  if (sec === first && forNumbers(secs) === 1 && (second || (sec.toks.length === 1 && sec.toks[0].k === 'general' && sec.lcid === undefined))) return false
   const { cond } = sec
   if (cond) return cond.op === '<' ? cond.v <= 0 : (cond.op === '<=' || cond.op === '=') && cond.v < 0
   return sec === second && first.cond?.op === '>=' && first.cond.v === 0
@@ -1169,8 +1173,10 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     // (one whose condition does not hold is taken where nothing else is: it is not for this number)
     if (v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs)) val = -v
   } else {
-    const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
-    if (idx === null) return { text: '' }
+    const count = forNumbers(secs)
+    const idx = pickSection(v, count, (i) => !secs[i].toks.length)
+    // (`;@` hides a number too; `[Red];@` shows it, in red)
+    if (idx === null || (count === 1 && secs.length > 1 && !secs[0].toks.length && !secs[0].color)) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
   }
