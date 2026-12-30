@@ -252,6 +252,7 @@ export class XlsxCollabWorker {
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
     this.ed.tellCircles(res)
+    if (kind !== 'remote') this.ed.tellFormats(op.t === 'revert')
     const ch = this.ed.takeRecord()
     if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()

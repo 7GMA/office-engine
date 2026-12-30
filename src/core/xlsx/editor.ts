@@ -30,7 +30,8 @@ import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
-import { CELL_TOO_LONG, MAX_CELL_TEXT } from './limits'
+import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from './format-limit'
+import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
@@ -957,6 +958,27 @@ class StyleEditor {
       n.max = Math.max(n.max, id)
     }
     return n
+  }
+
+  /** the table has more number formats of the workbook's own than Excel reads, used or not */
+  get manyFormats(): boolean {
+    const { byId } = this.numFmts()
+    if (byId.size <= MAX_NUMBER_FORMATS) return false
+    let n = 0
+    for (const id of byId.keys()) if (id >= FIRST_OWN_FORMAT) n++
+    return n > MAX_NUMBER_FORMATS
+  }
+
+  /** how many number formats of the workbook's own the formats `xfs` have */
+  ownFormats(xfs: Iterable<number>): number {
+    const { byId } = this.numFmts()
+    const list = this.entries(kidOf(this.root, 'cellXfs'), 'xf')
+    const ids = new Set<number>()
+    for (const i of xfs) {
+      const id = Number((list[i] && getAttr(list[i], 'numFmtId')) ?? 0) || 0
+      if (id >= FIRST_OWN_FORMAT && byId.has(id)) ids.add(id)
+    }
+    return ids.size
   }
 
   private append(sectionName: string, node: RNode): number {
@@ -1917,6 +1939,29 @@ export class XlsxEditor {
     for (const [name, cells] of Object.entries(found) as ['circular' | 'uncomputed', { sheet: number; key: number }[] | undefined][]) {
       if (cells) res[name] = cells.map(({ sheet, key }) => ({ sheet, r: Math.floor(key / MAX_COL), c: key % MAX_COL }))
     }
+  }
+
+  /** the reader was told that the cells have more number formats than Excel reads, and nothing took it back since */
+  private overTold = false
+  /** the last save had more of them than Excel reads, and said so (a host may save after every change) */
+  private savedOver = false
+
+  /**
+   * Says that the cells have more number formats of the workbook's own than Excel reads: once, when an edit made here
+   * takes them past the limit. `undone`: the edit was taken back, which says nothing; the next one past the limit does.
+   */
+  tellFormats(undone = false) {
+    if (!this.styleEd || (this.overTold && !undone) || !this.styleEd.manyFormats) return
+    // (of the sheets that are in memory: a save counts them all)
+    const used = new Set<number>()
+    for (const d of this.wb.sheetsData.values()) {
+      for (const row of d.rows) if (row) for (let k = 3; k < row.length; k += 4) used.add(row[k] as number)
+      for (const a of d.rowAttrs.values()) if (a.x?.s) used.add(Number(a.x.s))
+      for (const c of d.colInfo) if (c.x?.style) used.add(Number(c.x.style))
+    }
+    const n = this.styleEd.ownFormats(used)
+    if (n > MAX_NUMBER_FORMATS && !this.overTold && !undone) this.onWarning?.(tooManyFormats(n))
+    this.overTold = n > MAX_NUMBER_FORMATS && (this.overTold || !undone)
   }
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
@@ -6600,6 +6645,10 @@ export class XlsxEditor {
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     await this.linkStyles(pkg)
+    const rels = await pkg.rels(this.wb.mainPath)
+    const over = await fitNumberFormats(pkg, stylesPartOf(pkg, rels), rels)
+    if (over && !this.savedOver) this.onWarning?.(savedTooMany(over))
+    this.savedOver = !!over
     await writeDateOrder(pkg, this.wb.dayFirst)
     return pkg.save(XLSX_MIME)
   }

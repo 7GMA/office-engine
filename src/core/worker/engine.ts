@@ -488,7 +488,7 @@ export class Engine {
         return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
-        return this.withHistory(this.xed().recompute(this.xed().undo()))
+        return this.withHistory(this.xed().recompute(this.xed().undo()), true)
       case 'xlsx.redo':
         return this.withHistory(this.xed().recompute(this.xed().redo()))
       case 'collab.xlsx.apply':
@@ -924,9 +924,10 @@ export class Engine {
     }
   }
 
-  private async withHistory<T>(edit: T | Promise<T>): Promise<T> {
+  private async withHistory<T>(edit: T | Promise<T>, undone = false): Promise<T> {
     const res = await edit
     this.xed().tellCircles(res as XlsxEditResult | null)
+    this.xed().tellFormats(undone)
     if (res && typeof res === 'object') (res as { history?: { undo: number; redo: number } }).history = this.xed().history
     return res
   }
