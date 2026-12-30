@@ -228,8 +228,8 @@ export const TEXT: Record<string, FnDef> = {
     const all = [...text.matchAll(re)]
     if (!all.length) throw ERR.NA
     if (mode === 0) return all[0][0]
-    // 1: every match, down a column; 2: the groups of the first match, along a row
-    if (mode === 1) return new ArrayV(all.map((m) => [m[0]]))
+    // along a row, as in Excel: 1: every match; 2: the groups of the first match
+    if (mode === 1) return new ArrayV([all.map((m) => m[0])])
     if (all[0].length < 2) throw ERR.NA
     return new ArrayV([all[0].slice(1).map((g) => g ?? '')])
   }),

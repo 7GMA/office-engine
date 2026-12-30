@@ -211,8 +211,9 @@ describe('dynamic array formulas', () => {
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<metadata xmlns="${NS}" xmlns:xda="http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray"><metadataTypes count="1"><metadataType name="XLDAPR" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/></metadataTypes>` +
     '<futureMetadata name="XLDAPR" count="1"><bk><extLst><ext uri="{bdbb8cdc-fa1e-496e-a857-3c3f30c029c3}"><xda:dynamicArrayProperties fDynamic="1" fCollapsed="0"/></ext></extLst></bk></futureMetadata><cellMetadata count="1"><bk><rc t="1" v="0"/></bk></cellMetadata></metadata>'
   /** a workbook as Excel saves dynamic array formulas: no word to compute it when it is read */
-  const excel = (sheet: string) =>
+  const excel = (sheet: string, calcPr?: string) =>
     book({
+      calcPr,
       sheets: [{ name: 'S', rows: sheet }],
       parts: { 'xl/metadata.xml': META },
       rels: '<Relationship Id="rIdM" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sheetMetadata" Target="metadata.xml"/>',
@@ -240,6 +241,28 @@ describe('dynamic array formulas', () => {
     expect(cellXml(xml, 'B1')).toContain('<f t="array" ref="B1:B3">')
     expect(cellXml(xml, 'B1')).toContain('cm="1"')
     expect(cellXml(xml, 'D3')).toBe('')
+  })
+
+  test('all matches of REGEXEXTRACT fill the cells to the right, also those a file holds down a column (#1402)', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([['a12b34'], ['c5'], ['below']]) }] }))
+    await o.set(0, 'B1', '=REGEXEXTRACT(A1,"\\d+",1)')
+    await o.set(0, 'B2', 'under')
+    expect(await shown(o, ['B1', 'C1', 'D1', 'B2'])).toEqual(['12', '34', '', 'under'])
+    await o.set(0, 'A1', 'x1y2z3')
+    expect(await shown(o, ['B1', 'C1', 'D1'])).toEqual(['1', '2', '3'])
+    const xml = await (await o.save()).text(SHEET)
+    expect(cellXml(xml, 'B1')).toContain('<f t="array" ref="B1:D1">')
+    // down a column: so it opens, and goes to the row when a cell it reads is changed
+    const column =
+      '<row r="1"><c r="A1" t="str"><v>a12b34</v></c><c r="B1" cm="1" t="str"><f t="array" ref="B1:B2">_xlfn.REGEXEXTRACT(A1,"\\d+",1)</f><v>12</v></c></row><row r="2"><c r="B2" t="str"><v>34</v></c></row>'
+    const old = await openBook(await excel(column))
+    expect(await shown(old, ['B1', 'C1', 'B2'])).toEqual(['12', '', '34'])
+    await old.set(0, 'A1', 'a56b78')
+    expect(await shown(old, ['B1', 'C1', 'B2'])).toEqual(['56', '78', ''])
+    // a file that asks for it, as those saved here do, is computed when it opens
+    const asked = await openBook(await excel(column, '<calcPr fullCalcOnLoad="1"/>'))
+    while (!asked.events.some((e) => e.event === 'xlsx:progress' && e.data.recalc)) await new Promise((r) => setTimeout(r, 5))
+    expect(await shown(asked, ['B1', 'C1', 'B2'])).toEqual(['12', '34', ''])
   })
 
   test('a formula waiting for a cell another formula fills goes on when that one gives it back', async () => {
