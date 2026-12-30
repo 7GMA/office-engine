@@ -206,6 +206,18 @@ describe('embedding without React', () => {
     })
   }
 
+  test('<office-viewer>: moved right after a change in the Code pane, the page is built of it in the frame', async () => {
+    const { v, wc } = await editableFile('move.md', 'one\n\ntwo\n')
+    await wc.getByText('two', { exact: true }).waitFor()
+    await wc.locator('button', { hasText: /^Code$/ }).first().click()
+    await wc.getByTestId('de-source-input').fill('one\n\nchanged\n')
+    const moved = await moveIntoFrame(v.page)
+    await moved.locator('.de-page-inner').getByText('changed', { exact: true }).waitFor()
+    expect(await moved.getByTestId('de-source-input').inputValue()).toBe('one\n\nchanged\n')
+    expect(await saveInFrame(v.page)).toEqual({ name: 'move.md', text: 'one\n\nchanged\n' })
+    expect(v.errors).toEqual([])
+  })
+
   test('<office-viewer>: a source file from File → Open keeps its edits in a frame (#1194)', async () => {
     const { v, wc } = await editableFile()
     await wc.evaluate((el) => el.setAttribute('name', 'original.docx'))
