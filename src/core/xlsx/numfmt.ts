@@ -1,7 +1,7 @@
 /** Excel number-format subset: General, fixed/grouped/percent/scientific/fraction, dates & times, sections & colors. */
 import { INDEXED } from '../color'
 import { dict } from '../dict'
-import { noThousands } from '../number-input'
+import { foreignDecimal } from '../number-input'
 
 /** Round a nonnegative value's 15 significant decimal digits without returning to binary. */
 export function fixedDecimal(v: number, decimals: number): string {
@@ -496,9 +496,9 @@ export const spaced = (text: string, signs: ShownSigns | undefined): string => (
  * What came of replacing in a number shown with the signs of `s`, as `parseInput` reads it without a locale. Null: it
  * has a separator and is no number written with these signs ("1.5", "0.250" or "1,500 €" where a comma is the decimal
  * sign), so it could be read as another number: it stays the text. By the signs alone, not by a locale's data: every
- * copy of a room replaces alike.
+ * copy of a room replaces alike. `padded`: the cell itself writes 250 as "0.250" (its format is `0,000`).
  */
-export function replacedNumber(text: string, s: ShownSigns): string | null {
+export function replacedNumber(text: string, s: ShownSigns, padded = false): string | null {
   // (a space is typed for the no-break one between thousands, and either apostrophe for the other)
   const group = s.group === '\u00a0' ? ' ' : s.group
   const t = spaced(text, s).replace(/\u2019/g, "'").trim()
@@ -507,7 +507,7 @@ export function replacedNumber(text: string, s: ShownSigns): string | null {
   const lit = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
   const whole = group ? `(?:\\d{1,3}(?:${lit(group)}\\d{3})+|\\d+)` : '\\d+'
   const m = new RegExp(`^([-+]?)(${whole})?(?:${lit(s.decimal)}(\\d*))?((?:[eE][-+]?\\d+)?%?)$`).exec(t)
-  return m && (m[2] || m[3]) && !noThousands(m[2] ?? '') ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
+  return m && (m[2] || m[3]) && (padded || !!m[3] || !foreignDecimal(m[2] ?? '')) ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
 }
 
 function group(intStr: string, sign: string): string {
