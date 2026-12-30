@@ -133,6 +133,23 @@ export function resultsAmong(d: SheetData, sheet: string, cells: { r: number; c:
 }
 
 /**
+ * Taking a change back (`which`: to the state before it, or after it): the cells that hold a result of an array over
+ * several cells the change left, and which is there still. What such a cell shows is computed, and nobody typed it.
+ */
+export function resultsLeft(d: SheetData, cells: { key: number; prevA?: Range; nextA?: Range }[], which: 'prev' | 'next'): Set<number> {
+  const out = new Set<number>()
+  let keys: Float64Array | undefined
+  for (const c of cells) {
+    const left = which === 'prev' ? c.nextA : c.prevA
+    const rg = left && !d.dynamic.has(c.key) && d.formulas.has(c.key) ? d.arrays.get(c.key) : undefined
+    if (!rg || rg.r0 !== left!.r0 || rg.c0 !== left!.c0 || rg.r1 !== left!.r1 || rg.c1 !== left!.c1) continue
+    keys ??= Float64Array.from(cells, (x) => x.key).sort()
+    for (const i of inside(keys, rg)) if (keys[i] !== c.key) out.add(keys[i])
+  }
+  return out
+}
+
+/**
  * Taking a change back where others work too: an array it brings back (`nextA`) comes back whole or not at all. Where
  * somebody has since filled a cell of its range that the change does not restore, the cells of the range are taken out
  * of `cells`, and stay as they are. `spilled`: the cell holds what a dynamic formula gave it, which nobody filled.
