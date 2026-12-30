@@ -15,6 +15,7 @@ import { symbolTyped } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
 import { compoundLines, isCompound, lineStyle, withEnds } from './lines'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
+import { boundsOf, groupRuns } from './group-fx'
 import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
@@ -68,7 +69,7 @@ export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Prom
   // the page is white under a background that lets it through
   items.push({ t: 'path', d: all, fill: { t: 'color', color: WHITE } })
   if (slide.bg) items.push(...(await d.fill(slide.bg, all, { x: 0, y: 0, w: slide.w, h: slide.h })))
-  for (const el of slide.els) if (!(el.t === 'shape' && el.unseen)) items.push(...(await d.element(el)))
+  for (const item of await d.elements(slide.els)) items.push(item)
   return { w: slide.w, h: slide.h, items: [{ t: 'group', clip: all, items }], ...(slide.title ? { title: slide.title } : {}) }
 }
 
@@ -95,6 +96,36 @@ class SlideDrawer {
     this.opts.onWarning?.(text)
   }
 
+  /**
+   * Elements one over the other, those of a group with effects drawn as one. `bare` gets them without the groups'
+   * effects, which is what a group around them casts its own of: a shadow of the shadows too would double what is
+   * written at every level.
+   */
+  async elements(els: SlideEl[], depth = 0, bare?: DrawItem[]): Promise<DrawItem[]> {
+    const out: DrawItem[] = []
+    for (const { fx, from, to } of groupRuns(els, depth)) {
+      if (!fx) {
+        const el = els[from]
+        if (!(el.t === 'shape' && el.unseen))
+          for (const item of await this.element(el)) {
+            out.push(item)
+            bare?.push(item)
+          }
+        continue
+      }
+      const members = els.slice(from, to)
+      const held: DrawItem[] = []
+      const items = await this.elements(members, depth + 1, held)
+      const box = boundsOf(members)
+      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items: held }]
+      const under = [fx.shadow ? shadowItem(fx.shadow, own, box) : null, this.effects(fx.effects, own, box)].filter((i) => !!i)
+      if (under.length) out.push({ t: 'group', transform: translate(box.x, box.y), items: under })
+      for (const item of items) out.push(item)
+      for (const item of held) bare?.push(item)
+    }
+    return out
+  }
+
   async element(el: SlideEl): Promise<DrawItem[]> {
     switch (el.t) {
       case 'shape':
@@ -116,8 +147,7 @@ class SlideDrawer {
         }
       }
       case 'diagram': {
-        const items: DrawItem[] = []
-        for (const e of el.els) if (!(e.t === 'shape' && e.unseen)) for (const item of await this.element(e)) items.push(item)
+        const items = await this.elements(el.els)
         const at = fitDiagram(el)
         return [{ t: 'group', transform: boxMatrix(el.box), items: [{ t: 'group', transform: multiply(scale(at.k), translate(at.x, at.y)), items }] }]
       }

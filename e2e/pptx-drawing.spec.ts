@@ -179,3 +179,35 @@ describe('pictures and signs of a slide', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('effects of a group (#1164)', () => {
+  const rect = (id: number, x: number) => sp(id, xfrm(x, 200, 100, 100) + prst('rect') + solid('9DC3E6'))
+  const group = (effects: string, inner: string, x = 100) =>
+    `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${x}" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${emu(x)}" y="${emu(200)}"/><a:ext cx="${emu(200)}" cy="${emu(100)}"/><a:chOff x="${emu(x)}" y="${emu(200)}"/><a:chExt cx="${emu(200)}" cy="${emu(100)}"/></a:xfrm><a:effectLst>${effects}</a:effectLst></p:grpSpPr>${inner}</p:grpSp>`
+  const shadow = (attrs = '') => `<a:outerShdw blurRad="0" dist="${emu(20)}" dir="5400000"${attrs}><a:srgbClr val="000000"/></a:outerShdw>`
+
+  test('one shadow of the whole group, a halo around it, and a scaled shadow', async () => {
+    // (two shapes with a gap between them; the third group's shadow is half as high again, from the bottom up)
+    const tree = group(shadow(), rect(2, 100) + rect(3, 220)) + group(`<a:glow rad="${emu(16)}"><a:srgbClr val="FF0000"/></a:glow>`, rect(4, 400) + rect(5, 500), 400) + group(shadow(' sy="150000" algn="b"'), rect(6, 700) + rect(7, 800), 700)
+    const v = await open(tree)
+    const at = await pixels(v)
+    expect(dark(at(150, 310))).toBe(true)
+    expect(dark(at(270, 310))).toBe(true)
+    expect(white(at(210, 310))).toBe(true)
+    // the halo, left of the group and under it
+    const [r, g] = at(396, 250)
+    expect(r - g).toBeGreaterThan(40)
+    expect(white(at(360, 250))).toBe(true)
+    // 150 high, its bottom at the group's, then moved 20 down: from 170 to 320
+    expect(dark(at(750, 180))).toBe(true)
+    expect(dark(at(850, 310))).toBe(true)
+    expect(white(at(750, 160))).toBe(true)
+    // a press on a shape of the group still finds it
+    expect(await v.page.locator('.de-slide-frame .de-slide').first().evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const k = r.width / parseFloat((el.firstElementChild as HTMLElement).style.width)
+      return (document.elementFromPoint(r.left + 150 * k, r.top + 250 * k)?.closest('[data-top]') as HTMLElement | null)?.dataset.top
+    })).toBe('100')
+    expect(v.errors).toEqual([])
+  })
+})

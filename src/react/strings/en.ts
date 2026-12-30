@@ -360,7 +360,7 @@ export const en = {
     footnote: (mark: string) => `Footnote ${mark}`,
     endnote: (mark: string) => `Endnote ${mark}`,
     backToMark: (mark: string) => `Back to mark ${mark}`,
-    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, footnote, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, footnotes, text boxes, fields or tables inside tables.`),
+    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, footnote, text box, field, text with a phonetic guide or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, footnotes, text boxes, fields, text with phonetic guides or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
     picturesLeft: (n: number) => (n === 1 ? 'A picture was left out: the clipboard has only its address' : `${n} pictures were left out: the clipboard has only their addresses`),

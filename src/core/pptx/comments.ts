@@ -208,6 +208,8 @@ function legacyId(slide: string, key: string): string {
 async function shapeOrigin({ xml, placeholder }: SlideShapes, anchor: string): Promise<{ x: number; y: number } | undefined> {
   const m = /<(?:\w+:)?(?:sp|pic|grpSp|graphicFrame|cxnSp)Mk\b[^>]*\sid="(\d+)"/.exec(anchor)
   if (!m) return undefined
+  // (a Fallback says a shape a second time, maybe under another's id)
+  xml = xml.replace(/<mc:Fallback\b(?![^>]*\/>)[^>]*>[\s\S]*?<\/mc:Fallback>/g, '')
   const at = new RegExp(`<(?:\\w+:)?cNvPr\\b[^>]*\\sid="${m[1]}"`).exec(xml)
   if (!at) return undefined
   // (what comes before the next `cNvPr` is this shape's own: after it, that of the next shape, or of one inside this one)

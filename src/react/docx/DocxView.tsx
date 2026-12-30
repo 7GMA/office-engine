@@ -34,6 +34,7 @@ import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type Comme
 import { commentKeys } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
 import { FindBar, type Match } from './FindBar'
+import { findRuby, intoRuby, markGuides, type RubyMatch } from './ruby-find'
 import { findLive } from './track'
 import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
@@ -80,7 +81,7 @@ const MAX_SHOWN_MATCHES = 5000
  * A match of Find. `out`: it is not in text the editor changes (`pa` is then ""): a text box, a table in a table, a
  * field over paragraphs, or (`part`) a header or footer
  */
-type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[] } }
+type DocMatch = Match & { ruby?: RubyMatch; out?: { key: string; at: string; o: number; part?: Block[] } }
 
 /** the style of the element that draws the lines around a page */
 function pageLines(pb: PageBorders): CSSProperties {
@@ -1428,13 +1429,14 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const search = max > MAX_SHOWN_MATCHES + 1 ? findAll : searchText
     // (edited, text marked as deleted is no longer part of the text: a replacement would be put into it. Where the
     // document is only read, what the page shows is found)
-    const scan = (p: Paragraph) => (out.length >= max ? [] : isEditing ? findLive(p.runs, q, max - out.length, search) : search(runsText(p.runs as RRun[]), q, max - out.length))
+    const scan = (p: Paragraph) =>
+      out.length >= max ? [] : findRuby(p.runs, q, max - out.length, (runs) => (isEditing ? findLive(runs, q, max - out.length, search) : search(runsText(runs as RRun[]), q, max - out.length)), search)
     // (a text box no page shows holds nothing to find)
     const skip = (box: Inline) => box.t === 'box' && (!!box.hidden || (isEditing && box.tc?.k === 'del'))
     eachParagraph(st.blocks, (p, s) => {
       if (s.hidden) return
       const pa = s.box === undefined && editable(p) ? s.pa : undefined
-      for (const [a, b] of scan(p)) if (out.length < max) out.push(pa !== undefined ? { pa, a, b, bi: s.bi } : { pa: '', a, b, bi: s.bi, out: { key: drawnKey(p), at: s.at, o: s.box ?? a } })
+      for (const m of scan(p)) if (out.length < max) out.push(pa !== undefined ? { pa, ...m, bi: s.bi } : { pa: '', ...m, bi: s.bi, out: { key: drawnKey(p), at: s.at, o: s.box ?? m.a } })
     }, skip)
     if (hfShown.size)
       for (const { blocks: part } of headerFooters(st.blocks, meta)) {
@@ -1442,7 +1444,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         eachParagraph(part, (p, s) => {
           if (s.hidden) return
           // (a field each page shows its own result of is one object, as on the page)
-          for (const [a, b] of scan(pageObjects(p, () => undefined))) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
+          for (const m of scan(pageObjects(p, () => undefined))) if (out.length < max) out.push({ pa: '', ...m, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
         }, skip)
       }
     return out
@@ -1509,24 +1511,29 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const all: Range[] = []
     let curR: Range[] = []
     let unaddressed: Map<string, HTMLElement[]> | undefined
+    const guides: Parameters<typeof markGuides>[1] = []
     if (root) matches.forEach((m, i) => {
       if (!m.out?.part && (m.bi < (pages[first]?.start ?? 0) || m.bi >= (pages[last]?.end ?? 0))) return
       let els = m.out && (unaddressed ??= drawnUnaddressed(root)).get(m.out.key)
       if (m.out && !els) return
+      const parts = () => els ?? root.querySelectorAll<HTMLElement>(`[data-pa="${m.pa}"]`)
+      if (m.ruby?.guide) return void guides.push({ parts: parts(), o: m.a, current: i === find.idx })
       // a header or footer is drawn on many pages: the current match is the one on the page gone to
       if (m.out?.part && i === find.idx) {
         const page = String((find.page ?? Number(els![0].closest<HTMLElement>('.de-page')!.dataset.page) - 1) + 1)
         const here = els!.filter((el) => el.closest<HTMLElement>('.de-page')!.dataset.page === page)
-        all.push(...rangesIn(els!.filter((el) => !here.includes(el)), m.a, m.b))
+        const others = els!.filter((el) => !here.includes(el))
+        all.push(...intoRuby(rangesIn(others, m.a, m.b), others, m))
         els = here
       }
       // a match over the end of a page: one range on each page
-      const rs = els ? rangesIn(els, m.a, m.b) : paraRanges(root, m.pa, m.a, m.b)
+      const rs = intoRuby(els ? rangesIn(els, m.a, m.b) : paraRanges(root, m.pa, m.a, m.b), parts(), m)
       if (i === find.idx) curR = rs
       else all.push(...rs)
     })
     showRanges('de-find', all)
     showRanges('de-find-cur', curR)
+    if (root) markGuides(root, guides)
   })
 
   /** the match Replace goes on to, gone to once the matches are those of the new text */
@@ -1944,8 +1951,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     items.push(
       { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
       { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
-      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), run: () => void paste(false) },
-      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), run: () => void paste(true) },
+      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), disabled: !s, run: () => void paste(false) },
+      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), disabled: !s, run: () => void paste(true) },
       { label: str.common.delete, icon: 'trash', disabled: !ranged || !!s?.img, run: () => editor.deleteSelection() },
     )
     if (s?.link) {
@@ -2590,12 +2597,14 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
             // and the user is told how many)
             const at = Math.min(find.idx, matches.length - 1)
             const list = all ? collectMatches(find.q, Infinity) : [matches[at]]
-            const can = list.filter((m) => !m.out)
+            // (a ruby is kept whole and written back as the file has it: neither its base nor its guide is changed here)
+            const stays = (m: DocMatch) => !!m.out || !!m.ruby
+            const can = list.filter((m) => !stays(m))
             if (all) fromBar(() => editor.replaceAll(can, text))
             else if (can.length) fromBar(() => replaceMatch(can[0], at, text))
             if (can.length === list.length) return
             // one that stays is passed over, while there is one left to replace; with none, Replace stays where it is
-            const left = all ? [] : matches.filter((m) => !m.out)
+            const left = all ? [] : matches.filter((m) => !stays(m))
             if (left.length) gotoMatch((at + 1) % matches.length, true)
             setToast(str.docx.notReplaced(all ? list.length - can.length : left.length ? 1 : matches.length))
           }}
