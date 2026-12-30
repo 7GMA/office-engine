@@ -117,6 +117,8 @@ test('what is typed and pressed while the new shape is on its way is done to tha
     await edit(v, '')
     await v.pick('Insert', name)
     await press(v, keys)
+    // (it is there before it is deleted)
+    await v.page.locator('.de-slide-frame[data-slide="1"] [data-top]').nth(old.length).waitFor()
     await until(v, [...old, ...want].map((t) => t.replace('\n', '')))
     expect(await saved(v)).toEqual([...old, ...want])
     old = [...old, ...want]
