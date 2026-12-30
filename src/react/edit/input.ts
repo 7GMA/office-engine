@@ -26,6 +26,8 @@ export interface ReplaceOpts {
   want?: boolean
   /** a step of its own for Undo, not one with typing before or after it (Replace) */
   apart?: boolean
+  /** the link the new text is in, also when nothing of that is left beside it (see `linkFrom`); typed over, a link is gone with the last of its text */
+  link?: string
 }
 
 /**
@@ -429,9 +431,9 @@ function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
  * it replaces, as in Word. Not looked at: what is no text (a picture, a field, a note's reference, a symbol), a note's
  * own mark, text marked as deleted and a content control's prompt. Of a link that goes on beside what is replaced the
  * new text is a part; of one replaced whole it has the look without the link's. Undefined: a caret, or nothing replaced
- * says a look (it is then that at the caret)
+ * says a look (it is then that at the caret). `within`: the link the new text is in
  */
-export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
+export function lookOver(host: RichHost, sel: Sel, within = linkIn(host, sel)): RRun | undefined {
   if (collapsed(sel)) return undefined
   const [s, e] = ordered(host, sel)
   const p = host.para(s.pa)
@@ -451,7 +453,7 @@ export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
   const before = splitRuns(runs, s.o)[0].at(-1)
   const result = fld && before?.fld === fld && before.fn === fn ? { fld, fn } : {}
   const link = linkOf(first)
-  const own = link === undefined || link === linkIn(host, sel) ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+  const own = link === undefined || link === within ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
   return { ...own, ...result }
 }
 
@@ -485,6 +487,13 @@ function linkIn(host: RichHost, sel: Sel, text = ''): string | undefined {
   const [l, r] = splitRuns(runs, s.o)
   const past = !r.length ? host.linkPast?.(s.pa, 1) : !l.length ? host.linkPast?.(s.pa, -1) : undefined
   return past !== undefined && linkOf(l[l.length - 1] ?? r[0]) === past ? past : undefined
+}
+
+/** the link the selection begins in: what puts its text right (Replace, a spelling chosen) only changes the text, also all of it */
+export function linkFrom(host: RichHost, sel: Sel): string | undefined {
+  if (collapsed(sel)) return undefined
+  const [s] = ordered(host, sel)
+  return linkOf(splitRuns(host.para(s.pa)?.runs ?? [], s.o)[1][0])
 }
 
 /** the run whose look text typed with the caret at `at` takes: what the toolbar shows there */
@@ -571,9 +580,9 @@ export function opInsertRuns(
   const next = lines.length > 1 && !plen(lines[lines.length - 1]) && !props?.[lines.length - 1] ? over.next : undefined
   const after = next === undefined ? undefined : host.para(next)
   if (after) lines = lines.slice(0, -1)
-  const within = linkIn(host, sel)
+  const within = opts.link ?? linkIn(host, sel)
   const held = heldIn(host, sel)
-  const kept = lookKept(host, sel) ?? lookOver(host, sel)
+  const kept = lookKept(host, sel) ?? lookOver(host, sel, within)
   const plan = planAt(host, sel, lines.length > 1 || !!after)
   if (!plan) return
   const p = plan.paras[0]
@@ -669,10 +678,10 @@ function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
   const chosen = sel
   if (text) sel = typedOver(host, sel).sel
-  const within = again ? again.within : linkIn(host, sel, text)
+  const within = again ? again.within : opts?.link ?? linkIn(host, sel, text)
   const held = again ? again.held : heldIn(host, sel)
   // (of letters an input method wrote again, the look is theirs: see `newIn`)
-  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel))
+  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel, within))
   const gone = text ? undefined : (lookKept(host, sel) ?? goneFrom(host, sel))
   const plan = planAt(host, sel, false, !!again)
   if (!plan) return
@@ -1967,7 +1976,7 @@ export class RichInput {
       case 'insertReplacementText': {
         const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
         if (t === 'insertText') this.type(sel, text)
-        else opInsert(h, target ?? sel, text)
+        else opInsert(h, target ?? sel, text, { link: linkFrom(h, target ?? sel) })
         break
       }
       case 'insertParagraph':

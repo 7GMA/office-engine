@@ -96,8 +96,11 @@ export interface DataLabels {
 export interface ChartPoint {
   /** of a pie of pie or bar of pie split by hand: the point is in the second plot */
   second?: boolean
-  color?: string
+  /** the point's own fill; null: none (undefined: as its series) */
+  color?: string | null
   look?: FillLook
+  /** the outline the file gives a point without a fill (null: none), all that is seen of it */
+  line?: LineLook | null
   /** pie slices: % of the radius */
   explosion?: number
 }
@@ -167,6 +170,8 @@ export interface ChartSeries {
   shape?: string
   /** the values' number format */
   format?: string
+  /** the display units of its value axis (`ChartAxis.units`): the values in its labels are divided by them too */
+  units?: number
   /** fill (bars, areas, slices, bubbles); null: none */
   fill: string | null
   /** a gradient or pattern over the fill */
@@ -174,7 +179,8 @@ export interface ChartSeries {
   /** line (lines, scatter; bar outlines); null: none */
   line: { color: string; width: number; dash?: string } | null
   marker: { symbol: string; size: number; fill?: string; line?: string } | null
-  smooth: boolean
+  /** its line is a curve; undefined: the file does not say (a scatter chart's style does then) */
+  smooth?: boolean
   invertIfNegative: boolean
   points: Record<number, ChartPoint>
   labels?: DataLabels
@@ -993,20 +999,25 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   // a series without a symbol of its own follows its group (and a radar its style)
   const symbol = val(kid(mk, 'symbol'), markable && sc.markers ? 'auto' : 'none')!
   const markerSpPr = kid(mk, 'spPr')
+  const markerFill = fillOf(markerSpPr, ctx)
+  const markerLine = lineOf(markerSpPr, ctx)
   const marker =
     symbol === 'none' || !markable
       ? null
       : {
           symbol: symbol === 'auto' ? ['diamond', 'square', 'triangle', 'x', 'star', 'circle'][i % 6] : symbol,
           size: num(val(kid(mk, 'size')), 5)!,
-          fill: fillOf(markerSpPr, ctx) ?? line?.color ?? color,
-          line: lineOf(markerSpPr, ctx)?.color ?? line?.color ?? color,
+          // (null: the file says none)
+          fill: markerFill === null ? undefined : (markerFill ?? line?.color ?? color),
+          line: markerLine === null ? undefined : (markerLine?.color ?? line?.color ?? color),
         }
   const points: Record<number, ChartPoint> = {}
-  // pie slices (and the points of a single series told to vary its colors) get the style's colors in turn
-  if (varyColors) values.forEach((_, k) => (points[k] = { color: style.color(k, values.length) }))
+  // pie slices (and the points of a single series told to vary its colors) get the style's colors in turn, unless
+  // the whole series has no fill
+  const vary = varyColors && (lined || fill !== null)
+  if (vary) values.forEach((_, k) => (points[k] = { color: style.color(k, values.length) }))
   // the "Other" slice of a pie of pie is the point after the last: a `c:dPt` or `c:dLbl` of that index is its own
-  if (varyColors && sc.ofPie) points[values.length] = { color: style.color(values.length, values.length + 1) }
+  if (vary && sc.ofPie) points[values.length] = { color: style.color(values.length, values.length + 1) }
   for (const dPt of kids(ser, 'dPt')) {
     const idx = num(val(kid(dPt, 'idx')), -1)!
     // a point's own look follows it when hidden points are left out; a hidden point's goes with it
@@ -1014,9 +1025,13 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     if (k === undefined) continue
     const c = fillOf(kid(dPt, 'spPr'), ctx)
     const pl = lookOf(kid(dPt, 'spPr'), ctx)
+    // (a point of a line has no fill to leave out)
+    const none = c === null && !lined
+    const edge = none ? ownLine(kid(dPt, 'spPr'), ctx, 0.75) : undefined
     points[k] = {
       ...points[k],
-      ...(c !== undefined && c !== null ? { color: c } : {}),
+      ...(c || none ? { color: c } : {}),
+      ...(edge !== undefined ? { line: edge } : {}),
       ...(pl ? { look: pl } : {}),
       ...(kid(dPt, 'explosion') ? { explosion: num(val(kid(dPt, 'explosion')), 0) } : {}),
     }
@@ -1049,7 +1064,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(look && fill !== null ? { look } : {}),
     line,
     marker,
-    smooth: on(kid(ser, 'smooth')),
+    ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
     invertIfNegative: on(kid(ser, 'invertIfNegative')),
     points,
@@ -1308,6 +1323,10 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!groups.length || !groups.some((g) => g.series.length)) return null
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
+  for (const g of groups) {
+    const units = axes.find((a) => a.id === g.axIds[1])?.units
+    if (units) for (const s of g.series) s.units = units
+  }
   // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
   // a chart of one series without a title element has that automatic title too unless it was deleted
   const single = groups.length === 1 && groups[0].series.length === 1

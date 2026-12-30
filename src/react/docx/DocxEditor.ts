@@ -27,7 +27,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
-import { holdsParas, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, linkFrom, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
 import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
@@ -46,7 +46,7 @@ import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
 import { Repeat, repeats } from '../edit/repeat'
-import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -4270,6 +4270,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
     const [a, b] = this.split(p, l, r, false)
+    if (this.tracking && !this.client.info?.imported) {
+      // (a property of the paragraph cannot say that somebody put the break in: it is written as Word writes one, in the
+      // text before a paragraph mark, both inserted, and any program can take it back)
+      const mark = this.mark()
+      const cut: Paragraph = { ...a, runs: [], marker: undefined, holds: undefined, pb: true, br: { tc: mark }, mark: true, end: mark, edited: true }
+      const after = { a: { pa: shiftPa(sel.f.pa, 2), o: 0 }, f: { pa: shiftPa(sel.f.pa, 2), o: 0 } }
+      return void this.replace([sel.f.pa], [a, cut, { ...b, end: a.end ?? b.end }], after, { label: 'pagebreak', want: true, keep: [o, plen(r)], marked: true })
+    }
     const b2 = { ...b, pb: true, pd: { ...(b.pd ?? {}), pageBreak: true } }
     this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [o, plen(r)] })
   }
@@ -6383,11 +6391,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.input.lastSel = sel
     const runs = p.runs as RRun[]
     const gone = sliceRuns(runs, a, b).filter((r) => (r as Inline).tc?.k === 'del')
+    const link = linkFrom(this, sel)
     // (suggesting: nothing of it goes, and the new text is put beside it)
-    if (!gone.length || this.tracking) return opInsert(this, sel, text, { apart: true })
+    if (!gone.length || this.tracking) return opInsert(this, sel, text, { apart: true, link })
     const rest = normalize([...splitRuns(runs, a)[0], ...staying(runs, a, b, (r) => (r as Inline).tc?.k === 'del'), ...splitRuns(runs, b)[1]])
     const at = { pa, o: a + text.length }
-    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b), lookOver(this, sel), standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', apart: true, keep: [a, plen(runs) - b], want: true })
+    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), link, lookOver(this, sel, link), standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', apart: true, keep: [a, plen(runs) - b], want: true })
   }
 
   // ---------------------------------------------------------------- paint format
