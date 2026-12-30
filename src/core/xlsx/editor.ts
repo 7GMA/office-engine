@@ -1726,6 +1726,11 @@ export class XlsxEditor {
 
   /** what a protected sheet allows, for each operation on it */
   private guardOp(d: SheetData, op: SheetOp) {
+    // rows or columns put in or taken out are said in whole numbers. Without one the sheet was left broken, and in a room
+    // the operations made meanwhile were moved to no place, another one in each copy
+    if (op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols') {
+      if (![op.at, op.n].every((x) => Number.isSafeInteger(x) && x >= 0)) throw new Error('Rows and columns are inserted and deleted with a place `at` and a count `n`, both whole numbers')
+    }
     if (op.op === 'paste' && op.moved) {
       // cells cut leave their place: the sheet they come from (it may be another one) has its say
       const from = this.wb.sheetsData.get(this.wb.sheets.findIndex((x) => x.path === op.from.sheet))
