@@ -95,6 +95,18 @@ describe('Undo of cells cut in a room after what others did', () => {
       expect(a.left).toEqual([])
     })
 
+  test('where the step before is taken back in its place, that is said', async () => {
+    const { a, b } = await two()
+    await b.client.call('xlsx.set', 0, [{ ...at('H1'), input: 'older' }])
+    await cutPaste(b, 'A6:C8', 'E6')
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.set', 0, [{ ...at('E6'), input: 'typed' }])
+    await settle([a.collab, b.collab])
+    await b.client.call('xlsx.undo')
+    expect(await same(a, b)).not.toContain('0!H1=older')
+    expect(b.left).toEqual(['undo'])
+  })
+
   test('what comes in while the Undo is on its way is told by every copy alike, and by its author', async () => {
     const { a, b } = await two()
     await cutPaste(b, 'A6:C8', 'E6')

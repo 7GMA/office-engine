@@ -827,8 +827,8 @@ export const de: Strings = {
     notUndone: 'Rückgängig wurde nicht ausgeführt',
     offlineStructure: 'Zeilen, Spalten und Blätter lassen sich nur bei bestehender Verbindung ändern. Es wurde nichts geändert.',
     lostBehind: 'Die Verbindung ging verloren: Was Sie nach der Änderung an Zeilen oder Spalten eingegeben haben, wurde nicht übernommen.',
-    stepLeftUndo: 'Nicht rückgängig gemacht: Andere haben die Zellen dieses Ausschneidens inzwischen geändert. Erneutes Rückgängig nimmt den Schritt davor zurück.',
-    stepLeftRedo: 'Nicht wiederholt: Andere haben die Zellen dieses Ausschneidens inzwischen geändert.',
+    stepLeftUndo: 'Ein Ausschneiden wurde nicht rückgängig gemacht: Andere haben seine Zellen inzwischen geändert.',
+    stepLeftRedo: 'Ein Ausschneiden wurde nicht wiederholt: Andere haben seine Zellen inzwischen geändert.',
     notEntered: (text: string) => `Nicht eingegeben: ${text}`,
     sheetGone: (text: string) => `Das Blatt, in das Sie geschrieben haben, wurde von jemand anderem gelöscht. Nicht eingegeben: ${text}`,
     drawings: {

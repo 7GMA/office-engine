@@ -856,8 +856,8 @@ export const en = {
     notUndone: 'Undo was not done',
     offlineStructure: 'Rows, columns and sheets can be changed only while connected. Nothing was done.',
     lostBehind: 'The connection was lost: what you typed after the change to rows or columns was not entered.',
-    stepLeftUndo: 'Not undone: others have changed the cells of this cut since. Undo again takes back the step before.',
-    stepLeftRedo: 'Not redone: others have changed the cells of this cut since.',
+    stepLeftUndo: 'A cut was not undone: others have changed its cells since.',
+    stepLeftRedo: 'A cut was not redone: others have changed its cells since.',
     notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,
     drawings: {
