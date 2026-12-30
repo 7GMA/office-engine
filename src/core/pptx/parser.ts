@@ -555,7 +555,7 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.placeholders(slide)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
@@ -864,6 +864,22 @@ export class PptxPresentation {
    * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
    * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
    */
+  private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
+  /**
+   * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
+   * slide is another, or has another layout: the comments ask at every save.
+   */
+  async placeholders(path: string): Promise<Map<number, Box>> {
+    const xml = await this.pkg.text(path)
+    const layout = relOfType(await this.pkg.rels(path), 'slideLayout')?.target
+    const had = this.places.get(path)
+    if (had?.xml === xml && had.layout === layout) return had.of
+    const read = async () => (await this.renderer(this.meta.slides.findIndex((s) => s.path === path), await this.part(path), new Date())).placeholders()
+    const of = read().catch(() => new Map<number, Box>())
+    this.places.set(path, { xml, layout, of })
+    return of
+  }
+
   /** see `SlideRenderer.placeOf` */
   async placeOf(index: number, id: number): Promise<Box | undefined> {
     const info = this.meta.slides[index]
@@ -1841,6 +1857,21 @@ class SlideRenderer {
   placeOf(id: number): Box | undefined {
     const el = this.shapeOf(id)
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
+  }
+
+  /** `placeOf` for every placeholder of the slide, in one pass */
+  placeholders(): Map<number, Box> {
+    const out = new Map<number, Box>()
+    const visit = (tree: XEl | undefined) => {
+      for (const c of tree?.c ?? []) {
+        const id = phOf(c) ? Number(kid(c.c[0], 'cNvPr')?.a.id) : NaN
+        const box = !Number.isNaN(id) && !out.has(id) && this.boxOf(this.inheritChain(c, this.slide).chain, ['spPr', 'xfrm'], identity)
+        if (box) out.set(id, box)
+        if (c.n === 'grpSp') visit(c)
+      }
+    }
+    visit(this.slide.spTree)
+    return out
   }
 
   /** the shape of the slide with the id `id`, one of a group too */
