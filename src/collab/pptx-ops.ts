@@ -31,6 +31,29 @@ export interface PRec {
 }
 
 /**
+ * The paragraphs an edit of a text was made of, told by the ones it gives (`xml`): as many of those at the start and at
+ * the end are the same, and `mid` stood between them.
+ */
+export type TextWas = [head: number, tail: number, mid: string[]]
+
+export function packWas(was: string[], xml: string[]): TextWas {
+  let head = 0
+  while (head < was.length && head < xml.length && was[head] === xml[head]) head++
+  let tail = 0
+  while (tail < was.length - head && tail < xml.length - head && was[was.length - 1 - tail] === xml[xml.length - 1 - tail]) tail++
+  return [head, tail, was.slice(head, was.length - tail)]
+}
+
+/** `was` in full; undefined when it (it comes from the room) is not that */
+export function unpackWas(was: unknown, xml: string[]): string[] | undefined {
+  if (!Array.isArray(was)) return undefined
+  const [head, tail, mid] = was as TextWas
+  const count = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 0
+  if (!count(head) || !count(tail) || head + tail > xml.length || !Array.isArray(mid) || !mid.every((x) => typeof x === 'string')) return undefined
+  return [...xml.slice(0, head), ...mid, ...xml.slice(xml.length - tail)]
+}
+
+/**
  * An operation says what it does, as content: a copy applies it with the slide as it is and nothing else it would have
  * to hold from before (the templates of the texts, the records of older operations, the keys of the images). A copy
  * that joined from a snapshot holds none of that, and does what the others do.
@@ -39,13 +62,15 @@ export type POp =
   /** a comment set / deleted */
   | (CommentOp & { id: string })
   /**
-   * Whole text of shape `sid`, or of its table cell `cell` (last writer wins per shape). `paras`: the edit as the view
+   * Text of shape `sid`, or of its table cell `cell`: a copy whose text is not the one it was made of (`was`, from
+   * revision 130) puts what it changed into the text it has, else writes it whole. `paras`: the edit as the view
    * made it, with references into the templates of the copy it was made in (they mean nothing elsewhere). `xml`: the
    * paragraphs it gives there (`a:p` elements), which is what is shared and what every copy writes. None (`[]`): the
    * edit did nothing where it was made (its shape was gone), and does nothing anywhere. `size`: what the text takes as
-   * laid out where it was typed, which a shape that grows to its text gets in every copy (from revision 24).
+   * laid out where it was typed, which a shape that grows to its text gets in every copy (from revision 24). `base`: the
+   * paragraphs `paras` were made of, shared as `was`.
    */
-  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[]; lines?: ParaMoves; size?: TextSize }
+  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; base?: PParaSpec[]; xml?: string[]; was?: TextWas; lines?: ParaMoves; size?: TextSize }
   /** shape edits; an inserted picture refers to its image by `key`, and by the part that holds it (`media`) */
   | { t: 'shapes'; id: string; slide: string; ops: (ShapeOp & { key?: string; media?: string })[] }
   | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }

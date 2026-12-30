@@ -12,7 +12,8 @@ import { idleLinks } from '../core/pptx/prune'
 import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
 import { isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, walkOoxml, type RChild, type RNode } from '../core/raw'
-import { jumps, readableRec, type POp, type PRec } from './pptx-ops'
+import { jumps, packWas, readableRec, unpackWas, type POp, type PRec, type TextWas } from './pptx-ops'
+import { mergeText } from './pptx-text'
 import { idsIn } from '../core/pptx/joins'
 import { addAnimations, aims, animationsOf, effectParagraphs, movedTo, paragraphsOf, placeTiming, removeAnimations, retime, timingOf } from '../core/pptx/timing'
 
@@ -84,8 +85,9 @@ export interface PptxCollabResult {
 
 /** what `apply` hands back for the operation that is shared: what it did here, as content (see `POp`) */
 export interface PCarried {
-  /** a text edit: the paragraphs it wrote */
+  /** a text edit: the paragraphs it wrote, and those it was made of */
   xml?: string[]
+  was?: TextWas
   /** and where the text's paragraphs went, when the words alone do not say it (see `ParaMoves`) */
   lines?: ParaMoves
   /** an operation taken back or made again: what that operation changed */
@@ -335,6 +337,24 @@ function textsOf(xml: string): Map<number, string[]> {
   return out
 }
 
+const parasOf = (xml: string[]) => xml.map((x) => parseRaw(x).find(isNode)).filter((n): n is RNode => !!n && local(n.q) === 'p')
+
+/**
+ * The element `now` (a shape, or a table cell) with the change of the paragraphs of `from` to those of `to` made in its
+ * own, which others changed since. Undefined: the two differ in no paragraph of a text of its own, or it cannot be done.
+ */
+function textBack(now: string, from: string | null, to: string | null): RNode | undefined {
+  if (from === null || to === null) return undefined
+  const [cur, was, then] = [now, from, to].map((x) => parseRaw(x).find(isNode))
+  const body = kidOf(cur, 'txBody')
+  const [a, b] = [was, then].map((n) => kidsOf(kidOf(n, 'txBody'), 'p'))
+  if (!cur || !body || !a.length || !b.length || serialize(a) === serialize(b)) return undefined
+  const both = mergeText(a, b, kidsOf(body, 'p'), true)
+  if (!both) return undefined
+  body.c = [...body.c.filter((c) => !(isNode(c) && local(c.q) === 'p')), ...both.paras]
+  return cur
+}
+
 /** `Rec` of what changed from `a` to `b` (the slide) */
 function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): Rec {
   const rec: Rec = { ...base, shapes: new Map() }
@@ -429,7 +449,13 @@ export class PptxCollabWorker {
     // and so with a change of layout: its placeholders and the layout they are matched with go together
     if (rec.layout && ((await this.capture(rec.path)).layout !== rec.layout[from] || [...rec.shapes].some(([k, s]) => current(k) !== s[from]))) return
     for (const [k, s] of rec.shapes) {
-      if (current(k) !== s[from]) continue
+      if (current(k) !== s[from]) {
+        // (someone else changed it since: of a text it is this operation's part that is taken back, theirs stays)
+        const i = at.get(k)
+        const both = i !== undefined && textBack(current(k)!, s[from], s[to])
+        if (both) (tree.c[i!] = both), done.add(k)
+        continue
+      }
       done.add(k)
       const i = at.get(k)
       if (s[to] === null) {
@@ -445,10 +471,12 @@ export class PptxCollabWorker {
       const tbl = tableOf(frame)
       const tr = tbl ? kidsOf(tbl, 'tr')[cell.r] : undefined
       const tc = tr ? kidsOf(tr, 'tc')[cell.c] : undefined
-      if (!tc || serialize(tc) !== cell[from]) continue
+      if (!tc) continue
+      const back = serialize(tc) === cell[from] ? (parseRaw(cell[to])[0] as RNode) : textBack(serialize(tc), cell[from], cell[to])
+      if (!back) continue
       const idx = tr!.c.indexOf(tc)
       if (idx < 0) continue
-      tr!.c[idx] = parseRaw(cell[to])[0] as RNode
+      tr!.c[idx] = back
       done.add(cell.key)
     }
     if (gone.size) tree.c = tree.c.filter((_, i) => !gone.has(i))
@@ -620,6 +648,7 @@ export class PptxCollabWorker {
     let path: string
     let target: Rec | undefined
     let carried: PCarried | undefined
+    let merged: true | undefined
     if (op.t === 'revert') {
       // What the operation changed comes with this one: a copy that joined after it (from a snapshot) holds no record
       // of it. The copy that takes it back says it, from its own record; an operation from before that names one only.
@@ -645,8 +674,15 @@ export class PptxCollabWorker {
         // as they are by every copy, this one too.
         const made = op.xml ? undefined : await pres.textXml(i, op.sid, op.paras ?? [], op.cell)
         const lines = op.xml ? op.lines : made!.lines
-        if (made) carried = { xml: made.xml, ...(lines ? { lines } : {}) }
-        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map, false, op.size, lines)
+        if (made) {
+          const was = op.base && packWas((await pres.textXml(i, op.sid, op.base, op.cell)).xml, made.xml)
+          carried = { xml: made.xml, ...(was ? { was } : {}), ...(lines ? { lines } : {}) }
+        }
+        const xml = op.xml ?? made!.xml
+        const was = unpackWas(made ? carried!.was : op.was, xml)
+        const combine = was && ((cur: RNode[], nodes: RNode[]) => mergeText(parasOf(was), nodes, cur))
+        const model = await pres.setTextXml(i, op.sid, xml, op.cell, made?.map, false, op.size, lines, combine)
+        merged = model.merged
       } catch {
         // shape deleted by a collaborator (or paragraphs that are none): skipped everywhere alike
         return { res: {}, rec: null }
@@ -674,7 +710,9 @@ export class PptxCollabWorker {
     if (noted && noted.size > had) rec.noted = [...noted].slice(had)
     if (made.length) rec.made = made
     this.add(rec)
-    return { res: await this.model(path), rec: rec.id, ...(carried ? { carried } : {}) }
+    const res = await this.model(path)
+    if (merged && res.model) res.model.merged = merged
+    return { res, rec: rec.id, ...(carried ? { carried } : {}) }
   }
 
   /** exactly undoes an applied operation (rebase) */

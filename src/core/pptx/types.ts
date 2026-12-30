@@ -401,6 +401,8 @@ export interface SlideModel {
   title?: string
   /** in the answer to a paste that could not bring all of what was copied */
   pasteLeft?: true
+  /** of the slide read after a text was written in a room: the text holds what others changed besides */
+  merged?: true
 }
 
 export interface PresentationMeta {
