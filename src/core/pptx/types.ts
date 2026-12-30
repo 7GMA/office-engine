@@ -264,6 +264,7 @@ export interface GroupFx {
   /** one group's, the same on all it holds */
   key: string
   shadow?: Shadow
+  /** glow and soft edges (PowerPoint draws no inner shadow of a group) */
   effects?: Effects
 }
 

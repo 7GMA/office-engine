@@ -1602,6 +1602,16 @@ export class RichInput {
     return !!this.composing
   }
 
+  /**
+   * the selection the document has: while an input method composes, what it began over (the last selection counts the
+   * letters composed, which are not in the document); of letters it took back itself, the end
+   */
+  get modelSel(): Sel | null {
+    const c = this.composing
+    if (!c) return this.lastSel
+    return this.takenBack ? caret(ordered(this.host, c)[1]) : c
+  }
+
   /** an input method is composing at `at` (or over it): for the document the caret is still there, though it moves with the text composed */
   composingAt(at: Pos): boolean {
     return !!this.composing && holds(this.composing, at)

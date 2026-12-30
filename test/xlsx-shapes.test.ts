@@ -232,3 +232,16 @@ test('a line on a hidden row goes with it (#255)', () => {
   rows.set(2, 0)
   expect(drawingBox(flat, new Axis(64), rows)).toBeNull()
 })
+
+test('a group with a shadow casts one for all it holds; a chart says it is in the group', async () => {
+  const space = `<a:chOff x="0" y="0"/><a:chExt cx="${200 * EMU}" cy="${100 * EMU}"/>`
+  const shadow = `<a:effectLst><a:outerShdw dist="${10 * EMU}" dir="0"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>`
+  const member = (x: number) => sp('t', `${xfrm(x, 0, 60, 100)}${geom('rect')}${fill('00FF00')}`)
+  const of = (fx: string) => drawingsOf(anchor(group(xfrm(0, 0, 200, 100, space), member(0) + member(40) + chartFrame('rId2', 100, 0, 100, 100)).replace('</a:xfrm></xdr:grpSpPr>', `</a:xfrm>${fx}</xdr:grpSpPr>`), [0, 0], [4, 5]))
+  const { engine, list } = await of(shadow)
+  expect(list[0].els!.map((e) => [e.t, e.grpFx?.[0].shadow?.dx])).toEqual([['shape', 10], ['shape', 10], ['chart', 10]])
+  // (stretched with its cells, the shapes keep it)
+  expect(sheetShapes(list[0], 400, 100).els.every((e) => e.grpFx)).toBe(true)
+  expect(red((await pages(engine))[0])).toBeGreaterThan(0)
+  expect(red((await pages((await of('')).engine))[0])).toBe(0)
+})

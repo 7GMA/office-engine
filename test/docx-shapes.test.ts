@@ -509,3 +509,13 @@ describe('in a table cell, and cuts that are junk', () => {
     expect(kept.t === 'img' && kept.crop).toEqual([0, 0, 0.5, 0])
   })
 })
+
+test('a group with a shadow casts one for all it holds', async () => {
+  const shadow = `<a:effectLst><a:outerShdw dist="95250" dir="0"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>`
+  const fx = (g: string) => g.replace('</a:xfrm></wpg:grpSpPr>', `</a:xfrm>${shadow}</wpg:grpSpPr>`)
+  const two = group(4 * CM, 2 * CM, wsp(at(0, 0, 2 * CM, 2 * CM) + geom('rect') + solid('00FF00')) + wsp(at(CM, 0, 3 * CM, 2 * CM) + geom('rect') + solid('0000FF')))
+  const [drawn] = await objects(`<w:p>${fx(two)}</w:p>`)
+  expect(drawn.t === 'shape' && drawn.diagram!.els.map((e) => e.grpFx?.[0].shadow?.dx)).toEqual([10, 10])
+  const reds = async (body: string) => JSON.stringify((await layout(`<w:p>${body}</w:p>`, await redBlue()))[0].items).split('"r":255,"g":0,"b":0').length - 1
+  expect([await reds(two), await reds(fx(two))]).toEqual([0, 2])
+})

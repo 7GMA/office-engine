@@ -18,7 +18,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
-import { boundsOf } from './group-fx'
+import { boundsOf, diagramIn, unshadow } from './group-fx'
 import { spansOf, tableEdges, type StylePart } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
@@ -758,7 +758,7 @@ export class PptxPresentation {
       const inner = r.diagram(found, shown.colors)
       if (!inner.length) continue
       const { box, top, action, alt, grpFx } = d.el
-      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}), ...(grpFx ? { grpFx } : {}) }
+      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: diagramIn(grpFx, inner), ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}), ...(grpFx ? { grpFx } : {}) }
     }
   }
 
@@ -2458,9 +2458,10 @@ class SlideRenderer {
     }
     let shadow = this.shadow(chain, undefined, rot)
     shadow &&= turned(shadow)
-    let effects = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start)))
-    if (effects?.inner) effects = { ...effects, inner: turned(effects.inner) }
+    const { glow, soft } = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start))) ?? {}
+    const effects: Effects | undefined = glow || soft ? { ...(glow ? { glow } : {}), ...(soft ? { soft } : {}) } : undefined
     if (!shadow && !effects) return
+    if (soft) for (let k = start; k < out.length; k++) unshadow(out[k])
     const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}) }
     // (each level is a filter of all inside it: a file may nest hundreds)
     for (let k = start; k < out.length; k++) if ((out[k].grpFx?.length ?? 0) < MAX_EFFECT_GROUPS) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
