@@ -215,35 +215,56 @@ function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 
     const xml = rec.timing?.[side]
     return xml ? (parseRaw(xml).find(isNode) as RNode) : undefined
   }
-  const paras = (xml: string | null) => {
-    const shape = xml === null ? undefined : parseRaw(xml).find(isNode)
-    return shape && paragraphsOf(shape)
-  }
   const came = new Set<number>()
   const went = new Set<number>()
   for (const key of done) {
     const s = rec.shapes.get(key)
     if (!s) continue
-    const sid = Number(key.split('~')[0])
-    if (s[from] === null) came.add(sid)
-    // (only what the operation brought with animations: a shape that goes keeps what was said of it before, for it to
-    // come back to)
-    else if (s[to] === null && rec.timing && !aims(recorded(to)).has(sid)) went.add(sid)
-    const was = paras(s[from])
-    const now = paras(s[to])
-    if (!was || !now) continue
-    // (which line is which: as the effects the record has on both sides tell, else as the words do)
-    const before = effectParagraphs(recorded(from), sid)
-    const same = new Map<number, number>()
-    for (const [id, p] of effectParagraphs(recorded(to), sid)) {
-      const q = before.get(id)
-      if (q !== undefined) same.set(p, q)
+    // (the shape, and those it holds when it is a group)
+    const held = new Set<number>()
+    for (const n of parseRaw((s[from] ?? s[to])!)) if (isNode(n)) idsIn(n, held)
+    for (const sid of held) {
+      if (s[from] === null) came.add(sid)
+      // (only what the operation brought with animations: a shape that goes keeps what was said of it before, for it to
+      // come back to)
+      else if (s[to] === null && rec.timing && !aims(recorded(to)).has(sid)) went.add(sid)
     }
-    const lines = movedTo(was.map((text, i) => ({ text, k: i })), now.map((text, i) => ({ text, k: same.get(i) ?? -1 - i })))
-    retime(nodes, sid, lines, now.length, false)
+    if (s[from] === null || s[to] === null) continue
+    const texts = textsOf(s[to]!)
+    for (const [sid, was] of textsOf(s[from]!)) {
+      const now = texts.get(sid)
+      if (!now) continue
+      // (which line is which: as the effects the record has on both sides tell, else as the words do)
+      const before = effectParagraphs(recorded(from), sid)
+      const same = new Map<number, number>()
+      for (const [id, p] of effectParagraphs(recorded(to), sid)) {
+        const q = before.get(id)
+        if (q !== undefined) same.set(p, q)
+      }
+      const lines = movedTo(was.map((text, i) => ({ text, k: i })), now.map((text, i) => ({ text, k: same.get(i) ?? -1 - i })))
+      retime(nodes, sid, lines, now.length, false)
+    }
   }
   if (went.size) removeAnimations(nodes, went)
-  const then = recorded(to)
+  bringBack(nodes, came, recorded(to))
+  // (a shape put back may have fewer lines than what is said of it names: kept while it was gone, or brought from a
+  // record made before others added lines)
+  for (const key of done) {
+    const xml = rec.shapes.get(key)?.[to]
+    if (xml) for (const [sid, texts] of textsOf(xml)) clip(nodes, sid, texts.length)
+  }
+}
+
+/** takes out what the slide's animations say of the paragraphs of shape `sid` past its `count` */
+function clip(nodes: RChild[], sid: number, count: number) {
+  const timing = timingOf(nodes)
+  let length = count
+  for (const m of (timing ? serialize([timing]) : '').matchAll(/\bend="(\d+)"/g)) length = Math.max(length, Math.min(Number(m[1]) + 1, 100_000))
+  if (length > count) retime(nodes, sid, Array.from({ length }, (_, i) => (i < count ? i : -1)), count, false)
+}
+
+/** puts back what `then` says of the shapes `came` */
+function bringBack(nodes: RChild[], came: Set<number>, then: RNode | undefined) {
   if (!came.size || !then) return
   // (what the slide still says of one of them is not said twice)
   const said = aims(timingOf(nodes))
@@ -295,14 +316,26 @@ function frameOf(xml: string, layout: string | null): Frame {
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
-/** `Rec` of what changed from `a` to `b` (the slide) */
-/** whether a change gave a shape's text other paragraphs */
-function relined({ before, after }: { before: string | null; after: string | null }): boolean {
+/** whether a change gave the text of one of the shapes `named` other paragraphs */
+function relined({ before, after }: { before: string | null; after: string | null }, named: Set<number>): boolean {
   if (before === null || after === null) return false
-  const said = (xml: string) => JSON.stringify(paragraphsOf(parseRaw(xml).find(isNode)!))
-  return said(before) !== said(after)
+  const was = textsOf(before)
+  return [...textsOf(after)].some(([sid, now]) => named.has(sid) && JSON.stringify(was.get(sid)) !== JSON.stringify(now))
 }
 
+/** by the id of each shape in `xml` that has a text (the element itself, or one a group holds), its paragraphs */
+function textsOf(xml: string): Map<number, string[]> {
+  const out = new Map<number, string[]>()
+  const walk = (n: RNode) => {
+    const id = kidOf(n, 'txBody') ? idOf(n) : undefined
+    if (id !== undefined) out.set(id, paragraphsOf(n))
+    for (const c of n.c) if (isNode(c)) walk(c)
+  }
+  for (const n of parseRaw(xml)) if (isNode(n)) walk(n)
+  return out
+}
+
+/** `Rec` of what changed from `a` to `b` (the slide) */
 function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): Rec {
   const rec: Rec = { ...base, shapes: new Map() }
   const cells: CellDiff[] = []
@@ -320,7 +353,9 @@ function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): 
   if (a.layout !== b.layout) rec.layout = { before: a.layout, after: b.layout }
   // (also as they were when the lines of a text they name are changed: a rollback takes exactly those back, which the
   // words would not always say)
-  if (a.timing !== b.timing || (a.timing?.includes('pRg') && [...rec.shapes.values()].some(relined))) rec.timing = { before: a.timing, after: b.timing }
+  // (the shapes whose paragraphs they name)
+  const named = new Set([...(a.timing ?? '').matchAll(/\bspid="(\d+)"[^>]*>\s*<(?:[\w.-]+:)?txEl/g)].map((m) => Number(m[1])))
+  if (a.timing !== b.timing || (named.size && [...rec.shapes.values()].some((s) => relined(s, named)))) rec.timing = { before: a.timing, after: b.timing }
   return rec
 }
 
@@ -481,7 +516,19 @@ export class PptxCollabWorker {
     pres.touched = true
   }
 
+  /** by part, the animations last recorded: a text is typed letter by letter, and they are held once, not once each */
+  private lastTiming = new Map<string, string>()
+
+  private once(path: string, timing: string | null): string | null {
+    if (timing === null) return null
+    const last = this.lastTiming.get(path)
+    if (last === timing) return last
+    this.lastTiming.set(path, timing)
+    return timing
+  }
+
   private add(rec: Rec) {
+    if (rec.timing) rec.timing = { before: this.once(rec.path, rec.timing.before), after: this.once(rec.path, rec.timing.after) }
     this.recs.set(rec.id, rec)
     this.byOp.set(rec.op, rec)
     const p = idParts(rec.op)
