@@ -74,3 +74,34 @@ describe('a block that holds one end of a range takes it along (#1224)', () => {
     expect(await shown(re, 0, ...cells)).toEqual(['17500', '6', '1500', '17500'])
   })
 })
+
+describe('a duplicated sheet reads its own cells by the names too (#1225)', () => {
+  const spec: BookSpec = {
+    names:
+      '<definedName name="Costs">January!$B$2:$B$4</definedName><definedName name="TaxRate">January!$E$1</definedName><definedName name="Both">January!$E$1+Other!$A$1</definedName>' +
+      '<definedName name="Elsewhere">Other!$A$1</definedName><definedName name="Twice">_xlfn.LAMBDA(_xlpm.x,_xlpm.x*January!$E$1)</definedName><definedName name="Three">January:Other!$A$1</definedName>' +
+      '<definedName name="Mine" localSheetId="0">January!$E$1</definedName><definedName name="Mine">January!$B$2</definedName>',
+    sheets: [
+      { name: 'January', rows: rows([['a', 'amount', null, null, 0.1], ['x', 100], ['y', 400], ['z', 500], ['total', { f: 'SUM(Costs)' }], ['tax', { f: 'B5*TaxRate' }], ['', { f: 'Both+Elsewhere+Twice(2)+Mine' }]]) },
+      { name: 'Other', rows: rows([[7]]) },
+    ],
+  }
+
+  test('each name that points at the sheet is local to the copy; the others and the original stay', async () => {
+    const o = await open(spec)
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+    await o.load(1)
+    await o.set(1, 'B2', '5000')
+    await o.set(1, 'E1', '0.2')
+    expect(await shown(o, 1, 'B5', 'B6')).toEqual(['5900', '1180'])
+    expect(await shown(o, 0, 'B5', 'B6')).toEqual(['1000', '100'])
+    // Both: 0.2 + 7, Twice(2): 0.4, Mine: the sheet's own local one (the rate)
+    expect((await shown(o, 1, 'B7'))[0]).toBe('14.8')
+    const zip = await o.save()
+    const names = (await zip.text('xl/workbook.xml')).match(/<definedName [^>]*>[^<]*<\/definedName>/g)!
+    const copy = names.filter((n) => n.includes('localSheetId="1"')).map((n) => /name="([^"]*)"/.exec(n)![1]).sort()
+    expect(copy).toEqual(['Both', 'Costs', 'Mine', 'TaxRate', 'Twice'])
+    const re = await openBook(zip.blob, 1)
+    expect(await shown(re, 1, 'B5', 'B6', 'B7')).toEqual(['5900', '1180', '14.8'])
+  })
+})

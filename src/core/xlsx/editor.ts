@@ -36,7 +36,7 @@ import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -6835,13 +6835,21 @@ function filterOfXml(xml: string) {
   return ref ? parseRange(ref.replace(/\$/g, '')) : undefined
 }
 
-/** the names local to a sheet (its print area and print titles among them), for the copy of it too */
+/**
+ * The names local to a sheet (its print area and print titles among them), for the copy of it too. As in Excel, a
+ * name of the workbook that points at the sheet or at its tables gets one local to the copy, pointing at the copy.
+ */
 function copyLocalNames(root: RNode, original: RNode, copy: RNode, renamed: (f: string) => string) {
   const list = kidsOf(kidOf(root, 'sheets'), 'sheet')
   const dn = kidOf(root, 'definedNames')
   // (not the filter's: that one says what the sheet's own filter is, and save writes it from there, see `filterNames`)
-  const local = kidsOf(dn, 'definedName').filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
-  for (const n of local) {
+  const all = kidsOf(dn, 'definedName')
+  const local = all.filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
+  const own = new Set(local.map((n) => getAttr(n, 'name')!.toLowerCase()))
+  // (not one of a 3-D reference: the copy is not an end of it)
+  const points = (n: RNode) => !own.has((getAttr(n, 'name') ?? '').toLowerCase()) && renamed(textContent(n)) !== textContent(n) && !refsIn(textContent(n)).some((a) => a.sheet?.includes(':'))
+  const global = all.filter((n) => getAttr(n, 'localSheetId') === undefined && !/^_xl/i.test(getAttr(n, 'name') ?? '') && points(n))
+  for (const n of [...local, ...global]) {
     const made: RNode = { ...n, c: [escText(renamed(textContent(n)))] }
     setAttr(made, 'localSheetId', String(list.indexOf(copy)))
     dn!.c.push(made)

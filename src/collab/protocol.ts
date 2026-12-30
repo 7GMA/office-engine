@@ -265,7 +265,8 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
- * - 126: in a spreadsheet, cells cut that hold a whole end of a range take that end along
+ * - 126: in a spreadsheet, cells cut that hold a whole end of a range take that end along; a duplicated
+ *   sheet gets a local name for each name of the workbook that points at it
  */
 export const OPS_REV = 126
 
