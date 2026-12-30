@@ -52,7 +52,7 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
         // (and of a space's look only what is drawn without a letter)
         chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl|shd)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
       }
-    } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}]`)
+    } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}${r.href ? `>${r.href}` : ''}]`)
     else chars.push(`[${r.t}]`)
   }
   if (!chars.length) return { said: '' }
@@ -166,7 +166,9 @@ function emptyLines(blocks: Block[]): string {
  * the rest of what is lost.
  */
 export async function saveHtml(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string>, reopen: (text: string) => Promise<Block[]>): Promise<SavedHtml> {
-  const { text, lost } = mergeSource(source, blocks, table, images)
+  // (which pictures of the file are which of the document: by the file opened again)
+  const opened = /<img[\s/]/i.test(source) ? await reopen(source) : []
+  const { text, lost } = mergeSource(source, blocks, table, images, opened)
   const reopened = await reopen(text)
   for (const said of firstWords(unsaved(blocks, reopened))) if (!lost.includes(said)) lost.push(said)
   // (nothing else to name: an empty line more, less, or elsewhere)

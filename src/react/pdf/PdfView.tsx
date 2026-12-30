@@ -560,14 +560,16 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     const text = ranges.guard(() => texts.range(what.from, what.to)).then(what.join)
     const failed = (x: unknown) => setSaid({ text: `${x instanceof SourceError ? t.pdf.fault[x.fault] : (x as Error).message} ${t.pdf.notCopied}` })
     const again = () => text.then(() => setSaid({ text: t.pdf.copyAgain }), failed)
-    const clipboard = el.ownerDocument.defaultView?.navigator.clipboard
-    if (!clipboard?.write || typeof ClipboardItem === 'undefined') {
+    // (of the window the view is in, and so what is written to it)
+    const view = el.ownerDocument.defaultView
+    const clipboard = view?.navigator.clipboard
+    if (!clipboard?.write || typeof view!.ClipboardItem === 'undefined') {
       setSaid({ text: t.pdf.stillReading })
       return void again()
     }
     setSaid({ text: t.pdf.copying, ms: 60_000 })
     try {
-      const item = new ClipboardItem({ 'text/plain': text.then((s) => new Blob([s], { type: 'text/plain' })) })
+      const item = new view!.ClipboardItem({ 'text/plain': text.then((s) => new view!.Blob([s], { type: 'text/plain' })) })
       void clipboard.write([item]).then(() => setSaid({ text: t.pdf.copied }), again)
     } catch {
       void again()
@@ -685,7 +687,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     }
 
   return (
-    <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
+    <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
       <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
           {/* before and after all pages, what "select all" ends in (see `copy.ts`): not seen, not said, moving nothing */}
