@@ -181,24 +181,41 @@ function db(cost: number, salv: number, life: number, period: number, month: num
   return dep
 }
 
-/** VDB / DDB core: declining balance over [s, e], switching to straight line over the rest of the life when larger */
-function vdb(cost: number, salv: number, life: number, s: number, e: number, f: number, noSwitch: boolean): number {
-  need(e <= MAX_PERIODS)
-  let bal = cost
+/**
+ * What a thing worth `bal` loses over [s, e] of the `left` periods it has: `rate` of its worth a period, or the straight
+ * line over the periods left where that is larger, never below `salv`
+ */
+function declining(bal: number, salv: number, left: number, rate: number, s: number, e: number, noSwitch: boolean): number {
   let total = 0
   for (let i = 0; i < Math.ceil(e); i++) {
     const room = Math.max(bal - salv, 0)
-    let dep = Math.min((bal * f) / life, room)
-    if (!noSwitch) {
-      const rem = life - i
-      dep = Math.max(dep, rem > 0 ? Math.min(room / rem, room) : room)
-    }
+    // (of a last period shorter than one, the straight line is more than there is to lose: the part up to `e` is not)
+    const line = noSwitch ? 0 : room / (left - i)
+    const dep = line > bal * rate ? line : Math.min(bal * rate, room)
     const lo = Math.max(i, s)
     const hi = Math.min(i + 1, e)
     if (hi > lo) total += dep * (hi - lo)
     bal -= dep
   }
   return total
+}
+
+/** VDB / DDB core: the depreciation over [s, e] */
+function vdb(cost: number, salv: number, life: number, s: number, e: number, f: number, noSwitch: boolean): number {
+  need(e <= MAX_PERIODS)
+  const rate = Math.min(f / life, 1)
+  const part = s % 1
+  if (noSwitch || !part) return declining(cost, salv, life, rate, s, e, noSwitch)
+  // With the switch, Excel counts the periods anew from a start that is a fraction: the fraction is taken off first,
+  // then the whole periods up to the start, then the ones asked for, each with the life that is left by then.
+  const lose = (n: number, left: number) => {
+    const dep = declining(cost, salv, left, rate, 0, n, false)
+    cost -= dep
+    return dep
+  }
+  lose(part, life)
+  lose(s - part, life - part)
+  return lose(e - s, life - s)
 }
 
 /** shared checks of AMORLINC / AMORDEGRC; `yf` is the first period's year fraction */
