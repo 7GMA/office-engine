@@ -56,6 +56,8 @@ export interface RunStyle extends RunLangs {
   cs?: boolean
   /** signs that fonts of both kinds have are East Asian text (w:hint) */
   hintEa?: boolean
+  /** the marks its character style says something of (see marks.ts), when it does */
+  cst?: string
 }
 
 export interface Border {
@@ -368,6 +370,9 @@ export const noteKey = ([kind, id]: NoteRef) => `${kind}:${id}`
  * Where a floating object stands (pt) and how text flows around it: read for the PDF layout, which places it; the
  * view shows it in line.
  */
+/** a share (1: the whole) and what it is of, by `relativeFrom` */
+export type Share = [share: number, from: string]
+
 export interface Float {
   /** what `x` is from: 'page', 'margin', 'column', 'character', 'leftMargin', 'rightMargin', 'insideMargin', 'outsideMargin' */
   hRel: string
@@ -379,6 +384,11 @@ export interface Float {
   y: number
   /** 'top', 'center', 'bottom', 'inside', 'outside' */
   vAlign?: string
+  /** `x`, `y` said as a share of their frame, which wins (wp14:pctPosHOffset, pctPosVOffset) */
+  xPct?: number
+  yPct?: number
+  /** the size said as a share of the page or of a margin (wp14:sizeRelH, sizeRelV), see rel-size.ts */
+  size?: { w?: Share; h?: Share }
   /** how text goes around it: 'square', 'tight', 'through', 'topAndBottom', 'none' (over or behind the text) */
   wrap: 'square' | 'tight' | 'through' | 'topAndBottom' | 'none'
   /** the sides text goes on: 'bothSides', 'left', 'right', 'largest' */
@@ -677,9 +687,9 @@ export interface TableSpec {
   cols: number[]
   /**
    * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`, `tc`: as `TableRow`
-   * (no `tc`: as the file has it); `hidden`: false where the row `src` is hidden and this one is not
+   * (no `tc`: as the file has it); `hidden`, `header`: false where the row `src` is hidden, or a header row, and this one is not
    */
-  rows: { src?: number; made?: boolean; before?: number; hidden?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
+  rows: { src?: number; made?: boolean; before?: number; hidden?: false; header?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
 }
 
 /**
@@ -836,6 +846,8 @@ export interface HFSetResult {
 
 export interface StyleSetResult {
   styles: StyleInfo[]
+  /** see `DocxMeta.marks` */
+  marks?: Record<string, string>
   /** paragraph styles that look different now (the style and those based on it); empty when nothing changed */
   changed: string[]
   /** the look that puts the style back as it was */
@@ -881,6 +893,8 @@ export interface TableLook {
   own: Pick<TableRegion, 'borders' | 'mar'>
   /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
   gap?: number
+  /** the marks (see marks.ts) its style says something of, on or off, for the text of some part of it, when it does */
+  marks?: string
 }
 
 /** what a cell says itself (w:tcPr), over its table's look */
@@ -918,6 +932,8 @@ export interface TableCell {
 
 export interface TableRow {
   cells: TableCell[]
+  /** what names it once rows or columns were put in or taken out: see `named` of react/docx/tables */
+  id?: number
   /** columns of the grid the row leaves out before its first cell (w:gridBefore) */
   before?: number
   /** original row index */
@@ -926,6 +942,7 @@ export interface TableRow {
   made?: boolean
   h?: number
   exact?: boolean
+  /** repeated at the top of each page (w:tblHeader); false: the row `src` is, and this one is not (see `insertRow` of react/docx/tables) */
   header?: boolean
   /** the row was put in or deleted as a tracked change (w:trPr/w:ins, w:del); null: it was, and that is decided */
   tc?: TrackMark | null
@@ -959,6 +976,8 @@ export interface Table {
   nest?: [number, number, number]
   /** the columns of the file's grid (pt) */
   cols: number[]
+  /** what names each column, as `TableRow.id` */
+  ids?: number[]
   /** the widths to go by instead of `cols`, where the grid of the file holds only placeholders (see `tableFit`) */
   fit?: TableFit
   rows: TableRow[]
@@ -1047,6 +1066,8 @@ export interface DocxMeta {
   moveTexts?: string[]
   /** quick paragraph styles for the style picker */
   styles?: StyleInfo[]
+  /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */
+  marks?: Record<string, string>
   header?: Block[]
   footer?: Block[]
   firstHeader?: Block[]
@@ -1091,6 +1112,8 @@ export interface DocxMeta {
   parts?: Map<string, Block[]>
   /** the parts of the last section by kind (those the editor changes) */
   refs?: Partial<Record<HFKind, string>>
+  /** the headers and footers the file's section breaks name, in order, by the paragraph each is from (see `sectionsOf`) */
+  sectHf?: { from: number; hf: SectExtra['hf'] }[]
   /** the section breaks as a save writes them, once the page setup or a header / footer was changed here */
   sects?: SectSetups
 }

@@ -14,6 +14,7 @@ import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
+import { mathmlTex } from './math/mathml-tex'
 import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
@@ -359,7 +360,9 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (deco.includes('line-through')) s.strike = true
   if (st.textDecoration === 'none' && el.tagName !== 'A') s.u = undefined
   const c = hex(st.color)
-  if (c) s.color = c
+  // (PowerPoint and Word also write out what a text color of their theme looks like: where it is pasted, the text has
+  // that theme's own. A light one is there for the fill behind it, which is pasted too, and stays)
+  if (c && !(base.paste && THEME_TEXT.test(el.getAttribute('style') ?? ''))) s.color = c
   const bg = hex(st.backgroundColor)
   if (bg && bg !== '#ffffff') s.hl = bg
   // (white is the page's own, so none: but over another one, which it covers. A cell is filled with it)
@@ -483,6 +486,43 @@ function texAnnotation(n: HNode): string | null {
   return null
 }
 
+/** whether a node is white space between elements, or a comment */
+const blankNode = (n: HNode) => n.nodeType !== 1 && (n.nodeType !== 3 || !(n.textContent ?? '').trim())
+
+/** whether an element is a `math` element, or holds that and nothing else */
+function isFormula(el: HElement, depth = 0): boolean {
+  if (el.tagName.toUpperCase() === 'MATH') return true
+  const kids = Array.from(el.childNodes).filter((k) => !blankNode(k))
+  return depth < 4 && kids.length === 1 && kids[0].nodeType === 1 && isFormula(kids[0] as HElement, depth + 1)
+}
+
+/**
+ * The elements among `nodes`, all that one element holds, that are the picture of a formula standing beside them: a page
+ * writes it as MathML for who reads with the ears and again for the eyes, hidden from the ears (KaTeX's `katex-html`,
+ * MathJax's `mjx-math`, Wikipedia's picture of it). Only where the two are all the element holds: other hidden text stays.
+ */
+function formulaPictures(nodes: ArrayLike<HNode>): { pictures: Set<HNode>; formula: HNode } | undefined {
+  const hidden = new Set<HNode>()
+  let formula: HNode | undefined
+  let formulas = 0
+  for (const n of Array.from(nodes)) {
+    if (blankNode(n)) continue
+    if (n.nodeType !== 1) return undefined
+    const el = n as HElement
+    if (el.getAttribute('aria-hidden') === 'true') hidden.add(el)
+    else if (isFormula(el)) (formula = el), formulas++
+    else return undefined
+  }
+  return formulas === 1 && hidden.size ? { pictures: hidden, formula: formula! } : undefined
+}
+
+/** the formula of a `math` element: the TeX it says of itself, else read from its MathML */
+function formulaOf(el: HElement): TexMath | undefined {
+  const display = el.getAttribute('display') === 'block'
+  const tex = texAnnotation(el) ?? mathmlTex(el, display)
+  return tex === null ? undefined : { tex, delim: display ? '$$' : '$' }
+}
+
 /** whether the marker text Word writes in front of a list paragraph ("1.", "a)", "(i)") numbers, as opposed to a bullet ("·", "o", "§") */
 const NUMBERED = /^\(?[\dA-Za-z]{1,4}[.)]$/
 
@@ -492,6 +532,12 @@ function lengthPt(v: string | null | undefined): number {
   const m = /^\s*([\d.]+)\s*(?:(px|pt)\s*)?$/i.exec(v ?? '')
   return m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'pt' ? 1 : 0.75) * 10) / 10 : 0
 }
+
+/** an outline level of PowerPoint's clipboard: `O` the first, `O1` the one under it */
+const OUTLINE = /(?:^|\s)O([1-8])?(?=\s|$)/
+/** the bullet or number PowerPoint writes as text of its own, in front of a paragraph */
+const PPT_MARKER = /(?:^|;)\s*mso-special-format:\s*["']?(?:num)?bullet/i
+const THEME_TEXT = /mso-style-textfill-fill-themecolor:\s*(?:text|tx|dark|dk)\d/i
 
 /** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`) and what names its list, looked for once in each declaration */
 function msoList(css: string): { level: number; list: string } | null {
@@ -618,6 +664,26 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const kinds = new WeakMap<object, string>()
   /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
   const wordLists = new Map<string, { id: object; last: { n: number; fmt?: string }[] }>()
+  /** the level of the block being read, where PowerPoint says it */
+  let outline = 0
+  /** makes `p` the item of a list at `level` that `marker` stands in front of; `of`: what is known of that list */
+  const asItem = (p: PastedPara, level: number, marker: string, key: string) => {
+    let of = wordLists.get(key)
+    if (!of) wordLists.set(key, (of = { id: {}, last: [] }))
+    const before = of.last[level]
+    // (one that numbers, but as no document does ("1a."), is the next one of its list)
+    const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
+    p.list = said ? 'number' : 'bullet'
+    if (level) p.level = level
+    if (said) {
+      p.listId = of.id
+      if (said.fmt) p.fmt = said.fmt
+      // (one that goes on, or begins at 1, need not say it)
+      if (said.n !== (before?.n ?? 0) + 1) p.start = said.n
+      of.last[level] = said
+    }
+    of.last.length = Math.min(of.last.length, level + 1)
+  }
   /** the paragraph of the list item opened last */
   let item: PastedPara | null = null
   const waits = (p: PastedPara | null) => (p?.runs.every((r) => r.t === 'text' && r.text === ' ') ? p : null)
@@ -640,7 +706,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     const nodes = Array.from(node.childNodes)
     // (Word writes the spaces of a row of them as no-break ones, and says that they are not)
     const spaceRun = c.paste && node.nodeType === 1 && /mso-spacerun:\s*yes/i.test((node as HElement).getAttribute?.('style') ?? '')
+    const twice = formulaPictures(nodes)
     for (const [i, child] of nodes.entries()) {
+      if (twice?.pictures.has(child)) continue
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
         // (white space beside a block is how the source is laid out, also where white space counts)
@@ -672,7 +740,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       const el = child as HElement
       // (what a browser does not show is left out of a file's view, where a save keeps it, and of a paste: rows hidden in
       // a spreadsheet, hidden text of Word. A mail shows it)
-      if (SKIP.has(el.tagName) || ((file || c.paste) && hidden(el))) continue
+      // (Wikipedia hides the MathML and shows its picture: the formula is read, the picture is not)
+      if (SKIP.has(el.tagName) || ((file || c.paste) && child !== twice?.formula && hidden(el))) continue
       const whole = read.special?.(el as LElement)
       if (whole) {
         out.push(...whole)
@@ -683,6 +752,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       // Word writes the list marker as text of its own, in an element it marks to be ignored: the paragraph is the item
       if (/mso-list:\s*ignore/i.test(css)) {
         if (cur) markers.set(cur, textOf(el).replace(/\s+/g, ''))
+        continue
+      }
+      if (c.paste && PPT_MARKER.test(css)) {
+        const p: PastedPara = cur ?? para()
+        if (!p.list && !p.heading) asItem(p, outline, textOf(el).replace(/\s+/g, ''), 'PowerPoint')
         continue
       }
       const tabs = c.paste ? msoTabs(el, css) : 0
@@ -697,12 +771,12 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         if (c.paste && !cell) lastBr = { br, alone, mark: /\bApple-interchange-newline\b/.test(el.getAttribute('class') ?? '') }
         continue
       }
-      // MathML that says its TeX (a Markdown formula, ours copied, KaTeX / Wikipedia): the formula; other MathML: its text
+      // MathML is a formula, of the TeX it says (a Markdown formula, ours copied, KaTeX / Wikipedia) or of what it shows;
+      // what cannot be made one is its text
       if (el.tagName.toUpperCase() === 'MATH') {
-        const tex = texAnnotation(el)
-        if (tex !== null) {
-          const math: TexMath = { tex, delim: el.getAttribute('display') === 'block' ? '$$' : '$' }
-          add({ t: 'ref', text: tex.trim(), s: c.sz ? { sz: c.sz } : {}, math }, el)
+        const math = formulaOf(el)
+        if (math) {
+          add({ t: 'ref', text: math.tex.trim(), s: c.sz ? { sz: c.sz } : {}, math }, el)
           continue
         }
       }
@@ -818,30 +892,16 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         if (inner && kind) kinds.set(inner, kind)
         const around = host
         if (c.paste && el.tagName === 'LI') host = made!
+        const outerOutline = outline
+        const said = c.paste ? OUTLINE.exec(el.getAttribute('class') ?? '') : null
+        if (said) outline = Number(said[1] ?? 0)
         walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), inner)
+        outline = outerOutline
         if (el.tagName === 'OL') starts[nextDepth] = undefined
         host = around
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoList(css) : null
-        if (made && mso) {
-          const { level } = mso
-          let of = wordLists.get(mso.list)
-          if (!of) wordLists.set(mso.list, (of = { id: {}, last: [] }))
-          const marker = markers.get(made) ?? ''
-          const before = of.last[level]
-          // (one that numbers, but as no document does ("1a."), is the next one of its list)
-          const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
-          made.list = said ? 'number' : 'bullet'
-          if (level) made.level = level
-          if (said) {
-            made.listId = of.id
-            if (said.fmt) made.fmt = said.fmt
-            // (one that goes on, or begins at 1, need not say it)
-            if (said.n !== (before?.n ?? 0) + 1) made.start = said.n
-            of.last[level] = said
-          }
-          of.last.length = Math.min(of.last.length, level + 1)
-        }
+        if (made && mso) asItem(made, mso.level, markers.get(made) ?? '', mso.list)
         // (an empty first block leaves the item waiting for its text)
         cur = own && cur === own ? waits(own) : null
         place = outer
@@ -1211,6 +1271,12 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
       parts.push('\n')
       return
     }
+    // (a cell holds no formula: its TeX, between the delimiters that say it is one)
+    const math = tag.toUpperCase() === 'MATH' ? formulaOf(n as HElement) : undefined
+    if (math) {
+      parts.push(math.delim + math.tex.trim() + math.delim)
+      return
+    }
     if (tag === 'TR') {
       if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
       let firstCell = true
@@ -1228,7 +1294,8 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
     }
     const block = PASTED_BLOCK.has(tag)
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
-    for (const k of Array.from(n.childNodes)) walk(k, depth + 1, pre || tag === 'PRE')
+    const twice = formulaPictures(n.childNodes)
+    for (const k of Array.from(n.childNodes)) if (!twice?.pictures.has(k)) walk(k, depth + 1, pre || tag === 'PRE')
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
   }
   for (const k of Array.from(root.childNodes)) walk(k, 0, false)
@@ -1449,7 +1516,9 @@ export function parseHtml(html: string, file = false): LElement {
     el.parent = top()
     el.parent.childNodes.push(el)
     // nested deeper than a browser's own parser allows: what follows stays at this depth
-    if (!VOID.has(tag) && stack.length < MAX_HTML_DEPTH) stack.push(el)
+    // (in MathML `<mspace/>` is all of the element, as a browser reads it)
+    const closedAtOnce = attrText.endsWith('/') && (tag === 'MATH' || stack.some((x) => x.tagName === 'MATH'))
+    if (!VOID.has(tag) && !closedAtOnce && stack.length < MAX_HTML_DEPTH) stack.push(el)
     return el
   }
   const n = html.length

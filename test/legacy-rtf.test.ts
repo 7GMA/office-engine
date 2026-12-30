@@ -781,7 +781,8 @@ describe('tables', () => {
     const c = t.rows[0].cells[0]
     expect(c.shd).toBe('#ffff00')
     expect(c.borders.t).toBe('0.5pt solid #000000')
-    expect(c.borders.b).toBe('2.25pt double #000000')
+    // (no width said: half a point for each of its three parts)
+    expect(c.borders.b).toBe('1.5pt double #000000')
     expect(t.rows[0].cells[1].borders.l).toBe('0.5pt solid #ff0000')
     expect(t.rows[0].cells[1].vAlign).toBe('middle')
     expect(t.rows[0].cells[0].pad).toEqual([0, 5.4, 0, 5.4])

@@ -24,6 +24,7 @@ import { ofDateColumn, withTime } from '../date-columns'
 import { countsOn, dateSyntax, DURATION, readDateTime, serialFrom1904, shownSigns, timeOnly } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
+import { XF_COMPLEMENT_URI } from './checkbox'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import { HORIZONTAL, LINE_STYLES, PATTERNS, VERTICAL } from './types'
 import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied, PastedSheetCell } from './types'
@@ -37,8 +38,9 @@ import { fitDrawing, measureOf } from './anchors'
 import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
+import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -46,7 +48,7 @@ import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
-import { staleDataTables } from './datatable'
+import { dataTablesOf, staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
 import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
@@ -589,7 +591,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   let text = plainSigns(f, book)
   for (let closed = 0; closed <= 64; closed++) {
     try {
-      parseFormula(text)
+      parseFormula(text, undefined, book?.callable)
       return renameCellNames(text)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
@@ -685,7 +687,7 @@ function overExcelLimit(input: string, f: string | undefined): string | undefine
   if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
   const text = f ?? input.slice(1)
   try {
-    const r = excelLimits(parseFormula(text))
+    const r = excelLimits(parseFormula(text, undefined, () => f !== undefined))
     return r.over ?? (r.nest > EXCEL_NEST ? LIMIT_MESSAGE.nest : undefined)
   } catch (e) {
     // (what does not read is no formula yet, but a text; or it is nested deeper than is read, or than is closed for who typed it)
@@ -974,6 +976,35 @@ function edgesAt(lines: NonNullable<FmtPatch['lines']>, R: Range, r: number, c: 
   return out
 }
 
+/** the side of the cell beside a range that lies on the same edge as that side of the range, and where that cell is */
+const BESIDE: Record<EdgeSide, { side: EdgeSide; dr: number; dc: number }> = {
+  top: { side: 'bottom', dr: -1, dc: 0 },
+  bottom: { side: 'top', dr: 1, dc: 0 },
+  left: { side: 'right', dr: 0, dc: -1 },
+  right: { side: 'left', dr: 0, dc: 1 },
+}
+
+const OPPOSITE: Record<EdgeSide, EdgeSide> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }
+
+/** the `xfComplement` of a format (`checkbox.ts`), with the `ext` around it */
+function complementOf(xf: RNode): { ext: RNode; named: RNode } | undefined {
+  const list = kidOf(xf, 'extLst')
+  const ext = list && kidsOf(list).find((k) => getAttr(k, 'uri') === XF_COMPLEMENT_URI)
+  const named = ext && kidOf(ext, 'xfComplement')
+  return named ? { ext: ext!, named } : undefined
+}
+
+/** the format without its complement: no checkbox */
+function dropComplement(xf: RNode): void {
+  const box = complementOf(xf)
+  if (!box) return
+  const list = kidOf(xf, 'extLst')!
+  list.c = list.c.filter((c) => c !== box.ext)
+  if (!kidsOf(list).length) xf.c = xf.c.filter((c) => c !== list)
+  // (written as a format that never had one is, so that it is found as the same)
+  if (!xf.c.length) xf.self = true
+}
+
 /** whether cells, rows or columns can have other formats before the change than after it */
 const reformats = (ch: Change) => !!(ch.restyle || ch.lay || ch.full || ch.follow) || ch.cells.some((c) => (c.prev?.[2] ?? 0) !== (c.next?.[2] ?? 0))
 
@@ -1144,10 +1175,11 @@ class StyleEditor {
   adopt(spec: XfSpec): number {
     if (spec.numFmt !== undefined) this.onNumFmt?.()
     const x = parseRaw(spec.xf)[0] as RNode
-    // (where the entry it was taken from had no such index, none is added: the same entry is the same text)
+    // (where the entry it was taken from had no such index, which says the first, none is added when it is the first
+    // here too: the same entry is the same text)
     const put = (section: string, attr: string, text: string | undefined) => {
-      if (text !== undefined) setAttr(x, attr, String(this.intern(section, parseRaw(text)[0] as RNode)))
-      else if (getAttr(x, attr) !== undefined) setAttr(x, attr, '0')
+      const i = text === undefined ? 0 : this.intern(section, parseRaw(text)[0] as RNode)
+      if (i || getAttr(x, attr) !== undefined) setAttr(x, attr, String(i))
     }
     put('fonts', 'fontId', spec.font)
     put('fills', 'fillId', spec.fill)
@@ -1192,7 +1224,12 @@ class StyleEditor {
     return this.intern('cellXfs', xf)
   }
 
-  derive(xfIndex: number, patch: FmtPatch): number {
+  derive(xfIndex: number, patch: FmtPatch & { checkbox?: false }): number {
+    // (a checkbox taken away from a cell that has none: the cell's format as it is, not the first one like it)
+    if (patch.checkbox === false && Object.keys(patch).length === 1) {
+      const had = this.entries(this.section('cellXfs'), 'xf')[xfIndex]
+      if (!had || !complementOf(had)) return xfIndex
+    }
     if (patch.numFmt !== undefined) this.onNumFmt?.()
     const key = xfIndex + JSON.stringify(patch)
     const hit = this.cache.get(key)
@@ -1274,6 +1311,7 @@ class StyleEditor {
       setOrdered(xf, prot, 'protection', ['alignment', 'protection', 'extLst'])
       setAttr(xf, 'applyProtection', '1')
     }
+    if (patch.checkbox === false) dropComplement(xf)
     if (patch.numFmt !== undefined) {
       setAttr(xf, 'numFmtId', String(this.numFmtId(patch.numFmt)))
       setAttr(xf, 'applyNumberFormat', '1')
@@ -1341,6 +1379,61 @@ class StyleEditor {
     if (!kidOf(b, 'diagonal')) setOrdered(b, el(P + 'diagonal'), 'diagonal', order)
     setAttr(xf, 'borderId', String(this.intern('borders', b)))
     setAttr(xf, 'applyBorder', '1')
+  }
+
+  /** how many cell formats the table has */
+  get count(): number {
+    return this.entries(kidOf(this.root, 'cellXfs'), 'xf').length
+  }
+
+  /** the line the format `xfIndex` has on `side`: its style and color as the table says them (undefined: none) */
+  lineAt(xfIndex: number, side: EdgeSide): RNode | undefined {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = xfs[xfIndex] ?? xfs[0]
+    const b = this.entries(kidOf(this.root, 'borders'), 'border')[(xf && Number(getAttr(xf, 'borderId') ?? 0)) || 0]
+    const n = b && (kidOf(b, side) ?? (side === 'left' ? kidOf(b, 'start') : side === 'right' ? kidOf(b, 'end') : undefined))
+    const style = n && getAttr(n, 'style')
+    return style && style !== 'none' ? n : undefined
+  }
+
+  /**
+   * The format of a cell whose neighbour was given `line` on the edge they share (null: none), `side` being this cell's
+   * side of it: a line it has there is that one from now on. One without a line there stays as it is.
+   */
+  facing(xfIndex: number, side: EdgeSide, line: BorderLine | null): number {
+    const has = this.lineAt(xfIndex, side)
+    if (!has) return xfIndex
+    if (line && getAttr(has, 'style') === line.style) {
+      const color = kidOf(has, 'color')
+      if (color && getAttr(color, 'rgb')?.slice(-6).toUpperCase() === (officeHex(line.color) ?? '000000').toUpperCase()) return xfIndex
+    }
+    return this.derive(xfIndex, { edges: { [side]: line } } as FmtPatch)
+  }
+
+  /** the format `now` with those of its sides as in `to` that are still as in `left`, where `left` and `to` differ */
+  sidesBack(now: number, left: number, to: number): number {
+    const text = (xf: number, side: EdgeSide) => serialize([this.lineAt(xf, side) ?? el(this.P + side)])
+    const nodes: Partial<Record<EdgeSide, RNode | null>> = {}
+    for (const side of Object.keys(BESIDE) as EdgeSide[]) if (text(left, side) !== text(to, side) && text(now, side) === text(left, side)) nodes[side] = this.lineAt(to, side) ?? null
+    return Object.keys(nodes).length ? this.withSides(now, nodes) : now
+  }
+
+  /** the format `xfIndex` with the sides `nodes`, as another format of this table has them (null: no line) */
+  withSides(xfIndex: number, nodes: Partial<Record<EdgeSide, RNode | null>>): number {
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const xf = clone(xfs[xfIndex] ?? xfs[0])
+    const borders = this.entries(this.section('borders'), 'border')
+    const b = clone(borders[Number(getAttr(xf, 'borderId') ?? 0) || 0] ?? borders[0] ?? el(this.P + 'border'))
+    const order = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal']
+    for (const side of Object.keys(nodes) as EdgeSide[]) {
+      const n = nodes[side]
+      const copy = n ? clone(n) : el(this.P + side)
+      copy.q = this.P + side
+      setOrdered(b, copy, side, order)
+    }
+    setAttr(xf, 'borderId', String(this.intern('borders', b)))
+    setAttr(xf, 'applyBorder', '1')
+    return this.intern('cellXfs', xf)
   }
 
   /** what the format `xfIndex` says, as a `CellFormat` of one cell, its colors as `color` reads them */
@@ -1633,6 +1726,11 @@ export class XlsxEditor {
 
   /** what a protected sheet allows, for each operation on it */
   private guardOp(d: SheetData, op: SheetOp) {
+    // rows or columns put in or taken out are said in whole numbers. Without one the sheet was left broken, and in a room
+    // the operations made meanwhile were moved to no place, another one in each copy
+    if (op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols') {
+      if (![op.at, op.n].every((x) => Number.isSafeInteger(x) && x >= 0)) throw new Error('Rows and columns are inserted and deleted with a place `at` and a count `n`, both whole numbers')
+    }
     if (op.op === 'paste' && op.moved) {
       // cells cut leave their place: the sheet they come from (it may be another one) has its say
       const from = this.wb.sheetsData.get(this.wb.sheets.findIndex((x) => x.path === op.from.sheet))
@@ -1942,6 +2040,8 @@ export class XlsxEditor {
   private apply(d: SheetData, cells: CellChange[], which: 'prev' | 'next') {
     const sheet = [...this.wb.sheetsData].find(([, x]) => x === d)?.[0] ?? 0
     if (which === 'next') for (const ch of cells) if (ch.nextF !== undefined) [ch.next, ch.nextF] = this.spelled(d, ch.key, ch.next, ch.nextF)
+    // "precision as displayed": a number that is written is what its format shows of it
+    if (which === 'next' && d.asShown) for (const ch of cells) if (ch.nextF === undefined && ch.next?.[0] === T_NUM && ch.next[2]) ch.next = [T_NUM, d.asShown(Number(ch.next[1]), ch.next[2]), ch.next[2]]
     const formulaKeys: { sheet: number; key: number }[] = []
     const reach = [d.maxRow, d.maxCol]
     // A value a dynamic array formula spilled into a cell is not the cell's own: what is typed over it replaces
@@ -2400,7 +2500,7 @@ export class XlsxEditor {
 
   private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay'], restyle?: Change['restyle']): XlsxEditResult {
     const sized = this.newStep({ sheet, cells, range, lay, ...(restyle ? { restyle } : {}) })
-    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet, range, step: this.steps, recalc: this.lastRecalc, ...besides(range, restyle), layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /**
@@ -2827,7 +2927,7 @@ export class XlsxEditor {
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
   /** `moved`: the cells among `inputs` that take, instead of an input, what another cell holds (both by their keys): see `take` */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>): Promise<XlsxEditResult> {
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>, moved?: Map<number, number>, unbox?: Set<number>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2912,6 +3012,8 @@ export class XlsxEditor {
           setRowHeight(d, r, r, Math.max(need, font))
         }
       }
+      // (a checkbox taken away by Delete)
+      if (e && unbox?.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], { checkbox: false })
       // (a cell that gets its first link looks like one)
       if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       const had = d.xtra.size ? d.xtra.get(key) : undefined
@@ -2926,8 +3028,9 @@ export class XlsxEditor {
     // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
     if (dayFirst === this.wb.dayFirst || (dayFirst !== undefined && (await this.datesOpen()))) dayFirst = undefined
     this.wb.dayFirst = dayFirst ?? this.wb.dayFirst
-    this.apply(d, changes, 'next')
+    // (the new formats are read first: what a cell holds may go by its format)
     const styles = ed ? this.restyled(ed, xfs.length) : undefined
+    this.apply(d, changes, 'next')
     const res = this.record(sheet, changes, inputs.length || !unlink ? range : unlink.range, rowsBefore && layoutDelta({ rowAttrs: rowsBefore }, { rowAttrs: layoutState(d).rowAttrs }))
     const ch = this.undoStack[this.undoStack.length - 1]
     ch.dayFirst = dayFirst
@@ -3039,7 +3142,7 @@ export class XlsxEditor {
   private formulaFormat(sheet: number, f: string, locale?: string): string | undefined {
     let ast: Ast
     try {
-      ast = parseFormula(f)
+      ast = parseFormula(f, undefined, this.wb.callable)
     } catch {
       return undefined
     }
@@ -3618,7 +3721,7 @@ export class XlsxEditor {
   private restyled(ed: StyleEditor, before: number): NonNullable<XlsxEditResult['styles']> {
     const xml = ed.xml()
     this.wb.pkg.setPart(this.stylesPath!, xml)
-    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
+    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme, this.wb.checkboxes)
     return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt, ...(x.local ? { local: x.local } : {}) }))
   }
 
@@ -3781,8 +3884,8 @@ export class XlsxEditor {
     const wholeRows = !wholeCols && range.c0 === 0 && range.c1 >= MAX_COL - 1
     const R = wholeCols || wholeRows ? this.used(d, range) : range
     const before = this.wb.styles.xfs.length
-    // (the rows the filter hides keep their formats; an outline goes around the rows formatted)
-    const skip = isRuns(given.skip, d.rowLimit) ? given.skip : this.filteredRows(d, range.r0, range.r1)
+    // (the rows the filter hides keep their formats, those beside the range too; an outline goes around the rows formatted)
+    const skip = isRuns(given.skip, d.rowLimit) ? given.skip : this.filteredRows(d, Math.max(0, range.r0 - 1), range.r1 + 1)
     const blocks = rowsLeft(range, skip)
     const outline = blocks.length ? { ...range, r0: blocks[0].r0, r1: blocks[blocks.length - 1].r1 } : range
     // (a format given as content is this workbook's entry for it: the index it has here, not the sender's)
@@ -3795,7 +3898,16 @@ export class XlsxEditor {
     // Every format a cell, a column or a row is given here goes through this: on a protected sheet it takes the look and
     // keeps its own protection, however the format came (painted, repeated, cleared)
     const kept = (s: number, st: number) => (d.protection ? ed.protectedAs(s, st) : s)
-    const styled = (st: number, r: number, c: number): number => kept(asked(st, r, c), st)
+    const styled = (st: number, r: number, c: number): number => kept(cleared(asked(st, r, c), r, c), st)
+    const edges = blocks.length ? outerEdges(patch) : {}
+    const merged = edges.bottom === null || edges.right === null ? mergeAt(d.merges) : undefined
+    // (the first cell of a merged one gives its lines to the whole of it, those on its far sides too: see `givenBorder`)
+    const cleared = (st: number, r: number, c: number): number => {
+      const m = merged?.(r, c)
+      if (!m || m.r0 !== r || m.c0 !== c) return st
+      if (edges.bottom === null && m.r1 === outline.r1) st = ed.facing(st, 'bottom', null)
+      return edges.right === null && m.c1 === outline.c1 ? ed.facing(st, 'right', null) : st
+    }
     const asked = (st: number, r: number, c: number): number => {
       if (patch.clear) return 0
       if (block) return block.cell(r, c)
@@ -3834,8 +3946,10 @@ export class XlsxEditor {
     // Whole columns of a sheet read by pages: the cells that have their column's format follow it, those of the file
     // among them whether in memory or not (`followColumns`); only the ones with a format of their own are written.
     // (An outline gives rows different borders, and rows a filter hides keep their format: those take every row.)
-    const follows = !!d.pages && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
-    if (!follows) await this.writable(d, R.r0, R.r1)
+    // (not where each cell's number goes by its format: all of them are read)
+    const follows = !!d.pages && !d.asShown && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
+    const near = this.nearRows(d, outline, edges, wholeCols)
+    if (!follows) await this.writable(d, Math.min(R.r0, near.r0), Math.max(R.r1, near.r1))
     else if (range.c0 > 0 || range.c1 < MAX_COL - 1) {
       // (some columns get a cell where a row has a format of its own, which may be in a row of the file)
       const styled = [...d.rowAttrs].filter(([, a]) => a.x?.customFormat === '1' || a.x?.customFormat === 'true')
@@ -3868,6 +3982,16 @@ export class XlsxEditor {
         for (const [a, b] of parts) if (a <= b) setColStyle(d, a, b, (st) => own(st, a))
       } else if (wholeCols) setColStyle(d, range.c0, lastCol, block ? (st) => kept(block.col(range.c0), st) : (st) => own(st))
       const before = (c: number) => Number(lay!.colInfo!.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0
+      // (the columns beside them: their own format too, see `beside`)
+      if (wholeCols) {
+        for (const side of ['left', 'right'] as const) {
+          const c = side === 'left' ? range.c0 - 1 : range.c1 + 1
+          const line = edges[side]
+          if (line === undefined || c < 0 || c >= MAX_COL) continue
+          const st = kept(ed.facing(before(c), BESIDE[side].side, line), before(c))
+          if (st !== before(c)) setColStyle(d, c, c, () => st)
+        }
+      }
       // A block may give a format to places that have no cell yet: those of its own rows (columns) are all looked at
       let made = 0
       // the last row and column so looked at
@@ -3920,16 +4044,146 @@ export class XlsxEditor {
         }
       }
     }
+    const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
+    for (const [key, x] of facing) if (x.now !== x.was) (keys.push(key), was.push(x.cell ? x.was : -1), now.push(kept(x.now, x.was)))
     if (keys.length > MAX_CELLS_AT_ONCE * 2) throw new Error(`Too many cells to format at once (${keys.length.toLocaleString()})`)
+    // (the new formats are read first: the step looks at what they ask of a row's height, and a cell may hold another
+    // number in its new one)
+    const added = this.restyled(ed, before)
+    const cells = d.asShown ? this.reformatted(d, sheet, keys, was, now) : []
     const restyle = { keys: Float64Array.from(keys), before: Int32Array.from(was), after: Int32Array.from(now) }
     this.restyle(d, restyle, 'next')
-    this.lastRecalc = []
-    // (the new formats are read first: the step looks at what they ask of a row's height)
-    const added = this.restyled(ed, before)
-    const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
+    if (cells.length) this.apply(d, cells, 'next')
+    else this.lastRecalc = []
+    this.reshow(d, sheet, keys)
+    const res = this.record(sheet, cells, range, lay && layoutDelta(lay, layoutState(d)), restyle)
     if (wholeCols) this.undoStack[this.undoStack.length - 1].byColumn = follows
     res.styles = added
     return skipping(res, skip)
+  }
+
+  /** the rows `beside` reads: those next to the range, and all of a merged cell it meets there */
+  private nearRows(d: SheetData, R: Range, edges: ReturnType<typeof outerEdges>, wholeCols: boolean): { r0: number; r1: number } {
+    const out = { r0: R.r0, r1: R.r1 }
+    if (wholeCols || !Object.keys(edges).length) return out
+    if (edges.top !== undefined) out.r0 = Math.max(0, R.r0 - 1)
+    if (edges.bottom !== undefined) out.r1 = Math.min(d.rowLimit - 1, R.r1 + 1)
+    const [r0, r1] = [out.r0, out.r1]
+    for (const m of d.merges) {
+      if (m.r1 < r0 || m.r0 > r1 || m.c1 < R.c0 - 1 || m.c0 > R.c1 + 1) continue
+      out.r0 = Math.min(out.r0, m.r0)
+      out.r1 = Math.max(out.r1, m.r1)
+    }
+    return out
+  }
+
+  /**
+   * An edge two cells share is one line, though the format of each has a side of its own there: where the outer edge
+   * of a range is given a line, or loses it, the cell on the other side of that edge follows, on that side alone. A
+   * line it has there becomes the one given, or goes; a cell without a line there is not touched (what is drawn is the
+   * same, and none is made). As for the cells of the range, the rows a filter hides (`skip`) are left as they are.
+   *
+   * A merged cell shows the line of its first cell on a whole side where the cells of that side have none: to take it
+   * from a part of the side, the other cells of the side get it as their own.
+   *
+   * What is returned are the cells beside `R` that have, or get, a format of their own, by key; the rows' own formats
+   * are changed here. `cols`: the columns as they were, where the cells that have their column's format follow it.
+   */
+  private beside(d: SheetData, ed: StyleEditor, R: Range, edges: ReturnType<typeof outerEdges>, skip: RowRuns, wholeCols: boolean, wholeRows: boolean, cols: ColInfo[] | undefined): Map<number, { was: number; now: number; cell: boolean }> {
+    const out = new Map<number, { was: number; now: number; cell: boolean }>()
+    const sides = Object.keys(edges) as EdgeSide[]
+    if (!sides.length) return out
+    const merged = mergeAt(d.merges)
+    const ownRow = (r: number) => {
+      const a = d.rowAttrs.get(r)
+      return a?.x && (a.x.customFormat === '1' || a.x.customFormat === 'true') ? Number(a.x.s ?? 0) || 0 : undefined
+    }
+    const at = (r: number, c: number) => {
+      const key = r * MAX_COL + c
+      let x = out.get(key)
+      if (!x) {
+        const e = getEntry(d, r, c)
+        const st = e ? e[2] : this.defaultAt(d, r, c)
+        out.set(key, (x = { was: st, now: st, cell: !!e }))
+      }
+      return x
+    }
+    const face = (r: number, c: number, side: EdgeSide, line: BorderLine | null) => {
+      const x = at(r, c)
+      x.now = ed.facing(x.now, side, line)
+    }
+    for (const of of sides) {
+      const line = edges[of]!
+      const { side, dr, dc } = BESIDE[of]
+      const across = dr !== 0
+      // the row (column) beside the range
+      const near = across ? (dr < 0 ? R.r0 - 1 : R.r1 + 1) : dc < 0 ? R.c0 - 1 : R.c1 + 1
+      if (near < 0 || near >= (across ? d.rowLimit : MAX_COL) || (across ? wholeCols || inRuns(skip, near) : wholeRows)) continue
+      const parts = new Map<Merge, Set<number>>()
+      const meet = (i: number) => {
+        const [r, c] = across ? [near, i] : [i, near]
+        const m = merged(r, c)
+        // (a cell inside a merged one that goes on into the range has no edge there)
+        if (m && near !== (side === 'top' ? m.r0 : side === 'bottom' ? m.r1 : side === 'left' ? m.c0 : m.c1)) return
+        if (!m) return face(r, c, side, line)
+        let has = parts.get(m)
+        if (!has) parts.set(m, (has = new Set()))
+        has.add(i)
+      }
+      if (across && wholeRows) {
+        // (the row's own format, or where it has none that of the columns that have one, then its cells)
+        // (columns that have one format all, the whole sheet formatted: the row gets it as its own, not a cell in each)
+        const st = ownRow(near) ?? columnsFormat(d.colInfo)
+        const a = d.rowAttrs.get(near)
+        const to = st === undefined ? undefined : ed.facing(st, side, line)
+        for (const ci of st === undefined ? d.colInfo : []) if (ci.x?.style && ci.max - ci.min < 1024 && ed.lineAt(Number(ci.x.style) || 0, side)) for (let c = ci.min; c <= ci.max; c++) if (!getEntry(d, near, c)) meet(c)
+        const row = d.rows[near]
+        for (let k = 0; row && k < row.length; k += 4) meet(row[k] as number)
+        for (const m of d.merges) if (m.r0 <= near && near <= m.r1) meet(m.c0)
+        if (to !== undefined && to !== st) {
+          d.rowAttrs.set(near, { ...a, x: { ...a?.x, s: String(d.protection ? ed.protectedAs(to, st!) : to), customFormat: '1' } })
+          d.dirtyRows.add(near)
+        }
+      } else if (!across && wholeCols) {
+        const style = cols && (Number(cols.find((ci) => ci.min <= near && near <= ci.max)?.x?.style ?? 0) || 0)
+        for (let r = 0; r < d.rows.length; r++) {
+          const e = d.rows[r] && !inRuns(skip, r) ? getEntry(d, r, near) : undefined
+          if (e && !(style !== undefined && e[2] === style && !merged(r, near))) meet(r)
+        }
+        for (const r of d.rowAttrs.keys()) {
+          const st = ownRow(r)
+          if (st !== undefined && !inRuns(skip, r) && !getEntry(d, r, near) && ed.lineAt(st, side)) meet(r)
+        }
+        for (const m of d.merges) if (m.c0 <= near && near <= m.c1 && !inRuns(skip, m.r0)) meet(m.r0)
+      } else if (across) for (let c = R.c0; c <= R.c1; c++) meet(c)
+      else for (let r = R.r0; r <= R.r1; r++) if (!inRuns(skip, r)) meet(r)
+      for (const [m, has] of parts) {
+        const place = (i: number): [number, number] => (across ? [near, i] : [i, near])
+        const own = ed.lineAt(at(m.r0, m.c0).now, side)
+        const [from, to] = across ? [m.c0, m.c1] : [m.r0, m.r1]
+        const first = across ? m.c0 : m.r0
+        // (is the first cell on that side of it?)
+        const onIt = near === (across ? m.r0 : m.c0)
+        const all = across ? wholeRows : wholeCols
+        if (own && (!line || (onIt && has.has(first)))) {
+          // the line of the whole side, for the cells of it that are not beside the range
+          for (let i = from; i <= to && !all && to - from < MAX_CELLS_MADE; i++) {
+            if (has.has(i)) continue
+            const [r, c] = place(i)
+            if (onIt && i === first) {
+              // (it gives its line to all: that goes to the cell on the other side of the edge)
+              const x = at(r - dr, c - dc)
+              const back = OPPOSITE[side]
+              if (!ed.lineAt(x.now, back)) x.now = ed.withSides(x.now, { [back]: own })
+            } else if (!ed.lineAt(at(r, c).now, side)) at(r, c).now = ed.withSides(at(r, c).now, { [side]: own })
+          }
+          const x = at(m.r0, m.c0)
+          x.now = onIt && line ? ed.facing(x.now, side, line) : ed.facing(x.now, side, null)
+        }
+        for (const i of has) face(...place(i), side, line)
+      }
+    }
+    return out
   }
 
   /**
@@ -4020,6 +4274,48 @@ export class XlsxEditor {
   }
 
   /** gives the cells of a format change the format they had before it, or have after (a cell the change made goes with it) */
+  /**
+   * "Precision as displayed", as cells are given other formats: the numbers among them that show as other ones, taken out
+   * of `keys` (and `was` and `now`, which go with them) to be written as cells, so that Undo brings the digits back.
+   */
+  private reformatted(d: SheetData, sheet: number, keys: number[], was: number[], now: number[]): CellChange[] {
+    const out: CellChange[] = []
+    const tables = [...dataTablesOf(d)]
+    let kept = 0
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const r = Math.floor(key / MAX_COL)
+      const c = key % MAX_COL
+      const e = was[i] >= 0 ? getEntry(d, r, c) : null
+      // (what a formula gives is computed again: see `reshow`)
+      const typed = e && e[0] === T_NUM && !d.formulas.has(key) && !this.wb.calc.spilledAt(sheet, key) && !this.arrayCell(d, r, c) && !tables.some((t) => r >= t.range.r0 && r <= t.range.r1 && c >= t.range.c0 && c <= t.range.c1)
+      if (typed && d.asShown!(Number(e[1]), now[i]) !== Number(e[1])) out.push({ key, prev: e, prevF: undefined, next: [T_NUM, e[1], now[i]], nextF: undefined })
+      else {
+        keys[kept] = key
+        was[kept] = was[i]
+        now[kept++] = now[i]
+      }
+    }
+    keys.length = was.length = now.length = kept
+    return out
+  }
+
+  private arrayCell(d: SheetData, r: number, c: number): boolean {
+    for (const rg of d.arrays.values()) if (r >= rg.r0 && r <= rg.r1 && c >= rg.c0 && c <= rg.c1) return true
+    return false
+  }
+
+  /** "precision as displayed": the formulas of cells given other formats are computed again, to what those show */
+  private reshow(d: SheetData, sheet: number, keys: ArrayLike<number>) {
+    if (!d.asShown || !keys.length) return
+    // (a cell an array or a spilled formula fills has its value from that formula's cell)
+    const again = new Set([...d.arrays.keys(), ...d.dynamic])
+    for (let i = 0; i < keys.length; i++) if (d.formulas.has(keys[i])) again.add(keys[i])
+    if (!again.size) return
+    const formulas = [...again].map((key) => ({ sheet, key })).sort(inOrder)
+    this.lastRecalc = [...new Set([...this.lastRecalc, ...this.wb.calc.recalc([], formulas)])]
+  }
+
   private restyle(d: SheetData, x: NonNullable<Change['restyle']>, which: 'prev' | 'next') {
     const to = which === 'next' ? x.after : x.before
     // many cells: their rows are written whole, where a set of every cell would take more room than the cells
@@ -4038,7 +4334,8 @@ export class XlsxEditor {
         if (exists && row![k + 1] === T_EMPTY) {
           row!.splice(k, 4)
           if (!row!.length) d.rows[r] = undefined
-        } else if (exists) row![k + 3] = 0
+          // (what was typed keeps the format an empty place shows there: its row's, else its column's)
+        } else if (exists) row![k + 3] = this.defaultAt(d, r, c)
       } else if (exists) row![k + 3] = to[i]
       else {
         if (!row) d.rows[r] = row = []
@@ -4142,6 +4439,7 @@ export class XlsxEditor {
     const headed = () => ch.headers?.forEach((h) => this.apply(this.sheet(h.sheet), h.cells, which))
     if (which === 'prev') headed()
     this.apply(d, ch.cells, which)
+    if (ch.restyle) this.reshow(d, ch.sheet, ch.restyle.keys)
     if (which === 'next') headed()
     if (ch.lay) applyDelta(d, ch.lay, which)
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
@@ -4149,7 +4447,7 @@ export class XlsxEditor {
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
-    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...besides(ch.range, ch.restyle), ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sort && ch.sort.order.length <= SORT_ORDER_MAX ? { sorted: which === 'prev' ? inverse(ch.sort.order) : ch.sort.order } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   private stepComments(ch: Change, which: 'prev' | 'next') {
@@ -4425,6 +4723,24 @@ export class XlsxEditor {
       const sheet = this.wb.sheets[ch.sheet].name
       lay.merges.made = lay.merges.made.filter((g) => !cutBy(d, sheet, { kind: 'merge', range: g }, tables, this.wb.pivots))
     }
+    // (the cells as they are formatted now, given the format of then. One beside the range had a side of its border
+    // changed only (see `beside`): where somebody gave it another format since, that side alone goes back)
+    let looks = ch.restyle
+    let made: XlsxEditResult['styles']
+    if (looks) {
+      const [left, to] = which === 'prev' ? [looks.after, looks.before] : [looks.before, looks.after]
+      const cur = Int32Array.from(looks.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1)
+      const after = Int32Array.from(to)
+      const known = this.wb.styles.xfs.length
+      for (let i = 0; i < cur.length; i++) {
+        const [r, c] = [Math.floor(looks.keys[i] / MAX_COL), looks.keys[i] % MAX_COL]
+        if (cur[i] < 0 || cur[i] === left[i] || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
+        const st = (x: number) => (x < 0 ? this.defaultAt(d, r, c) : x)
+        after[i] = (await this.styles()).sidesBack(cur[i], st(left[i]), st(to[i]))
+      }
+      if (this.styleEd && this.styleEd.count > known) made = this.restyled(this.styleEd, known)
+      looks = { keys: looks.keys, before: cur, after }
+    }
     const counter: Change = {
       sheet: ch.sheet,
       cells,
@@ -4452,11 +4768,7 @@ export class XlsxEditor {
         })
         .map((o) => ({ ...o, prev: this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? '', next: which === 'prev' ? o.prev : o.next })),
       // (the cells as they are formatted now, given the format of then)
-      restyle: ch.restyle && {
-        keys: ch.restyle.keys,
-        before: Int32Array.from(ch.restyle.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1),
-        after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
-      },
+      restyle: looks,
       filtered: ch.filtered,
       byColumn: ch.byColumn,
       parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
@@ -4478,6 +4790,7 @@ export class XlsxEditor {
     if (ch.dayFirst !== undefined && dayFirst !== this.wb.dayFirst && !(await this.datesOpen(d, new Set(cells.map((c) => c.key))))) counter.dayFirst = dayFirst
     const had = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
     const res = this.step(counter, 'next')
+    if (made) res.styles = made
     // the tables a cut took along go back to their sheet, or to the other one again
     if (ch.tables) {
       // (one with columns put beside it at the same moment stays where it is: its part has a list of them)
@@ -4934,7 +5247,7 @@ export class XlsxEditor {
     const xml = ed.xml()
     if (xml === before) return
     this.wb.pkg.setPart(this.stylesPath!, xml)
-    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
+    this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme, this.wb.checkboxes)
   }
 
   /** a format of this workbook as content, to send it to others (see `XfSpec`) */
@@ -5293,7 +5606,7 @@ export class XlsxEditor {
           d.dirtyView = true
         })
       case 'clear': {
-        return skipping(await this.clear(sheet, d, op.range, op.skip, op.cut, op.keeps), op.skip)
+        return skipping(await this.clear(sheet, d, op.range, op.skip, op.cut, op.keeps, op.checks), op.skip)
       }
       case 'paste':
         return skipping(await this.paste(sheet, d, op), op.skip)
@@ -5692,14 +6005,22 @@ export class XlsxEditor {
     return this.headed(sheet).flatMap((t) => (t.part && holdsRange(block, t) ? [t.part] : []))
   }
 
-  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = [], cut?: Range, keeps?: string[]): Promise<XlsxEditResult> {
+  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = [], cut?: Range, keeps?: string[], checks?: boolean): Promise<XlsxEditResult> {
     // (of a cut: the headers of the tables that lie whole in it stay, see `SheetOp`)
     const kept = cut ? this.headed(sheet).filter((t) => holdsRange(cut, t) || (Array.isArray(keeps) && !!t.part && keeps.includes(t.part))) : []
     const inputs: CellInput[] = []
     const many = () => new Error(`Too many cells to clear at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()}): clear fewer rows or columns at a time, or delete them`)
+    // checkboxes, by Delete: the ticked ones are unticked and stay; with none ticked, they go (as Excel does)
+    const boxes = checks ? await this.checksIn(d, range, skip) : []
+    const ticked = boxes.some((x) => x.on)
+    // (on a protected sheet that does not let its cells be formatted, a checkbox stays)
+    const flag = d.protection?.formatCells
+    const gone = !ticked && (!d.protection || flag === '0' || flag === 'false') ? new Set(boxes.map((x) => x.r * MAX_COL + x.c)) : undefined
+    const unticked = new Set(ticked ? boxes.map((x) => x.r * MAX_COL + x.c) : [])
     await this.cellsIn(d, range, skip, (r, row, k) => {
       const c = row[k] as number
       if (row[k + 1] === T_EMPTY && !d.formulas.has(r * MAX_COL + c)) return
+      if (unticked.has(r * MAX_COL + c)) return
       if (kept.some((t) => r === t.r0 && c >= t.c0 && c <= t.c1)) return
       if (inputs.push({ r, c, input: '' }) > MAX_CELLS_AT_ONCE) throw many()
     })
@@ -5707,13 +6028,40 @@ export class XlsxEditor {
     const links = await this.sheetLinks(sheet)
     const areas = links ? rowsLeft(range, skip) : []
     const linked = links?.within(areas, MAX_CELLS_AT_ONCE) ?? []
+    for (const x of boxes) if (x.on) inputs.push({ r: x.r, c: x.c, input: 'FALSE' })
+    // (an empty box is not among the cells with contents, and goes too)
+    if (gone) for (const x of boxes) if (getEntry(d, x.r, x.c)?.[0] === T_EMPTY) inputs.push({ r: x.r, c: x.c, input: '' })
     if (!inputs.length && !linked.length) return { sheet, range }
     this.asked.add(inputs)
     const steps = this.undoStack.length
-    const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas })
+    const res = await this.enter(sheet, inputs, {}, undefined, links && { range: this.spanOf(linked.length ? linked : [range.r0 * MAX_COL + range.c0]), areas }, undefined, undefined, gone)
     const taken = new Set([...kept.map((t) => t.part), ...(Array.isArray(keeps) ? keeps : [])])
     if (taken.size && this.undoStack.length > steps) this.undoStack.at(-1)!.columns = await this.columnsNow(taken)
     return res
+  }
+
+  /** the checkboxes of `range` that can be turned: not those a formula or an array gives their value */
+  private async checksIn(d: SheetData, range: Range, skip: RowRuns): Promise<{ r: number; c: number; on: boolean }[]> {
+    const out: { r: number; c: number; on: boolean }[] = []
+    const sheet = this.indexOf(d)
+    const xfs = this.wb.styles.xfs
+    await this.cellsIn(d, range, skip, (r, row, k) => {
+      const c = row[k] as number
+      const t = row[k + 1]
+      if (!xfs[row[k + 3] as number]?.css.checkbox || (t !== T_BOOL && t !== T_EMPTY)) return
+      if (d.formulas.has(r * MAX_COL + c) || this.wb.calc.spilledAt(sheet, r * MAX_COL + c) || this.arrayCell(d, r, c)) return
+      if (out.push({ r, c, on: t === T_BOOL && !!row[k + 2] }) > MAX_CELLS_AT_ONCE) throw new Error(`Too many checkboxes to turn at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()})`)
+    })
+    return out
+  }
+
+  /** the checkboxes of `ranges` a key or a click turns: those of rows a filter does not hide */
+  async checks(sheet: number, ranges: Range[]): Promise<{ r: number; c: number; on: boolean }[]> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const out = new Map<number, { r: number; c: number; on: boolean }>()
+    for (const g of ranges.slice(0, MAX_JOINED)) for (const x of await this.checksIn(d, g, this.filteredRows(d, g.r0, g.r1))) out.set(x.r * MAX_COL + x.c, x)
+    return [...out.values()]
   }
 
   private async columnsNow(parts: Set<string | undefined>): Promise<ColumnsThen[]> {
@@ -6052,6 +6400,12 @@ export class XlsxEditor {
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
+    // The names that are the other sheet's own are not found from this one: written with their sheet. A formula cut goes
+    // on using them; one copied uses the name of this sheet, or of the workbook, where there is one.
+    const home = op.from.names === undefined ? src : this.wb.sheets.find((x) => x.path === op.from.names)
+    const ownOf = (x: typeof src) => (x && x.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(x), op.moved ? undefined : sheet) : undefined)
+    const own = ownOf(home)
+    const named = (f: string) => (own ? nameSheets(f, home!.name, own) : f)
     const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
@@ -6104,7 +6458,7 @@ export class XlsxEditor {
         if (!cell && !prev && prevF === undefined) continue
         // (a header takes the value of a formula pasted into it, not the formula)
         const f = cell && !isHeader(r, c) && typeof cell[3] === 'string' && !(told && this.wb.styles.xfs[cell[2]]?.hidden) ? cell[3] : undefined
-        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : translateFormula(f, rowsMoved(i), dc)
+        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(named(f), move, here, move.from) : named(translateFormula(f, rowsMoved(i), dc))
         const st = cell ? styleOf(cell[2]) : 0
         const next: Entry | null = !cell ? null : nextF !== undefined ? [T_STR, '=' + nextF, st] : clipEntry(cell, st)
         // (a formula copied is a dynamic array formula when the one it was copied from is)
@@ -6147,7 +6501,7 @@ export class XlsxEditor {
     const over = rowsLeft({ r0, c0, r1: end, c1: right }, op.skip ?? [])
     // (the move drops the links of what it pastes over: what they said, for an Undo that goes by content)
     const covered = move ? await this.linksIn(sheet, over) : undefined
-    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed, moving)
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove({ ...move, own: ownOf(src) }, src!.path, this.wb.sheets[sheet].path, followed, moving)
     // A table that goes says at its new place what its columns are called now, and leaves no header behind. (On another
     // sheet, what it leaves is emptied by the operation after this one: see `pasteCut`.)
     for (const { t, from, to: g } of moving) {
@@ -7713,6 +8067,14 @@ function duplicateXml(xml: string): string {
     .replace(/(<(?:\w+:)?(?:worksheet|sheetPr)\b[^>]*?)\s+(?:codeName|xr:uid)="[^"]*"/g, '$1')
 }
 
+/** the format of the columns, where every column of the sheet has the same one of its own */
+function columnsFormat(cols: ColInfo[]): number | undefined {
+  const st = Number(cols[0]?.x?.style) || 0
+  let n = 0
+  for (const ci of cols) if ((Number(ci.x?.style) || 0) === st) n += Math.min(ci.max, MAX_COL - 1) - ci.min + 1
+  return st && n >= MAX_COL ? st : undefined
+}
+
 /** the cells of the filter of a sheet of its own (not of a custom view's) */
 function filterOfXml(xml: string) {
   const own = xml.replace(/<((?:[\w.-]+:)?)(sheetData|customSheetViews)\b[^>]*?(?<!\/)>[\s\S]*<\/\1\2>/g, '')
@@ -8151,6 +8513,17 @@ function fillWritten(range: Range, dir: 'down' | 'right', mode?: 'series' | 'aut
 }
 
 /** the result of an edit that left rows out, saying which */
+/** the rows of the cells given another format, where they go on past `range` (the cells beside it, see `StyleEditor.facing`) */
+function besides(range: Range, x: Change['restyle']): { rows?: [number, number] } {
+  let [r0, r1] = [range.r0, range.r1]
+  for (const key of x?.keys ?? []) {
+    const r = Math.floor(key / MAX_COL)
+    if (r < r0) r0 = r
+    else if (r > r1) r1 = r
+  }
+  return r0 < range.r0 || r1 > range.r1 ? { rows: [r0, r1] } : {}
+}
+
 const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResult => (skip ? { ...res, skipped: skip } : res)
 
 /** the rows of `skip` as an edit's `kept` (see `whole.ts`) */

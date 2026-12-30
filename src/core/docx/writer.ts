@@ -3,6 +3,7 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { sizeOf, styleOf } from './border-lines'
 import { fitControls } from './control-kinds'
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { fixMoves, hasMoves } from './moves'
@@ -14,7 +15,7 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
+  attrText, clone, declareIgnorable, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
@@ -41,7 +42,7 @@ import type {
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
-import { MC_NS, mathOmml, OE_NS } from '../math/omml'
+import { mathOmml, OE_NS } from '../math/omml'
 import { hash128, hash128Bytes, hexOf } from '../hash'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -624,11 +625,11 @@ function canonDef(kind: Exclude<CanonStyle, 'normal'>, W: string): { id: string;
 }
 
 /** Id of a built-in paragraph style (Title, Heading 1…), added to styles.xml when the document lacks it. */
-export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[] }> {
+export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[]; marks: Record<string, string> }> {
   // the kind may come from a collaborator: one of the built-in styles, not any key of the table below
   if (!CANON_KINDS.includes(kind)) throw new Error('Unknown style')
   const have = doc.styles.canonical()[kind]
-  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles() }
+  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
   const rel = relOfType(doc.rels, 'styles')
   const path = rel?.target ?? 'word/styles.xml'
   const xml = doc.pkg.has(path)
@@ -655,7 +656,7 @@ export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<
   }
   doc.styles.add(parseStyle(styleXml, W))
   doc.markEdited()
-  return { id, styles: doc.styles.quickStyles() }
+  return { id, styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
 }
 
 // ---------------------------------------------------------------- style look ("update style to match")
@@ -754,7 +755,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const nodes = rel && x && doc.pkg.has(rel.target) ? parseRaw(await doc.pkg.text(rel.target)) : []
   const root = rootEl(nodes)
   const node = kidsOf(root, 'style').find((n) => getAttr(n, 'styleId', true) === id)
-  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), changed: [], undo: {}, missing: true }
+  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo: {}, missing: true }
   const W = prefixOf(root.q)
   // the definition the file came with: a property going back to the value it had there gets its elements back as
   // they were (theme fonts and colours stay tied to the theme)
@@ -786,7 +787,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
       if (keep && lookValue(k, first) === want) back.push(k)
     }
   }
-  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), changed: [], undo }
+  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo }
   applyRunSet(rPr, set, W)
   const origRPr = kidOf(orig.raw, 'rPr')
   for (const k of back) for (const l of RUN_ELS[k]) setOrdered(rPr, kidOf(origRPr, l) && clone(kidOf(origRPr, l)!), l, RPR_ORDER)
@@ -795,7 +796,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   doc.pkg.setPart(rel.target, serialize(nodes))
   styles.add(parseStyle(serialize(node), W))
   doc.markEdited()
-  return { styles: styles.quickStyles(), changed: styles.family(id), undo, headers: await doc.headers() }
+  return { styles: styles.quickStyles(), marks: styles.marks(), changed: styles.family(id), undo, headers: await doc.headers() }
 }
 
 /** Finds (or creates in numbering.xml) a list definition of the given kind. */
@@ -2276,6 +2277,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 }
                 // (the cut of the old picture says nothing of the new one)
                 if (run.rid && l === 'blipFill' && !replaced) removeKids(n, 'srcRect')
+                // (a share of the page would win over the size given here, in Word too)
+                if (cx && cy && l === 'anchor') n.c = n.c.filter((c) => !saysShare(c))
                 if (cx && cy && !several && (l === 'extent' || (!group && l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
@@ -2442,6 +2445,8 @@ const SLOT_RE = /\u0001(\d+)\u0001/g
 function keepPara(doc: DocxDocument, pid: number, x: { xml: string; read: boolean; sect: number | undefined }) {
   if (x.read) doc.genXml.delete(pid)
   else doc.genXml.set(pid, x.xml)
+  if (!x.read && x.sect !== undefined) doc.genSect.set(pid, x.sect)
+  else doc.genSect.delete(pid)
   if (x.read && x.sect !== ownSect(doc, pid)) doc.sectFrom.set(pid, x.sect)
   else doc.sectFrom.delete(pid)
 }
@@ -2891,6 +2896,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     if (listPids.includes(pid)) continue
     doc.genXml.delete(pid)
     doc.sectFrom.delete(pid)
+    doc.genSect.delete(pid)
   }
 
   const { item, ord } = at
@@ -3244,16 +3250,23 @@ export async function addLink(doc: DocxDocument, url: string): Promise<string> {
 
 // ---------------------------------------------------------------- tables
 
-const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', dashed: 'dashed', dotted: 'dotted', double: 'double' })
+// (a name of the model that is not one of CSS is Word's own)
+const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', ridge: 'threeDEmboss', groove: 'threeDEngrave' })
 
 /** a border element from a CSS line ('0.5pt solid #000000', 'none') */
 export function borderXml(W: string, side: string, css: string): string {
   const m = /^([\d.]+)pt\s+(\w+)\s+(#[0-9a-fA-F]{6}|\w+)/.exec(css.trim())
   if (!m || css.trim() === 'none') return `<${W}${side} ${W}val="nil"/>`
-  const sz = Math.max(2, Math.min(96, Math.round(Number(m[1]) * 8)))
+  const style = styleOf(CSS_TO_LINE[m[2]] ?? m[2])
+  // (the CSS width is that of the whole border, w:sz that of one of its lines)
+  const sz = Math.max(2, Math.min(96, Math.round(sizeOf(style, Number(m[1])) * 8)))
   const color = m[3].startsWith('#') ? m[3].slice(1).toUpperCase() : 'auto'
-  return `<${W}${side} ${W}val="${CSS_TO_LINE[m[2]] ?? 'single'}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
+  return `<${W}${side} ${W}val="${style === 'solid' ? 'single' : style}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
+
+/** whether a child of a `wp:anchor` says its size as a share of the page: `wp14:sizeRelH`, `sizeRelV`, or a choice of them */
+const saysShare = (c: RChild): boolean =>
+  isNode(c) && (/^sizeRel[HV]$/.test(local(c.q)) || (local(c.q) === 'AlternateContent' && kidsOf(c).every((branch) => kidsOf(branch).every(saysShare))))
 
 /** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
@@ -3854,7 +3867,7 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
  * save. `paras` receives them, in document order, and `all` their ids with those of the other paragraphs in the table and
  * its text boxes, as they stand.
  */
-async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode }> {
+async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode; heads: number }> {
   let orig: RNode | undefined
   if (spec.item !== undefined) {
     const { item, nth } = placeOfTable(spec.item)
@@ -4144,6 +4157,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** the rows of the file that are written as themselves */
   const usedRows = new Set<RNode>()
   const trs: Unit[] = []
+  /** the header rows at the top (see `headerRows`) */
+  let heads = 0
   // the merged cells by the column they start at, `end` the row after their last one
   const cont = new Map<number, { end: number; span: number; cell: CellSpec; tc?: RNode }>()
   for (const [ri, row] of spec.rows.entries()) {
@@ -4165,6 +4180,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (trPr) setChange(trPr, row.tc, ['ins', 'del'])
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
+    if (trPr && row.header === false) removeKids(trPr, 'tblHeader')
+    const repeats = kidOf(trPr, 'tblHeader')
+    if (repeats && heads === ri && !/^(0|false|off|none)$/.test(getAttr(repeats, 'val', true) ?? '')) heads++
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
@@ -4315,7 +4333,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shifted) at.add(spec.item)
     else at.delete(spec.item)
   }
-  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr }
+  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr, heads }
 }
 
 /**
@@ -4340,7 +4358,7 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
     const { rows } = op.spec!
     const cols = columnsOf(op.spec!.cols.length, rows)
     placeCells(rows, (cell, ri, _ci, g) => {
-      const layer = doc.styles.tableLayer(styleId, partsAt(look, ri, g, cell.colSpan, rows.length, cols).map((p) => p[0]))
+      const layer = doc.styles.tableLayer(styleId, partsAt(look, ri, g, cell.colSpan, rows.length, cols, written.heads).map((p) => p[0]))
       for (const p of cell.paras) layers.set(p.pid, layer)
     })
   }
@@ -4557,7 +4575,7 @@ function hfParaXml(doc: DocxDocument, k: HFKind, line: HFLine): string {
   // (the dialog's sides of the page; no alignment of its own is the start of the line)
   const jc = line.align && mirrored(line.align, doc.styles.para(doc.styles.has(style) ? style : undefined).ps.bidi ?? doc.styles.docPs.bidi)
   const ppr = (doc.styles.has(style) ? `<w:pStyle w:val="${style}"/>` : '') + (jc && jc !== 'left' ? `<w:jc w:val="${jc}"/>` : '')
-  const rpr = (line.b ? '<w:b/>' : '') + (line.sz ? `<w:sz w:val="${Math.round(line.sz * 2)}"/><w:szCs w:val="${Math.round(line.sz * 2)}"/>` : '')
+  const rpr = (line.b ? '<w:b/><w:bCs/>' : '') + (line.sz ? `<w:sz w:val="${Math.round(line.sz * 2)}"/><w:szCs w:val="${Math.round(line.sz * 2)}"/>` : '')
   return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${hfRunsXml(line.text, 'w:', rpr ? `<w:rPr>${rpr}</w:rPr>` : '', () => undefined)}</w:p>`
 }
 
@@ -5121,19 +5139,52 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
 }
 
 /** references to the headers / footers the editor created, and "different first page", in every section */
+/** puts the header / footer reference `node` in `sect`, unless it has one of its kind */
+function addRef(sect: RNode, tag: string, type: string, node: RNode) {
+  const W = prefixOf(sect.q)
+  if (sect.c.some((c) => isNode(c) && local(c.q) === tag && (getAttr(c, W + 'type') ?? 'default') === type)) return
+  // references come first, headers before footers
+  const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
+  if (at < 0) sect.c.push(node)
+  else sect.c.splice(at, 0, node)
+  sect.self = false
+}
+
+/**
+ * A section without a header or footer of a kind has the one of the section before it. Where the breaks at the start of
+ * the file were deleted, the section that is first now gets the ones it had from them.
+ */
+function keptHeaders(body: string, doc: DocxDocument): string {
+  // the first break left, by the paragraph of the file it is from, as `sectionsOf` tells it
+  let left: number | undefined
+  for (const id of doc.order()) {
+    left = doc.genXml.has(id) ? doc.genSect.get(id) : doc.sectFrom.has(id) ? doc.sectFrom.get(id) : ownSect(doc, id)
+    if (left !== undefined) break
+  }
+  const refs = new Map<string, [tag: string, type: string, node: RNode]>()
+  for (const pid of doc.sectPids) {
+    if (pid === left) break
+    for (const c of sectOf(doc, pid)?.c ?? [])
+      if (isNode(c) && /^(header|footer)Reference$/.test(local(c.q))) {
+        const type = getAttr(c, prefixOf(c.q) + 'type') ?? 'default'
+        refs.set(`${local(c.q)} ${type}`, [local(c.q), type, c])
+      }
+  }
+  if (!refs.size) return body
+  let done = false
+  return rewriteSects(body, (sect) => {
+    if (done) return
+    done = true
+    for (const [tag, type, node] of refs.values()) addRef(sect, tag, type, clone(node))
+  })
+}
+
 function applyHF(sect: RNode, doc: DocxDocument) {
   const W = prefixOf(sect.q)
   for (const [k, rid] of doc.hfNew) {
     const tag = isFooter(k) ? 'footerReference' : 'headerReference'
     const type = hfType(k)
-    const refs = sect.c.filter((c): c is RNode => isNode(c) && local(c.q) === tag)
-    if (refs.some((r) => (getAttr(r, W + 'type') ?? 'default') === type)) continue
-    const node = el(W + tag, { [W + 'type']: type, 'r:id': rid })
-    // references come first, headers before footers
-    const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
-    if (at < 0) sect.c.push(node)
-    else sect.c.splice(at, 0, node)
-    sect.self = false
+    addRef(sect, tag, type, el(W + tag, { [W + 'type']: type, 'r:id': rid }))
   }
   if (doc.titlePgSet !== undefined) setOrdered(sect, doc.titlePgSet ? el(W + 'titlePg') : undefined, 'titlePg', SECT_ORDER)
 }
@@ -5587,6 +5638,7 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
     const lost = [...comments.inBody].some((id) => !fixed.found.has(id))
     if (comments.dirty || lost) files = docxCommentFiles(comments, num, fixed.found)
   }
+  if (body !== undefined && doc.sectPids.size) body = keptHeaders(body, doc)
   // section properties are rebuilt from the file as opened on every save: the package's main part may hold a
   // previous save's, and a change undone since must not stay in it
   if (doc.sectTouched || doc.settled) body ??= doc.prefix + doc.items.join('') + doc.suffix
@@ -5656,20 +5708,8 @@ export const withoutMdMarks = (xml: string): string => xml.replace(/<oe:md(?:Mar
 /** the root of the main part declares the TeX namespace */
 export const withMathNs = (xml: string): string => withIgnorable(xml, 'oe', OE_NS)
 
-/** the root of the main part declares the namespace `ns` as `prefix`, ignorable (Markup Compatibility), as Word wants one it may not know */
+/** the root of the main part declares the namespace `ns` as `prefix`, ignorable */
 function withIgnorable(xml: string, prefix: string, ns: string): string {
   const m = /<(?:[\w.-]+:)?document\b[^>]*>/.exec(xml)
-  if (!m) return xml
-  let tag = m[0]
-  const add = (attr: string) => (tag = tag.replace(/\s*\/?>$/, (end) => ` ${attr}${end}`))
-  if (!new RegExp(`\\sxmlns:${prefix}\\s*=`).test(tag)) add(`xmlns:${prefix}="${ns}"`)
-  let mc = new RegExp(`\\sxmlns:([\\w.-]+)\\s*=\\s*["']${MC_NS.replace(/[.]/g, '\\.')}["']`).exec(tag)?.[1]
-  if (!mc) {
-    mc = /\sxmlns:mc=/.test(tag) ? 'mce' : 'mc'
-    add(`xmlns:${mc}="${MC_NS}"`)
-  }
-  const ign = new RegExp(`\\s${mc}:Ignorable\\s*=\\s*["']([^"']*)["']`).exec(tag)
-  if (!ign) add(`${mc}:Ignorable="${prefix}"`)
-  else if (!ign[1].split(/\s+/).includes(prefix)) tag = tag.replace(ign[0], ` ${mc}:Ignorable="${`${ign[1]} ${prefix}`.trim()}"`)
-  return xml.slice(0, m.index) + tag + xml.slice(m.index + m[0].length)
+  return m ? xml.slice(0, m.index) + declareIgnorable(m[0], prefix, ns) + xml.slice(m.index + m[0].length) : xml
 }

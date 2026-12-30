@@ -516,10 +516,22 @@ export class TreeBuilder implements SaxHandler {
   private inPara: ([XEl, number] | undefined)[] = []
   /** (`undrawn`) for each open Choice taken: the element it is in, and where its content starts */
   private choices: ([XEl, number] | undefined)[] = []
+  /**
+   * A shape of a slide's tree is one element whichever branch is read: the id its first Choice gives it, which the
+   * editor goes by, is taken for the Fallback's too (that one may say 0, none, or another shape's). A Choice not taken
+   * is looked through for it, `peeking`; `said`: what was found, for each open `mc:AlternateContent`.
+   */
+  private peeking = 0
+  private said: (string | undefined)[] = []
 
   constructor(private o: TreeBuilderOptions = {}) {}
 
   open(name: string, a: Attrs): boolean | void {
+    if (this.peeking) {
+      if (name === 'cNvPr') this.said[this.said.length - 1] ??= a.id
+      this.peeking++
+      return
+    }
     // (a slide's reader asks a link's extensions whether it keeps the text's color, and a picture's may be all that
     // names it: those are not skipped)
     const under = name === 'extLst' ? this.parents[this.parents.length - 1]?.n : undefined
@@ -539,13 +551,19 @@ export class TreeBuilder implements SaxHandler {
       const holder = this.parents[this.parents.length - 1]
       if (holder && this.o.understood) holder.a['#mc'] = '1'
       this.alt.push(false)
+      this.said.push(undefined)
       this.inPara.push(this.o.items && holder?.n === 'p' ? [holder, holder.c.length] : undefined)
       this.stack.push(TRANSPARENT)
       return
     }
     if (name === 'Choice' && this.alt.length) {
       const top = this.alt.length - 1
-      if (this.alt[top] || (this.o.understood && !choiceUnderstood(a.Requires, this.o.understood))) return true
+      if (this.alt[top] || (this.o.understood && !choiceUnderstood(a.Requires, this.o.understood))) {
+        const tree = this.parents[this.parents.length - 1]?.n
+        if (this.alt[top] || (tree !== 'spTree' && tree !== 'grpSp')) return true
+        this.peeking = 1
+        return
+      }
       this.alt[top] = true
       const holder = this.parents[this.parents.length - 1]
       this.choices.push(this.o.undrawn && holder ? [holder, holder.c.length] : undefined)
@@ -560,6 +578,13 @@ export class TreeBuilder implements SaxHandler {
     }
     const el: XEl = { n: name, a, c: [], t: '' }
     if (this.o.items && this.fallbacks) a['#fb'] = '1'
+    if (name === 'cNvPr' && this.fallbacks) {
+      const at = this.said.findIndex((id) => id !== undefined)
+      if (at >= 0) {
+        el.a = { ...a, id: this.said[at]! }
+        this.said[at] = undefined
+      }
+    }
     const parent = this.parents[this.parents.length - 1]
     if (parent) parent.c.push(el)
     this.parents.push(el)
@@ -567,6 +592,10 @@ export class TreeBuilder implements SaxHandler {
   }
 
   close(name: string): void {
+    if (this.peeking) {
+      this.peeking--
+      return
+    }
     const top = this.stack.pop()
     if (top === TRANSPARENT) {
       if (name === 'Fallback') this.fallbacks--
@@ -579,6 +608,7 @@ export class TreeBuilder implements SaxHandler {
       }
       else if (name === 'AlternateContent') {
         this.alt.pop()
+        this.said.pop()
         const at = this.inPara.pop()
         if (at) {
           const [holder, from] = at
@@ -598,6 +628,7 @@ export class TreeBuilder implements SaxHandler {
   }
 
   text(t: string): void {
+    if (this.peeking) return
     const p = this.parents[this.parents.length - 1]
     if (p) p.t += t
   }

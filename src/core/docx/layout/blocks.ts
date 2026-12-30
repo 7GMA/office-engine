@@ -5,6 +5,7 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, TagNode } from '../../draw/types'
+import { parseLine } from '../border-lines'
 import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
@@ -176,14 +177,14 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
     }
     if (withFloats) drawFloats(pb, x, top, sink, tags)
   }
-  const line = (b: Border | undefined, x1: number, y1: number, x2: number, y2: number) => {
-    if (b) sink.items.push(...borderLine(b, x1, y1, x2, y2))
+  const line = (b: Border | undefined, x1: number, y1: number, x2: number, y2: number, inner = false) => {
+    if (b) sink.items.push(...borderLine(b, x1, y1, x2, y2, inner))
   }
   if (first && !pb.joinTop) line(ps.bTop, boxL - bw(ps.bLeft) / 2, top + bw(ps.bTop) / 2, boxR + bw(ps.bRight) / 2, top + bw(ps.bTop) / 2)
   if (first && pb.joinTop) line(ps.bBetween, boxL - bw(ps.bLeft) / 2, y + bw(ps.bBetween) / 2, boxR + bw(ps.bRight) / 2, y + bw(ps.bBetween) / 2)
-  if (last && !pb.joinBottom) line(ps.bBottom, boxL - bw(ps.bLeft) / 2, y + h - bw(ps.bBottom) / 2, boxR + bw(ps.bRight) / 2, y + h - bw(ps.bBottom) / 2)
+  if (last && !pb.joinBottom) line(ps.bBottom, boxL - bw(ps.bLeft) / 2, y + h - bw(ps.bBottom) / 2, boxR + bw(ps.bRight) / 2, y + h - bw(ps.bBottom) / 2, true)
   line(ps.bLeft, boxL, boxT, boxL, boxB)
-  line(ps.bRight, boxR, boxT, boxR, boxB)
+  line(ps.bRight, boxR, boxT, boxR, boxB, true)
   return h + (last ? pb.after : 0)
 }
 
@@ -495,10 +496,7 @@ export interface TablePart extends Part {
 
 /** a CSS border of the model ('0.5pt solid #000000', 'none') as a Border */
 function cssBorder(v: string | undefined): Border | undefined {
-  if (!v || v === 'none') return undefined
-  const m = /^([\d.]+)pt\s+(\w+)\s+(\S+)/.exec(v)
-  if (!m) return undefined
-  return { w: Number(m[1]), style: m[2], color: m[3] }
+  return parseLine(v)
 }
 
 /** how long the lines of turned text get in a row that says no height, or less (px): the page of the view has the same (`.de-turn`) */
@@ -720,18 +718,18 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     const yb = y2 + half(b0) - (!c.out && !open && end >= rows.length ? ending : 0)
     const ye = b0 ? yb + half(b0) : y2
     if (t0) over.push(...borderLine(t0, x1, yt, x2, yt))
-    if (b0) over.push(...borderLine(b0, x1, yb, x2, yb))
+    if (b0) over.push(...borderLine(b0, x1, yb, x2, yb, true))
     if (l0) over.push(...borderLine(l0, x1, y1, x1, ye))
-    if (r0) over.push(...borderLine(r0, x2, y1, x2, ye))
+    if (r0) over.push(...borderLine(r0, x2, y1, x2, ye, true))
   }
   /** the lines around the table (its cells stand apart), or around the part of it from `y` down */
   const frame = tableFrame(t)
   const drawFrame = (x0: number, y: number, h: number, sink: Sink, top = true, bottom = true) => {
     if (!frame || h <= 0) return
     const [a, b] = [x0 + x, x0 + x + total]
-    for (const [line, ...at] of [[top ? frame.t : undefined, a, y, b, y], [bottom ? frame.b : undefined, a, y + h, b, y + h], [frame.l, a, y, a, y + h], [frame.r, b, y, b, y + h]] as const) {
+    for (const [line, inner, ...at] of [[top ? frame.t : undefined, false, a, y, b, y], [bottom ? frame.b : undefined, true, a, y + h, b, y + h], [frame.l, false, a, y, a, y + h], [frame.r, true, b, y, b, y + h]] as const) {
       const css = cssBorder(line)
-      if (css) sink.items.push(...borderLine(css, ...at))
+      if (css) sink.items.push(...borderLine(css, ...at, inner))
     }
   }
   /**

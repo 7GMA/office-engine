@@ -414,6 +414,9 @@
 @keyframes de-pulse { 50% { opacity: 0.45; } }
 /* the guide text of a ruby is no text of the page: who copies, searches or walks through it has the base */
 .de-doc rt[data-guide]::before { content: attr(data-guide); }
+/* (a guide found: it is no text a highlight could take in) */
+.de-doc rt[data-found]::before { background: var(--de-find); color: var(--de-find-ink); }
+.de-doc rt[data-found='current']::before { background: var(--de-find-on); }
 /* (the browser puts it down to the top of the letters, by its baseline: what hangs below that would be in them) */
 .de-doc rt[data-guide] { position: relative; inset-block-end: 0.2em; }
 /* raised or lowered text with guide text over it: a line of its own, or the browser puts all guide texts of the line at one height */
@@ -533,6 +536,10 @@
   border-collapse: collapse;
   table-layout: fixed;
 }
+/* border lines that CSS has no style for, in a table: the cell's own are transparent, these lie over them (a collapsed
+   table takes no `border-image`, and the background of a cell is painted under its neighbors') */
+.de-tbl td[data-lines] { position: relative; }
+.de-tbl td[data-lines]::after { content: ''; position: absolute; inset: var(--docx-lines-at); background: var(--docx-lines); pointer-events: none; }
 [data-obj][data-tc] { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-obj][data-tc='del'] { opacity: 0.45; }
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
@@ -771,7 +778,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-grid[data-rtl] .de-peer-tag { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
 /* XLSX: pictures and charts over the cells. The grid takes the click: it is the cell's where that is seen through them (see `hidesCells`) */
 .de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
-.de-xl-spark ~ span { position: relative; }
+.de-cell > .de-xl-spark ~ span { position: relative; }
 /* a link in a shape's text is clicked as it is tabbed to; the rest of the shape lets the pointer through */
 .de-xl-shapes a { pointer-events: auto; cursor: pointer; }
 .de-xl-pic { position: absolute; z-index: 2; object-fit: fill; pointer-events: none; user-select: none; }
@@ -814,7 +821,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cf-bar { position: absolute; top: 0; bottom: 0; box-sizing: border-box; }
 .de-cf-axis { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed; }
 .de-cf-icon { position: absolute; }
-.de-cf-bars ~ span, .de-cf-icon ~ span { position: relative; }
+/* (from the cell down: with no parent named, the browser looks through all the siblings before every span of the page,
+   and a paragraph of thousands of letters with marks takes a second to style) */
+.de-cell > .de-cf-bars ~ span, .de-cell > .de-cf-icon ~ span { position: relative; }
+.de-check { display: inline-block; flex: none; line-height: 0; vertical-align: middle; }
+.de-cell .de-check:not([aria-readonly]) { cursor: pointer; }
 .de-cf-said, .de-pdf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .de-head-c,
 .de-head-r {

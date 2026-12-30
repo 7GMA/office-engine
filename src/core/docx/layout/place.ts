@@ -20,8 +20,8 @@ export function placeFloat(fl: Float, w: number, h: number, colX: number, colW: 
   const [vy, vh] = down[fl.vRel] ?? down.paragraph
   const al = (a: string | undefined, start: number, size: number, own: number, off: number) =>
     a === 'center' ? start + (size - own) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - own : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-  let x = al(even && fl.hAlign === 'inside' ? 'right' : even && fl.hAlign === 'outside' ? 'left' : fl.hAlign, hx, hw, w, fl.x * PX)
-  let y = al(fl.vAlign, vy, vh, h, fl.y * PX)
+  let x = al(even && fl.hAlign === 'inside' ? 'right' : even && fl.hAlign === 'outside' ? 'left' : fl.hAlign, hx, hw, w, fl.xPct === undefined ? fl.x * PX : fl.xPct * hw)
+  let y = al(fl.vAlign, vy, vh, h, fl.yPct === undefined ? fl.y * PX : fl.yPct * vh)
   // (a float of a paragraph stays on its page)
   if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + h > H) y = Math.max(0, H - h)
   if (x + w > W && fl.hRel !== 'page') x = Math.max(0, W - w)

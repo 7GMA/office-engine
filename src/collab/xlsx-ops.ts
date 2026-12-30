@@ -1,5 +1,6 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
 import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from '../core/xlsx/formula'
+import { outerEdges } from '../core/xlsx/borders'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
@@ -57,6 +58,8 @@ export interface Did {
 /** the rows / columns an insert or delete made come or go: where, and how many */
 export function shiftOf(op: Extract<XOp, { t: 'sheet' }>): { at: number; n: number } {
   const o = op.op as { at: number; n: number }
+  // (a peer may send anything: such an operation is refused by every copy, so nothing moves by it)
+  if (![o.at, o.n].every((x) => Number.isSafeInteger(x) && x >= 0)) return { at: 0, n: 0 }
   return op.did?.kept === true ? { at: o.at + 1, n: o.n - 1 } : o
 }
 
@@ -388,17 +391,18 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
   const said = prior.t === 'sheet' ? prior.name : undefined
   const name = op.from.name ?? (prior.t === 'sheet' && prior.sheet === cut.sheet ? said : undefined) ?? '?'
   const nameOf = (path: string) => (prior.t === 'sheet' && path === prior.sheet ? said : undefined)
-  const at = carryCut(pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), change, nameOf)
+  const at = carryCut({ ...pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), ...(op.from.names !== undefined ? { names: op.from.names } : {}) }, change, nameOf)
   if (at.at) {
     const cells = pasteCut(at, at.at, at.name)
     const { sheet, r0, c0 } = at.at
     // (the same op where nothing of it changed: nothing to apply again then)
     if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
-    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}) } } }
+    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}), ...(at.names !== undefined ? { names: at.names } : {}) } } }
   }
   const { moved: _, ...plain } = op
+  const names = at.names ?? (at.sheet === op.from.sheet ? undefined : at.sheet)
   // (a name no sheet has stands for the sheet pasted on, where that is not the one cut from)
-  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), kept: true } }
+  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), ...(names !== undefined ? { from: { ...op.from, names } } : {}), kept: true } }
 }
 
 /** the columns `op` renamed; none where a peer sent something else in their place */
@@ -654,7 +658,8 @@ export function footprints(op: XOp): Foot[] {
       return [{ sheet: op.sheet, range: multiline(op) ? { ...ALL, r0, r1 } : { r0, c0, r1, c1 } }]
     }
     case 'fmt':
-      return [{ sheet: op.sheet, range: op.range }]
+      // (lines on its outer edges are set on the cells beside it too, and along the side of a merged one there)
+      return [{ sheet: op.sheet, range: Object.keys(outerEdges(op.patch)).length ? ALL : op.range }]
     case 'replace':
       return [{ sheet: op.sheet, range: op.at ? { r0: op.at.r, c0: op.at.c, r1: op.at.r, c1: op.at.c } : ALL }]
     case 'sheet': {

@@ -224,7 +224,7 @@ export interface Methods {
   'docx.image'(bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): { rid: string; path: string }
   'docx.link'(url: string): string
   /** id of a built-in paragraph style, created in styles.xml when missing */
-  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[] }
+  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[]; marks?: Record<string, string> }
   /** gives paragraph style `id` a look ("update style to match"); only the document's own styles part is written */
   'docx.styleSet'(id: string, look: StyleLook): StyleSetResult
   /** changes the page setup of every section (size, orientation, margins, columns) */
@@ -339,6 +339,8 @@ export interface Methods {
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
   /** what the cells of a range have of their formats; what they differ in is left out (`CellFormat`) */
+  /** the checkboxes of `ranges` that can be turned, and whether each is ticked */
+  'xlsx.checks'(sheet: number, ranges: Range[]): { r: number; c: number; on: boolean }[]
   'xlsx.formatOf'(sheet: number, range: Range): CellFormat
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
@@ -374,7 +376,7 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize, was?: PParaSpec[], back?: boolean): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   /** the layouts a slide can have (those of its master), and the one it has */
   'pptx.layouts'(index: number): { layouts: LayoutInfo[]; current?: string }

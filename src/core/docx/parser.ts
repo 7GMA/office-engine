@@ -31,11 +31,11 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
-import { spoken } from './structure'
+import { headerRows, spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
 import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
@@ -465,10 +465,18 @@ function anchorFloat(a: XEl): Float {
     const e = kid(a, tag)
     const off = kid(e, 'posOffset')
     const al = kid(e, 'align')
-    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined }
+    const pct = kid(e, tag === 'positionH' ? 'pctPosHOffset' : 'pctPosVOffset')
+    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined, pct: pct ? (Number(pct.t.trim()) || 0) / 100000 : undefined }
   }
   const h = pos('positionH')
   const v = pos('positionV')
+  // (in thousandths of a percent; 0: none is said, and `wp:extent` is the size)
+  const share = (tag: string, of: string, from: string): Share | undefined => {
+    const e = kid(a, tag)
+    const n = Number(kid(e, of)?.t.trim()) / 100000
+    return n > 0 ? [Math.min(n, 100), e!.a.relativeFrom ?? from] : undefined
+  }
+  const [sw, sh] = [share('sizeRelH', 'pctWidth', 'margin'), share('sizeRelV', 'pctHeight', 'margin')]
   const simple = a.a.simplePos === '1' ? kid(a, 'simplePos') : undefined
   let wrap: Float['wrap'] = 'none'
   let side: string | undefined
@@ -482,6 +490,8 @@ function anchorFloat(a: XEl): Float {
     hRel: simple ? 'page' : h.rel, x: simple ? emu(simple.a.x) : h.off, ...(h.al && !simple ? { hAlign: h.al } : {}),
     vRel: simple ? 'page' : v.rel, y: simple ? emu(simple.a.y) : v.off, ...(v.al && !simple ? { vAlign: v.al } : {}),
     wrap, ...(side ? { side } : {}),
+    ...(h.pct !== undefined && !simple ? { xPct: h.pct } : {}), ...(v.pct !== undefined && !simple ? { yPct: v.pct } : {}),
+    ...(sw || sh ? { size: { ...(sw ? { w: sw } : {}), ...(sh ? { h: sh } : {}) } } : {}),
     ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
     ...(a.a.layoutInCell === '0' || a.a.layoutInCell === 'false' ? { outOfCell: true } : {}),
     dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],
@@ -1761,6 +1771,7 @@ export class Converter {
     /** the columns the rows leave out before and after their cells */
     const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
     const hasGrid = !noGrid(cols, this.room)
+    const heads = headerRows(rowEls.map((tr) => ({ header: onOff(kid(kid(tr, 'trPr'), 'tblHeader')) })))
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
       const th = kid(trPr, 'trHeight')
@@ -1785,7 +1796,7 @@ export class Converter {
         const span = Math.max(1, num(kid(tcPr, 'gridSpan')?.a.val, 1)!)
         const vmEl = kid(tcPr, 'vMerge')
         const prev = this.tableLayer
-        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide).map((p) => p[0]))
+        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide, heads).map((p) => p[0]))
         const blocks: Block[] = []
         const { room } = this
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
@@ -2026,6 +2037,8 @@ export class DocxDocument {
   readonly pointed = new Set<number>()
   /** the paragraphs written as read but for the section break they end with → the paragraph of the file that has it there (undefined: none) */
   sectFrom = new Map<number, number | undefined>()
+  /** the paragraphs written otherwise than as read that end with a section break → the paragraph of the file it is from */
+  genSect = new Map<number, number>()
   /** the comment threads of each paragraph of the file, as read (those that have to do with none are left out) */
   cmFile = new Map<number, ParaCm>()
   /** the paragraphs of the file each thread has to do with (text or marks), in the file's order */
@@ -2430,6 +2443,7 @@ export class DocxDocument {
     // the section before it ("link to previous": Word writes the reference once, in the first section).
     const carried = new Map<string, string>()
     let lastTitlePg = false
+    const sectHf: NonNullable<DocxMeta['sectHf']> = []
     /** nothing comes after the last section break: the body's own section has no page */
     let endsWithBreak = false
     const hooks: ConvHooks = {
@@ -2446,6 +2460,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
+        if (pid !== undefined) sectHf.push({ from: pid, hf: sectExtra(sectPr).hf })
         lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
@@ -2499,6 +2514,7 @@ export class DocxDocument {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
       styles: this.styles.quickStyles(),
+      marks: this.styles.marks(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
@@ -2594,7 +2610,8 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
+    // (a style may have been changed since the first part was shown)
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
     if (sect) {
@@ -2612,6 +2629,7 @@ export class DocxDocument {
       Object.assign(meta, await this.headers())
       meta.sx = sectExtra(sect)
     }
+    if (sectHf.some((s) => Object.keys(s.hf).length)) meta.sectHf = sectHf
     cb.onMeta(meta)
     flush()
   }

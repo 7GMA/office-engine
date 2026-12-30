@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { boxSize, CellBox } from './checkbox'
 import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, TextFollows, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE, TABLE_OVERLAP, FAULT_MESSAGE } from '../../core/xlsx/types'
@@ -55,7 +56,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
-import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
+import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
@@ -791,7 +792,7 @@ class XlsxStore {
     }
     // (a range of whole rows reaches the last column of the sheet, not of what there is)
     if (res.range.c1 < 16383) s.cols = Math.max(s.cols, res.range.c1 + 1)
-    this.invalidate(res.sheet, res.range.r0, res.range.r1)
+    this.invalidate(res.sheet, ...(res.rows ?? ([res.range.r0, res.range.r1] as const)))
   }
 
   row(sheet: number, r: number): CellOut[] | undefined {
@@ -1805,9 +1806,7 @@ function LinkCard(props: {
 }
 
 /** each side of a cell with the padding on it */
-const PADS = [['borderTop', 'paddingTop'], ['borderBottom', 'paddingBottom'], ['borderLeft', 'paddingLeft'], ['borderRight', 'paddingRight']] as const
-/** the padding of a side of a cell's box: its format's (an indent), else `.de-cell`'s own */
-const padding = (css: Record<string, string | number>, side: Side, pad: string) => parseFloat(String(css[pad] ?? (side === 'borderTop' ? 0 : side === 'borderBottom' ? 1 : 3)))
+const PADS = [['borderTop', 'paddingTop', 'top'], ['borderBottom', 'paddingBottom', 'bottom'], ['borderLeft', 'paddingLeft', 'left'], ['borderRight', 'paddingRight', 'right']] as const
 
 /** what a format gives a cell's box, found once a format: a scroll draws thousands of boxes */
 const BOXES = new WeakMap<object, CSSProperties>()
@@ -1821,10 +1820,8 @@ function boxOf(css: Record<string, string | number>): CSSProperties {
     const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
-    for (const [side, pad] of PADS) {
-      const b = parseBorder(css[side])
-      if (b) rest[pad] = padding(css, side, pad) + b.w
-    }
+    const pads = cellPads(css)
+    for (const [side, pad, at] of PADS) if (parseBorder(css[side])) rest[pad] = pads[at]
     BOXES.set(css, (box = rest as CSSProperties))
   }
   return box
@@ -2465,21 +2462,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const need = rows.map((x) => fontNeed(x.cells))
     const wrapped: Wrapped[] = []
     const rowOf: number[] = []
+    const pads: CellPads[] = []
     rows.forEach(({ r, cells, setRows }, i) => {
       for (const [c, text, si, kind, , runs] of cells) {
-        const css = styles[si] as Record<string, string | number> | undefined
-        const fit = cellFit(css, kind, text)
+        const own = styles[si] as Record<string, string | number> | undefined
+        const fit = cellFit(own, kind, text)
         if (!fit || !cellAsks(fit, merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), !!setRows)) continue
-        if (fit === 'turned') need[i] = Math.max(need[i], rotatedHeight(shownText(text, css), css!, base, basePx, Number(css!.textRotate)))
+        // the box the cell is drawn in (`boxOf`): with what a conditional format gives it, borders and an icon
+        const look = store.look(sheet, r, c)
+        const css = (lookCss(own, look) ?? {}) as Record<string, string | number>
+        const box = cellPads(css)
+        if (fit === 'turned') need[i] = Math.max(need[i], boxedHeight(rotatedHeight(shownText(text, css), css, base, basePx, Number(css.textRotate)), box))
         // (a hidden column shows nothing to make room for)
         else if (!colAxis.hidden(c)) {
-          const width = colAxis.own(c) * colAxis.scale - parseFloat(String(css!.paddingLeft ?? 3)) - parseFloat(String(css!.paddingRight ?? 3))
-          wrapped.push({ text, css: css!, width, parts: runs?.map((x) => ({ t: x.t, css: runCss(x) })) })
+          const width = colAxis.own(c) * colAxis.scale - box.left - box.right - (look?.icon && !look.hide ? ICON_ROOM : 0)
+          wrapped.push({ text, css, width, parts: runs?.map((x) => ({ t: x.t, css: runCss(x) })) })
           rowOf.push(i)
+          pads.push(box)
         }
       }
     })
-    wrapHeights(wrapped, base, basePx).forEach((h, k) => (need[rowOf[k]] = Math.max(need[rowOf[k]], h)))
+    wrapHeights(wrapped, base, basePx).forEach((h, k) => (need[rowOf[k]] = Math.max(need[rowOf[k]], boxedHeight(h, pads[k]))))
     rows.forEach((x, i) => s.needs.set(x.cells, need[i]))
   }
 
@@ -2842,7 +2845,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
     const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
-      const [c, value, si, kind, format, parts, , filled] = cell
+      const [c, value, si, kind, format, parts, held, filled] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
@@ -2862,15 +2865,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
+      // a checkbox in place of TRUE or FALSE (its value is what formulas and copies have)
+      const box = asFormulas || look?.hide || look?.text !== undefined ? undefined : boxState(css, kind, value, held)
       // (one shrunk to its cell is shown whole; what a rule writes has its own number format)
       const fitted = kind === 1 && raw && (rot || !shrinkToFit) ? fittedNumber(raw, cw - taken, ch, css, look?.text === undefined ? meta.formats[si] : '0') : undefined
-      const text = shownText(fitted?.text ?? raw, css)
+      const text = box === undefined ? shownText(fitted?.text ?? raw, css) : ''
       // (the side of the cell its text is at, and whether it reads right to left: `textrun.ts`)
       const rtl = readsRtl(css, kind, raw)
       const justify = JUSTIFY[cellAlign(css, kind, raw)] || 'flex-start'
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
       const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
+      // the box the text is drawn in, and the columns it may be seen over (`textrun.ts`: the PDF and the web page too)
+      const pads = cellPads(css)
+      const place = textPlace(c, css, kind, taken ? undefined : room, (cc) => styles[styleAt(r, cc)])
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       let times = 1
       // text runs over neighbours as it is seen, and they are next to each other as the sheet counts them: offsets as
@@ -2878,9 +2886,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const seen = (a: number, w = 0) => (s.rtl ? -a - w : a)
       if (text && !look?.hide && fills(css) && !fitted?.squeeze && !(fill && text === raw)) {
         const x = colAxis.pos(c)
-        const span = room && !taken && mayRunOver(css, kind) && room.right > c ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)], 'fillText') + 1) - x : cw
-        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
-        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const span = place.across === 'fillText' ? colAxis.pos(place.end + 1) - x : cw
+        const padL = pads.left + taken
+        const padR = pads.right
         const tw = textW()
         times = fillTimes(tw, span - padL - padR)
         if (span > cw) {
@@ -2892,23 +2900,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if ((c < cc0 && lo + b - a <= colAxis.pos(cc0)) || (c > cc1 && x >= colAxis.pos(cc1 + 1))) return null
           over = { clipPath: `inset(0 ${cell + cw - from - span}px 0 ${from - cell}px)`, shift: from - cell }
           if (s.gridLines)
-            for (const cc of crossedColumns(c, room!.right, lo, lo + b - a, (i) => colAxis.pos(i))) {
+            for (const cc of crossedColumns(c, place.right, lo, lo + b - a, (i) => colAxis.pos(i))) {
               let rows = crossed.get(cc - 1)
               if (!rows) crossed.set(cc - 1, (rows = new Set()))
               rows.add(r)
             }
         }
-      } else if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
+      } else if (text && !look?.hide && (place.left < c || place.right > c)) {
         const x = colAxis.pos(c)
-        const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
-        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
-        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const span = place.across ? colAxis.pos(place.end + 1) - x : cw
+        const { left: padL, right: padR } = pads
         const tw = textW()
         if (tw > cw - padL - padR + 0.5 || span > cw) {
           const cell = seen(x, cw)
           const from = seen(x, span)
-          const x0 = colAxis.pos(room.left)
-          const x1 = colAxis.pos(room.right + 1)
+          const x0 = colAxis.pos(place.left)
+          const x1 = colAxis.pos(place.right + 1)
           // (where the flex box puts the text)
           const at = from + textStart(span > cw ? 'center' : justify === 'flex-end' ? 'right' : justify === 'center' ? 'center' : 'left', span, tw, padL, padR)
           const lo = seen(at, tw)
@@ -2917,7 +2924,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const edge = seen(x0, x1 - x0)
           over = { clipPath: `inset(0 ${cell + cw - edge - (x1 - x0)}px 0 ${edge - cell}px)`, shift: from + span / 2 - cell - cw / 2 }
           if (s.gridLines)
-            for (const cc of crossedColumns(room.left, room.right, lo, lo + tw, (i) => colAxis.pos(i))) {
+            for (const cc of crossedColumns(place.left, place.right, lo, lo + tw, (i) => colAxis.pos(i))) {
               let rows = crossed.get(cc - 1)
               if (!rows) crossed.set(cc - 1, (rows = new Set()))
               rows.add(r)
@@ -2937,8 +2944,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         textAlign: (textAlign as CSSProperties['textAlign']) ?? (rtl ? (cellAlign(css, kind, raw) as CSSProperties['textAlign']) : undefined),
         direction: rtl ? 'rtl' : css.direction ? 'ltr' : undefined,
       }
+      // (a box is in the middle of its cell, as TRUE is, unless the cell is aligned)
+      if (box !== undefined && !textAlign) style.justifyContent = 'center'
       if (color) style.color = cssColor(color)
-      if (taken) style.paddingLeft = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
+      if (taken) style.paddingLeft = pads.left + taken
       // (a word wider than its cell breaks, as on the printed page)
       if (whiteSpace) Object.assign(style, { whiteSpace, overflowWrap: 'break-word' })
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
@@ -2954,17 +2963,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (fitted?.squeeze) shrink = { ...scaled(`scaleX(${fitted.squeeze})`), whiteSpace: 'pre' }
       else if (shrinkToFit && text && !rot && !whiteSpace) {
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
-        if (w > cw - 6 - taken) shrink = scaled(`scale(${Math.max(0.2, (cw - 6 - taken) / w)})`)
+        const by = shrinkBy(w, cw - pads.left - pads.right - taken)
+        if (by < 1) shrink = scaled(`scale(${by})`)
       }
       // vertical Justify and Distributed: wrapped lines over the whole height of the cell (not a text of several sizes,
       // whose lines differ in height)
       let spreadLines: CSSProperties | undefined
       if (text && css.valignSpread && whiteSpace && !look?.hide && !runs?.some((p) => runCss(p)?.fontSize !== undefined)) {
         const line = fontPx(css.fontSize, basePx) * 1.2
-        const border = (side: Side) => parseBorder(css[side])?.w ?? 0
-        const inner = cw - padding(css, 'borderLeft', 'paddingLeft') - border('borderLeft') - padding(css, 'borderRight', 'paddingRight') - border('borderRight') - taken
+        const inner = cw - pads.left - pads.right - taken
         const [high] = wrapHeights([{ text, css, width: inner, parts: runs?.map((p) => ({ t: p.t, css: runCss(p) })) }], meta.baseFont as Record<string, string>, basePx)
-        const pitch = spreadPitch(ch - padding(css, 'borderTop', 'paddingTop') - border('borderTop') - padding(css, 'borderBottom', 'paddingBottom') - border('borderBottom'), line, Math.round((high - 1) / line))
+        const pitch = spreadPitch(ch - pads.top - pads.bottom, line, Math.round((high - 1) / line))
         // (a line box puts half of what it has over the text above it, half below: taken off the first and the last)
         if (pitch !== undefined) spreadLines = { lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }
       }
@@ -3007,7 +3016,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           {/* (in the cell, so over its fill and under its text; of a merged cell, as large as the whole of it) */}
           {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: cw - 1, height: ch - 1 }, str)}
           {/* (a value its bar or icon stands for is not seen, and still said) */}
-          {text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
+          {box !== undefined ? <CellBox on={box} size={boxSize(fontPx(css.fontSize, basePx))} label={str.xlsx.checkbox} onTurn={editable ? (e) => turnClicked(e, r, c) : undefined} /> : text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
             <span className="de-spread">
               <span>{text.slice(0, spread[0])}</span>
               <span className="de-spread-gap" aria-hidden data-with={spread[1].trim() ? spread[1].repeat(Math.min(1000, Math.ceil(cw / 2))) : undefined} />
@@ -3867,7 +3876,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       await h.arrived
       await new Promise((r) => setTimeout(r))
       api.current.drain()
-      while (store.walk?.busy) {
+      // (nor is it played before the grid is drawn at the row; one that is not drawn is not waited for for ever)
+      for (let tries = 0; store.walk?.busy || (store.held === h && !isDrawn() && ++tries < 50); ) {
         await new Promise((r) => setTimeout(r, 20))
         api.current.drain()
       }
@@ -4001,6 +4011,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return () => win.removeEventListener('pointerdown', press, true)
   }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
   /**
+   * Whether the grid is drawn with the selection as it was set last: what is played goes by what was drawn. A slow
+   * machine draws it a while after a jump, an Undo or a table's new row has set it, and an effect of the drawing before
+   * may ask for the playing in between (a key went on from the cell before, what was typed for the row wrote over it).
+   */
+  const isDrawn = () => wanted.current === api.current.picked
+  /**
    * The grid cannot do what is kept: it is going (another sheet, a chart sheet, the view itself), or cannot be drawn.
    * What was typed is for where the key or the Undo under way goes, and is entered there once that says; with nothing
    * under way, in the selected cell.
@@ -4008,7 +4024,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const handOver = (w: Walk) => {
     store.walk = null
     if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g)) return
-    const h = new Held(sid, { r: s.sel?.ar ?? 0, c: s.sel?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
+    const at = isDrawn() ? s.sel : wanted.current
+    const h = new Held(sid, { r: at?.ar ?? 0, c: at?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
     h.queue = w.queue.splice(0)
     h.options = typed
     store.leave(h)
@@ -4046,9 +4063,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!w || w.busy || draining.current) return
     draining.current = true
     try {
-      // (drawn with the selection where the jump or the Undo put it: a slow machine draws it a while after the walk is
-      // over, and a key played before that went on from the cell before)
-      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && wanted.current === api.current.picked) {
+      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && isDrawn()) {
         const g = w.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -4056,7 +4071,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } finally {
       draining.current = false
     }
-    if (store.walk !== w || w.busy || w.queue.length || opening.current) return
+    if (store.walk !== w || w.busy || w.queue.length || opening.current || !isDrawn()) return
     store.walk = null
     if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
     setSinkText('')
@@ -4065,10 +4080,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const drain = () => {
     const h = store.held
     if (!h) return drainWalk()
-    if (!h.playing || h.sheet !== sid || draining.current) return
+    if (!h.playing || h.sheet !== sid || draining.current || !isDrawn()) return
     draining.current = true
     try {
-      while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current) {
+      while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current && isDrawn()) {
         const g = h.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -4076,7 +4091,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } finally {
       draining.current = false
     }
-    if (store.held !== h || h.queue.length || store.walk?.busy || opening.current) return
+    if (store.held !== h || h.queue.length || store.walk?.busy || opening.current || !isDrawn()) return
     store.release(h)
     // (text still being composed stays in the field, which becomes the editor of the cell)
     if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
@@ -4090,7 +4105,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       composing.current = false
       takeSink(editRef.current)
     }
-    store.detach(h.playing ? { r: act.r, c: act.c } : undefined)
+    // (the row is there: from its cell on, drawn there yet or not)
+    const at = isDrawn() ? act : { r: wanted.current.ar, c: wanted.current.ac }
+    store.detach(h.playing ? { r: at.r, c: at.c } : undefined)
   }
   /** keeps a key that ends or moves an entry, or is a command of the grid's, in its order with the text */
   const keepKey = (e: React.KeyboardEvent) => {
@@ -4845,7 +4862,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               // (a cell merged over several rows has them all to show its text: it says the height of none)
               if (merge && merge.r1 > merge.r0) continue
               if (css.textRotate) {
-                const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
+                const turned = Math.min(MAX_FIT_ROW, boxedHeight(rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)), cellPads(css)))
                 h = Math.max(h, turned)
                 if (!own.has(r) && cellAsks('turned', merge, false)) now = Math.max(now, turned)
               } else {
@@ -4854,7 +4871,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 let width = widthOf(c)
                 for (let k = c + 1; across && k <= across.c1; k++) width += widthOf(k)
                 if (across && !width) continue
-                h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - 6, kind !== 1))
+                const box = cellPads(css)
+                h = Math.max(h, boxedHeight(wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, width - box.left - box.right, kind !== 1), box))
                 unfitted ||= kind !== 1 && !!across
               }
             }
@@ -4923,7 +4941,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = cell?.value ?? ''
     setFormatting({ held, format: sharedFormat(formats, ranges), sample: value !== '' && Number.isFinite(Number(value)) && cell?.type !== 'string' ? Number(value) : value || 1234.5678 })
   }
-  const clearRange = () => store.lastCommand.command((g) => g.clearRange(), () => void (many ? onEach(areasOf(sel).map((a): SheetOp => ({ op: 'clear', range: meantOf(a) }))) : sheetOp({ op: 'clear', range: fmtRange() })))
+  const toggling = useRef<Promise<unknown>>(Promise.resolve())
+  /** every checkbox of `ranges` to one value: ticked, but all unticked where one is ticked (as Excel turns several) */
+  const turnBoxes = (ranges: Range[]) => {
+    if (!s.done) return
+    const sheet = place()
+    // (one turn after the other: a second press reads what the first wrote)
+    toggling.current = toggling.current
+      .then(async () => {
+        const cells = await client.call('xlsx.checks', sheet, ranges)
+        if (!cells.length) return
+        const input = cells.some((x) => x.on) ? 'FALSE' : 'TRUE'
+        await run(client.call('xlsx.set', sheet, cells.map(({ r, c }) => ({ r, c, input }))))
+      })
+      .catch(sayRefused)
+  }
+  /** a click on a box turns that one; with a key held it only selects, as on the cell beside it */
+  const turnClicked = (e: React.MouseEvent, r: number, c: number) => {
+    if (edit || !s.done || e.shiftKey || addsRange(e, isApple())) return
+    turnBoxes([{ r0: r, c0: c, r1: r, c1: c }])
+  }
+  /** whether the cell (r, c) is drawn as a checkbox */
+  const boxAt = (r: number, c: number) => {
+    const cell = store.row(sheet, r)?.find((x) => x[0] === c)
+    const look = store.look(sheet, r, c)
+    return !!cell && !look?.hide && look?.text === undefined && boxState(lookCss(styles[cell[2]], look) as Record<string, string | number>, cell[3], cell[1], cell[6]) !== undefined
+  }
+  const clearRange = () => store.lastCommand.command((g) => g.clearRange(), () => void (many ? onEach(areasOf(sel).map((a): SheetOp => ({ op: 'clear', range: meantOf(a), checks: true }))) : sheetOp({ op: 'clear', range: fmtRange(), checks: true })))
   /** `focus`: the grid takes the focus back (the built-in toolbar); a host's control keeps it */
   const fmtAt = (range: Range | Range[], patch: FmtPatch, focus = true) => {
     if (Array.isArray(range) && !fewEnough(range.length)) return Promise.resolve(false)
@@ -5302,9 +5346,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (any other key is the grid's; a modifier pressed alone is the start of one, as Alt of Alt+Down)
       if (e.key !== 'Shift' && e.key !== 'Alt' && e.key !== 'Control' && e.key !== 'Meta') setListAt(null)
     }
+    // Space turns the checkboxes of the selection where the active cell is one
+    const turns = editable && e.key === ' ' && !ctrl && !e.altKey && !e.shiftKey && !e.metaKey && !e.nativeEvent.isComposing && boxAt(act.r, act.c)
     if (editable && isAside()) {
       const empties = e.key === 'Delete' || (e.key === 'Backspace' && !ctrl) || (whole && ctrl && e.key === '-')
-      const writes = e.key === 'F2' || repeatKey(e) || (mod && !e.altKey && (k === 'd' || k === 'r' || (k === 'y' && !store.history.redo))) || (ctrl && !e.altKey && e.code === 'Semicolon') || (e.altKey && e.code === 'Equal')
+      const writes = turns || e.key === 'F2' || repeatKey(e) || (mod && !e.altKey && (k === 'd' || k === 'r' || (k === 'y' && !store.history.redo))) || (ctrl && !e.altKey && e.code === 'Semicolon') || (e.altKey && e.code === 'Equal')
       if (empties || writes) {
         e.preventDefault()
         refuseAside()
@@ -5497,7 +5543,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (!e.repeat) stamp(e.shiftKey)
       return
     }
-    if (e.key === 'F2') {
+    if (turns) {
+      e.preventDefault()
+      if (!e.repeat) turnBoxes(many ? areasOf(sel).map(meantOf) : [fmtRange()])
+    } else if (e.key === 'F2') {
       e.preventDefault()
       void startEdit()
     } else if (e.key === 'Delete') {
@@ -6328,7 +6377,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         setToast(str.xlsx.pasteAsText)
         return pasteText(raw, undefined, null, 0, meant)
       }
-      const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '' } : pasteCopy(clip.from.now!.cells)
+      const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '', names: undefined } : pasteCopy(clip.from.now!.cells)
       const { range } = clip.data
       const copied = moving?.at ? clip.data.cells : copy.cells
       const h = copied.length
@@ -6374,7 +6423,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // where its rows go: cells cut stay one block
       const goes = moved ? cells.map((_, i) => at.r + i) : shownRows(at.r, cells.length)
       if (cells.length * wide > 1 && mergedHit(goes, dest.c0, dest.c1, (i, j) => !!cells[i]?.[j] && cells[i][j]![1] !== '')) return setToast(MERGED_PASTE)
-      const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: copy.sheet, r0: copy.rows[0] ?? range.r0, c0: copy.c0, ...(rows ? { rows } : {}) }
+      const names = moved ? pending?.names : copy.names
+      const from = { ...(names !== undefined ? { names } : {}), ...(moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: copy.sheet, r0: copy.rows[0] ?? range.r0, c0: copy.c0, ...(rows ? { rows } : {}) }) }
       // (made after a newer copy or cut: that one is not this paste's to forget)
       const newer = !!store.clip && store.clip.id !== clip.id
       if (newer && moved) clip.from.pending = null

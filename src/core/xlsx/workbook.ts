@@ -21,15 +21,16 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { checkboxComplements } from './checkbox'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
 import { EditRanges, unlockedCells } from './unlocked'
-import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, supportedFunctions, wholeColumns, withFunctionPrefixes, type LocalName, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
@@ -317,6 +318,8 @@ export const rowSays = (a: RowAttrs): boolean => a.ht !== undefined || !!a.hidde
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** of a workbook computed with "precision as displayed": the number a cell of style `style` holds for `v` */
+  asShown?: (v: number, style: number) => number
   /** how the fields of the text file it is being read from are read (`RowSink.read`) */
   read?: RowSink['read']
   /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
@@ -1377,6 +1380,10 @@ function inColumns(runs: [number, number][], c: number): boolean {
   return false
 }
 
+let functions: Set<string> | undefined
+/** the names of the functions formulas have */
+const functionNames = () => (functions ??= new Set(supportedFunctions()))
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1401,6 +1408,8 @@ export class XlsxWorkbook {
   lockStructure = false
   /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
   iterate?: { count: number; delta: number }
+  /** `<calcPr fullPrecision="0">`, Excel's "Set precision as displayed": a cell holds what its number format shows of it */
+  precisionAsShown = false
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1409,6 +1418,8 @@ export class XlsxWorkbook {
   pivots: PivotInfo[] = []
   /** the cell metadata records (`cm`, counted from 1) that mark a dynamic array formula */
   dynamicCm = new Set<number>()
+  /** the values of `xfComplement i` that make a cell a checkbox (`checkbox.ts`) */
+  checkboxes = new Set<number>()
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
@@ -1433,6 +1444,23 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+      callable: this.callable,
+    }
+  }
+  /** whether a name belongs to the sheet written before it and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
+  readonly callable = (sheet: string, name: string): boolean => {
+    const defs = this.names.get(name.toLowerCase())
+    if (!defs || functionNames().has(name.toUpperCase())) return false
+    const at = this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
+    return at >= 0 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
+  }
+  /** which names are local to sheet `from`; `on`: but those a formula on that sheet finds there, its own or the workbook's */
+  localNames(from: number, on?: number): LocalName {
+    return (name, call) => {
+      const defs = this.names.get(name)
+      if (!defs?.some((d) => d.local === from) || (on !== undefined && defs.some((d) => d.local === undefined || d.local === on))) return false
+      // (a function of that name comes before it where it is called)
+      return !call || this.callable(this.sheets[from].name, name)
     }
   }
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
@@ -1477,8 +1505,11 @@ export class XlsxWorkbook {
     const themeRel = relOfType(rels, 'theme')
     const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
     const stylesPath = stylesPartOf(pkg, rels)
-    const stylesRoot = stylesPath ? await pkg.xml(stylesPath) : undefined
-    const styles = parseSheetStyles(stylesRoot, theme)
+    // (with its `extLst`, where a format says it is a checkbox)
+    const stylesRoot = stylesPath && pkg.has(stylesPath) ? parseXml(await pkg.text(stylesPath)) : undefined
+    const bagRel = relOfType(rels, 'FeaturePropertyBag')
+    const checkboxes = checkboxComplements(bagRel && pkg.has(bagRel.target) ? await pkg.xml(bagRel.target).catch(() => undefined) : undefined)
+    const styles = parseSheetStyles(stylesRoot, theme, checkboxes)
     const indexed = customIndexed(stylesRoot)
     // where the file comes by ranges, a color is no reason to fetch a sheet, or to hold the opening back: asked for
     // afterwards (`tabColors`)
@@ -1502,6 +1533,7 @@ export class XlsxWorkbook {
       const delta = Number(calcPr.iterateDelta ?? 0.001)
       wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
     }
+    wb.precisionAsShown = calcPr.fullPrecision === '0' || calcPr.fullPrecision === 'false'
     wb.active = active
     wb.indexedColors = indexed
     wb.tabColorsLater = later
@@ -1515,6 +1547,7 @@ export class XlsxWorkbook {
       return new Map<string, ExternalSheet>()
     })
     wb.dayFirst = await readDateOrder(pkg).catch(() => false)
+    wb.checkboxes = checkboxes
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1852,6 +1885,8 @@ export class XlsxWorkbook {
       return existing.loading ?? Promise.resolve()
     }
     const d = new SheetData()
+    // (the table of styles as it is then: it grows with what is edited)
+    if (this.precisionAsShown) d.asShown = (v, style) => roundAsShown(v, this.styles.xfs[style]?.numFmt)
     this.sheetsData.set(index, d)
     d.hearing.push({ emit, onBytes })
     const path = this.sheets[index]?.path
@@ -1930,6 +1965,51 @@ export class XlsxWorkbook {
   }
 
   private stale?: Promise<void>
+
+  /**
+   * What the formulas of the cells `asked` (by sheet name) give, where that is a text; the others' results are not
+   * taken, and no other formula's. Every value the file holds is read as it is stored.
+   */
+  async textsAt(asked: ReadonlyMap<string, ReadonlySet<number>>): Promise<Map<string, Map<number, string>>> {
+    await Promise.all(this.sheets.map((s) => this.loadSheet(s.index, () => {})))
+    await this.settled()
+    const wanted: { sheet: number; key: number }[] = []
+    const cells: { sheet: number; key: number }[] = []
+    const lost: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.sheetsData) {
+      const keys = asked.get(this.sheets[sheet].name)
+      if (!keys || d.error) continue
+      expandShared(d)
+      for (const key of keys) {
+        wanted.push({ sheet, key })
+        if (d.formulas.has(key)) cells.push({ sheet, key })
+      }
+      // (a cell of an array formula has its value from the formula in the first one. Only a cell without a formula of
+      // its own is one, and no more is gone through than the array or those cells have: there may be many of both)
+      const loose = new Set([...keys].filter((k) => !d.formulas.has(k)))
+      if (!loose.size) continue
+      const inside = (k: number, rg: Merge) => Math.floor(k / MAX_COL) >= rg.r0 && Math.floor(k / MAX_COL) <= rg.r1 && k % MAX_COL >= rg.c0 && k % MAX_COL <= rg.c1
+      const takes = (rg: Merge) => {
+        const before = loose.size
+        if ((rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > before) {
+          for (const k of loose) if (inside(k, rg)) loose.delete(k)
+        } else for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) loose.delete(r * MAX_COL + c)
+        return loose.size < before
+      }
+      for (const [key, rg] of d.arrays) if (d.formulas.has(key) && takes(rg) && !keys.has(key)) cells.push({ sheet, key })
+      // (and the ones left are of a formula that could not be written: it names another file, say)
+      for (const key of loose) lost.push({ sheet, key })
+    }
+    this.calc.invalidate()
+    const out = new Map<string, Map<number, string>>()
+    for (const { sheet, key, text } of this.calc.textsOf(cells, wanted, lost)) {
+      const name = this.sheets[sheet].name
+      let texts = out.get(name)
+      if (!texts) out.set(name, (texts = new Map()))
+      texts.set(key, text)
+    }
+    return out
+  }
   /** told the values of a sheet changed after it was read (computed in the background): the views read its cells again */
   onValues?: (p: SheetProgress) => void
 
