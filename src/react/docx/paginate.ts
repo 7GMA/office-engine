@@ -30,7 +30,7 @@ export function viewSections(blocks: Block[], meta: DocxMeta | null): ViewSectio
   const merged = meta?.page ?? DEFAULT_PAGE
   // (the body's "different first page" as it is now; how the last section starts is known once the document is loaded)
   const sx = meta?.sx && { ...meta.sx, titlePg: meta.titlePg }
-  const found = sectionsOf(blocks, { page: merged, sx, sects: meta?.sects, sectKind: meta?.final ? meta.sectKind : undefined })
+  const found = sectionsOf(blocks, { page: merged, sx, sects: meta?.sects, sectHf: meta?.sectHf, sectKind: meta?.final ? meta.sectKind : undefined })
   const last = found[found.length - 1]
   // the body's section shows the parts the editor changes
   if (meta?.refs && last.end === blocks.length) last.hf = { ...last.hf, ...Object.fromEntries(Object.entries(meta.refs).filter(([, id]) => id)) }

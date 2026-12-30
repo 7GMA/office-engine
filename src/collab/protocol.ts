@@ -310,8 +310,11 @@
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
  * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
  *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.
+ * - 132: a section break of a document is deleted with what is around it. A copy of before would save the section that
+ *   is first then without the headers it had from the breaks that went. Nor would it save the same after a picture with
+ *   a size as a share of the page is resized (the share stays in its file), or a border of several lines is set.
  */
-export const OPS_REV = 130
+export const OPS_REV = 132
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

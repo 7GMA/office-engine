@@ -1099,6 +1099,8 @@ export interface DocxMeta {
   parts?: Map<string, Block[]>
   /** the parts of the last section by kind (those the editor changes) */
   refs?: Partial<Record<HFKind, string>>
+  /** the headers and footers the file's section breaks name, in order, by the paragraph each is from (see `sectionsOf`) */
+  sectHf?: { from: number; hf: SectExtra['hf'] }[]
   /** the section breaks as a save writes them, once the page setup or a header / footer was changed here */
   sects?: SectSetups
 }

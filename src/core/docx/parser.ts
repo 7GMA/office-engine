@@ -2440,6 +2440,7 @@ export class DocxDocument {
     // the section before it ("link to previous": Word writes the reference once, in the first section).
     const carried = new Map<string, string>()
     let lastTitlePg = false
+    const sectHf: NonNullable<DocxMeta['sectHf']> = []
     /** nothing comes after the last section break: the body's own section has no page */
     let endsWithBreak = false
     const hooks: ConvHooks = {
@@ -2456,6 +2457,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
+        if (pid !== undefined) sectHf.push({ from: pid, hf: sectExtra(sectPr).hf })
         lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
@@ -2622,6 +2624,7 @@ export class DocxDocument {
       Object.assign(meta, await this.headers())
       meta.sx = sectExtra(sect)
     }
+    if (sectHf.some((s) => Object.keys(s.hf).length)) meta.sectHf = sectHf
     cb.onMeta(meta)
     flush()
   }

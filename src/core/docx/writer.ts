@@ -5131,19 +5131,56 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
 }
 
 /** references to the headers / footers the editor created, and "different first page", in every section */
+/** puts the header / footer reference `node` in `sect`, unless it has one of its kind */
+function addRef(sect: RNode, tag: string, type: string, node: RNode) {
+  const W = prefixOf(sect.q)
+  if (sect.c.some((c) => isNode(c) && local(c.q) === tag && (getAttr(c, W + 'type') ?? 'default') === type)) return
+  // references come first, headers before footers
+  const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
+  if (at < 0) sect.c.push(node)
+  else sect.c.splice(at, 0, node)
+  sect.self = false
+}
+
+/**
+ * A section without a header or footer of a kind has the one of the section before it. Where the breaks at the start of
+ * the file (`was`) were deleted, the section that is first now gets the ones it had from them.
+ */
+function keptHeaders(body: string, was: string): string {
+  const sects = (xml: string) => {
+    const out: RNode[] = []
+    rewriteSects(xml, (s) => void out.push(s))
+    return out
+  }
+  const orig = sects(was)
+  const now = sects(body)
+  if (now.length >= orig.length || !now.length) return body
+  const same = serialize(now[0])
+  let first = orig.findIndex((s) => serialize(s) === same)
+  if (first < 0) first = orig.length - now.length
+  if (!first) return body
+  const refs = new Map<string, [tag: string, type: string, node: RNode]>()
+  for (const sect of orig.slice(0, first))
+    for (const c of sect.c)
+      if (isNode(c) && /^(header|footer)Reference$/.test(local(c.q))) {
+        const type = getAttr(c, prefixOf(c.q) + 'type') ?? 'default'
+        refs.set(`${local(c.q)} ${type}`, [local(c.q), type, c])
+      }
+  if (!refs.size) return body
+  let done = false
+  return rewriteSects(body, (sect) => {
+    if (done) return
+    done = true
+    for (const [tag, type, node] of refs.values()) addRef(sect, tag, type, clone(node))
+  })
+}
+
 function applyHF(sect: RNode, doc: DocxDocument) {
   const W = prefixOf(sect.q)
   for (const [k, rid] of doc.hfNew) {
     const tag = isFooter(k) ? 'footerReference' : 'headerReference'
     const type = hfType(k)
-    const refs = sect.c.filter((c): c is RNode => isNode(c) && local(c.q) === tag)
-    if (refs.some((r) => (getAttr(r, W + 'type') ?? 'default') === type)) continue
-    const node = el(W + tag, { [W + 'type']: type, 'r:id': rid })
-    // references come first, headers before footers
-    const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
-    if (at < 0) sect.c.push(node)
-    else sect.c.splice(at, 0, node)
-    sect.self = false
+    addRef(sect, tag, type, el(W + tag, { [W + 'type']: type, 'r:id': rid }))
   }
   if (doc.titlePgSet !== undefined) setOrdered(sect, doc.titlePgSet ? el(W + 'titlePg') : undefined, 'titlePg', SECT_ORDER)
 }
@@ -5597,6 +5634,7 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
     const lost = [...comments.inBody].some((id) => !fixed.found.has(id))
     if (comments.dirty || lost) files = docxCommentFiles(comments, num, fixed.found)
   }
+  if (body !== undefined && doc.sectPids.size) body = keptHeaders(body, doc.prefix + doc.items.join('') + doc.suffix)
   // section properties are rebuilt from the file as opened on every save: the package's main part may hold a
   // previous save's, and a change undone since must not stay in it
   if (doc.sectTouched || doc.settled) body ??= doc.prefix + doc.items.join('') + doc.suffix
