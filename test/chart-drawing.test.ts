@@ -825,9 +825,6 @@ describe('a point without a fill', () => {
     expect(circle(await marked(NONE)).toLowerCase()).toBe('fill="none" stroke="#ff0000" stroke-width="1"')
     expect(circle(await marked(`${NONE}<a:ln>${NONE}</a:ln>`))).toBe('fill="none"')
     expect(circle(await marked('')).toLowerCase()).toBe('fill="#ff0000" stroke="#ff0000" stroke-width="1"')
-    // a point of a line has no fill to leave out: its key in a legend by points keeps its color
-    const keys = await draw(chart(line(ser(0, 'S', [3, 1, 4], { before: dPt(2, NONE) }), '<c:varyColors val="1"/>') + AXES, { legend: 'r' }))
-    expect(keys).not.toContain('fill="none"/><text')
   })
 })
 
@@ -1082,5 +1079,50 @@ describe('the steps of a date axis left to Excel', () => {
 
   test('the file that gives a major unit keeps it', async () => {
     expect((await labels([45292, 45293, 45322], '<c:majorUnit val="7"/>')).slice(0, 3)).toEqual(['1-Jan-24', '8-Jan-24', '15-Jan-24'])
+  })
+})
+
+describe('"Vary colors by point" (#1379)', () => {
+  const VARY = '<c:varyColors val="1"/>'
+  const TREND = '<c:trendline><c:name>Trend</c:name><c:trendlineType val="linear"/></c:trendline>'
+  const north = ser(0, 'North', [20, 35, 30], { before: TREND })
+  const off = (plot: string) => plot.replaceAll(VARY, '')
+  const legend = (svg: string) => svg.match(/<text [^>]*>(?:North|South|Trend|Q\d)<\/text>/g)!.map((t) => t.replace(/<[^>]+>/g, ''))
+
+  test('columns beside a line have one color, on the same axes or on others', async () => {
+    const target = ser(1, 'South', [25, 26, 27])
+    const other = `<c:lineChart><c:grouping val="standard"/>${VARY}${target}<c:axId val="3"/><c:axId val="4"/></c:lineChart>`
+    for (const plot of [bar(ser(0, 'North', [20, 35, 30]), { extra: VARY }) + line(target, VARY) + AXES, bar(ser(0, 'North', [20, 35, 30]), { extra: VARY }) + other + AXES + axis('catAx', 3, 4, 'b') + axis('valAx', 4, 3, 'r')]) {
+      const svg = await draw(chart(plot, { legend: 'r' }))
+      // (the line's markers are squares)
+      expect(new Set(bars(svg).filter((b) => b.w > 20).map((b) => b.fill)).size).toBe(1)
+      expect(svg).toBe(await draw(chart(off(plot), { legend: 'r' })))
+    }
+  })
+
+  test('one series alone has a color for each column and bubble, and its points in the legend, then its trend line', async () => {
+    const svg = await draw(chart(bar(north, { extra: VARY }) + AXES, { legend: 'r' }))
+    expect(new Set(bars(svg).map((b) => b.fill)).size).toBe(3)
+    expect(legend(svg).filter((t) => !t.startsWith('Q'))).toEqual(['Trend'])
+    expect(legend(svg).filter((t) => t.startsWith('Q'))).toHaveLength(6)
+    const bubbles = `<c:bubbleChart>${VARY}<c:ser><c:idx val="0"/><c:order val="0"/><c:xVal>${nums([1, 2, 3])}</c:xVal><c:yVal>${nums([4, 6, 5])}</c:yVal><c:bubbleSize>${nums([1, 1, 1])}</c:bubbleSize></c:ser>${IDS}</c:bubbleChart>`
+    const drawn = await draw(chart(bubbles + axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l')))
+    expect(new Set([...drawn.matchAll(/<circle [^>]*fill="([^"]+)"/g)].map((m) => m[1])).size).toBe(3)
+  })
+
+  test('what is drawn in one color has its name in the legend, with its trend line: lines, areas, points and radars', async () => {
+    const points = `<c:scatterChart><c:scatterStyle val="lineMarker"/>${VARY}<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>North</c:v></c:tx>${TREND}<c:xVal>${nums([1, 2, 3])}</c:xVal><c:yVal>${nums([4, 6, 5])}</c:yVal></c:ser>${IDS}</c:scatterChart>${axis('valAx', 1, 2, 'b')}${axis('valAx', 2, 1, 'l')}`
+    const plain = ser(0, 'North', [20, 35, 30])
+    for (const [plot, names] of [
+      [line(north, VARY) + AXES, ['North', 'Trend']],
+      [points, ['North', 'Trend']],
+      [`<c:areaChart><c:grouping val="standard"/>${VARY}${plain}${IDS}</c:areaChart>${AXES}`, ['North']],
+      [`<c:radarChart><c:radarStyle val="marker"/>${VARY}${plain}${IDS}</c:radarChart>${AXES}`, ['North']],
+      [`<c:radarChart><c:radarStyle val="filled"/>${VARY}${plain}${IDS}</c:radarChart>${AXES}`, ['North']],
+    ] as [string, string[]][]) {
+      const svg = await draw(chart(plot, { legend: 'r' }))
+      expect(legend(svg).filter((t) => !t.startsWith('Q'))).toEqual(names)
+      expect(svg).toBe(await draw(chart(off(plot), { legend: 'r' })))
+    }
   })
 })

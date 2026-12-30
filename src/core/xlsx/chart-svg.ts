@@ -332,17 +332,17 @@ function legendEntries(m: ChartModel): LegendEntry[] {
   if (g0.type === 'surface') return surfaceBands(g0, m).map((b) => ({ label: b.label, fill: b.fill, look: b.look }))
   const deleted = new Set(m.legend?.deleted)
   const out: LegendEntry[] = []
-  // a pie (or one series of varied colors): the points of its first series are the entries
-  const pie = g0.type === 'pie' || g0.type === 'doughnut'
-  if (m.groups.length === 1 && g0.varyColors && (pie || g0.series.length === 1)) {
-    const s = g0.series[0]
-    for (let k = 0; k < s.cats.length && out.length < MAX_LEGEND; k++)
-      if (!deleted.has(k)) out.push({ label: s.cats[k], ...pointFill(s, k), edge: s.points[k]?.line })
-    return out
-  }
   let k = 0
+  // a pie (or one series of varied colors): the points of its first series are the entries
+  const byPoint = m.groups.length === 1 && g0.varyColors
+  if (byPoint) {
+    const s = g0.series[0]
+    for (; k < s.cats.length && out.length < MAX_LEGEND; k++)
+      if (!deleted.has(k)) out.push({ label: s.cats[k], ...pointFill(s, k), edge: s.points[k]?.line })
+    k = s.cats.length
+  }
   const side = m.legend?.pos === 'r' || m.legend?.pos === 'l' || m.legend?.pos === 'tr'
-  for (const g of m.groups) {
+  for (const g of byPoint ? [] : m.groups) {
     const from = out.length
     for (const s of g.series) {
       if (deleted.has(k++) || out.length >= MAX_LEGEND) continue
@@ -352,7 +352,7 @@ function legendEntries(m: ChartModel): LegendEntry[] {
     const upward = !m.axes.find((a) => a.id === g.axIds[1])?.reverse
     if (side && upward && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))) out.push(...out.splice(from).reverse())
   }
-  // the trend lines' entries come after the series'
+  // the trend lines' entries come after the series' (or the points')
   for (const g of m.groups)
     for (const s of g.series)
       for (const t of s.trends ?? []) if (!deleted.has(k++) && out.length < MAX_LEGEND && t.line) out.push({ label: t.name ?? trendName(t, s.name), line: t.line })
