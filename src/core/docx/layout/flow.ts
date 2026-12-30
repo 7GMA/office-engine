@@ -18,7 +18,7 @@ import { beside, spaceOf } from '../spacing'
 import { holdOnPage, placeObject } from './place'
 import { lineRoom, type Placed } from '../wrap'
 import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
-import { boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
+import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
 import { Tagger, type ParaTags } from './tags'
@@ -117,6 +117,8 @@ interface Unit {
   outline: [number, number]
   /** what keeps it in one column with the unit before it, if anything */
   tie: Tie
+  /** what of its height may go past the foot of the column (see `fitH`) */
+  below: number
 }
 
 /** what a pass found: what the next pass shows in NUMPAGES, SECTIONPAGES, PAGEREF */
@@ -518,15 +520,15 @@ class Flow {
   /** the paragraph placed last keeps with what comes after it */
   private keptNext = false
 
-  /** draws something `fn` places in the column (its height), kept as a unit when the page has text columns */
-  private placed(fn: () => number, lines: Tie = 0): number {
+  /** draws something `fn` places in the column (its height, `below`: see `Unit`), kept as a unit when the page has text columns */
+  private placed(fn: () => number, lines: Tie = 0, below = 0): number {
     const page = this.page
     const tie = lines || (this.keptNext ? 1 : 0)
     this.keptNext = false
     const at = [page.body.length, page.anchors.length, page.outline.length]
     const y = page.y
     const h = fn()
-    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length], tie })
+    if (page.frames.length > 1) page.units.push({ col: page.col, y, h, items: [at[0], page.body.length], anchors: [at[1], page.anchors.length], outline: [at[2], page.outline.length], tie, below })
     return h
   }
 
@@ -544,21 +546,24 @@ class Flow {
     const top = page.frames[0].top
     /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
     let runs: number[] = []
+    /** what of that may go past the columns' end */
+    let below: number[] = []
     let hi = 0
     for (const least of [1, 2, 3, 4]) {
       runs = units.map((u) => u.h)
-      for (let i = units.length - 1; i > 0; i--) if (units[i].tie >= least) (runs[i - 1] += runs[i]), (runs[i] = 0)
+      below = units.map((u) => u.below)
+      for (let i = units.length - 1; i > 0; i--) if (units[i].tie >= least) (runs[i - 1] += runs[i]), (runs[i] = 0), (below[i - 1] = below[i])
       const fits = (t: number) => {
         let col = 0
         let y = 0
-        for (const h of runs) {
-          if (y > 0 && y + h > t + 0.01) (col++, (y = 0))
+        for (const [i, h] of runs.entries()) {
+          if (y > 0 && h && y + h - below[i] > t + 0.01) (col++, (y = 0))
           if (col >= n) return false
           y += h
         }
         return true
       }
-      let lo = runs.reduce((a, h) => Math.max(a, h), 0)
+      let lo = runs.reduce((a, h, i) => Math.max(a, h - below[i]), 0)
       hi = units.reduce((a, u) => a + u.h, 0)
       for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
         const mid = (lo + hi) / 2
@@ -579,7 +584,7 @@ class Flow {
     let y = 0
     let bottom = top
     for (const [i, u] of units.entries()) {
-      if (y > 0 && runs[i] && y + runs[i] > hi + 0.01) (col++, (y = 0))
+      if (y > 0 && runs[i] && y + runs[i] - below[i] > hi + 0.01) (col++, (y = 0))
       const dx = page.frames[col].x - page.frames[u.col].x
       const dy = top + y - u.y
       if (dx || dy) {
@@ -739,9 +744,9 @@ class Flow {
     if (b.t !== 'p') return 0
     const pb = await this.box(b, blocks, i, this.frame, null)
     const n = pb.lines.length
-    if (b.ps.keepLines) return partH(pb, 0, n, false)
+    if (b.ps.keepLines) return fitH(pb, 0, n)
     const k = b.ps.widowControl !== false ? Math.min(n, n <= 3 ? n : 2) : 1
-    return partH(pb, 0, k, false)
+    return fitH(pb, 0, k)
   }
 
   /**
@@ -892,7 +897,7 @@ class Flow {
         free.m.floats.forEach((fo, n) => this.putFloat(fo, frame.x, frame.w, top + free.before, page, this.early.at.get(this.floatKey(p, n))?.page !== page.index, tags))
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
-        const whole = partH(pb, 0, n, false)
+        const whole = fitH(pb, 0, n)
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
           const { need, end } = await this.chainNeed(blocks, i, i, pb)
@@ -920,7 +925,7 @@ class Flow {
       let noted = false
       for (let x = k; x < n; x++) {
         const extra = await this.notesHeight(box.lines[x].notes, notes)
-        const h = partH(box, k, x + 1, false)
+        const h = fitH(box, k, x + 1)
         if (page.y + h > page.bottom - this.footOf(page).notesH - notesH - extra.h + 0.01) break
         notesH += extra.h
         notes.push(...box.lines[x].notes)
@@ -944,18 +949,18 @@ class Flow {
         }
         // at the top of a page: what does not fit goes on it anyway (the keep rules give way first)
         j = k
-        for (let x = k; x < n && partH(box, k, x + 1, false) <= this.room + 0.01; x++) j = x + 1
+        for (let x = k; x < n && fitH(box, k, x + 1) <= this.room + 0.01; x++) j = x + 1
         // (but no line goes on a page that has no room for its note: the note would be on the next one)
-        while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + partH(box, k, j, false))) j--
+        while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + fitH(box, k, j))) j--
         if (j === k) j = k + 1
       }
       if (k === 0) this.anchored(p, box, top, page, frame)
-      // (where the text ends, the space below the paragraph left out: its notes may stand in it)
-      const end = page.y + partH(box, k, j, false)
+      // (where the text ends, the space below its last line and the paragraph left out: its notes may stand in it)
+      const end = page.y + fitH(box, k, j)
       // (in text columns line by line: columns are balanced by their lines)
       const nums = await this.numbersOf(box, blocks, k, j)
       const units = page.units.length
-      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => (nums?.(x, x, page.y), drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false)), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0)
+      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => (nums?.(x, x, page.y), drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false)), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0, belowOf(box, x))
       else {
         for (let x = k; nums && x < j; x++) nums(x, k, page.y)
         page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
@@ -1234,7 +1239,7 @@ class Flow {
       let headed = false
       if (continued && tb.head && (at?.ri ?? 0) >= tb.head && repeatsHead(headH, this.bottom - frame.top) && this.atTop) {
         // (the repeated rows are read once, where the table begins)
-        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH))
+        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH + tb.headLine(at?.ri ?? 0)))
         headed = true
       }
       // (a page holding only the repeated header rows is a page the table starts on: what does not fit goes on it)
@@ -1255,7 +1260,7 @@ class Flow {
       // (a chain too long for a page, the table in it, is cut as any text)
       const loose = this.looseIn === blocks && i <= this.loose
       const keeps = loose ? [] : this.keptOf(t, tb, limit)
-      const left = (r: number) => (r === from ? tb.rows[r].h - used : tb.rows[r].h)
+      const left = (r: number) => (r === from && used ? tb.rows[r].h - used + tb.rows[r].line : tb.rows[r].h)
       const after = keeps[n - 1] && i + 1 < blocks.length ? (await this.chainNeed(blocks, i + 1, i)).need : 0
       const upto = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
       if (upto === from) {
@@ -1269,12 +1274,12 @@ class Flow {
         // (in text columns, row by row for the balancing; the rows of a merged cell together)
         if (page.frames.length > 1)
           for (const [a, b] of part.joined) {
-            page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+            page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)), 0, b === part.rows.length ? part.below : 0)
             this.keptNext = !!keeps[from + b - 1]
           }
         else page.y += this.placed(() => (part.draw(frame.x, page.y, sink), part.h))
         // (the footnotes the lines call, at the foot of this page)
-        for (const x of part.notes) await this.addNote(x.ref, page.y, page.frames.length > 1 ? page.units.length - 1 : undefined)
+        for (const x of part.notes) await this.addNote(x.ref, page.y - part.below, page.frames.length > 1 ? page.units.length - 1 : undefined)
         this.mark(page)
         at = part.next
         if (!at) return
