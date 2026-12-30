@@ -1502,9 +1502,15 @@ export class XlsxEditor {
     return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
-  /** a protected sheet refuses to change a locked cell of `range` (no cell in it is locked: the cell formats say so) */
+  /** a protected sheet refuses to change a locked cell of `range`, but for those in a range that everyone may edit */
   private denyLocked(d: SheetData, range: Range | undefined, what = 'changing it') {
     if (!d.protection || !range) return
+    const ranges = this.wb.editRanges(this.indexOf(d), d)
+    for (const g of ranges ? ranges.rest(range) : [range]) this.denyLockedIn(d, g, what)
+  }
+
+  /** the same of cells in no such range: their formats say it (none of them is locked) */
+  private denyLockedIn(d: SheetData, range: Range, what: string) {
     const xfs = this.wb.styles.xfs
     const locked = (st: number) => xfs[st]?.locked ?? true
     const fail = () => {
