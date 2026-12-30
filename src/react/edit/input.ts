@@ -588,6 +588,17 @@ export function planAt(host: RichHost, sel: Sel, split = false, exact = false): 
   return { pas: [sel.a.pa], paras: [p], at: { pa: sel.a.pa, o } }
 }
 
+/** the run whose look text put at `sel` has where it does not say its own (see `opInsertRuns`): that of what it replaces, or of the text beside it */
+export function lookBeside(host: RichHost, sel: Sel): RRun | undefined {
+  const within = linkIn(host, sel)
+  const [s] = ordered(host, sel)
+  const p = host.para(s.pa)
+  if (!p) return undefined
+  const near = lookKept(host, sel) ?? lookOver(host, sel, within) ?? lookAt(p.runs, s.o, within) ?? plainRun(host, p)
+  // (its look, not its tracked change)
+  return near?.tc ? (({ tc: _tc, ...rest }) => rest as RRun)(near) : near
+}
+
 /**
  * Inserts runs at the selection; `lines[i]` (i > 0) start new paragraphs.
  * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML). One line alone is a

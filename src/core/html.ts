@@ -139,6 +139,8 @@ const PASTED_PARTS = new Set([...PARTS, 'FIGCAPTION', 'SUMMARY', 'LEGEND', 'CAPT
  * nothing is written yet goes on with the paragraph there (that of a list item, a heading), as `<p>` does.
  */
 const PASTED_BOX = /^(?:DIV|BLOCKQUOTE|SECTION|ARTICLE|HEADER|FOOTER|FIGURE|DL|DT|DD)$/
+/** of a paste: first in a list item, it is the item's text too, which is a heading then (`<li><h3>`), as it shows */
+const ITEM_HEAD = /^(?:H[1-6]|PRE)$/
 /** how such an element says that it is part of the sentence it is in */
 const INLINE = /^(?:inline|contents)/i
 const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
@@ -319,6 +321,19 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
     case 'CODE':
     case 'KBD':
       s.fontName = 'Courier New'
+      break
+    // (what every browser gives these by itself, and what is copied from one does not say: they do not take the weight
+    // and the size of the text around them. The size and the weight of a heading are those of the document's style)
+    case 'H1':
+    case 'H2':
+    case 'H3':
+    case 'H4':
+    case 'H5':
+    case 'H6':
+      if (base.paste) s.b = s.sz = undefined
+      break
+    case 'TH':
+      if (base.paste) s.b = true
       break
   }
   const st = base.look?.(el) ?? el.style
@@ -628,8 +643,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       }
       if (child.nodeType !== 1) continue
       const el = child as HElement
-      // (what a browser does not show is left out of a file's view; a save keeps it. A paste and a mail show it)
-      if (SKIP.has(el.tagName) || (file && hidden(el))) continue
+      // (what a browser does not show is left out of a file's view, where a save keeps it, and of a paste: rows hidden in
+      // a spreadsheet, hidden text of Word. A mail shows it)
+      if (SKIP.has(el.tagName) || ((file || c.paste) && hidden(el))) continue
       const whole = read.special?.(el as LElement)
       if (whole) {
         out.push(...whole)
@@ -713,7 +729,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
         const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, align: (c.look && alignIn(el, c.look(el))) || undefined })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
-        if (!file || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table) } : {}), ...(file ? { el: el as LElement } : {}) })
+        if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
@@ -733,11 +749,13 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const nextDepth = isList ? depth + 1 : depth
         let made: PastedPara | undefined
         const box = !!c.paste && PASTED_BOX.test(el.tagName)
-        const own = c.paste ? (box || el.tagName === 'P' ? waits(cur) : null) : cur && cur === item && (file ? ITEM_BOX : ITEM_TEXT).test(el.tagName) ? emptyItem() : null
+        const own = c.paste ? (box || el.tagName === 'P' || (cur === item && ITEM_HEAD.test(el.tagName)) ? waits(cur) : null) : cur && cur === item && (file ? ITEM_BOX : ITEM_TEXT).test(el.tagName) ? emptyItem() : null
         if (own) {
           own.runs.length = 0
           if (file && place !== NOWHERE) own.place = place
           if (c.paste) made = own
+          const h = c.paste && /^H([1-6])$/.exec(el.tagName)
+          if (h) own.heading = Number(h[1])
           if (align) own.align = align
         } else if (file ? OWN_PARA.test(el.tagName) : !isList && !ROWS.test(el.tagName)) {
           const h = /^H([1-6])$/.exec(el.tagName)
@@ -946,11 +964,13 @@ function columnsOf(table: HElement, rows: PastedCell[][]): PastedWidth[] {
   const count = (el: HElement) => Math.max(1, Math.min(1000, parseInt(el.getAttribute('span') ?? '1', 10) || 1))
   for (const k of Array.from(table.childNodes) as HElement[]) {
     if (k.nodeType !== 1) continue
+    // (a hidden column has no cells here either)
+    if (hides(k)) continue
     if (k.tagName === 'COL') add(count(k), widthOf(k))
     else if (k.tagName === 'COLGROUP') {
       const own = Array.from(k.childNodes).filter((c): c is HElement => c.nodeType === 1 && (c as HElement).tagName === 'COL')
       // (a group has columns of its own, or says how many it is)
-      for (const c of own) add(count(c), { ...widthOf(k), ...widthOf(c) })
+      for (const c of own) if (!hides(c)) add(count(c), { ...widthOf(k), ...widthOf(c) })
       if (!own.length) add(count(k), widthOf(k))
     }
   }
@@ -987,8 +1007,8 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     return el && fills.get(el)
   }
   const tc = within(table, c)
-  // (a file's rows and cells that are not shown, by themselves or by the part of the table they are in, are left out)
-  const shown = (el: HElement) => !file || !read.hidden!(el)
+  // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
+  const shown = (el: HElement) => !(file || c.paste) || !read.hidden!(el)
   const parts = new Map<HElement, HElement>()
   return tableRows(table, parts).filter((tr) => shown(tr) && (!parts.has(tr) || shown(parts.get(tr)!))).map((tr) => {
     const part = parts.get(tr)
@@ -996,7 +1016,8 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     const around = back(tr) ?? (own ? partBack(part) ?? whole : undefined)
     return cellsOf(tr).filter(shown).map((el) => {
       const says = (x: HElement | undefined) => x && c.look && alignIn(x, c.look(x))
-      const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || undefined
+      // (a header cell is in the middle where nothing says how it is aligned)
+      const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (c.look && el.tagName === 'TH' ? 'center' : undefined)
       const fill = back(el) ?? around
       const cc = within(el, rc)
       // (what is around the table is not behind the text of a cell with a color of its own)

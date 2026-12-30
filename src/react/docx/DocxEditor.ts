@@ -15,7 +15,7 @@ import { mirrored } from '../../core/docx/styles'
 import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
-  Block, BlockPlace, CanonStyle, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, SrcRef, StyleInfo, StyleLook, Table,
   TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
@@ -28,7 +28,7 @@ import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows,
 import { apartOf, controlsAt, joinedAs, mayJoinAt, onlyEnds } from '../edit/control-edges'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
-import { holdsParas, linkFrom, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, linkFrom, lookBeside, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { takesNoRoom } from '../../core/docx/layout/place'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
@@ -380,6 +380,8 @@ const heldIn = (blocks: Block[]): Map<number, { text: string; objects: string }>
 }
 
 const samePara = (b: Block | undefined, p: Paragraph) => b?.t === 'p' && b.pid === p.pid
+const inBold = (r: Inline): Inline => (r.t === 'text' ? { ...r, s: { ...r.s, b: true }, d: { ...r.d, b: true } } : r)
+
 /** whether text in `p` is seen: not where all of it is hidden (`w:vanish`, a run with no size here), nor where it is empty and its mark is hidden */
 const seen = (p: Paragraph): boolean => (p.runs.length ? p.runs.some((r) => !(r.t === 'shape' && !r.w && !r.h)) : !(p.caret as { s?: RunStyle } | undefined)?.s?.vanish)
 /** `p`, a new paragraph with nothing in it, without what hides the text of the one it was made like: the look of its mark, or its style */
@@ -492,6 +494,37 @@ function inList(pd: ParaDirty, restart: ParaDirty['restart']) {
  * (`pageBreak: false`, as the second half of a split has it) was said of the style it had.
  */
 const restyled = (p: Paragraph, style: string): ParaDirty => ({ ...p.pd, style, ...(p.pd?.pageBreak === false && style !== p.sid ? { pageBreak: null } : {}) })
+
+/**
+ * What a paste goes into. A pasted paragraph is what it says of itself, and for the rest as this one: not as the one
+ * pasted before it, from which it is split.
+ */
+interface Ground {
+  /** the paragraph pasted into, as it was */
+  at: Paragraph
+  /** the same, with the style a pasted heading says comes after it (see `follows`) */
+  p: Paragraph
+  /** the run beside the paste: text that does not say how it looks has its look */
+  near?: RRun
+  /** a list item was pasted: what comes after it is none, also where `p` is one */
+  listed?: boolean
+}
+/** `q`, split off a pasted paragraph, as if it was split off `p`; `listed`: and is no item */
+function onGround(q: Paragraph, p: Paragraph, listed = false): Paragraph {
+  const pd: ParaDirty = { ...p.pd, pageBreak: false }
+  if (listed && listOf(p)) {
+    pd.list = 'none'
+    delete pd.restart
+  }
+  return { ...q, pd, ps: p.ps, sid: p.sid, lst: p.lst, ilvl: p.ilvl, marker: p.marker, markSz: p.markSz, markFont: p.markFont }
+}
+/** the look of a text run and no more, for a paragraph with nothing in it (`Paragraph.caret`) */
+const lookOnly = (r: RRun | undefined): Inline | undefined => (r?.t === 'text' ? ({ t: 'text', text: '', s: r.s, ...(r.src ? { src: r.src } : {}), ...(r.d ? { d: r.d } : {}) } as Inline) : undefined)
+/** gives the mark of a new paragraph the look of the run `near` of the file: it may be beside a mark that looks another way, or is hidden */
+function markedLike(pd: ParaDirty, near: RRun | undefined) {
+  const { src, d } = (near ?? {}) as { src?: SrcRef; d?: RunSet }
+  if (src) pd.mark = { bare: true, src, ...(d ? { set: d } : {}) }
+}
 
 /** the direct formatting of text a link is put on: one taken off it before is not to be taken off this one */
 function withLink(d: object | undefined, look: RunSet): RunSet {
@@ -3546,9 +3579,10 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (b.t === 'tbl') return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: dressed(c.blocks) })) })) }
         if (b.t !== 'p') return b
         const styleName = b.sid ? this.styles.find((x) => x.id === b.sid)?.name : undefined
-        const heading = b.ps.outline !== undefined || /^(heading|title)/i.test(styleName ?? '')
+        const heading = b.ps.outline !== undefined || /^heading/i.test(styleName ?? '')
         const runs = b.runs.map((r): Inline => {
-          // (the size and font the document gives all text are no look of this one's, and a heading has its own)
+          // (the size and font the document gives all text are no look of this one's, and a heading has its own: it is one in
+          // the other document too, which a title may not be)
           if (r.t === 'text') return { ...r, s: { ...r.s, ...(heading || r.s.sz === (this.defaultSz ?? 11) ? { sz: undefined } : {}), ...(heading || r.s.font === this.defaultFont ? { font: undefined } : {}) } }
           if (r.t !== 'img' || r.away !== undefined) return r
           const own = pictureKey(this.client, r)
@@ -4611,8 +4645,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // tables are made at top level only: in a cell a pasted table is lines of text
     const tables = !inCell
     const put = (source: string) => {
-      const pasted = read(tables, source, tables && this.keepsCells())
-      const { items } = pasted
+      const kept = this.keepsCells()
+      const pasted = read(tables, source, tables && kept)
+      // (an item that is a heading cannot be saved in a file kept as its source: it is the item, in bold)
+      const items = kept ? pasted.items : pasted.items.map((p) => (p.list && p.heading ? { ...p, heading: undefined, runs: p.runs.map(inBold) } : p))
       told(pasted)
       if (!items.length) return false
       // (a word out of a heading or an item is a word)
@@ -4973,6 +5009,20 @@ export class DocxEditor implements RichHost<Paragraph> {
       const same = this.keepsLook(sel, items.length)
       for (const n of new Set(items.map((p, i) => (same(i) ? undefined : p.heading)))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
     }
+    this.together(() => this.putItems(sel, items))
+  }
+
+  /** what a paste at `sel` goes into */
+  private groundAt(sel: Sel): Ground {
+    const at = this.para(ordered(this, sel)[0].pa)!
+    return { at, p: at, near: lookBeside(this, sel) }
+  }
+
+  private putItems(sel: Sel, items: PastedPara[]) {
+    // (the links and pictures took a while: the paragraph may be gone)
+    if (!this.para(ordered(this, sel)[0].pa)) return
+    const { near } = this.groundAt(sel)
+    const lists = this.pastedLists(sel, items)
     // a table needs the paragraph split where it goes: the selection is deleted first
     let tail: number | undefined
     if (items.some((p) => p.table) && !collapsed(sel)) {
@@ -4988,17 +5038,18 @@ export class DocxEditor implements RichHost<Paragraph> {
       sel = { a: s, f: s }
     }
     let at = sel
-    const lists = this.pastedLists(sel, items)
+    // (what is left there once the selection is deleted, and the look of what that began with)
+    const ground: Ground = { ...this.groundAt(sel), near }
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
-        const caret = this.pasteTable(at, items[i].table!, items[i].cols, i === items.length - 1 ? tail : undefined, lists)
+        const caret = this.pasteTable(at, items[i].table!, { cols: items[i].cols, ground, behind: i > 0, tail: i === items.length - 1 ? tail : undefined, lists })
         if (caret) at = caret
         i++
         continue
       }
       let j = i
       while (j < items.length && !items[j].table) j++
-      this.pasteParas(at, items.slice(i, j), lists, i > 0)
+      this.pasteParas(at, items.slice(i, j), { ground, lists, behind: i > 0 })
       at = this.pendingSel ?? at
       i = j
     }
@@ -5011,7 +5062,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   private pastedLists(sel: Sel, items: PastedPara[]): PastedLists | undefined {
     if (this.tracksOnly) return undefined
     const cells = this.keepsCells()
-    const paras = items.flatMap((p) => (p.table ? (cells ? p.table.flatMap((r) => r.flatMap((c) => c.paras.filter((q) => !q.table && !q.heading))) : []) : [p]))
+    const paras = items.flatMap((p) => (p.table ? (cells ? p.table.flatMap((r) => r.flatMap((c) => c.paras.filter((q) => !q.table))) : []) : [p]))
     const at = this.para(ordered(this, sel)[0].pa)
     let id: (() => number) | undefined
     const of = listStarts(paras, listOf(at) === 'number' && items[0].list === 'number', cells, () => (id ??= this.listIds())())
@@ -5057,73 +5108,89 @@ export class DocxEditor implements RichHost<Paragraph> {
     return (i) => (i === 0 && !(last && collapsed(sel))) || (i === n - 1 && (last || !collapsed(sel)))
   }
 
-  /** `lists`: see `pastedLists`; `behind`: they come after a table of the same paste */
-  private pasteParas(sel: Sel, paras: PastedPara[], lists?: PastedLists, behind = false) {
-    const lines = paras.map((p) => p.runs as RRun[])
+  /**
+   * Each paragraph is what it says itself, over what the one pasted into is (`ground`): nothing of the one before it, which
+   * it is split from. `lists`: see `pastedLists`; `behind`: they come after a table of the same paste
+   */
+  private pasteParas(sel: Sel, paras: PastedPara[], { ground = this.groundAt(sel), lists, behind = false }: { ground?: Ground; lists?: PastedLists; behind?: boolean } = {}) {
     const at = this.para(ordered(this, sel)[0].pa)
-    const into = at?.sid
     // (behind the table is what was split off the item before it: that is not the list this one is in)
     const lone = !!lists && behind && paras.length === 1 && !!paras[0].list && !!listOf(at)
     const alone = paras.length === 1 && (lone || this.takesKind(sel, paras[0]))
     const same = this.keepsLook(sel, paras.length)
+    // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
+    const asText = (paras.length === 1 && !alone) || this.tracksOnly
+    const last = paras.length - 1
+    // (of another document of ours, the style by its name: see core/docx/own-para.ts)
+    const styles = paras.map((p) => (asText ? undefined : (this.headingOf(p) ?? (p.own?.style ? this.styles.find((s) => s.name === p.own!.style)?.id : undefined))))
+    const dressed = new Map<RRun, RRun>()
     const props = paras.map((p, i) => {
-      // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
-      if ((paras.length === 1 && !alone) || this.tracksOnly) return undefined
-      // a paragraph after a list item is split from it and would stay an item
-      const leaves = !p.list && i > 0 && !!paras[i - 1].list
-      const h = this.headingOf(p)
-      // one after a heading is split from it too, and would be one: it has the style of the paragraph pasted into, unless
-      // the heading's style says which one follows
-      const over = h || i === 0 ? undefined : this.headingOf(paras[i - 1])
-      // (of another document of ours: see core/docx/own-para.ts)
-      const own = p.own
-      const named = own?.style ? this.styles.find((s) => s.name === own.style)?.id : undefined
-      // (a line split off one that was given a look of its own does not go on in it)
-      const past = !own && i > 0 ? paras[i - 1].own : undefined
+      const style = styles[i]
+      // (after a heading comes the style it says follows, as at an Enter; the last one is what the text behind the caret is in)
+      if (!this.tracksOnly && i && i < last) this.follows(ground, styles[i - 1] ?? ground.p.sid)
+      if (!style) for (const r of p.runs as RRun[]) dressed.set(r, this.dressed(r as Inline, ground) as RRun)
+      if (asText) return undefined
+      const { p: base, near, listed } = ground
+      if (p.list) ground.listed = true
+      const { own } = p
       // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
-      // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
-      const back = under === undefined && !!paras[i - 1]?.under
-      // (nor is one after a centered one centered: it stands as the paragraph pasted into. What our own copy says is above)
+      // (what our own copy says of it is said below)
       const align = own || same(i) ? undefined : p.align
-      const straight = !paras[i - 1]?.own && !!paras[i - 1]?.align && align !== paras[i - 1].align
-      if (!h && !p.list && !leaves && !over && !own && !past && !back && under === undefined && !align && !straight) return undefined
+      const says = !!style || !!p.list || !!own || under !== undefined
+      if (!i && !says && !align && !(listed && listOf(at))) return undefined
       // (an empty line that ends what is pasted over paragraphs selected whole is the paragraph after them: nothing is
       // made of it, or it would stand there as one more)
-      if (i === paras.length - 1 && !p.runs.length && !p.list && !h && under === undefined && typedOver(this, sel).next !== undefined) return undefined
+      if (i === last && !p.runs.length && !p.list && !this.headingOf(p) && under === undefined && typedOver(this, sel).next !== undefined) return undefined
       return (q: Paragraph) => {
-        if (straight) {
-          const { align: _of, ...pd } = q.pd ?? {}
-          q = { ...q, pd: at?.pd?.align === undefined ? pd : { ...pd, align: at.pd.align }, ps: { ...q.ps, align: at?.ps.align } }
-        }
+        if (i) q = { ...onGround(q, base, listed), caret: q.runs.length || style ? undefined : lookOnly(near) }
         q = this.aligned(q, align)
-        const plain = over !== undefined && q.sid === over
-        const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
+        const pd: ParaDirty = style ? restyled(q, style) : { ...q.pd }
         // (a heading after a heading is not the second half of it: its style says whether it starts a page)
-        if (h && i > 0) pd.pageBreak = null
+        if (style && i > 0) pd.pageBreak = null
         if (p.list) {
           pd.list = p.list
           if (p.level) pd.ilvl = p.level
           else delete pd.ilvl
-        } else if (leaves || under !== undefined) pd.list = 'none'
-        // (it is split from the one before, which may be in another list)
+        } else if (under !== undefined || (listed && listOf(q))) pd.list = 'none'
         if (lists && pd.list) inList(pd, p.list === 'number' ? (lists.of.get(p) ?? lists.was) : undefined)
-        if (under !== undefined || back) {
-          pd.indL = under ?? at?.pd?.indL
-          if (pd.indL === undefined) delete pd.indL
-          q = { ...q, ps: { ...q.ps, indL: under ?? at?.ps.indL } }
-        }
-        if (named && !h) pd.style = named
-        if (own) pd.align = own.align ?? null
         // (an indent is at the start of its paragraph: in one of the other direction it would change sides)
-        if (own?.indL !== undefined && !p.list && under === undefined && !!own.rtl === !!at?.ps.bidi) pd.indL = own.indL
-        else if (i > 0 && paras[i - 1].own?.indL !== undefined && !p.list && under === undefined) pd.indL = at?.ps.indL ?? 0
-        if (past) pd.align = at?.pd?.align ?? null
-        return { ...q, pd, sid: plain ? into : (h ?? named ?? q.sid), edited: true }
+        const indL = under ?? (own?.indL !== undefined && !p.list && !!own.rtl === !!base.ps.bidi ? own.indL : undefined)
+        if (indL !== undefined) pd.indL = indL
+        if (own) pd.align = own.align ?? null
+        // (the mark at the end of the last one is that of the paragraph pasted into; that of a heading and an item, whose
+        // number looks like it, is its own)
+        if (style) pd.mark = { bare: true }
+        else if ((p.list || i < last) && i + (p.list ? 1 : 0) > 0 && this.keepsCells()) markedLike(pd, near)
+        return { ...q, pd, ...(indL === undefined ? {} : { ps: { ...q.ps, indL } }), sid: style ?? q.sid, edited: true }
       }
     })
     // (what the paragraph's style and the document's defaults give the text is not in the HTML: the conversion says it)
-    opInsertRuns(this, sel, lines, { label: 'paste', want: true, ...(lone ? { lone } : {}) }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
+    opInsertRuns(this, sel, paras.map((p) => p.runs as RRun[]), { label: 'paste', want: true, dress: (r) => dressed.get(r) ?? r, ...(lone ? { lone } : {}) }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
+  }
+
+  /** what is pasted after a paragraph of the style `id` has the style that one says comes next, where it says one */
+  private follows(ground: Ground, id: string | undefined) {
+    const next = id && this.styles.find((s) => s.id === id)?.next
+    if (!next || next === id || next === ground.p.sid) return
+    // (as the style says: what was set on the text of the heading is the heading's)
+    ground.p = { ...ground.p, pd: { ...restyled(ground.p, next), mark: { bare: true } }, sid: next, markSz: undefined, markFont: undefined }
+    ground.near = undefined
+  }
+
+  /**
+   * A run of a paste as it goes into the document. What it does not say of its look is that of the text beside it, as if
+   * it was typed there: not that of the paragraph mark, which text of no run of the file is written with. A page that
+   * says all of it (as what a browser copies does) leaves nothing to the text beside it.
+   */
+  private dressed(r: Inline, { near }: Ground): Inline {
+    if (r.t !== 'text' || !this.keepsCells()) return r
+    const { s, d } = r as { s: RunStyle; d?: RunSet }
+    if (d?.b !== undefined && (d.sz || d.font)) return { ...r, d: { clear: true, ...d } }
+    if (near?.t !== 'text') return r
+    const { s: s0, d: d0, src } = near as Inline & { t: 'text' }
+    const said = Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)) as RunStyle
+    return { ...r, s: { ...s0, ...said }, ...(d0 || d ? { d: { ...d0, ...d } } : {}), ...(src ? { src } : {}) } as Inline
   }
 
   /**
@@ -5137,15 +5204,16 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * A table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted.
-   * `tail`: the paragraph that comes after the table, where it is the next one: none is split off for that.
+   * `behind`: something of the same paste stands before it; `tail`: the paragraph that comes after the table, where it is
+   * the next one: none is split off for that.
    */
-  private pasteTable(sel: Sel, rows: PastedCell[][], cols?: PastedPara['cols'], tail?: number, lists?: PastedLists): Sel | null {
+  private pasteTable(sel: Sel, rows: PastedCell[][], { cols, ground = this.groundAt(sel), behind = false, tail, lists }: { cols?: PastedPara['cols']; ground?: Ground; behind?: boolean; tail?: number; lists?: PastedLists } = {}): Sel | null {
     const [s] = ordered(this, sel)
     const bi = Number(s.pa)
     const p = this.para(s.pa)
     if (!rows.length || s.pa.includes('.') || !p || p.pid === undefined) return null
-    const behind = this.st.blocks[bi + 1]
-    const onto = tail !== undefined && behind?.t === 'p' && behind.pid === tail ? behind : undefined
+    const after = this.st.blocks[bi + 1]
+    const onto = tail !== undefined && after?.t === 'p' && after.pid === tail ? after : undefined
     const mk = () => this.emptyPara(onto ?? p)
     const kept = this.keepsCells()
     const cellBlocks = (paras: PastedPara[]): Block[] =>
@@ -5155,9 +5223,11 @@ export class DocxEditor implements RichHost<Paragraph> {
           const e = mk()
           if (!kept) return { ...e, runs: q.runs, edited: true }
           const h = this.headingOf(q)
-          const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined } : q.list ? { ...e.pd, list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) } : e.pd!
-          if (lists && !h && q.list) inList(pd, lists.of.get(q))
-          return this.aligned({ ...e, runs: q.runs, pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
+          const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined, mark: { bare: true } } : { ...e.pd }
+          if (q.list) Object.assign(pd, { list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) })
+          if (!h) markedLike(pd, ground.near)
+          if (lists && q.list) inList(pd, lists.of.get(q))
+          return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
         })
     const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
@@ -5181,7 +5251,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [a, b] = this.split(p, l, r, false)
       this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), o)
       const [before, rest] = this.parted(a, b)
-      next = [before, t, rest]
+      // (behind what was pasted before the table is not one more of it: the text behind the caret is as it was)
+      next = [before, t, !behind ? rest : plen(r) ? onGround(rest, ground.at) : { ...onGround(rest, ground.p, ground.listed), caret: lookOnly(ground.near) }]
       caret = String(bi + 2)
     }
     const to = { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } }

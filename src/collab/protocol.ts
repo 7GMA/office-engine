@@ -287,7 +287,9 @@
  *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
  *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
  *   edit's `lines` which paragraph went where when the words do not say it). A paste
- *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
+ *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell
+ *   is written for the cell it goes into
  */
 export const OPS_REV = 127
 
