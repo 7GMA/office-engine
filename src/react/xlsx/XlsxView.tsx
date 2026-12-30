@@ -721,6 +721,11 @@ class XlsxStore {
       x.edits++
       for (const b of x.blocks.values()) outdate(b)
     }
+    for (const other of res.tablesAlso ?? []) {
+      const x = this.sheet(other.sheet)
+      if (other.tableFilters) x.tableFilters = other.tableFilters
+      if (other.tableEnds) x.tableEnds = other.tableEnds
+    }
     const s = this.sheet(res.sheet)
     if (res.layout) {
       const l = res.layout

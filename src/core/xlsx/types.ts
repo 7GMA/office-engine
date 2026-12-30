@@ -621,6 +621,8 @@ export interface XlsxEditResult {
   styles?: { index: number; css: CellCss; format: string }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
+  /** another sheet a table left, or came to: its filter buttons and the ends Tab adds a row at, as they are now */
+  tablesAlso?: Pick<SheetProgress, 'sheet' | 'tableFilters' | 'tableEnds'>[]
   /** a sheet was duplicated (`bookOp`): what of the original the copy does not have */
   notCopied?: NotCopied[]
   /** sheet list changed */

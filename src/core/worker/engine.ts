@@ -80,7 +80,7 @@ type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
 /** the answers of two edits made one after the other, as one */
 function joined(a: XlsxEditResult, b: XlsxEditResult): XlsxEditResult {
   const both = <T>(x: T[] | undefined, y: T[] | undefined) => (x || y ? [...new Set([...(x ?? []), ...(y ?? [])])] : undefined)
-  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated }
+  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated, ...(a.tablesAlso || b.tablesAlso ? { tablesAlso: b.tablesAlso ?? a.tablesAlso } : {}) }
 }
 
 /**

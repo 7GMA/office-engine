@@ -4086,6 +4086,7 @@ export class XlsxEditor {
       this.wb.calc.namesChanged()
       res.recalc = this.recalcAll()
       res.layout = this.layout(ch.sheet)
+      this.tablesElsewhere(res, ch.tables)
     }
     await this.relink(ch.sheet, counter, links, ch.entries !== undefined)
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
@@ -5360,6 +5361,16 @@ export class XlsxEditor {
     await this.wb.loadNames()
   }
 
+  /** says of the other sheets of `moves` which tables they have now, and that their cells look otherwise */
+  private tablesElsewhere(res: XlsxEditResult, moves: TableMove[]) {
+    const others = new Set(moves.flatMap((m) => [m.from, m.to]).map((path) => this.wb.sheets.findIndex((x) => x.path === path)))
+    others.delete(res.sheet)
+    others.delete(-1)
+    if (!others.size) return
+    res.tablesAlso = [...others].map((sheet) => ({ sheet, tableFilters: this.wb.tableFilters(sheet), tableEnds: this.wb.tableEnds(sheet) }))
+    res.recalc = [...new Set([...(res.recalc ?? []), ...others])]
+  }
+
   /** writes the names of the columns of `tables` into their header cells */
   private nameHeaders(d: SheetData, tables: TableInfo[]) {
     for (const t of tables)
@@ -5551,7 +5562,10 @@ export class XlsxEditor {
     if (others.length) ch.others = others
     if (others.length || book) res.recalc = this.recalcAll()
     // (the tables are drawn where they are now)
-    if (tables) res.layout = this.layout(sheet)
+    if (tables) {
+      res.layout = this.layout(sheet)
+      this.tablesElsewhere(res, tables)
+    }
     return res
   }
 

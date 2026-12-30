@@ -176,7 +176,9 @@ describe('a whole table that is cut goes with its cells (#1233)', () => {
   test('to another sheet, and back by Undo', async () => {
     const o = await open(sales({ totals: true }))
     await o.load(1)
-    await cutPaste(o, 'A1:D7', 'B3', 0, 1)
+    const moved = await cutPaste(o, 'A1:D7', 'B3', 0, 1)
+    // (the view is told that the sheet the table left has no filter buttons of it, and no end Tab adds a row at)
+    expect(moved.tablesAlso).toEqual([{ sheet: 0, tableFilters: [], tableEnds: [] }])
     expect([await shown(o, 1, 'B3', 'E3', 'E4', 'E9', 'A1', 'C1'), await shown(o, 0, 'A1')]).toEqual([['Item', 'Amount', '20', '1000', '1000', 'pen'], ['']])
     expect(await formulas(o, 1, 'A1', 'E9')).toEqual(['=SUM(Sales[Amount])', '=SUBTOTAL(109,Sales[Amount])'])
     await o.set(1, 'C4', '12')
