@@ -27,6 +27,7 @@ import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows,
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
 import { holdsParas, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { takesNoRoom } from '../../core/docx/layout/place'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
 import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
@@ -164,6 +165,8 @@ export interface FormatState {
   /** a single image is selected */
   /** `w`, `h`: along the picture's own sides; `rot`: its turn, degrees clockwise */
   img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number; held?: 'group' | 'canvas' | 'vmlGroup'; rot?: number }
+  /** the selection is one object that takes no room in the text (see `floating`) */
+  float?: { pa: string; o: number }
   canUndo: boolean
   canRedo: boolean
 }
@@ -6180,6 +6183,12 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- images
 
+  floating(p: Paragraph, o: number): boolean {
+    const x = o < 0 ? undefined : (splitRuns(p.runs as RRun[], o)[1][0] as Inline | undefined)
+    // (one marked as deleted is gone past, as deleted text is)
+    return !!x && takesNoRoom(x) && x.tc?.k !== 'del'
+  }
+
   /** selects the inline object at (pa, o) */
   selectObject(pa: string, o: number) {
     const sel = { a: { pa, o }, f: { pa, o: o + 1 } }
@@ -6200,6 +6209,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.pendingSel = sel
     this.pendingNoRefocus = this.input.formatting
   }
+
+  /** the floating object that is all of the selection (a picture, a text box or a shape): the view draws its frame */
+  onFloat?: (at: { pa: string; o: number } | null) => void
 
   /** told why a command of the selected picture does nothing (see `Inline` `img` `held`) */
   onRefused?: (why: 'group' | 'canvas' | 'vmlGroup' | 'untracked') => void
@@ -6476,6 +6488,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return this.rowsChosen(false, sel).rows.size > 0 || changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
+      ...(s.pa === e.pa && e.o === s.o + 1 && this.floating(p, s.o) ? { float: { pa: s.pa, o: s.o } } : {}),
       ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),
       color: rs.color,
       hl: rs.hl ?? rs.shd,
@@ -6503,6 +6516,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.onState?.(st)
     for (const fn of this.stateSubs) fn(st)
     this.onImage?.(st?.img ?? null)
+    this.onFloat?.(st?.float ?? null)
     this.onHistory?.(this.canUndo, this.canRedo)
   }
 

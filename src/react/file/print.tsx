@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StringsProvider, type Strings } from '../strings'
+import { placeFloats } from '../docx/float'
 import { stylesText } from '../injectStyles'
 import { copyFonts } from '../common/fonts'
 import { layoutTabs } from '../docx/tabs'
@@ -358,6 +359,8 @@ async function mount(p: Printable, title: string, strings: Strings, { signal, fi
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
     listElements(host)
+    // (the floats of a Word document's pages: where the pages stand now, with their pictures and fonts in)
+    placeFloats(host)
     oneOfEach(host)
     signal?.throwIfAborted()
   } catch (e) {

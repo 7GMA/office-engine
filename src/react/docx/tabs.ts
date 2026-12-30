@@ -96,8 +96,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       const e = n as Element
       const whole = e.matches('img, math, svg, .de-pic, .de-ddgm, .de-rule, .de-tbox')
       // (what floats over the page takes no width)
-      if (whole && !e.matches('.de-float')) add([e.getBoundingClientRect()])
-      if (whole) walker.currentNode = lastIn(e)
+      const floats = e.matches('.de-float, .de-float-of')
+      if (whole && !floats) add([e.getBoundingClientRect()])
+      if (whole || floats) walker.currentNode = lastIn(e)
       continue
     }
     const len = n.textContent?.length ?? 0
@@ -108,6 +109,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   }
   return b > a ? b - a : 0
 }
+
+/** in an object that is drawn elsewhere and is on no line (see `takesNoRoom`) */
+const afloat = (n: Node): boolean => !!(n.nodeType === 1 ? (n as Element) : n.parentElement)?.closest('.de-float, .de-float-of')
 
 /** the last node of `n`'s content, `n` itself where it has none: where a walk goes on to pass it over */
 const lastIn = (n: Node): Node => (n.lastChild ? lastIn(n.lastChild) : n)
@@ -121,7 +125,7 @@ function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | unde
   walker.currentNode = from
   let out = ''
   for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) {
-    if (n.nodeType === 3 && !from.contains(n)) out += n.nodeValue
+    if (n.nodeType === 3 && !from.contains(n) && !afloat(n)) out += n.nodeValue
     // (a slide's line break)
     else if (n.nodeName === 'BR') break
   }
@@ -142,7 +146,7 @@ function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined
       if (n.nodeType !== 1) continue
       if (to && n.contains(to)) return along(n.firstChild)
       out.push(n as HTMLElement)
-      if ((n as Element).matches('[data-obj]')) continue
+      if ((n as Element).matches('[data-obj], .de-float-of')) continue
       const br = n.textContent!.indexOf('\n')
       if (br >= 0) return br === n.textContent!.length - 1 ? 1 : -1
     }
@@ -159,7 +163,7 @@ function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined
 function brokenBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement): boolean {
   const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT)
   walker.currentNode = from
-  for (let n = walker.nextNode(); n && !to.contains(n); n = walker.nextNode()) if (n.nodeValue!.includes('\n')) return true
+  for (let n = walker.nextNode(); n && !to.contains(n); n = walker.nextNode()) if (n.nodeValue!.includes('\n') && !afloat(n)) return true
   return false
 }
 
@@ -359,7 +363,7 @@ function longWord(marker: HTMLElement, pel: HTMLElement, range: Range, scale: nu
   let line: number | undefined
   let cut = false
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (marker.contains(n)) continue
+    if (marker.contains(n) || afloat(n)) continue
     if (n.nodeType === 1) {
       if ((n as Element).matches('[data-obj], img, math, svg')) break
       continue

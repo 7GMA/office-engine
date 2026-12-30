@@ -15,7 +15,7 @@ import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
-import { placeFloat } from './place'
+import { holdOnPage, placeObject } from './place'
 import { lineRoom, type Placed } from '../wrap'
 import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
@@ -702,22 +702,14 @@ class Flow {
   private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
     // (facing pages: the inside of an even one is on its right)
-    let { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
-    // (an offset says where the unturned frame is: a turned picture keeps its centre)
-    if (!fl.hAlign) x -= fo.lean?.[0] ?? 0
-    if (!fl.vAlign) y -= fo.lean?.[1] ?? 0
+    const { x, y } = placeObject(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0, fo.lean)
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
   private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true, tags?: ParaTags, at?: { x: number; y: number }): Placed {
     const box = at ? { ...at, w: fo.w, h: fo.h, fl: fo.inl.fl! } : this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
-    // (a float of a cell stays on its page as well: see `placeFloat`)
-    if (at) {
-      const [W, H] = [page.setup.w * PX, page.setup.h * PX]
-      if ((box.fl.vRel === 'paragraph' || box.fl.vRel === 'line' || box.fl.vRel === 'text') && box.y + box.h > H) box.y = Math.max(0, H - box.h)
-      if (box.x + box.w > W && box.fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
-    }
+    if (at) holdOnPage(box, box.fl, page.setup)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     if (tags) Tagger.float(tags, out, fo.inl.t === 'box' ? undefined : { alt: fo.inl.alt }, [box.x, box.y, box.w, box.h])

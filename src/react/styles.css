@@ -657,6 +657,15 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 /* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
 .de-draw, .de-float { position: absolute; pointer-events: none; }
+/* a float is out of the text: nothing of its paragraph's lines goes into it */
+.de-float { display: flex; flex-direction: column; align-items: flex-start; margin: 0; padding: 0; text-indent: 0; text-align: left; white-space: normal; }
+.de-float-row { flex-direction: row; align-items: flex-end; }
+.de-float-pic, .de-float-row { line-height: 0; }
+.de-float-mark { width: 0; height: 0; }
+/* (a float is not cut by the row of exact height its paragraph is in) */
+.de-tbl .de-cut:has(.de-float) { clip-path: none; }
+/* text boxes and links in front of the text take the pointer; where the text is edited, every float does */
+.de-page-body .de-float > .de-tbox, .de-page-body .de-float a, .de-editing .de-page-body .de-float { pointer-events: auto; }
 .de-draw { left: 0; top: 0; }
 /* WordArt: its text is drawn from here, so that it is no text of the paragraph (not selected, not copied) */
 .de-art { position: absolute; inset: 0; pointer-events: none; -webkit-user-select: none; user-select: none; direction: ltr; }

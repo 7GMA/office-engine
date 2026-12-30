@@ -115,6 +115,12 @@ export interface RichHost<P extends RichPara = RichPara> {
   again?(): void
   /** `fn` takes out what is selected, by a key: a command that can be done again */
   deleting?(fn: () => void): void
+  /**
+   * The character at `o` is an object that is drawn elsewhere and takes no room in the text (a floating picture): the
+   * keys pass over it, Backspace and Delete against it select it first
+   */
+  floating?(p: P, o: number): boolean
+  selectObject?(pa: string, o: number): void
   toggle?(key: 'b' | 'i' | 'u'): void
   shortcut?(e: KeyboardEvent): boolean
   /** style for text typed into an empty paragraph */
@@ -191,7 +197,9 @@ function caretBox(node: Node, offset: number): { left: number; top: number; bott
   }
   let text = node.nodeType === 3 ? (node as Text) : null
   if (!text) {
-    const at = node.childNodes[offset] ?? node
+    let at = node.childNodes[offset] ?? node
+    // (a float is drawn elsewhere: its text is not where the caret beside it stands)
+    while (at.nodeType === 1 && (at as Element).matches('.de-float, .de-float-of') && at.previousSibling) at = at.previousSibling
     text = at.nodeType === 3 ? (at as Text) : (document.createTreeWalker(at, NodeFilter.SHOW_TEXT).nextNode() as Text | null)
     offset = 0
   }
@@ -759,6 +767,14 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
       const m = /(\S+\s*|\s+)$/.exec(text.slice(0, o))
       if (m) from = o - m[0].length
     }
+    // (what stands before the caret is drawn elsewhere: it is selected, to be seen before the key deletes it)
+    let floats = o - 1
+    while (host.floating && floats >= from && !host.floating(p, floats)) floats--
+    if (host.floating && floats >= from && floats >= 0 && host.floating(p, floats)) {
+      if (floats === o - 1) return host.selectObject?.(pa, floats)
+      // (a word goes as far as the object)
+      from = floats + 1
+    }
     // (after a note's reference and before its mark: what is seen before the caret is what is before both)
     const at = beforeMark(host, p, o)
     if (at < o && !word) return opBackspace(host, caret({ pa, o: at }))
@@ -795,6 +811,13 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
     if (word) {
       const m = /^(\s*\S+|\s+)/.exec(text.slice(o))
       if (m) to = o + m[0].length
+    }
+    // (as Backspace: the object is selected first, and a word ends before it)
+    let floats = o
+    while (host.floating && floats < to && !host.floating(p, floats)) floats++
+    if (host.floating && floats < to) {
+      if (floats === o) return host.selectObject?.(pa, floats)
+      to = floats
     }
     const [a, b] = markWhole(host, p, o, to)
     const kept = lookKept(host, sel)
@@ -838,7 +861,7 @@ function spanEnd(s: HTMLElement): number {
 }
 
 /** the run spans of a paragraph element itself: not those of the paragraphs inside a text box anchored in it */
-const ownSpans = (pel: HTMLElement): HTMLElement[] => Array.from(pel.querySelectorAll<HTMLElement>('[data-o]')).filter((s) => !objAbove(s, pel))
+const ownSpans = (pel: HTMLElement): HTMLElement[] => Array.from(pel.querySelectorAll<HTMLElement>('[data-o]')).filter((s) => !objAbove(s, pel) && !s.closest('.de-float-of'))
 
 /** the offsets [from, to] a paragraph element shows: all of them, or those of its part when the paragraph is split */
 const partOf = (el: HTMLElement): [number, number] => [Number(el.dataset.from ?? 0), el.dataset.to === undefined ? Infinity : Number(el.dataset.to)]
@@ -1887,7 +1910,22 @@ export class RichInput {
     return a && f ? { a, f } : null
   }
 
+  /**
+   * Typing with nothing but a floating object selected goes after it: it is drawn elsewhere on the page, and Backspace
+   * only selected it. (A paste replaces it, as it replaces a picture in the line.)
+   */
+  private pastFloat(sel: Sel): Sel {
+    const [s, e] = ordered(this.host, sel)
+    const p = s.pa === e.pa && e.o === s.o + 1 ? this.host.para(s.pa) : undefined
+    if (!p || !this.host.floating?.(p, s.o)) return sel
+    const next = caret(e)
+    this.restore(next)
+    this.host.moved?.(next)
+    return next
+  }
+
   private type(sel: Sel, text: string, opts?: ReplaceOpts) {
+    sel = this.pastFloat(sel)
     opInsert(this.host, sel, text, opts)
     this.host.onTyped?.(ordered(this.host, sel)[0], text)
   }
@@ -1967,13 +2005,15 @@ export class RichInput {
       case 'insertReplacementText': {
         const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
         if (t === 'insertText') this.type(sel, text)
-        else opInsert(h, target ?? sel, text)
+        else opInsert(h, target ?? this.pastFloat(sel), text)
         break
       }
-      case 'insertParagraph':
-        opEnter(h, sel)
-        h.onTyped?.(ordered(h, sel)[0], '\n', true)
+      case 'insertParagraph': {
+        const at = this.pastFloat(sel)
+        opEnter(h, at)
+        h.onTyped?.(ordered(h, at)[0], '\n', true)
         break
+      }
       case 'insertLineBreak':
         this.type(sel, '\n', { label: 'linebreak' })
         break
@@ -2024,7 +2064,8 @@ export class RichInput {
     this.keepIn()
     // (with nowhere to write, the input method writes nothing; it cannot be told no)
     if (this.gone() && this.root) getSel(this.root)?.removeAllRanges()
-    const sel = this.live()
+    const now = this.live()
+    const sel = now && this.pastFloat(now)
     this.composing = sel
     this.composedSoFar = ''
     const was = this.last
@@ -2190,7 +2231,10 @@ export class RichInput {
     const at = NAV.has(e.key) || text ? this.live() : null
     if (NAV.has(e.key)) this.expected = null
     if (this.stepKey(e, at)) return e.preventDefault()
-    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey) this.pastEmpty(e.key === 'ArrowRight', e.shiftKey)
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey) {
+      this.pastEmpty(e.key === 'ArrowRight', e.shiftKey)
+      if (this.pastFloats(e.key === 'ArrowRight' ? 'right' : 'left', e.shiftKey, due)) return e.preventDefault()
+    }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey, due)) {
       e.preventDefault()
       return
@@ -2258,6 +2302,43 @@ export class RichInput {
     if ((at === line && s.focusOffset === o) || (!extend && (s.anchorNode !== at || s.anchorOffset !== s.focusOffset))) return
     if (extend) getSel(root)?.extend(line, o)
     else getSel(root)?.collapse(line, o)
+  }
+
+  /**
+   * A left or right arrow beside a floating object, taken by hand. Its character takes no room, so a step over it would
+   * leave the caret where it is seen: the caret goes past it and one character more. (Left to the browser, it also
+   * stops twice there, or goes one too far at the start of a paragraph.)
+   */
+  private pastFloats(dir: 'left' | 'right', extend: boolean, due: Sel | null): boolean {
+    const root = this.root
+    const sel = root && this.host.floating && this.readSel()
+    let p = sel && this.host.para(sel.f.pa)
+    if (!sel || !p || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
+    let { pa, o } = sel.f
+    const floats = (at: number) => this.host.floating!(p!, at)
+    if (!floats(o) && !floats(o - 1)) return false
+    const el = paraEl(root!, pa, o)
+    const step = (dir === 'right') !== (!!el && getComputedStyle(el).direction === 'rtl') ? 1 : -1
+    while (floats(step > 0 ? o : o - 1)) o += step
+    if (o === (step > 0 ? plen(p.runs) : 0)) {
+      let to = step > 0 ? this.host.next(pa) : this.host.prev(pa)
+      while (to && this.host.unseen?.(to)) to = step > 0 ? this.host.next(to) : this.host.prev(to)
+      p = to ? this.host.para(to) : undefined
+      if (to && p) {
+        ;[pa, o] = [to, step > 0 ? 0 : plen(p.runs)]
+        while (floats(step > 0 ? o : o - 1)) o += step
+        // (a paragraph of floats alone: the caret stands after them, where its line is)
+        if (!o) o = step < 0 && plen(p.runs) ? plen(p.runs) : o
+      }
+    } else o = step > 0 ? nextBoundary(runsText(p.runs), o) : prevBoundary(runsText(p.runs), o)
+    const next = extend ? { a: sel.a, f: { pa, o } } : caret({ pa, o })
+    // (the key is taken: there is no step of the browser's to look after, see `keepIn`)
+    this.step = null
+    if (this.restore(next)) {
+      this.host.moved?.(next)
+      this.reveal()
+    }
+    return true
   }
 
   /**

@@ -51,6 +51,7 @@ import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
+import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
@@ -95,11 +96,28 @@ function drawnUnaddressed(root: Element): Map<string, HTMLElement[]> {
 /** the rendered element of the inline object at (pa, o) — its <img> when it is a picture */
 function findObj(root: HTMLElement, pa: string, o: number): HTMLElement | null {
   for (const p of root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`)) {
-    for (const sp of p.querySelectorAll<HTMLElement>(`[data-obj][data-o="${o}"]`)) {
-      if (sp.closest('[data-pa]') === p) return sp.querySelector('.de-pic') ?? sp.querySelector('img') ?? sp
+    // (of a paragraph a page cuts, a float is drawn in the first part, wherever its character is)
+    for (const sp of p.querySelectorAll<HTMLElement>(`[data-obj][data-o="${o}"]:not(.de-float-mark), .de-float-of[data-float="${o}"] > .de-float`)) {
+      if (sp.closest('[data-pa]') !== p) continue
+      // (of a floating text box or shape the box itself, not a picture that is in it)
+      if (sp.classList.contains('de-float') && !sp.matches('.de-float-pic, .de-float-row')) return sp
+      return sp.querySelector('.de-pic') ?? sp.querySelector('img') ?? sp
     }
   }
   return null
+}
+
+/** the floating object a press is on: the one pressed, or one behind the text where no paragraph lies over it */
+function floatPressed(t: HTMLElement, x: number, y: number): HTMLElement | null {
+  const on = t.closest<HTMLElement>('.de-float')
+  if (on) return on.closest('.de-hf') ? null : on
+  const page = t.closest('.de-page')
+  if (!page || t.closest('[data-pa], .de-hf, .de-page-notes, .de-endnote')) return null
+  const behind = [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((el) => {
+    const r = el.getBoundingClientRect()
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom
+  })
+  return behind.at(-1) ?? null
 }
 
 interface Box {
@@ -262,6 +280,10 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const [painter, setPainter] = useState(!!editor.painter)
   const [img, setImg] = useState<FormatState['img'] | null>(null)
   const [imgBox, setImgBox] = useState<Box | null>(null)
+  /** a selected object that is drawn out of the text, of any kind */
+  const [float, setFloat] = useState<FormatState['float'] | null>(null)
+  /** raised when floats are placed: the frame of a selected one goes there too */
+  const [, setPlaced] = useState(0)
   const resizing = useRef(false)
   /** pt per screen px of the picture being resized */
   const resizeRatio = useRef<number | null>(null)
@@ -269,12 +291,13 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   useEffect(() => {
     editor.onRefused = (why) => setToast(why === 'untracked' ? strNow.current.docx.notTracked : strNow.current.docx.pictureHeld[why])
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
+    editor.onFloat = (x) => setFloat((p) => (p?.pa === x?.pa && p?.o === x?.o ? p : x))
     editor.onMoveLost = () => setToast(str.docx.moveFirst)
     editor.onMoveWaits = () => setToast(str.docx.moveWaits)
     editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {
-      editor.onRefused = editor.onImage = editor.onPainter = undefined
+      editor.onRefused = editor.onImage = editor.onFloat = editor.onPainter = undefined
     }
   }, [editor])
 
@@ -894,9 +917,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   })
   const renderStart = performance.now()
   // (a font that arrives has its own line height: what is drawn is drawn again, with a context of its own)
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font }), [client, meta?.addSpace, meta?.sz, meta?.font, fonts.gen])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, float: 'body' }), [client, meta?.addSpace, meta?.sz, meta?.font, fonts.gen])
 
-  const noteMeasureCtx = useMemo<RenderCtx>(() => ({ ...measureCtx, edge: true, noteBack: '' }), [measureCtx])
+  const noteMeasureCtx = useMemo<RenderCtx>(() => ({ ...measureCtx, edge: true, noteBack: '', float: undefined }), [measureCtx])
   const hfRef = useRef<HTMLDivElement>(null)
   const hfReady = hfWanted.length > 0 && !!meta && fonts.ready(docxPageFonts(meta))
   useIsoLayoutEffect(() => {
@@ -1740,8 +1763,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const root = pagesRef.current
     const sc = scrollRef.current
     let box: Box | null = null
-    if (isEditing && img && root && sc) {
-      const el = findObj(root, img.pa, img.o)
+    const sel = img ?? float
+    if (isEditing && sel && root && sc) {
+      const el = findObj(root, sel.pa, sel.o)
       if (el) {
         const r = el.getBoundingClientRect()
         const b = sc.getBoundingClientRect()
@@ -1750,6 +1774,22 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     }
     setImgBox((p) => (p === box || (p && box && p.x === box.x && p.y === box.y && p.w === box.w && p.h === box.h) ? p : box))
   })
+
+  useEffect(() => {
+    const root = pagesRef.current
+    const placed = () => setPlaced((n) => n + 1)
+    root?.addEventListener(PLACED, placed)
+    return () => root?.removeEventListener(PLACED, placed)
+  })
+
+  // a float selected by a key may be far from the caret: it is brought into view
+  useEffect(() => {
+    const el = float && pagesRef.current && findObj(pagesRef.current, float.pa, float.o)
+    const view = scrollRef.current?.getBoundingClientRect()
+    if (!el || !view) return
+    const r = el.getBoundingClientRect()
+    if (r.bottom <= view.top || r.top >= view.bottom) el.scrollIntoView({ block: 'nearest' })
+  }, [float])
 
   const startResize = (dir: (typeof HANDLES)[number], e: React.MouseEvent) => {
     e.preventDefault()
@@ -2306,6 +2346,23 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           contentEditable={isEditing || undefined}
           suppressContentEditableWarning
           spellCheck={false}
+          // (before the input sees the press: it would put the caret beside the text, see `RichInput`)
+          onMouseDownCapture={(e) => {
+            const root = pagesRef.current
+            const on = isEditing && root && floatPressed(e.target as HTMLElement, e.clientX, e.clientY)
+            if (!on) return
+            // (of a paragraph a page cuts, the float may be in another part than its character)
+            const of = on.closest<HTMLElement>('.de-float-of')
+            const at = of ? { pa: of.closest<HTMLElement>('[data-pa]')!.dataset.pa!, o: Number(of.dataset.float) } : posFromDom(root, on, 0)
+            if (!at) return
+            e.preventDefault()
+            e.stopPropagation()
+            root.focus({ preventScroll: true })
+            editor.selectObject(at.pa, at.o)
+            // (and at the release Chromium may put a caret where the pointer is, beside a picture behind the text, whatever
+            // was made of the press: the float is selected again)
+            if (e.button === 0) window.addEventListener('mouseup', () => editor.selectObject(at.pa, at.o), { capture: true, once: true })
+          }}
           onMouseDown={(e) => {
             const t = e.target as HTMLElement
             // the text of a note is selected from inside it only: Select all and a drag over the pages leave it out
@@ -2386,7 +2443,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         </div>
         {imgBox && (
           <div className="de-img-sel" style={selStyle(imgBox, img)}>
-            {(tracksOnly ? [] : HANDLES).map((d) => (
+            {(tracksOnly || !img ? [] : HANDLES).map((d) => (
               <span key={d} className={`de-img-h de-img-${d}`} style={img?.rot ? { cursor: handleCursor(d, img.rot) } : undefined} onMouseDown={(e) => startResize(d, e)} />
             ))}
             {resizeRatio.current && (
@@ -2569,11 +2626,11 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes }
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes, float: 'body' }
   }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, meta?.sz, meta?.font, web, colResize, str, noteIds, !!notes, fontGen])
-  const noteCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, edge: true, colResize: undefined, noteId: undefined, notes: false }), [ctx])
+  const noteCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, edge: true, colResize: undefined, noteId: undefined, notes: false, float: undefined }), [ctx])
   // (headers and footers are on every page: no headings and no ids of theirs)
-  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true }), [ctx])
+  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true, float: 'hf' }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
   const { header: headerPart, footer: footerPart, hk, fk, editHeader, editFooter } = pageHF(meta ?? undefined, { hfKind: at.hfKind, refs: section.hf })
   const where: PageAt = { page: number, fmt, pages: (count && docPages) || 1, sectionPages: (count && sectionPages) || 1, section: at.sec + 1, styled: (id, last) => styledOn(styled, index, id, last) }
@@ -2635,7 +2692,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           // a part that starts or ends elsewhere is a new element (the caret is put back in it)
           key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}${cutAt}`}
           block={noteNums && note === undefined ? numberedBlock(b, noteNums) : b}
-          ctx={note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note) }}
+          // (an endnote is text of the body in the PDF: its floats stand where they do there)
+          ctx={note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }}
           pa={note === undefined && (editable(b) || b.t === 'tbl') ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
           gone={gone(blocks, i)}

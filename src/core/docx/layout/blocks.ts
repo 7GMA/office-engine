@@ -14,7 +14,7 @@ import { columnWidths } from '../table-fit'
 import { shownCell, tableFrame, tableSide, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
-import { placeFloat } from './place'
+import { byCell as placedByCell, placeInCell } from './place'
 import { lineRoom, type Placed } from '../wrap'
 import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
@@ -266,11 +266,6 @@ function takePara(box: PBox, at: Pos | undefined, room: number, how: Take): Part
   }
 }
 
-/** what a float of a cell is placed by: what is from the column, the text or the margin is from the cell */
-const BY_CELL = { across: new Set(['column', 'character', 'char', 'text', 'margin']), down: new Set(['paragraph', 'line', 'text']) }
-/** (a frame no float is held inside: a cell has no page of its own) */
-const NO_PAGE = { w: 1e7, h: 1e7, ml: 0, mr: 0, mt: 0, mb: 0 }
-
 /**
  * blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes (`past`: see
  * `breakPara`). In a cell (`byCell`) the floats anchored in it are placed by the cell, its text goes around them, and
@@ -309,11 +304,8 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
         const paraTop = y + space.before * PX
         for (const fo of m.floats) {
           const fl = fo.inl.fl!
-          if (fl.outOfCell || !BY_CELL.across.has(fl.hRel) || !BY_CELL.down.has(fl.vRel)) continue
-          const at = placeFloat({ ...fl, hRel: 'column' }, fo.w, fo.h, 0, width, paraTop, NO_PAGE)
-          // (an offset says where the unturned frame is: a turned picture keeps its centre)
-          if (!fl.hAlign) at.x -= fo.lean?.[0] ?? 0
-          if (!fl.vAlign) at.y -= fo.lean?.[1] ?? 0
+          if (!placedByCell(fl)) continue
+          const at = placeInCell(fl, fo.w, fo.h, 0, width, paraTop, fo.lean)
           ;(placed ??= new Map()).set(fo, { x: at.x, y: at.y - paraTop })
           // (a float higher than a page is drawn only: what went below it would be off the page)
           if (fl.wrap === 'none' || env.unwrapped || fo.h > page) continue
