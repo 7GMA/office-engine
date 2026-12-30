@@ -308,7 +308,8 @@
  * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
  *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it.
  * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
- * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it
+ * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
+ *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.
  */
 export const OPS_REV = 130
 
