@@ -126,6 +126,10 @@ const O = 'urn:schemas-microsoft-com:office:office'
 const EX = 'urn:schemas-microsoft-com:office:excel'
 const excelShape = (n: number, r: number, c: number) => `<v:shape id="_x0000_s102${n}" type="#_x0000_t202" style="position:absolute;visibility:hidden"><x:ClientData ObjectType="Note"><x:Row>${r}</x:Row><x:Column>${c}</x:Column></x:ClientData></v:shape>`
 const EXCEL_VML = `<xml xmlns:v="${V}" xmlns:o="${O}" xmlns:x="${EX}">${excelShape(5, 2, 0)}${excelShape(6, 4, 3)}</xml>`
+/** openpyxl: a bare root, and prefixes of its own declared on each element */
+const openpyxlShape = (n: number, r: number, c: number) =>
+  `<ns0:shape xmlns:ns0="${V}" xmlns:ns1="${O}" xmlns:ns2="${EX}" id="_x0000_s102${n}" type="#_x0000_t202" style="position:absolute; width:108pt; visibility:hidden" fillcolor="#ffffe1" ns1:insetmode="auto"><ns0:fill color2="#ffffe1" /><ns0:textbox style="mso-direction-alt:auto"><div style="text-align:left" /></ns0:textbox><ns2:ClientData ObjectType="Note"><ns2:MoveWithCells /><ns2:Row>${r}</ns2:Row><ns2:Column>${c}</ns2:Column></ns2:ClientData></ns0:shape>`
+const OPENPYXL_VML = `<xml><ns0:shapelayout xmlns:ns0="${O}" xmlns:ns1="${V}" ns1:ext="edit"><ns0:idmap ns1:ext="edit" data="1" /></ns0:shapelayout><ns0:shapetype xmlns:ns0="${V}" xmlns:ns1="${O}" id="_x0000_t202" coordsize="21600,21600" ns1:spt="202" path="m,l,21600r21600,l21600,xe"><ns0:stroke joinstyle="miter" /></ns0:shapetype>${openpyxlShape(5, 2, 0)}${openpyxlShape(6, 4, 3)}</xml>`
 
 const comment = (o: Opened, cell: string, text: string) => {
   const id = '{00000000-0000-4000-8000-000000000001}'
@@ -151,5 +155,25 @@ describe('comments beside notes (#1209)', () => {
     const o = await notes(EXCEL_VML, `<x:comments xmlns:x="${NS}"><x:authors><x:author>Ann</x:author></x:authors><x:commentList>${note('A3')}${note('D5')}</x:commentList></x:comments>`)
     await op(o, { op: 'insertRows', at: 0, n: 1 })
     expect(await (await saved(o)).text('xl/comments1.xml')).toContain('<x:comment ref="A4"')
+  })
+})
+
+describe('the drawing of notes openpyxl writes (#1210)', () => {
+  test.each([
+    ['a row deleted', (o: Opened) => op(o, { op: 'deleteRows', at: 1, n: 1 }), 2],
+    ['a comment added', (o: Opened) => comment(o, 'B2', 'new'), 3],
+    ['a row inserted', (o: Opened) => op(o, { op: 'insertRows', at: 0, n: 1 }), 2],
+  ])('%s: the shapes are named as Excel names them, and there is one a note', async (_, edit, count) => {
+    const o = await notes(OPENPYXL_VML)
+    await edit(o)
+    const out = await saved(o)
+    const vml = await out.text('xl/drawings/vmlDrawing1.vml')
+    expect(vml.match(/<v:shape /g)?.length).toBe(count)
+    expect(vml.match(/ObjectType="Note"/g)?.length).toBe(count)
+    expect(vml).not.toMatch(/ns\d:/)
+    expect(vml.match(/<v:shapetype /g)?.length).toBe(1)
+    // (and it reads again)
+    const again = await openBook(out.blob)
+    expect((await call(again, 'comments.list')).length).toBe(count)
   })
 })
