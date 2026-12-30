@@ -7,8 +7,8 @@ import { openFile, SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 useBrowser()
 
 const emu = (px: number) => Math.round(px * 9525)
-const box = (id: number, x: number, h: number, before: number, texts: string[], fit = '') =>
-  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(x)}" y="${emu(40)}"/><a:ext cx="${emu(300)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr tIns="0" bIns="0">${fit}</a:bodyPr><a:lstStyle/>${texts.map((t) => `<a:p><a:pPr><a:spcBef><a:spcPts val="${before * 100}"/></a:spcBef></a:pPr><a:r><a:rPr lang="en-US" sz="1500"/><a:t>${t}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp>`
+const box = (id: number, x: number, h: number, before: number, texts: string[], fit = '', body = '', after = 0) =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(x)}" y="${emu(40)}"/><a:ext cx="${emu(300)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr lIns="0" rIns="0" tIns="0" bIns="0"${body}>${fit}</a:bodyPr><a:lstStyle/>${texts.map((t) => `<a:p><a:pPr><a:spcBef><a:spcPts val="${before * 100}"/></a:spcBef><a:spcAft><a:spcPts val="${after * 100}"/></a:spcAft></a:pPr>${t && `<a:r><a:rPr lang="en-US" sz="1500"/><a:t>${t}</a:t></a:r>`}<a:endParaRPr lang="en-US" sz="1500"/></a:p>`).join('')}</p:txBody></p:sp>`
 const open = (shapes: string) => {
   const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
   const xml = strFromU8(z['ppt/slides/slide1.xml'])
@@ -73,4 +73,60 @@ test('typed in: a box that grows with its text gets its height without that spac
   expect(Math.abs(grows.box.h - 24)).toBeLessThan(2)
   expect(shrinks.text!.paras[0].runs[0]).toMatchObject({ text: 'one more', sz: 15 })
   expect(v.errors).toEqual([])
+})
+
+/** where the letters of each word of shape `id` begin, from its top left corner, px of the slide */
+const words = (v: Viewer, id: number) =>
+  v.page.evaluate((id) => {
+    const el = document.querySelector<HTMLElement>(`.de-slide-frame [data-top="${id}"]`)!
+    const box = el.getBoundingClientRect()
+    const k = el.offsetHeight / box.height
+    const out: Record<string, { x: number; y: number }> = {}
+    const walk = document.createTreeWalker(el.querySelector('.de-txt')!, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const range = document.createRange()
+      range.selectNodeContents(n)
+      const r = range.getBoundingClientRect()
+      out[n.textContent!] = { x: Math.round((r.left - box.left) * k), y: Math.round((r.top - box.top) * k) }
+    }
+    return out
+  }, id)
+
+test('vertical text: every line begins at one height, the space is between the lines', async () => {
+  const kinds = ['vert', 'eaVert', 'vert270']
+  const v = await open(kinds.map((k, i) => box(10 + i, 40 + i * 320, 200, 30, ['one', 'two', 'six'], '', ` vert="${k}"`) + box(20 + i, 40 + i * 320, 200, 0, ['one', 'two', 'six'], '', ` vert="${k}"`)).join(''))
+  const check = async (i: number) => {
+    const [spaced, plain] = [await words(v, 10 + i), await words(v, 20 + i)]
+    // (as without the space: the same height for all, the first line in the same place, 40 px more from line to line)
+    const step = kinds[i] === 'vert270' ? 40 : -40
+    ;['one', 'two', 'six'].forEach((w, n) => {
+      expect(Math.abs(spaced[w].y - plain[w].y), `${kinds[i]} ${w}`).toBeLessThan(2)
+      expect(Math.abs(spaced[w].x - plain[w].x - n * step), `${kinds[i]} ${w}`).toBeLessThan(2)
+    })
+  }
+  for (const i of [0, 1, 2]) await check(i)
+  expect(v.errors).toEqual([])
+})
+
+test('columns: each begins at the top, shown and edited', async () => {
+  const v = await open(box(10, 40, 100, 15, ['a1', 'a2', 'a3', 'a4', 'a5'], '', ' numCol="2"'))
+  for (const edit of [false, true]) {
+    if (edit) {
+      await v.page.locator('.de-slide-frame [data-top="10"]').getByText('a1').click()
+      await v.page.locator('.de-txt-edit, .de-txt [contenteditable]').first().waitFor()
+    }
+    const at = await words(v, 10)
+    const second = Object.keys(at).find((w) => at[w].x > at.a1.x + 50)!
+    expect(second).toBe('a4')
+    expect(Math.abs(at[second].y - at.a1.y)).toBeLessThan(2)
+    expect(Math.abs(at.a2.y - at.a1.y - 44)).toBeLessThan(2)
+  }
+  expect(v.errors).toEqual([])
+})
+
+test('the space after a paragraph and the one before the next add up, at an empty paragraph too', async () => {
+  const v = await open(box(10, 40, 300, 15, ['one', '', 'two'], '', '', 30) + box(11, 400, 300, 0, ['one', '', 'two']) + box(12, 760, 300, 15, ['one', '', 'two'], '', ' anchorCtr="1"', 30))
+  const [spaced, plain, centred] = [await words(v, 10), await words(v, 11), await words(v, 12)]
+  expect(Math.abs(spaced.two.y - spaced.one.y - (plain.two.y - plain.one.y) - 120)).toBeLessThan(2)
+  expect(Math.abs(centred.two.y - centred.one.y - (spaced.two.y - spaced.one.y))).toBeLessThan(2)
 })

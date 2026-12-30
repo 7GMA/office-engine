@@ -30,7 +30,7 @@ async function open(xml: string) {
   await engine.open(new Blob([zipSync(z) as Uint8Array<ArrayBuffer>]), { name: 'a.pptx' })
   const model = (await engine.call('pptx.slide', [0])) as SlideModel
   const html = renderToStaticMarkup(<SlideView model={model} client={{} as DocumentClient} scale={1} live={false} />)
-  const screen = [...html.matchAll(/<div style="([^"]*line-height[^"]*)"/g)].map((m) => parseFloat(/padding-top:([\d.]+)px/.exec(m[1])?.[1] ?? '0'))
+  const screen = [...html.matchAll(/<div style="([^"]*line-height[^"]*)"/g)].map((m) => parseFloat(/(?:margin|padding)-block-start:([\d.]+)px/.exec(m[1])?.[1] ?? '0'))
   const page = await slidePage(model, { fonts: new FontBook([]), part: async (n) => z[n] ?? null, onWarning: () => undefined })
   const pdf: Record<string, number> = {}
   // (the lowest point of the shape; the background of the slide is 720 high)

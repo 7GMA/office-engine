@@ -376,8 +376,9 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           paddingLeft: (!p.rtl && p.marL) || undefined,
           paddingRight: (p.rtl && p.marL) || undefined,
           textIndent: p.indent || undefined,
-          paddingTop: spaceAbove(p, i) || undefined,
-          paddingBottom: p.spcAft || undefined,
+          // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
+          [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
+          paddingBlockEnd: p.spcAft || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,

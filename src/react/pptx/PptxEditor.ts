@@ -1142,7 +1142,7 @@ export class PptxEditor implements RichHost<EPara> {
         const p = paras[i]
         if (!p) return
         const above = spaceAbove(p, i)
-        Object.assign(el.style, { paddingTop: above ? `${above}px` : '', paddingBottom: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        Object.assign(el.style, { [columned ? 'marginBlockStart' : 'paddingBlockStart']: above ? `${above}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean
