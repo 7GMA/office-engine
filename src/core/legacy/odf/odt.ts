@@ -12,6 +12,7 @@ import { changeCase, child, children, descendants, isEl, type OdfPackage, odfPro
 import { isoDate } from '../props'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
+import { numFmt } from './number-kinds'
 import { casePieces, markRPr, mark, OEO_NS, type OdtRecord, SYNTH, SYNTH_PPR, TARGET_BOOKMARK } from './odt-record'
 import { formulaXml, readFormula } from './odt-math'
 import { internalLinks, linkTargets, namesPlace } from './odt-targets'
@@ -89,7 +90,8 @@ const SKIP_INLINE = new Set([
 
 const DRAW = new Set(['draw:frame', 'draw:a', 'draw:g', 'draw:custom-shape', 'draw:rect', 'draw:ellipse', 'draw:circle', 'draw:polygon', 'draw:regular-polygon'])
 
-const PAGE_FMT: Record<string, string> = dict({ '1': 'decimal', i: 'lowerRoman', I: 'upperRoman', a: 'lowerLetter', A: 'upperLetter' })
+/** the w:numFmt of page and note numbers; none said, or none shown: '' */
+const pageFmt = (f: string | undefined) => (f ? numFmt(f) : '')
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"'
 const FIELD_SWITCH: Record<string, string> = dict({ i: ' \\* roman', I: ' \\* ROMAN', a: ' \\* alphabetic', A: ' \\* ALPHABETIC' })
 
@@ -984,7 +986,7 @@ export class OdtConverter implements DrawHost, TableHost {
       header: hfp('header'),
       footer: hfp('footer'),
       cols: count > 1 ? { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } : undefined,
-      numFmt: PAGE_FMT[a['style:num-format'] ?? ''],
+      numFmt: pageFmt(a['style:num-format']),
       bg: toHex(a['fo:background-color']),
     }
   }
@@ -1167,8 +1169,8 @@ export class OdtConverter implements DrawHost, TableHost {
           evenOdd: this.evenOdd,
           // (LibreOffice adds the spaces up unless the document says not to)
           addSpace: this.pkg.setting('AddParaTableSpacing') !== 'false',
-          footnotes: this.footnotes.length ? (PAGE_FMT[this.noteConf.footnote['style:num-format'] ?? ''] ?? '') : undefined,
-          endnotes: this.endnotes.length ? (PAGE_FMT[this.noteConf.endnote['style:num-format'] ?? ''] ?? '') : undefined,
+          footnotes: this.footnotes.length ? pageFmt(this.noteConf.footnote['style:num-format']) : undefined,
+          endnotes: this.endnotes.length ? pageFmt(this.noteConf.endnote['style:num-format']) : undefined,
         }),
         type: `${WML}.settings+xml`,
         rel: 'settings',
