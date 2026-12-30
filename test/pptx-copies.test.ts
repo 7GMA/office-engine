@@ -122,3 +122,31 @@ describe('#1347: the id of a new slide', () => {
     expect(Math.min(...ids)).toBeGreaterThanOrEqual(256)
   })
 })
+
+describe('#1269: a deck without slides', () => {
+  const none = async () => {
+    const file = await buildDeck({ els: [], rels: [], parts: {}, types: {} })
+    const xml = new TextDecoder().decode((await unzipBlob(file))['ppt/presentation.xml'])
+    return open(await withParts(file, { 'ppt/presentation.xml': xml.replace(/<p:sldIdLst>[\s\S]*?<\/p:sldIdLst>/, '') }))
+  }
+
+  test('gets a title slide as its first, which Undo takes back and Redo puts there again', async () => {
+    const d = await none()
+    expect(d.meta.count).toBe(0)
+    await d.slides({ op: 'add', after: -1 })
+    expect(d.meta.count).toBe(1)
+    expect(await d.part(d.meta.slides[0].path)).toContain('type="ctrTitle"')
+    const back = (await d.undo()) as { meta: PresentationMeta; model?: SlideModel }
+    expect([back.meta.count, back.model]).toEqual([0, undefined])
+    await d.undo(true)
+    expect(await d.part(d.meta.slides[0]?.path ?? '')).toContain('type="ctrTitle"')
+    // (the list of slides is after the lists of the masters)
+    expect(await d.part('ppt/presentation.xml')).toMatch(/<\/p:sldMasterIdLst>(<p:(notes|handout)MasterIdLst>.*?<\/p:\w+>)*<p:sldIdLst>/s)
+  })
+
+  test('says that there is no PDF of nothing, and has no titles', async () => {
+    const d = await none()
+    expect(await d.engine.call('pptx.titles', [])).toEqual([])
+    await expect(d.engine.call('pdf', [{}])).rejects.toThrow('no slides')
+  })
+})

@@ -732,6 +732,7 @@ export class Engine {
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
     const all = pres.meta.slides
+    if (!all.length) throw new Error('The presentation has no slides')
     for (const i of opts.slides ?? []) if (!all[i]) throw new Error(`No slide #${i}`)
     // hidden slides only when asked for, even when named: a list of pages does not show what was hidden
     const which = (opts.slides ?? all.map((s) => s.index)).filter((i) => opts.hidden || !all[i].hidden)

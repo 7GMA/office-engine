@@ -591,7 +591,7 @@ async function editSlide(pres: PptxPresentation, index: number, fn: (nodes: RChi
 }
 
 /** undoes / redoes the last edit (a shape edit, or a change of the slide list); returns the slide shown and its model */
-export async function undoShapes(pres: PptxPresentation, redo = false): Promise<{ index: number; model: SlideModel; meta?: PresentationMeta } | null> {
+export async function undoShapes(pres: PptxPresentation, redo = false): Promise<{ index: number; model?: SlideModel; meta?: PresentationMeta } | null> {
   const e = (redo ? pres.redoStack : pres.undoStack).pop()
   if (!e) return null
   ;(redo ? pres.undoStack : pres.redoStack).push(e)
@@ -604,7 +604,8 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
     const meta = await refreshMeta(pres)
     pres.pruneText()
     const index = Math.max(0, Math.min(meta.count - 1, e.focus?.[redo ? 1 : 0] ?? 0))
-    return { index, model: await pres.slide(index), meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }
+    // (no slide at all: the first one of an empty deck was taken back)
+    return { index, model: meta.count ? await pres.slide(index) : undefined, meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }
   }
   pres.pkg.setPart(e.path, redo ? e.after : e.before)
   if (e.gen) pres.genRestore(e.path, e.gen[redo ? 1 : 0])
@@ -1096,8 +1097,10 @@ async function presNodes(pres: PptxPresentation) {
   let lst = kidOf(root, 'sldIdLst')
   if (!lst) {
     lst = el(P + 'sldIdLst')
-    const at = root.c.findIndex((c) => isNode(c) && local(c.q) === 'sldMasterIdLst')
-    root.c.splice(at + 1, 0, lst)
+    // (after the lists of the masters, the last of them there is)
+    let at = 0
+    root.c.forEach((c, i) => isNode(c) && /^(sldMaster|notesMaster|handoutMaster)IdLst$/.test(local(c.q)) && (at = i + 1))
+    root.c.splice(at, 0, lst)
   }
   return { nodes, root, P, lst }
 }
@@ -1163,7 +1166,8 @@ async function pickLayout(pres: PptxPresentation, refSlide: string | undefined, 
   if (!want || !Object.hasOwn(LAYOUT_TYPES, want)) {
     const before = layouts.find((l) => l.path === current)
     if (before && before.type !== 'title') return current
-    want = 'content'
+    // (the first slide of a deck is a title slide)
+    want = refSlide ? 'content' : 'title'
   }
   return layouts.find((l) => LAYOUT_TYPES[want!].includes(l.type))?.path ?? current ?? layouts[0]?.path
 }

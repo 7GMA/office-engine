@@ -952,6 +952,7 @@ export const zhCn: Strings = {
   },
 
   pptx: {
+    noSlides: '没有幻灯片',
     show: '幻灯片放映',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? slide.toLocaleString(locale) : slide} 张，共 ${locale ? count.toLocaleString(locale) : count} 张`,
     slides: '幻灯片',

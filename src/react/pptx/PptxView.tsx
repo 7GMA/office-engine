@@ -358,7 +358,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // else the one a third down the view, or the first that is there whole: where many fit in the view, the third is past it
   const whole = Math.max(0, Math.ceil((scroll.y - PAD) / pitch))
   const third = Math.floor((scroll.y + size.h / 3 - PAD) / pitch)
-  const visible = Math.min(meta.count - 1, Math.max(0, topOf(whole) + slideH <= size.h ? Math.min(third, whole) : third))
+  const visible = Math.max(0, Math.min(meta.count - 1, topOf(whole) + slideH <= size.h ? Math.min(third, whole) : third))
   const current = from ? from.slide : shows(pinned) ? pinned : visible
   // (what is done to the selected shape is done where the user looks: scrolled away, it is not selected)
   const selected = selection && shows(selection.slide) ? selection : null
@@ -879,7 +879,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   const runShapes = async (slide: number, ops: ShapeOp[], selectNew = false, kept: number[] = []) => {
-    if (!ops.length) return
+    // (a deck without slides has none to write on)
+    if (!ops.length || !meta.slides[slide]) return
     editor.lastCommand.edited()
     const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
     try {
@@ -1131,6 +1132,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       resetSlides(client)
       setSlidesVer((v) => v + 1)
     }
+    // (the first slide of an empty deck taken back)
+    if (!r.model) return void viewer.setDirty(true)
     putSlide(client, r.index, r.model)
     viewer.setDirty(true)
     // the selection stays while its slide and its shapes do: the arrow keys go on moving them
@@ -1144,7 +1147,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   const slideCmd = (kind: SlideCmd, i = current) => editor.lastCommand.command(() => commands.current.slide(kind), () => slideDo(kind, i))
   const slideDo = (kind: SlideCmd, i: number) => {
-    if (kind === 'add') void slideAction({ op: 'add', after: i }, i + 1)
+    if (kind === 'add') void slideAction({ op: 'add', after: meta.count ? i : -1 }, meta.count ? i + 1 : 0)
     else if (kind === 'duplicate') void slideAction({ op: 'duplicate', index: i }, i + 1)
     else if (kind === 'delete')
       void slideAction({ op: 'delete', index: i }, Math.max(0, i - 1)).then(() => {
@@ -1587,6 +1590,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   const go = (i: number) => {
+    if (!meta.count) return
     const index = Math.max(0, Math.min(meta.count - 1, i))
     if (viewer.editable) activateSlide(index)
     const el = scrollRef.current
@@ -1642,7 +1646,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [ctl, zoom, scale])
   useEffect(() => {
     ctl?.update({
-      page: { current: current + 1, count: meta.count },
+      page: { current: Math.min(current + 1, meta.count), count: meta.count },
       outline: { kind: 'slides', items: Array.from({ length: meta.count }, (_, i) => ({ id: String(i), title: titles[i] || `${str.pptx.slide} ${meta.firstNumber + i}`, level: 0, current: i === current })) },
     })
   }, [ctl, current, meta.count, titles, str])
@@ -1657,7 +1661,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     gotoPage: (n) => go(n - 1),
     undo: () => viewer.editable && (editor.active ? editor.undo() : void undoShapes(false)),
     redo: () => viewer.editable && (editor.active ? editor.redo() : void undoShapes(true)),
-    present: () => setPresenting(current),
+    present: () => meta.count && setPresenting(current),
     format: (c) => {
       const sel = publishedSelection.current
       if (viewer.editable && editor.active && sel) editor.input.withFormatSelection(sel, () => applyPptx(editor, c))
@@ -1803,7 +1807,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (e.key !== 'F5' || e.ctrlKey || e.metaKey || e.altKey) return
     e.preventDefault()
     // (a dialog of the viewer keeps the keyboard: no show starts over it)
-    if (presenting !== null || (e.target as Element | null)?.closest?.('[role=dialog], [role=alertdialog]')) return
+    if (!meta.count || presenting !== null || (e.target as Element | null)?.closest?.('[role=dialog], [role=alertdialog]')) return
     const from = e.shiftKey ? current : 0
     // the text being typed is written first: the show has it
     stopEditing()
@@ -2047,6 +2051,25 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         >
           <div ref={slidesRef} style={{ position: 'relative', height: totalH, width: totalW }} onMouseDown={(e) => e.target === e.currentTarget && stopEditing()}>
             {slots}
+            {!meta.count && (
+              // a template often has no slide at all: an empty frame, and where it can be written the way to the first
+              <div className="de-noslides" lang={langOf(str)} style={{ top: PAD, left, width: slideW, height: slideH }}>
+                <span>{str.pptx.noSlides}</span>
+                {viewer.editable && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // (the button goes with the empty frame: the keyboard is with the slides, as after any new slide)
+                      scrollRef.current?.focus({ preventScroll: true })
+                      slideCmd('add')
+                    }}
+                  >
+                    <Icon name="plus" size={14} />
+                    {str.pptx.newSlide}
+                  </button>
+                )}
+              </div>
+            )}
             {typable && selected && (
               <textarea
                 ref={typeRef}
@@ -2068,13 +2091,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           </div>
         </div>
         {!headless && <ZoomControl zoom={zoom} effective={scale} onChange={setZoom} />}
-        {!viewer.editable && !headless && (
+        {!viewer.editable && !headless && meta.count > 0 && (
           <button type="button" lang={langOf(str)} className="de-mode de-present-btn" title={str.pptx.presentTitle.replace('⇧F5', shortcut('shift+f5', str))} onClick={() => setPresenting(current)}>
             <Icon name="present" size={14} />
             {str.pptx.present}
           </button>
         )}
-        <Status text={[str.pptx.status(meta.firstNumber + current, meta.firstNumber + meta.count - 1, str.locale), shortName(meta.slides[current]?.name)].filter(Boolean).join(' · ')} onStatus={onStatus} />
+        <Status text={meta.count ? [str.pptx.status(meta.firstNumber + current, meta.firstNumber + meta.count - 1, str.locale), shortName(meta.slides[current]?.name)].filter(Boolean).join(' · ') : str.pptx.noSlides} onStatus={onStatus} />
         {viewer.editable && (
           <PptxToolbar
             editor={editor}
@@ -2102,7 +2125,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onDistribute={shapeCmd.distribute}
             onGroup={shapeCmd.group}
             layouts={layouts}
-            onNewSlide={(layout) => void slideAction({ op: 'add', after: current, layout }, current + 1)}
+            onNewSlide={(layout) => void slideAction({ op: 'add', after: meta.count ? current : -1, layout }, meta.count ? current + 1 : 0)}
             onLayout={(layout) => void setLayout(layout)}
             onUngroup={shapeCmd.ungroup}
             onAnchor={shapeCmd.anchor}
@@ -2111,7 +2134,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onBackground={shapeCmd.background}
             onSlide={(k) => slideCmd(k)}
             onLink={askLink}
-            onPresent={(fromStart) => setPresenting(fromStart ? 0 : current)}
+            onPresent={(fromStart) => meta.count && setPresenting(fromStart ? 0 : current)}
           />
         )}
         {viewer.editable && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
