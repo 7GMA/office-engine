@@ -3,7 +3,7 @@ import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
 import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
-import { frameOfText, type Margins } from '../../core/pptx/textframe'
+import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parsePath } from '../../core/draw/path'
 import { symbolShown, symbolTyped } from '../../core/symbol'
@@ -376,7 +376,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           paddingLeft: (!p.rtl && p.marL) || undefined,
           paddingRight: (p.rtl && p.marL) || undefined,
           textIndent: p.indent || undefined,
-          paddingTop: p.spcBef || undefined,
+          paddingTop: spaceAbove(p, i) || undefined,
           paddingBottom: p.spcAft || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
