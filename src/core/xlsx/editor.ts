@@ -5358,7 +5358,8 @@ export class XlsxEditor {
     // (nor are the values listed of rows a criterion that is not set here hides)
     const out = await this.keptOut(d, f, d.filterCols)
     const zeros = new Set<string>()
-    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1, zeros)
+    const before = new Map<string, Set<string>>()
+    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1, zeros, before)
     const seen = new Map<string, { text: string; label: string; num: number }>()
     let capped = false
     for (let i = 0; i < text.length; i++) {
@@ -5381,7 +5382,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text, zeros) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text, zeros, before) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */

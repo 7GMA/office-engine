@@ -480,6 +480,19 @@ export function isDateFormat(fmt: string): boolean {
 const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
 
 /**
+ * What a number was shown as up to 0.24.0 where a last section for text took it, as if it were the one for negative
+ * numbers (`0.00;@`) or for zero (`0.00;-0.00;@`): -3 as 3. The files saved then name it so in a filter. Undefined: it
+ * was shown by a section for numbers.
+ */
+export function shownAsText(v: number, fmt: string | undefined): string | undefined {
+  if (!fmt || !(v <= 0) || !fmt.includes('@')) return undefined
+  const secs = compile(fmt)
+  const count = forNumbers(secs)
+  if (count === secs.length || secs[0].isDate || secs.some((s) => s.cond) || (count === 1 ? v === 0 : v < 0)) return undefined
+  return formatText(formatGeneral(Math.abs(v)), fmt)
+}
+
+/**
  * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
  * hours (31:12 reads 7:12), which is wrong of a duration, so the largest unit the format writes goes on counting: the
  * hours from a day on (`[h]`); where it writes none, the minutes from an hour on (`[mm]`), the seconds from a minute on.

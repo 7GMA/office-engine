@@ -20,7 +20,7 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
@@ -296,9 +296,16 @@ export class RowAttrMap extends Map<number, RowAttrs> {
  * The values of a filter as a file names them, with what the cells of its column (`text`) show now for a number that is
  * less than 0 and shows as zero (`zeros`, see `shownCol`): up to 0.24.0 that had a minus (`-0`, `-0 m2`), and is named
  * so in the files saved then. Not where cells show it with the minus still, as with the format `0;-0`.
+ *
+ * So too for what the text section of a format showed then (`before`: what that was, and what the cells show now): `3`
+ * for -3 in `0;@`. Not where another cell shows 3: the file does not say which of the two was meant.
  */
-export const withZeros = (shown: string[], text: string[], zeros: Set<string>): string[] =>
-  zeros.size ? [...new Set(shown.flatMap((v) => (v[0] === '-' && zeros.has(v.slice(1)) && !text.includes(v) ? [v, v.slice(1)] : [v])))] : shown
+export function withZeros(shown: string[], text: string[], zeros: Set<string>, before?: Map<string, Set<string>>): string[] {
+  if (!zeros.size && !before?.size) return shown
+  const now = new Set(text)
+  const more = (v: string) => (now.has(v) ? [] : [...(v[0] === '-' && zeros.has(v.slice(1)) ? [v.slice(1)] : []), ...(before?.get(v) ?? [])])
+  return [...new Set(shown.flatMap((v) => [v, ...more(v)]))]
+}
 
 /**
  * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
@@ -1594,8 +1601,9 @@ export class XlsxWorkbook {
     for (const [c, crit] of cols) {
       if (c === but || !('shown' in crit)) continue
       const zeros = new Set<string>()
-      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1, zeros)
-      const want = new Set(withZeros(crit.shown, text, zeros).map((v) => v.toLowerCase()))
+      const before = new Map<string, Set<string>>()
+      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1, zeros, before)
+      const want = new Set(withZeros(crit.shown, text, zeros, before).map((v) => v.toLowerCase()))
       for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
     }
     return pass
@@ -2183,9 +2191,9 @@ export class XlsxWorkbook {
   /**
    * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
    * where the cell is not one): what the sheet's filter compares, and lists in order. `zeros` gets what those below 0
-   * show that show as zero does.
+   * show that show as zero does; `before` what the text section of a format showed up to 0.24.0 (see `withZeros`).
    */
-  async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>): Promise<{ text: string[]; num: Float64Array }> {
+  async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>, before?: Map<string, Set<string>>): Promise<{ text: string[]; num: Float64Array }> {
     const n = Math.max(0, r1 - r0 + 1)
     const text = new Array<string>(n).fill('')
     const num = new Float64Array(n).fill(NaN)
@@ -2209,6 +2217,9 @@ export class XlsxWorkbook {
           if (!zeroAs.has(xf.numFmt)) zeroAs.set(xf.numFmt, formatValue(0, xf.numFmt, this.date1904).text)
           if (zeroAs.get(xf.numFmt) === text[i]) zeros.add(text[i])
         }
+        // (one that shows nothing now is no longer told from an empty cell)
+        const was = before && text[i] ? shownAsText(num[i], xf.numFmt) : undefined
+        if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
       else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'

@@ -3,7 +3,9 @@ import { describe, expect, test } from 'bun:test'
 import { OdfStyles, parseOdfXml } from '../src/core/legacy/odf/common'
 import { excelFormat } from '../src/core/legacy/odf/ods-format'
 import { evaluateFormula } from '../src/core/xlsx/formula'
-import { formatText, formatValue } from '../src/core/xlsx/numfmt'
+import { formatText, formatValue, shownAsText } from '../src/core/xlsx/numfmt'
+import type { FilterValues } from '../src/core/xlsx/types'
+import { book, openBook, rows, unzip } from './xlsx-builder'
 
 const f = (v: number, fmt: string) => formatValue(v, fmt).text
 const text = (v: number, fmt: string) => evaluateFormula(`TEXT(${v},"${fmt.replace(/"/g, '""')}")`, { provider: { value: () => null, bounds: () => ({ rows: 0, cols: 0 }), hasSheet: () => true }, r: 0, c: 0 })
@@ -91,5 +93,39 @@ describe('a number format with a section for text', () => {
     expect([withText, f(-300, withText), f(-50, withText), f(20, withText)]).toEqual(['[<-100]0.0;@', '-300.0', '-50', '20'])
     // (without `@` the section takes the sign away: it is written)
     for (const fmt of [code('<number:text>none</number:text>'), code(digits, 'number-style')]) expect([fmt, f(-300, fmt)]).toEqual([fmt, '-300.0'])
+  })
+})
+
+describe('a filter that a file saved up to 0.24.0 names by what was shown then', () => {
+  /** which values are let through when a filter is set on the other column, and what is ticked in the list of this one */
+  const after = async (code: string, values: number[], named: string) => {
+    const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="170" formatCode="${code}"/></numFmts><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf/><xf numFmtId="170" applyNumberFormat="1"/></cellXfs></styleSheet>`
+    const tail = `<autoFilter ref="A1:B${values.length + 1}"><filterColumn colId="0"><filters><filter val="${named}"/></filters></filterColumn></autoFilter>`
+    const { engine } = await openBook(await book({ sheets: [{ name: 'S', rows: rows([['Change', 'Row'], ...values.map((v) => [{ s: 1, v }, 1])]), tail }], styles }))
+    const { shown } = (await engine.call('xlsx.filterValues', [0, 0])) as FilterValues
+    await engine.call('xlsx.sheetOp', [0, { op: 'filterBy', col: 1, shown: ['1'] }])
+    const xml = await (await unzip((await engine.call('save', [])) as Blob)).text('xl/worksheets/sheet1.xml')
+    const hidden = new Set([...xml.matchAll(/<row [^>]*>/g)].filter(([t]) => t.includes('hidden="1"')).map(([t]) => Number(/ r="(\d+)"/.exec(t)![1]) - 2))
+    return { shown, through: values.filter((_, i) => !hidden.has(i)) }
+  }
+
+  test.each([
+    ['0;@', '3', ['3', '-3'], [-3]],
+    ['0.00;@', '3', ['3', '-3.00'], [-3]],
+    ['0.00;@', '1234.5', ['1234.5', '-1234.50'], [-1234.5]],
+    ['0;@&quot; m&quot;', '3 m', ['3 m', '-3'], [-3]],
+    ['0.00;-0.00;@', '0', ['0', '0.00'], [0]],
+  ])('in %s, %s, still finds its rows', async (code, named, shown, through) => {
+    expect(await after(code, [5, -3, 0, -1234.5, 7], named)).toEqual({ shown, through })
+  })
+  test('is taken as it stands where a cell shows that now', async () => {
+    expect(await after('0;@', [5, -3, 3], '3')).toEqual({ shown: ['3'], through: [3] })
+    expect(await after('0;@', [5, -3, 7], '-3')).toEqual({ shown: ['-3'], through: [-3] })
+    // (nor is a number that nothing is shown of let through with the empty cells)
+    expect((await after(';@', [5, -3], '3')).shown).toEqual(['3'])
+  })
+  test('only a number that the section for text took was shown so', () => {
+    expect([shownAsText(-3, '0;@'), shownAsText(0, '0;-0;@')]).toEqual(['3', '0'])
+    for (const [v, fmt] of [[3, '0;@'], [0, '0;@'], [-3, '0;-0;@'], [-3, '0;-0;0;@'], [-3, '[<0]0;@'], [-3, 'h:mm;@'], [-3, '@'], [-3, '0']] as const) expect(shownAsText(v, fmt)).toBeUndefined()
   })
 })
