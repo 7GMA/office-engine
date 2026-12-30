@@ -621,6 +621,15 @@ describe('a link on a picture is saved with it (#1193)', () => {
     expect(text).toBe(`<p>a <a href="https://example.org/">${pic}</a> b</p>`)
   })
 
+  test('a link added on a picture in an <a name>, a place without an address', async () => {
+    const src = `<p>a <a name="x">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    imgOf(blocks).href = 'https://example.org/'
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a <a name="x"><a href="https://example.org/">${pic}</a></a> b</p>`)
+  })
+
   test('the address of a picture link is changed where it stands', async () => {
     const src = `<p>a <a href="https://old.example/" title="t">${pic}</a> b</p>`
     const blocks = await blocksOf(src)

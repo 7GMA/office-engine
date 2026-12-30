@@ -774,12 +774,13 @@ class Writer {
   /** the elements around a picture that give it the link `href` (`''`: none): its links are taken out, its link's address
    * is changed or one is made; what else is around it stays, a web page gives a picture no other look */
   linkChain(chain: LElement[], href: string): LElement[] {
-    const links = chain.filter((el) => el.tagName === 'A')
-    if (!href) return links.length ? chain.filter((el) => el.tagName !== 'A') : chain
-    if (links.some((el) => el.getAttribute('href') !== null && withoutControls(safeHref(el.getAttribute('href')!.trim()) ?? '') === href)) return chain
+    // (an `<a name>` without an address is a place, not a link)
+    const links = chain.filter((el) => el.tagName === 'A' && el.getAttribute('href') !== null)
+    if (!href) return links.length ? chain.filter((el) => !links.includes(el)) : chain
+    if (links.some((el) => withoutControls(safeHref(el.getAttribute('href')!.trim()) ?? '') === href)) return chain
     if (!links.length) return [...chain, this.make('a', ` href="${escAttr(href)}"`)]
     return chain.map((el) => {
-      if (el.tagName !== 'A' || el.getAttribute('href') === null) return el
+      if (!links.includes(el)) return el
       const attrs = this.without(el).slice(2, -1).replace(ATTR_NAME, (m, n: string) => (n.toLowerCase() === 'href' ? `${n}="${escAttr(href)}"` : m))
       return this.make('a', attrs)
     })
