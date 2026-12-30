@@ -3240,7 +3240,7 @@ function store(d: SheetData, key: number, v: Value): boolean {
     t = T_BOOL
     val = v ? 1 : 0
   } else if (v === null) {
-    // (what a query found empty: see `ArrayV.blanks`)
+    // (what a query found empty: see `Ev.blanks`)
     t = T_EMPTY
     val = ''
   } else if (v.length > MAX_CELL_TEXT) {

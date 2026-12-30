@@ -383,6 +383,7 @@ function ofOneKind(rows: Value[][], w: number): Value[][] {
 }
 
 function query(a: Val[], ev: Ev): Val {
+  ev.blanks = true
   const src = a[0]
   if (src instanceof UnionV) throw ERR.VALUE
   const data = ev.toArray(src)
@@ -457,7 +458,7 @@ function query(a: Val[], ev: Ev): Val {
   const out: Value[][] = result.map((r) => r.out)
   if (head.some(Boolean)) out.unshift(head)
   if (!out.length) throw ERR.NA
-  return new ArrayV(out, true)
+  return new ArrayV(out)
 }
 
 /** order of two values in a query: nothing first, then by kind and value */

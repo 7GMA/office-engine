@@ -79,6 +79,27 @@ test('a query that gives one empty value, as an array formula, and in other func
   expect(await o.shown(0, 0, 7)).toBe('0')
 })
 
+test('it stays empty through what the formula does with it', async () => {
+  const o = await openBook(await staff())
+  // (an error makes IFERROR a new array of what it is given)
+  await o.set(0, 'C2', '=1/0')
+  const at4 = async (f: string) => {
+    await o.set(0, 'H1', f)
+    return (await grid(o, 'H1', 6, 2)).find((row) => row[0] === 'Cid')
+  }
+  const q = 'QUERY(A1:C6,"select A,B",1)'
+  for (const f of [q, `IFERROR(${q},"")`, `IFERROR(QUERY(A1:C6,"select A,B,C",1),"e")`, `IFNA(${q},"")`, `SORT(${q},1,TRUE)`, `VSTACK(${q})`, `HSTACK(${q})`, `TAKE(${q},5)`, `FILTER(${q},{1;1;1;1;1;1})`, `CHOOSECOLS(${q},1,2)`, `UNIQUE(${q})`, `LET(x,${q},x)`, `ARRAYFORMULA(${q})`, `IF({1},${q})`]) expect([f, await at4('=' + f)]).toEqual([f, ['Cid', '']])
+  await o.set(0, 'H1', '=TRANSPOSE(QUERY(A1:C6,"select B,A",1))')
+  expect(await o.shown(0, 0, 10)).toBe('')
+  await o.set(0, 'H1', `=INDEX(${q},4,2)`)
+  expect(await grid(o, 'H1', 1, 1)).toEqual([['']])
+  // an arithmetic takes it as 0, as an empty cell, and a formula without a query gives 0 for one
+  await o.set(0, 'H1', `=INDEX(${q},4,2)+0`)
+  expect(await grid(o, 'H1', 1, 1)).toEqual([['0']])
+  await o.set(0, 'H1', '=IFERROR(SORT(A2:B6,1),"")')
+  expect((await grid(o, 'H1', 3, 2))[2]).toEqual(['Cid', '0'])
+})
+
 test('a text in a column of numbers is an empty cell of the result (#1358)', async () => {
   const o = await openBook(await staff())
   await o.set(0, 'C4', 'n/a')

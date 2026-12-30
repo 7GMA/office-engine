@@ -21,11 +21,7 @@ export class RangeV {
 
 /** In-memory array (array constants and array-evaluated results). Always at least 1x1. */
 export class ArrayV {
-  /** `blanks`: what is empty in it leaves a cell empty (QUERY), and is no 0 there as in the result of other functions */
-  constructor(
-    readonly data: Value[][],
-    readonly blanks = false,
-  ) {}
+  constructor(readonly data: Value[][]) {}
   get h(): number {
     return this.data.length
   }
