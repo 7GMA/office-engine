@@ -173,7 +173,7 @@ describe('concurrent typing in cells while another pastes cells over them or cut
     )
   }
 
-  async function wiredRoom() {
+  async function wiredRoom(custom?: Blob) {
     const [{ startCollab }, { docxHost }, { CollabHub }, { DocumentClient }, { BlobSource }, { ZipArchive }, { Wire }] = await Promise.all([
       import('../src/collab'),
       import('../src/collab/docx-host'),
@@ -183,7 +183,7 @@ describe('concurrent typing in cells while another pastes cells over them or cut
       import('../src/core/zip'),
       import('./collab-fuzz-lib'),
     ])
-    const src = await doc()
+    const src = custom ?? (await doc())
     const hub = new CollabHub()
     const wires = [new Wire(hub), new Wire(hub)]
     const open = async (name: string, wire: InstanceType<typeof Wire>) => {
@@ -308,5 +308,98 @@ describe('concurrent typing in cells while another pastes cells over them or cut
       }
     })
   }
+
+  test('pasting a row with a different picture replaces the existing picture', async () => {
+    const { bareDocx, para } = await import('./docx-builder')
+    const PNG_A = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    const PNG_B = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const pic = (rid: string, id: number, name: string) =>
+      `<w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp:extent cx="914400" cy="914400"/><wp:docPr id="${id}" name="${name}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="${name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+    const tc = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+    const src = await bareDocx(
+      `${para('above')}<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${[
+        row(tc(pic('rIdA', 1, 'PicA')), tc(para('k'))),
+        row(tc(pic('rIdB', 2, 'PicB')), tc(para('k'))),
+      ].join('')}</w:tbl>${para('below')}`,
+      {
+        files: {
+          'word/media/a.png': Uint8Array.from(atob(PNG_A), (c) => c.charCodeAt(0)),
+          'word/media/b.png': Uint8Array.from(atob(PNG_B), (c) => c.charCodeAt(0)),
+        },
+        rels:
+          '<Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>' +
+          '<Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/b.png"/>',
+        types: '<Default Extension="png" ContentType="image/png"/>',
+      },
+    )
+    const r = await wiredRoom(src)
+    try {
+      const [ann] = r.copies
+      const targetAt = (blocks: Block[], ri: number) => {
+        const tbl = blocks.find((b) => b.t === 'tbl')!
+        const p = tbl.rows[ri].cells[0].blocks[0]
+        const img = p.t === 'p' ? p.runs.find((x) => x.t === 'img') : undefined
+        return img?.t === 'img' ? img.target : undefined
+      }
+      const targetA = targetAt(ann.st.blocks, 0)
+      const targetB = targetAt(ann.st.blocks, 1)
+      expect(targetA).toBeTruthy()
+      expect(targetB).toBeTruthy()
+      expect(targetA).not.toBe(targetB)
+
+      const dt = clipboard('')
+      ann.ed.copy(at('1.1.0.0', 0, '1.1.1.0', 1), dt, false)
+      ann.ed.pasteRich(at('1.0.0.0', 0), dt)
+      await r.idle()
+      await r.flush([0, 1])
+      const after = await r.same()
+      expect(targetAt(after, 0)).toBe(targetB)
+
+      ann.ed.undo()
+      await r.idle()
+      await r.flush([0, 1])
+      expect(targetAt(await r.same(), 0)).toBe(targetA)
+    } finally {
+      r.close()
+    }
+  })
+
+  test('pasting plain text over identically worded bold text from the file replaces its formatting', async () => {
+    const { bareDocx, para } = await import('./docx-builder')
+    const tc = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+    const src = await bareDocx(
+      `${para('above')}<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${[
+        row(tc('<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Total</w:t></w:r></w:p>'), tc(para('k'))),
+        row(tc('<w:p><w:r><w:t>Total</w:t></w:r></w:p>'), tc(para('k'))),
+      ].join('')}</w:tbl>${para('below')}`,
+    )
+    const r = await wiredRoom(src)
+    try {
+      const [ann] = r.copies
+      const isBold = (blocks: Block[], ri: number) => {
+        const tbl = blocks.find((b) => b.t === 'tbl')!
+        const p = tbl.rows[ri].cells[0].blocks[0]
+        const run = p.t === 'p' ? p.runs.find((x) => x.t === 'text' && x.text === 'Total') : undefined
+        return !!(run?.t === 'text' && run.s?.b)
+      }
+      expect(isBold(ann.st.blocks, 0)).toBe(true)
+      expect(isBold(ann.st.blocks, 1)).toBe(false)
+
+      const dt = clipboard('')
+      ann.ed.copy(at('1.1.0.0', 0, '1.1.1.0', 1), dt, false)
+      ann.ed.pasteRich(at('1.0.0.0', 0), dt)
+      await r.idle()
+      await r.flush([0, 1])
+      const after = await r.same()
+      expect(isBold(after, 0)).toBe(false)
+
+      ann.ed.undo()
+      await r.idle()
+      await r.flush([0, 1])
+      expect(isBold(await r.same(), 0)).toBe(true)
+    } finally {
+      r.close()
+    }
+  })
 })
 

@@ -794,6 +794,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   private locate(pid: number): { list: Block[]; index: number; pa: string; p: Paragraph }[] {
+    if (this.host) return this.ed.locate(pid).map((l) => ({ ...l, p: l.list[l.index] as Paragraph }))
     const out: { list: Block[]; index: number; pa: string; p: Paragraph }[] = []
     this.st.blocks.forEach((b, bi) => {
       if (b.t === 'p') {
@@ -1644,7 +1645,8 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   /** a remembered place in the current model; undefined: its paragraph is gone */
   private now(d: Place): Pos | undefined {
-    const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
+    const locs = this.locate(d.pid)
+    const l = locs[d.k] ?? locs[0]
     if (!l) return undefined
     const now = runsText(l.p.runs as RRun[])
     return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
