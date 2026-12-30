@@ -8,7 +8,7 @@
  */
 import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { changeCase, child, children, descendants, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
+import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
@@ -1071,8 +1071,8 @@ export class OdtConverter implements DrawHost, TableHost {
     // ODF margins reach the header / footer; Word's reach the body
     const hp = l.header
     const fp = l.footer
-    const hh = hasH ? (toPt(hp['svg:height']) ?? toPt(hp['fo:min-height']) ?? 0) + (toPt(hp['fo:margin-bottom']) ?? 0) : 0
-    const fh = hasF ? (toPt(fp['svg:height']) ?? toPt(fp['fo:min-height']) ?? 0) + (toPt(fp['fo:margin-top']) ?? 0) : 0
+    const hh = hasH ? headerDepth(hp, 'fo:margin-bottom', this.pkg.heightsIncludeSpace) : 0
+    const fh = hasF ? headerDepth(fp, 'fo:margin-top', this.pkg.heightsIncludeSpace) : 0
     const top = l.mt + hh
     const bottom = l.mb + fh
     const header = hasH ? l.mt : Math.min(36, l.mt / 2)

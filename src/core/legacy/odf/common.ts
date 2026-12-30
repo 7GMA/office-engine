@@ -471,6 +471,15 @@ export class OdfPackage {
     return this.zip.has(path) ? this.zip.bytes(path) : undefined
   }
 
+  /**
+   * LibreOffice and OpenOffice write the space between a header and the body into the header's height as well as on
+   * its own; others are read as XSL-FO says, the space beside the height.
+   */
+  get heightsIncludeSpace(): boolean {
+    const generator = child(child(this.meta, 'office:meta'), 'meta:generator')
+    return !!generator && /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(textContent(generator))
+  }
+
   /** a config:config-item of settings.xml by name (the first found, for the first view) */
   setting(name: string): string | undefined {
     for (const it of descendants(this.settings, 'config:config-item')) if (it.attrs['config:name'] === name) return textContent(it)
@@ -530,4 +539,11 @@ export function tabStops(el: ONode): Tab[] {
     else if (lstyle && lstyle !== 'none') tab.leader = lstyle === 'solid' ? 'underscore' : lstyle === 'dash' || lstyle === 'long-dash' ? 'hyphen' : 'dot'
     return [tab]
   })
+}
+
+/** how far a header or footer reaches into the page (pt): its height with the space toward the body */
+export function headerDepth(props: Record<string, string>, space: 'fo:margin-bottom' | 'fo:margin-top', included: boolean): number {
+  const height = toPt(props['svg:height']) ?? toPt(props['fo:min-height']) ?? 0
+  const gap = toPt(props[space]) ?? 0
+  return included ? Math.max(height, gap) : height + gap
 }
