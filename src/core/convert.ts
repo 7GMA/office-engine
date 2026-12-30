@@ -4,6 +4,7 @@
  */
 import type { Fresh } from './blank'
 import { officeHex } from './color'
+import { dateColumns, dateFormat, readDate, type DateColumns, type DateOptions } from './date-columns'
 import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
@@ -56,9 +57,9 @@ interface SampleRow {
 
 /**
  * The first rows of `text` with `sep` between their fields, quotes read as `parseCsv` reads them; empty lines are left
- * out. `cut`: the text goes on, so what it ends in the middle of is no row.
+ * out. `cut`: the text goes on, so what it ends in the middle of is no row. `most`: how many rows at most.
  */
-function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
+function sampleRows(text: string, sep: string, cut: boolean, most = SEPARATOR_ROWS, rest?: (from: number) => void): SampleRow[] {
   const rows: SampleRow[] = []
   let fields: string[] = []
   let field = ''
@@ -74,7 +75,7 @@ function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
     fields = []
     field = ''
   }
-  for (let i = from; i < text.length && rows.length < SEPARATOR_ROWS; i++) {
+  for (let i = from; i < text.length && rows.length < most; i++) {
     const ch = text[i]
     if (quoted) {
       if (ch !== '"') field += ch
@@ -90,8 +91,33 @@ function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
       from = i + 1
     } else field += ch
   }
-  if (!cut && rows.length < SEPARATOR_ROWS && from < text.length) end(text.length)
+  if (!cut && rows.length < most && from < text.length) end(text.length)
+  rest?.(from)
   return rows
+}
+
+/** where the last row that `text` has whole ends, read as `sampleRows` reads them; it begins with a row */
+function rowsEnd(text: string, sep: string): number {
+  if (!text.includes('"')) return Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
+  const sign = sep.charCodeAt(0)
+  let from = 0
+  let quoted = false
+  let start = true
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (quoted) {
+      if (ch !== 34) continue
+      if (text.charCodeAt(i + 1) === 34) i++
+      else quoted = false
+    } else if (ch === 34 && start) {
+      quoted = true
+      start = false
+    } else if (ch === 10 || ch === 13) {
+      from = i + 1
+      start = true
+    } else start = ch === sign
+  }
+  return from
 }
 
 /** tab, semicolon or comma, by which the first row has most of. A line break in a quoted field does not end that row. */
@@ -371,16 +397,55 @@ export interface FieldSigns {
   decimalComma: boolean
   /** the file's decimal mark is the comma, and a point between groups of three digits is its thousands separator; else a comma is */
   pointGroups: boolean
+  /** its columns of dates (see `date-columns.ts`), where it has any */
+  dates?: DateColumns
+}
+
+/** the number format `id` (from 1) of the cells of a text file: of `FIELD_FORMATS`, then of its columns of dates */
+export const fieldFormat = (id: number, signs?: Pick<FieldSigns, 'dates'>): string =>
+  id <= FIELD_FORMATS.length ? FIELD_FORMATS[id - 1] : signs!.dates!.formats[id - 1 - FIELD_FORMATS.length]
+
+/** what `fieldSigns` is told beside the text */
+export interface SignOptions extends DateOptions {
+  /** the characters at the start of the sample that are no row: the `sep=` line */
+  skip?: number
 }
 
 /**
- * The signs of a text file, for reading it and for writing it again (`FormReader`). `cut`: `sample` is the start of a
+ * The signs of a text file (and its columns of dates), for reading it and for writing it again (`FormReader`). `cut`: `sample` is the start of a
  * longer text, and may end inside a field.
  */
-export const fieldSigns = (sep: string, sample: string, cut = false): FieldSigns => {
+export const fieldSigns = (sep: string, sample: string, cut = false, opts: SignOptions = {}): FieldSigns => {
   // (a `;` file is one of a comma-decimal country, unless its numbers say the point is the decimal mark)
   const comma = sep === ';'
-  return { decimalComma: comma, pointGroups: comma && !writesPoint(sample, cut) }
+  const pointGroups = comma && !writesPoint(sample, cut)
+  const rows = sampleRows(sample.slice(opts.skip ?? 0, SIGNS_SAMPLE), sep, cut || sample.length > SIGNS_SAMPLE, Infinity).map((r) => r.fields)
+  return { decimalComma: comma, pointGroups, dates: dateColumns(rows, pointGroups, FIELD_FORMATS.length, opts) }
+}
+
+/** a date between slashes, dashes or points with a number above 12 before its year */
+const SAYS_ORDER = /(?<!\d)(?:(?:1[3-9]|[23]\d)([-./])\d\d?\1|\d\d?([-./])(?:1[3-9]|[23]\d)\2)\d\d/
+
+/**
+ * The rows of a text file of which one may say the order of day and month (`orderIn`), a piece of it at a time. `push`
+ * takes the next piece (`end`: the last one) and gives those of the rows it ends, with what each is long in the file;
+ * `left`: how much is held of a row not ended.
+ */
+export function datedRows(sep: string): { push: (text: string, end: boolean) => { fields: string[]; length: number }[]; left: () => number } {
+  let left = ''
+  return {
+    left: () => left.length,
+    push: (piece, end) => {
+      const text = left + piece
+      // (few rows of a file say it: the others are not taken apart)
+      let from = end ? text.length : 0
+      const says = SAYS_ORDER.test(text)
+      if (!says && !end) from = rowsEnd(text, sep)
+      const rows = says ? sampleRows(text, sep, !end, Infinity, (at) => (from = end ? text.length : at)) : []
+      left = text.slice(from)
+      return rows.map((r) => ({ fields: r.fields, length: r.raw.length }))
+    },
+  }
 }
 
 /** how much of a file says which decimal mark it has: the same part for everyone who reads it */
@@ -536,9 +601,11 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
 }
 
 /** Value written for a CSV field: numbers (but not codes like "007") and booleans keep their type. */
-function cellXml(ref: string, v: string, decimalComma: boolean, signs?: FieldSigns, styles?: Map<number, number>): string {
+function cellXml(ref: string, v: string, c: number, decimalComma: boolean, signs?: FieldSigns, styles?: Map<number, number>): string {
   if (v === '') return ''
-  const form = signs ? fieldForm(v, signs) : undefined
+  const column = signs?.dates?.cols[c]
+  const date = column ? readDate(v, column) : NaN
+  const form = !Number.isNaN(date) ? { k: date, fmt: dateFormat } : signs ? fieldForm(v, signs) : undefined
   const k = form ? form.k : fieldValue(v, decimalComma)
   let style = 0
   if (form?.fmt) {
@@ -579,7 +646,8 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
   let sheetTags = ''
   // the formats of a text file's fields that cells take, by their place in `FIELD_FORMATS`, in the order they are
   // first taken; all of them where there are no rows: a workbook the rows of the file are then read into
-  const taken = new Map<number, number>(signs && !list.some((s) => s.rows.length) ? FIELD_FORMATS.map((_, i) => [i + 1, i + 1]) : [])
+  const every = FIELD_FORMATS.length + (signs?.dates?.formats.length ?? 0)
+  const taken = new Map<number, number>(signs && !list.some((s) => s.rows.length) ? Array.from({ length: every }, (_, i) => [i + 1, i + 1]) : [])
   list.forEach((sheet, idx) => {
     const n = idx + 1
     const name = uniqueSheetName(sheet.name ?? '', used, `Sheet${n}`)
@@ -590,7 +658,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
     sheet.rows.forEach((row, r) => {
       let cells = ''
       row.forEach((v, c) => {
-        cells += cellXml(colName(c) + (r + 1), v, decimalComma, signs, taken)
+        cells += cellXml(colName(c) + (r + 1), v, c, decimalComma, signs, taken)
         const len = v.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
         if (len > (widths[c] ?? 0)) widths[c] = len
       })
@@ -610,7 +678,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
     )
   })
   wb.rel('styles', 'styles.xml')
-  const formats = Array.from(taken.keys(), (f) => FIELD_FORMATS[f - 1])
+  const formats = Array.from(taken.keys(), (f) => fieldFormat(f, signs))
   pack.addMain(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets>${sheetTags}</sheets></workbook>`)
   pack.add(
     'xl/styles.xml',
@@ -634,11 +702,18 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
 /**
  * Builds a one-sheet workbook from rows of text.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
+ * `dates`: the order of day and month (`dateOrder`), or, for a workbook without rows that a file is then read into, the
+ * columns of dates found in that file, whose formats it gets too.
  */
-export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false): Promise<Blob> {
+export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false, dates?: DateOptions | DateColumns): Promise<Blob> {
+  const sep = decimalComma ? ';' : ','
+  // (the start of the text the rows came from, so far as they tell it: what the file is read by when it streams)
   let sample = ''
-  for (let r = 0; decimalComma && r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].join(';') + '\n'
-  const signs = fieldSigns(decimalComma ? ';' : ',', sample)
+  let r = 0
+  for (; r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].map((v) => (needsQuotes(v, sep) ? inQuotes(v) : v)).join(sep) + '\n'
+  const found = dates && 'formats' in dates ? dates : undefined
+  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : { ...(dates as DateOptions | undefined), further: rows })
+  if (found) signs.dates = found
   return sheetsToXlsx([{ name, rows }], signs.decimalComma, undefined, signs)
 }
 

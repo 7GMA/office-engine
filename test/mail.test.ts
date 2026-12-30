@@ -691,6 +691,29 @@ describe('mail: the document', () => {
     expect(runs.find((r) => r.text === 'Hello there')!.s.shd).toBeUndefined()
   })
 
+  test('the text stands where the message puts it: text-align, align, <center>, in cells too (#1363)', async () => {
+    const show = (b: Block): unknown => (b.t === 'tbl' ? b.rows.map((r) => r.cells.map((c) => c.blocks.map(show).join('/'))) : `${(b as Paragraph).ps.align ?? ''}:${textOf(b)}`)
+    const read = async (html: string) => {
+      const { blocks } = await open(eml(['From: a@x.org', 'Subject: S', 'Content-Type: text/html'], `<p>FROM HERE</p>${html}`), 'a.eml')
+      return blocks.slice(blocks.findIndex((b) => b.t === 'p' && textOf(b) === 'FROM HERE') + 1).map(show)
+    }
+    expect(await read('<p style="text-align:center">a</p><p align="right">b</p><center>c<p>d</p></center><div align=justify>e</div><p style="text-align:end">f</p>g')).toEqual(['center:a', 'right:b', 'center:c', 'center:d', 'justify:e', 'right:f', ':g'])
+    expect(await read('<center><h2>h</h2><ul><li>i</li></ul><p align=left>j</p></center>k')).toEqual(['center:h', 'center:i', 'left:j', ':k'])
+    expect(await read('<table><tr><th>Item</th><th align=left>Price</th></tr><tr><td>Chair</td><td style="text-align:right">1</td></tr><tr align=center><td>Desk</td><td align="right">2</td></tr></table>')).toEqual([
+      [['center:Item', 'left:Price'], [':Chair', 'right:1'], ['center:Desk', 'right:2']],
+    ])
+    // the cells of a table that lays the page out; a table's own `align` moves the table, not its text
+    expect(await read('<table align=center width=600><tr><td align=center><table><tr><td>x</td></tr></table>under</td></tr><tr><td style="text-align:right">foot</td></tr></table>after')).toEqual([[[':x']], 'center:under', 'right:foot', ':after'])
+  })
+
+  test('in a message with a doctype a table goes on as the text around it is aligned, in one without it starts anew, as in a browser', async () => {
+    for (const [doctype, align] of [['', undefined], ['<!DOCTYPE html>', 'center'], ['\r\n<!-- made by hand --><!doctype HTML PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN">', 'center']] as const) {
+      const { blocks } = await open(eml(['From: a@x.org', 'Subject: S', 'Content-Type: text/html'], `${doctype}<html><body><center><table><tr><td>a</td><td>b</td></tr></table></center></body></html>`), 'a.eml')
+      const cell = tables(blocks).at(-1)!.rows[0].cells[0].blocks[0] as Paragraph
+      expect([textOf(cell), cell.ps.align]).toEqual(['a', align])
+    }
+  })
+
   test('tables of a body as Word reads them: two in a row kept apart, one of no rows left out, an equation in a cell declared', async () => {
     const html = '<table border=1><tr><td>a</td></tr></table><table></table><table border=1><tr><td>b <math><annotation encoding="application/x-tex">x^2</annotation></math></td></tr></table>'
     const { docx } = await openMail(eml(['From: a@x.org', 'Subject: Tables', 'Content-Type: text/html'], html), 'eml')

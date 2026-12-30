@@ -476,8 +476,21 @@ export function isDateFormat(fmt: string): boolean {
   return compile(fmt)[0].isDate
 }
 
-/** how many of the sections of a format are for numbers: in a date's, a last one with `@` is for text (`h:mm;@`, as Excel writes them) */
-const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[0].isDate && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
+/** how many of the sections of a format are for numbers: a last one with `@` is for text (`0.00;@`, `h:mm;@`) */
+const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
+
+/**
+ * What a number was shown as up to 0.24.0 where a last section for text took it, as if it were the one for negative
+ * numbers (`0.00;@`) or for zero (`0.00;-0.00;@`): -3 as 3. The files saved then name it so in a filter. Undefined: it
+ * was shown by a section for numbers.
+ */
+export function shownAsText(v: number, fmt: string | undefined): string | undefined {
+  if (!fmt || !(v <= 0) || !fmt.includes('@')) return undefined
+  const secs = compile(fmt)
+  const count = forNumbers(secs)
+  if (count === secs.length || secs[0].isDate || secs.some((s) => s.cond) || (count === 1 ? v === 0 : v < 0)) return undefined
+  return formatText(formatGeneral(Math.abs(v)), fmt)
+}
 
 /**
  * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
@@ -1195,10 +1208,15 @@ export function numberShown(text: string, fmt: string | undefined, signs: ShownS
 /**
  * Whether section `sec` of a format with conditions is for negative numbers alone: by its own condition, or as what is
  * left after `[>=0]`. It writes the sign itself then, as the second section of a plain format does. (Not what is left
- * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is.
+ * after two conditions, nor after `[>0]`: the minus is put there.) A number shown by `@` is shown as it is.
+ *
+ * The first section keeps the minus where none but one for text follows it (`[<0]0;@`), and where it is the word General
+ * and nothing else (`[<0]General`): both recorded in Excel 16, https://github.com/XLibur/ExcelNumberFormat/pull/33.
  */
-function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
+function negativeAlone(sec: Section, secs: Section[]): boolean {
   if (sec.toks.some((t) => t.k === 'text')) return false
+  const [first, second] = secs
+  if (sec === first && forNumbers(secs) === 1 && (second || (sec.toks.length === 1 && sec.toks[0].k === 'general' && sec.toks[0].fill === undefined && sec.lcid === undefined))) return false
   const { cond } = sec
   if (cond) return cond.op === '<' ? cond.v <= 0 : (cond.op === '<=' || cond.op === '=') && cond.v < 0
   return sec === second && first.cond?.op === '>=' && first.cond.v === 0
@@ -1223,8 +1241,11 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, signs:
     // (one whose condition does not hold is taken where nothing else is: it is not for this number)
     if (v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs)) val = -v
   } else {
-    const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
-    if (idx === null) return { text: '' }
+    const count = forNumbers(secs)
+    const idx = pickSection(v, count, (i) => !secs[i].toks.length)
+    // (`;@` hides a number too; a section of a color alone, `[Red];@`, shows it as General does: recorded in Excel 16,
+    // ConditionTests of the project named below)
+    if (idx === null || (count === 1 && secs.length > 1 && !secs[0].toks.length && !secs[0].color)) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
   }

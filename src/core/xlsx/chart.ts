@@ -182,6 +182,8 @@ export interface ChartSeries {
   /** its line is a curve; undefined: the file does not say (a scatter chart's style does then) */
   smooth?: boolean
   invertIfNegative: boolean
+  /** the outline of an inverted bar that has none of its own (absent: in the series' color) */
+  invertLine?: string
   points: Record<number, ChartPoint>
   labels?: DataLabels
   /** a label text per point from a range of cells (`c15:datalabelsRange`) */
@@ -922,6 +924,9 @@ interface SeriesCtx {
   markers: boolean
   /** a 3D group: its lines are ribbons, filled */
   three: boolean
+  /** a bar chart of one series on a slide, and there the outline of an inverted bar */
+  barOfSlide?: boolean
+  invertLine?: string
 }
 
 async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolean, sc: SeriesCtx): Promise<ChartSeries> {
@@ -1067,7 +1072,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     marker,
     ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
-    invertIfNegative: on(kid(ser, 'invertIfNegative')),
+    invertIfNegative: on(kid(ser, 'invertIfNegative'), sc.barOfSlide),
+    ...(sc.invertLine ? { invertLine: sc.invertLine } : {}),
     points,
     labels,
     ...(labelRange ? { labelRange } : {}),
@@ -1230,6 +1236,11 @@ export interface ChartOptions {
   clrMap?: Record<string, string>
   /** a chart area the file says nothing about shows what is behind it (on a slide), not a white box */
   clear?: boolean
+  /**
+   * the chart is a presentation's: PowerPoint takes `c:varyColors` and `c:invertIfNegative` of a bar chart of one
+   * series as on when they are left out (which Excel is not known to)
+   */
+  slides?: boolean
 }
 
 /**
@@ -1279,13 +1290,14 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const grouping = val(kid(g, 'grouping'), type === 'bar' ? 'clustered' : 'standard') as Grouping
     const radarStyle = type === 'radar' ? val(kid(g, 'radarStyle'), 'marker') : undefined
     const series: ChartSeries[] = []
-    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut') && variesColors(type, count)
+    const barOfSlide = !!opts.slides && type === 'bar' && count === 1
+    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || barOfSlide) && variesColors(type, count)
     // a line chart marks its points unless it says not to; a scatter chart of style line or smooth has no markers
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex

@@ -68,6 +68,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * file-menu / open / about / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * save="host" (the page receives the saved file, by the `save` event, in place of a download),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
+ * date-order ("dmy" | "mdy": which comes first in the dates of a CSV / TSV file that does not say it; see DocViewer `dateOrder`);
  * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
  * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
@@ -80,7 +81,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * and, with `save="host"`, `save` (`SaveEventDetail`).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format', 'date-order']
   private viewer?: MountedViewer
   private mountedIn?: Document
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
@@ -239,6 +240,7 @@ export class OfficeViewerElement extends ElementBase {
       captureSelectAll: this.getAttribute('capture-select-all') !== 'false',
       warnBeforeLeaving: this.getAttribute('warn-before-leaving') !== 'false',
       nativeOdf: this.hasAttribute('native-odf') ? this.getAttribute('native-odf') !== 'false' : undefined,
+      dateOrder: (['dmy', 'mdy'] as const).find((o) => o === this.getAttribute('date-order')),
       autoFormat: formatAttr(this.getAttribute('auto-format')),
       theme: THEMES.find((t) => t === this.getAttribute('theme')),
       icons: this._icons,

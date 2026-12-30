@@ -520,8 +520,10 @@ export class TreeBuilder implements SaxHandler {
   constructor(private o: TreeBuilderOptions = {}) {}
 
   open(name: string, a: Attrs): boolean | void {
-    // (a slide's reader asks a link's extensions whether it keeps the text's color: those are not skipped for it)
-    if (this.o.skip?.has(name) && !(this.o.items && name === 'extLst' && this.parents[this.parents.length - 1]?.n === 'hlinkClick')) return true
+    // (a slide's reader asks a link's extensions whether it keeps the text's color, and a picture's may be all that
+    // names it: those are not skipped)
+    const under = name === 'extLst' ? this.parents[this.parents.length - 1]?.n : undefined
+    if (this.o.skip?.has(name) && under !== 'blip' && !(this.o.items && under === 'hlinkClick')) return true
     if (name === 'Fallback') {
       // the fallback stands in when no choice was understood
       if (this.o.understood && this.alt.length && !this.alt[this.alt.length - 1]) {
@@ -630,6 +632,19 @@ export function path(el: XEl | undefined, ...names: string[]): XEl | undefined {
     if (!cur) return undefined
   }
   return cur
+}
+
+/**
+ * The part a picture's `a:blip` holds: its `r:embed`, else the SVG its extension names, which is all that some of
+ * PowerPoint's own pictures (its icons, the drawings of its themes) have
+ */
+export function embedOf(blip: XEl | undefined): string | undefined {
+  if (!blip || blip.a['r:embed']) return blip?.a['r:embed']
+  for (const ext of kids(kid(blip, 'extLst'), 'ext')) {
+    const svg = kid(ext, 'svgBlip')?.a['r:embed']
+    if (svg) return svg
+  }
+  return undefined
 }
 
 export function desc(el: XEl | undefined, name: string): XEl | undefined {

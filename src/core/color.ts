@@ -246,34 +246,67 @@ export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
   return applyMods(hex, el)
 }
 
+/**
+ * The changes a color element holds (`a:tint`, `a:hueMod`, `a:redOff`…), made one after the other in the order of the
+ * file. Hue, saturation and luminance are those of HSL; the red, green and blue of a color are in linear light, as
+ * its tint and shade are.
+ */
 function applyMods(hex: string, el: XEl): string {
   if (!el.c.length) return hex
   let rgb = hexToRgb(hex)
   let alpha = 1
+  const CHANNELS: Record<string, number> = dict({ red: 0, green: 1, blue: 2 })
   for (const m of el.c) {
-    const v = (num(m.a.val) ?? 0) / 100000
+    const val = num(m.a.val) ?? 0
+    const v = val / 100000
+    // (an angle: sixty-thousandths of a degree, as parts of a turn)
+    const turn = val / 21600000
+    const hsl = (change: (x: [number, number, number]) => void) => {
+      const x = rgbToHsl(rgb)
+      change(x)
+      // (a hue goes round, the other two stop at their ends)
+      rgb = hslToRgb([x[0] - Math.floor(x[0]), clamp01(x[1]), clamp01(x[2])])
+    }
     switch (m.n) {
       case 'alpha':
         alpha = v
         break
-      case 'lumMod': {
-        const hsl = rgbToHsl(rgb)
-        hsl[2] = clamp01(hsl[2] * v)
-        rgb = hslToRgb(hsl)
+      case 'alphaMod':
+        alpha *= v
         break
-      }
-      case 'lumOff': {
-        const hsl = rgbToHsl(rgb)
-        hsl[2] = clamp01(hsl[2] + v)
-        rgb = hslToRgb(hsl)
+      case 'alphaOff':
+        alpha += v
         break
-      }
-      case 'satMod': {
-        const hsl = rgbToHsl(rgb)
-        hsl[1] = clamp01(hsl[1] * v)
-        rgb = hslToRgb(hsl)
+      case 'hue':
+        hsl((x) => (x[0] = turn))
         break
-      }
+      case 'hueMod':
+        hsl((x) => (x[0] *= v))
+        break
+      case 'hueOff':
+        hsl((x) => (x[0] += turn))
+        break
+      case 'comp':
+        hsl((x) => (x[0] += 0.5))
+        break
+      case 'sat':
+        hsl((x) => (x[1] = v))
+        break
+      case 'satMod':
+        hsl((x) => (x[1] *= v))
+        break
+      case 'satOff':
+        hsl((x) => (x[1] += v))
+        break
+      case 'lum':
+        hsl((x) => (x[2] = v))
+        break
+      case 'lumMod':
+        hsl((x) => (x[2] *= v))
+        break
+      case 'lumOff':
+        hsl((x) => (x[2] += v))
+        break
       case 'tint':
         rgb = tintRgb(rgb, v)
         break
@@ -288,9 +321,24 @@ function applyMods(hex: string, el: XEl): string {
         rgb = [g, g, g]
         break
       }
+      case 'gamma':
+        rgb = rgb.map((c) => toSrgb(c / 255)) as RGB
+        break
+      case 'invGamma':
+        rgb = rgb.map((c) => toLinear(c) * 255) as RGB
+        break
+      default: {
+        // red, greenMod, blueOff…
+        const [, name, how] = /^(red|green|blue)(Mod|Off)?$/.exec(m.n) ?? []
+        if (!name) break
+        const i = CHANNELS[name]
+        const was = toLinear(rgb[i])
+        rgb[i] = toSrgb(how === 'Mod' ? was * v : how === 'Off' ? was + v : v)
+      }
     }
   }
   const out = rgbToHex(rgb)
+  alpha = clamp01(alpha)
   if (alpha >= 1) return out
   const [r, g, b] = hexToRgb(out)
   return `rgba(${r},${g},${b},${+alpha.toFixed(3)})`

@@ -21,7 +21,7 @@ import { noteBoxes } from '../xlsx/comments'
 import { refuseLongComment } from '../xlsx/comment-limit'
 import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
 import { readSparklines } from '../xlsx/sparkline-read'
-import { loadDelimited, readAnew, readFields } from '../xlsx/import'
+import { loadDelimited, readFields, startOf, type DelimitedImport } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
 import { nameOf, placeOfText } from '../xlsx/named'
@@ -250,12 +250,15 @@ export class Engine {
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let undrawn: string | undefined
     let titles: Record<string, string> | undefined
+    const imp: DelimitedImport | null = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, dateOrder: params.dateOrder, onWarning: (text: string) => this.emit('warning', { text }) } : null
+    // (an encoding nobody knows is said when the sheet is loaded)
+    const start = imp ? await startOf(imp).catch(() => undefined) : undefined
     let zip = mail
       ? await ZipArchive.open(new BlobSource(mail.docx))
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of))))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of), start?.dates)))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -264,6 +267,7 @@ export class Engine {
       if (converted?.notNative) this.notice = `This OpenDocument file is saved as a Word document: ${converted.notNative}`
       if (converted) zip = await ZipArchive.open(new BlobSource(converted.file))
     }
+    this.lost = converted?.lost
     let from: OpenResult['from'] = mail?.from
     // Apple Pages / Keynote / Numbers: converted to a Word document / PowerPoint presentation / Excel workbook, shown read-only
     if (isIworkZip(zip)) ({ zip, from } = await openIwork(zip))
@@ -280,11 +284,8 @@ export class Engine {
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
-    const imp = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) } : null
-    // (an encoding nobody knows is said when the sheet is loaded)
-    const anew = !!imp && (await readAnew(imp).catch(() => false))
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(anew ? { readAnew: true as const } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -487,9 +488,9 @@ export class Engine {
         checkSheetName(args[0] as BookOp)
         return this.withHistory(this.xed().bookOp(args[0] as BookOp))
       case 'xlsx.import': {
-        const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }
+        const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string; dateOrder?: DelimitedImport['dateOrder'] }
         const source = await ungzipped(await openSource(args[1] as DocSource, { signal: this.abort.signal }))
-        return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
+        return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, dateOrder: p.dateOrder, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
         return this.withHistory(this.xed().recompute(this.xed().undo(args[0] as number | undefined)))
@@ -500,14 +501,14 @@ export class Engine {
       case 'collab.xlsx.vet':
         return this.xc().vet(args[0] as XOp)
       case 'collab.xlsx.fields': {
-        const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string }
+        const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string; dateOrder?: DelimitedImport['dateOrder'] }
         const source = await ungzipped(await openSource(args[0] as DocSource, { signal: this.abort.signal }))
-        return readFields({ source, sep: p.sep, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name)
+        return readFields({ source, sep: p.sep, encoding: p.encoding, dateOrder: p.dateOrder, date1904: this.xlsx?.date1904, onWarning: (text) => this.emit('warning', { text }) }, p.name)
       }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.whole':
-        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined)
+        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined, args[3] as string | undefined)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
       case 'collab.xlsx.records':
@@ -556,7 +557,7 @@ export class Engine {
       case 'xlsx.unlocked': {
         const wb = this.need(this.xlsx)
         const d = wb.sheetsData.get(args[0] as number)
-        return d?.done ? wb.unlocked(d) : undefined
+        return d?.done ? wb.unlocked(args[0] as number, d) : undefined
       }
       case 'xlsx.hrefs':
         return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
@@ -671,6 +672,8 @@ export class Engine {
     })
   }
 
+  /** what of the file is not in the one it was converted to (see `Converted.lost`) */
+  private lost?: string
   private warned = new Set<string>()
   /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
   private builtHere = false
@@ -948,6 +951,8 @@ export class Engine {
   private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
+    // (saved as .odt, the file keeps what was not converted)
+    if (this.lost && !(this.odt && as !== 'docx')) this.warn(this.lost)
     // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
     if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
     /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
@@ -983,7 +988,7 @@ export class Engine {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
     this.plainText = this.original = this.textFile = this.mail = null
     this.markdown = false
-    this.fileName = this.odt = this.notice = undefined
+    this.fileName = this.odt = this.notice = this.lost = undefined
     this.warned.clear()
   }
 
