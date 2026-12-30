@@ -1056,6 +1056,18 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
   return { ...f, text: withoutFills(f.text), fill: [at, String.fromCodePoint(f.text.codePointAt(at + 1)!)] }
 }
 
+/**
+ * Whether section `sec` of a format with conditions is for negative numbers alone: by its own condition, or as what is
+ * left after `[>=0]`. It writes the sign itself then, as the second section of a plain format does. (Not what is left
+ * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is.
+ */
+function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
+  if (sec.toks.some((t) => t.k === 'text')) return false
+  const { cond } = sec
+  if (cond) return cond.op === '<' ? cond.v <= 0 : (cond.op === '<=' || cond.op === '=') && cond.v < 0
+  return sec === second && first.cond?.op === '>=' && first.cond.v === 0
+}
+
 /** `formatValue`, the fills still in the text */
 function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean, signs: ShownSigns): Formatted {
   const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
@@ -1072,6 +1084,8 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     }
     sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
     if (secs.length > 1 && !sec.toks.length) return { text: '' }
+    // (one whose condition does not hold is taken where nothing else is: it is not for this number)
+    if (v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs)) val = -v
   } else {
     const idx = pickSection(v, secs.length, (i) => !secs[i].toks.length)
     if (idx === null) return { text: '' }
@@ -1089,7 +1103,10 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     return { text: formatDate(v, sec, date1904, signs.decimal), color: sec.color }
   }
   const neg = val < 0
-  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
+  // no minus before what shows as zero: in TEXT(), and in a cell where no condition took the number (-0.25 is 0 in
+  // `[>100]0.0;[<-100]0.0;0`)
+  const bareZero = forText || (hasCond && !sec.cond)
+  const signed = (text: string): Formatted => ({ text: neg && (!bareZero || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
     const x = Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length)

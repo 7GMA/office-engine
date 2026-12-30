@@ -374,6 +374,14 @@ export function excelFormat(styles: OdfStyles, name: string | undefined, facts?:
     .map((m) => ({ cond: condition(m.attrs['style:condition']), code: sub(m.attrs['style:apply-style-name']) }))
     .filter((m): m is { cond: [string, number]; code: string } => !!m.cond)
     .slice(0, 2)
+  // LibreOffice writes the minus sign of a number itself unless the limits are 0 (`[<-100]0.0` shows -300 as -300.0);
+  // Excel leaves it to a section that is for negative numbers alone, so it is written there
+  if (conditions.some((m) => m.cond[1]))
+    for (const m of conditions) {
+      const [op, v] = m.cond
+      const negative = op === '<' ? v <= 0 : (op === '<=' || op === '=') && v < 0
+      if (negative && /[0#?]|General/.test(m.code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, ''))) m.code = m.code.replace(/^(?:\[[A-Z][a-z]+\])?/, '$&-')
+    }
   let code = main
   if (conditions.length === 1) {
     const [op, v] = conditions[0].cond
