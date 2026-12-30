@@ -677,6 +677,7 @@ export const FINANCIAL: Record<string, FnDef> = {
 
   // ---- securities at maturity / discount
   ACCRINT: S(6, 8, (a) => {
+    if (a[0] === null || a[1] === null || a[2] === null) throw ERR.NA
     const [iss, first, s, rate] = [date(a[0]), date(a[1]), date(a[2]), num(a[3])]
     const par = a[4] === null ? 1000 : num(a[4])
     const f = freqOf(a[5])

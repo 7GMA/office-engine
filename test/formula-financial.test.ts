@@ -375,6 +375,17 @@ describe('accrued interest', () => {
     expect(err('ACCRINT(A4,A3,A2,A5,A6,A7,A8)', c)).toBe('#NUM!')
     expect(err('ACCRINT("x",A3,A4,A5,A6,A7,A8)', c)).toBe('#VALUE!')
   })
+
+  test('ACCRINT returns #N/A for an omitted required date', () => {
+    const issue = D(2023, 7, 1)
+    const first = D(2024, 1, 1)
+    const settlement = D(2024, 6, 1)
+    expect(err(`ACCRINT(,${first},${settlement},0.05,1000,2)`)).toBe('#N/A')
+    expect(err(`ACCRINT(${issue},,${settlement},0.05,1000,2)`)).toBe('#N/A')
+    expect(err(`ACCRINT(${issue},${first},,0.05,1000,2)`)).toBe('#N/A')
+    expect(val(`ACCRINT(${issue},${first},${settlement},0.05,,2)`))
+      .toBe(val(`ACCRINT(${issue},${first},${settlement},0.05,1000,2)`))
+  })
   test('ACCRINTM', () => {
     close('ACCRINTM(39539,39614,0.1,1000,3)', 20.54794521, 8)
     close('ACCRINTM(39539,39614,0.1,,3)', 20.54794521, 8)
