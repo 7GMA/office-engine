@@ -247,3 +247,33 @@ describe('a sort leaves what a formula reads of another sheet (#1235)', () => {
     expect(await shown(o, 0, 'B2', 'B3', 'B4')).toEqual(['650', '500', '700'])
   })
 })
+
+describe('Table[@Column] on another sheet is of the row of its formula (#1238)', () => {
+  test('typed, read from the file, computed again on an edit; #VALUE! outside the rows', async () => {
+    const spec = sales()
+    spec.sheets.push({ name: 'Check', rows: rows([['h', 'h'], [{ f: 'Sales[@Amount]' }, { f: 'Sales[@Amount]*1.5' }], [{ f: 'Sales[@Item]' }, { f: 'B2+1' }]]) })
+    const o = await open(spec)
+    await o.load(2)
+    expect(await shown(o, 2, 'A2', 'B2', 'A3', 'B3')).toEqual(['20', '30', 'ink', '31'])
+    await o.set(0, 'B2', '4')
+    expect(await shown(o, 2, 'A2', 'B2', 'B3')).toEqual(['40', '60', '61'])
+    await o.set(2, 'A2', '=Sales[@Amount]')
+    await o.set(2, 'A10', '=Sales[@Amount]')
+    await o.set(2, 'A6', '=SUM(Sales[@Qty])')
+    expect(await shown(o, 2, 'A2', 'A10', 'A6')).toEqual(['40', '#VALUE!', '6'])
+    await o.set(0, 'B6', '7')
+    expect(await shown(o, 2, 'A6')).toEqual(['7'])
+  })
+})
+
+test('a table that grows by the row a formula on another sheet is in: it reads that row then (#1238)', async () => {
+  const spec = sales()
+  spec.sheets.push({ name: 'Check', rows: rows([[{ f: 'Sales[@Qty]' }]], 6) })
+  const o = await open(spec)
+  await o.load(2)
+  expect(await shown(o, 2, 'A7')).toEqual(['#VALUE!'])
+  await o.engine.call('xlsx.set', [0, [{ ...at('B7'), input: '9' }], { grow: true }])
+  expect(await shown(o, 2, 'A7')).toEqual(['9'])
+  await undo(o)
+  expect(await shown(o, 2, 'A7')).toEqual(['#VALUE!'])
+})

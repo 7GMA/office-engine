@@ -268,7 +268,8 @@
  * - 126: in a spreadsheet, cells cut that hold a whole end of a range take that end along; a duplicated
  *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
  *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
- *   references to other sheets as they are
+ *   references to other sheets as they are; `Table[@Column]` reads the row of the
+ *   formula's cell from other sheets too
  */
 export const OPS_REV = 126
 
