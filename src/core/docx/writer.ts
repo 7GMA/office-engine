@@ -3,6 +3,7 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { fitControls } from './control-kinds'
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { fixMoves, hasMoves } from './moves'
 import { mdPicXml } from '../convert'
@@ -5359,6 +5360,8 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
   if (body?.includes(' oe:tex=') || (!!body && /<oe:md(Mark|Pic) /.test(body))) body = withMathNs(body)
   // (the same for the UTC time of a tracked change: a file from an older Word does not declare it)
   if (body?.includes(` ${UTC_ATTR}=`)) body = withIgnorable(body, 'w16du', W16DU_NS)
+  // (last: comment marks are content of a control too)
+  if (body !== undefined) body = fitControls(body, () => doc.prefix + doc.items.join('') + doc.suffix)
   return { body, comments: files }
 }
 

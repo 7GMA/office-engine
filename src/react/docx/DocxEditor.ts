@@ -1103,6 +1103,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     return !x || !y || x.list !== y.list || mayJoinAt(x.list, x.at, y.at)
   }
 
+  /** Enter in a control of plain text is a line break: such a control holds one paragraph */
+  inPlainControl(pa: string): boolean {
+    return !!this.controlsOf(pa).pop()?.endsWith('!')
+  }
+
   /**
    * Deletes what a selection over the edge of a control covers, from offset `from` of the first paragraph of `list` to
    * `to` of the last: the two ends stay paragraphs of their own, each in its control, and a control all of which was

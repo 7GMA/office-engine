@@ -78,6 +78,7 @@ export interface RichHost<P extends RichPara = RichPara> {
   keepsLines?(p: P): boolean
   /** content controls around paragraphs, see `control-edges.ts` */
   mayJoin?(a: string, b: string): boolean
+  inPlainControl?(pa: string): boolean
   deleteApart?(list: string[], from: number, to: number): Pos | undefined
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
   leaveLines?(pa: string, p: P): boolean
@@ -715,6 +716,7 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
 
 export function opEnter(host: RichHost, sel: Sel) {
   const at = host.para(sel.a.pa)
+  if (host.inPlainControl?.(sel.a.pa)) return opInsert(host, sel, '\n', { label: 'linebreak' })
   // (in a code block Enter is a new line of the same paragraph)
   const plan = planAt(host, sel, !(at && host.keepsLines?.(at)))
   if (!plan) return

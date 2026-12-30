@@ -2689,7 +2689,9 @@ export class DocxDocument {
         if (pid !== undefined && chain) chains.set(pid, chain)
         return
       }
-      const inside = el.n === 'sdt' ? `${chain}${chain ? ' ' : ''}${i}.${nth++}` : chain
+      const pr = el.n === 'sdt' ? kid(el, 'sdtPr') : undefined
+      // (one that shows its prompt is not marked: Enter beside the prompt puts an empty line there, as anywhere)
+      const inside = el.n === 'sdt' ? `${chain}${chain ? ' ' : ''}${i}.${nth++}${kid(pr, 'text') && !kid(pr, 'showingPlcHdr') ? '!' : ''}` : chain
       for (const c of el.c) if (typeof c !== 'string') walk(c, inside)
     }
     for (const el of els) walk(el, '')

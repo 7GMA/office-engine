@@ -1,6 +1,6 @@
 /** What an edit saves is a file Word opens without a question: tracked changes and content controls (#1213 #1214 #1258 #1259 #1333 #1386). */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { opBackspace, opDelete, opDeleteForward, opInsert, opInsertRuns } from '../src/react/edit/input'
+import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { RRun } from '../src/react/edit/rich'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
 import { PNG } from './docx-tracks-only'
@@ -60,6 +60,12 @@ describe('where moved text was, its text stays w:t (#1259)', () => {
   })
 })
 
+/** the body as saved, not looked at */
+async function saved_(d: Doc) {
+  await d.settle()
+  const zip = await zipOf(await d.client.call('save'))
+  return /<w:body>([^]*)<\/w:body>/.exec(await zip.text('word/document.xml'))![1]
+}
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const notePart = (kind: 'footnote' | 'endnote', text: string) =>
   wordPart(`${kind}s`, `<w:${kind} w:type="separator" w:id="-1">${P('<w:r><w:separator/></w:r>')}</w:${kind}><w:${kind} w:id="1">${P(`<w:r><w:${kind}Ref/></w:r>` + r(text))}</w:${kind}>`)
@@ -335,5 +341,64 @@ describe('an edit over the edge of a content control leaves the text in it (#133
     expect(body).toMatch(/Name:<\/w:t><\/w:r><w:sdt>/)
     expect(body).toContain('<w:alias w:val="Inner"/>')
     expect(body).toContain('third</w:t></w:r></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt><w:p>')
+  })
+})
+
+const kinds: Record<string, string> = {
+  text: '<w:text/>',
+  list: '<w:dropDownList><w:listItem w:displayText="Red" w:value="r"/></w:dropDownList>',
+  combo: '<w:comboBox><w:listItem w:displayText="Red" w:value="r"/></w:comboBox>',
+  date: '<w:date w:fullDate="2026-05-01T00:00:00Z"><w:dateFormat w:val="d.M.yyyy"/></w:date>',
+}
+const reason = (kind: string) => P(r('Reason:')) + sdt('Reason', P(r('Family visit')), kind) + P(r('End.'))
+/** the properties of the control, and the paragraphs in it */
+const control = (body: string) => /<w:sdtPr>(.*?)<\/w:sdtPr><w:sdtContent>(.*?)<\/w:sdtContent>/.exec(body)!.slice(1)
+const end = (d: Doc) => d.select('Family', 'Family visit'.length)
+
+describe('a control holds what its kind may (#1214)', () => {
+  test('Enter in a control of plain text is a line break', async () => {
+    const d = await load(reason(kinds.text))
+    opEnter(d.ed, end(d))
+    opInsert(d.ed, d.ed.pendingSel ?? d.ed.input.lastSel!, 'and a check-up')
+    const [pr, inner] = control(await saved(d))
+    expect(pr).toContain('<w:text/>')
+    expect(inner.match(/<\/w:p>/g)).toHaveLength(1)
+    expect(inner).toContain('<w:br/>')
+  })
+  for (const name of ['list', 'combo', 'date'])
+    test(`Enter in a ${name} makes it a rich text control`, async () => {
+      const d = await load(reason(kinds[name]))
+      opEnter(d.ed, end(d))
+      const [pr, inner] = control(await saved(d))
+      expect(pr).not.toMatch(/dropDownList|comboBox|date/)
+      expect(inner.match(/<\/w:p>|<w:p\/>/g)).toHaveLength(2)
+      d.ed.undo()
+      expect(control(await saved(d))[0]).toContain(kinds[name].slice(0, 8))
+    })
+  const PUT: Record<string, (d: Doc) => unknown> = {
+    'two pasted lines': (d) => opInsert(d.ed, end(d), 'one\ntwo'),
+    'a picture': (d) => d.ed.insertImages([new File([PNG], 'p.png', { type: 'image/png' })], end(d)),
+    'a link': (d) => d.ed.setLink('https://example.com', end(d) && d.select('Family', 0, 6)),
+    'a comment': (d) => {
+      const range = d.ed.commentRange(d.select('Family', 0, 6))!
+      void d.client.call('comments.set', 'A0000001', { id: 'A0000001', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'why?' })
+      return d.ed.markComment('A0000001', range)
+    },
+    'a table': (d) => (end(d), d.ed.insertTable(1, 1)),
+  }
+  for (const [name, put] of Object.entries(PUT))
+    test(`${name} put into a control of plain text makes it a rich text one`, async () => {
+      const d = await load(reason(kinds.text))
+      await put(d)
+      await d.settle()
+      const body = await saved(d)
+      expect(/<w:sdtPr>(.*?)<\/w:sdtPr>/.exec(body)![1]).toBe('<w:alias w:val="Reason"/>')
+    })
+  test('a control the file has with more than its kind may keeps its kind, and so does one whose text alone changed', async () => {
+    const d = await load(sdt('Two', P(r('a')) + P(r('b')), kinds.text) + reason(kinds.text))
+    opInsert(d.ed, d.select('a', 1), '!')
+    opInsert(d.ed, end(d), ' now')
+    const body = await saved_(d)
+    expect(body.match(/<w:text\/>/g)).toHaveLength(2)
   })
 })
