@@ -3,7 +3,8 @@
  * moment or, in a room or a large workbook, seconds. All of it belongs to that row, so it is gathered in order and then
  * played into the grid; where the user has gone elsewhere meanwhile, what was typed is entered into the row from here.
  */
-import type { CellInput, SetOptions } from '../../core/xlsx/types'
+import type { CellInput, FmtPatch, SetOptions } from '../../core/xlsx/types'
+import type { FormatCommand } from '../controller'
 import { keyOf } from '../common/keys'
 import type { LaterCopy } from './html'
 
@@ -26,7 +27,24 @@ export interface Pick {
   over?: string
 }
 
-export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement }
+export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement } | Turn
+
+/**
+ * anything else that goes by what is selected, done when its turn comes. `from`: where it was given from, once the cell
+ * being typed in was left: a field of the toolbar, or a press or a name that chooses by itself which cells it is for
+ */
+export interface Turn {
+  run: (grid: GridNow) => unknown
+  from?: 'field' | 'place'
+}
+
+/** the grid as it is when a turn comes: it may be that of another sheet than the one it was asked on */
+export interface GridNow {
+  fmt(patch: FmtPatch): unknown
+  formatNow(c: FormatCommand): void
+  goTo(text: string): Promise<boolean | null>
+  openMenu(at?: { r: number; c: number; x: number; y: number }): void
+}
 
 /** what became of the row: there; none (`Tab` goes on as in any cell); or refused or lost on the way */
 export type RowOutcome = { added: number } | 'plain' | 'refused'
@@ -81,7 +99,7 @@ export type Enter = (cells: CellInput[], addRow?: string) => Promise<number | un
  * yet (and Redo gives it again), so entries are written once nothing can take them back: before a row is added, and at
  * the end. Where there is none to take back, `notUndone` is called. Other commands need the grid and are left out.
  * `table`: the one whose new row `at` is in, so that `Tab` in its last cell adds the next. A copy takes the cell the
- * entries have come to (`copy`); presses, of cells and buttons, and steps of the history are of a grid that is not there.
+ * entries have come to (`copy`); presses, of cells and buttons, turns and steps of the history are of a grid that is not there.
  */
 export async function enterGathered(queue: Gathered[], at: { r: number; c: number }, table: { name: string; c0: number; c1: number } | undefined, enter: Enter, notUndone: () => void = () => {}, copy: (g: { copy: boolean; later: LaterCopy }, r: number, c: number) => void | Promise<void> = (g) => g.later.drop()) {
   let { r, c } = at
