@@ -373,6 +373,7 @@ export const de: Strings = {
     originalSize: 'Originalgröße',
     replaceImage: 'Bild ersetzen',
     replaceImageMenu: 'Bild ersetzen…',
+    selectBehind: 'Objekt hinter dem Text auswählen',
     downloadImage: 'Bild herunterladen',
     deleteImage: 'Bild löschen',
     imageHead: 'Bild',

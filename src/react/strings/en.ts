@@ -390,6 +390,7 @@ export const en = {
     originalSize: 'Original size',
     replaceImage: 'Replace image',
     replaceImageMenu: 'Replace image…',
+    selectBehind: 'Select object behind the text',
     downloadImage: 'Download image',
     deleteImage: 'Delete image',
     imageHead: 'Image',

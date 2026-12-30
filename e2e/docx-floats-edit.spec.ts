@@ -246,6 +246,40 @@ describe('the character of a float in the text', () => {
     expect(v.errors).toEqual([])
   })
 
+  /** Ctrl+K as it is on a Mac: from the caret to the end of the line, or the end of the paragraph alone */
+  const restOfLine = async (v: Viewer) => {
+    const cdp = await v.ctx.newCDPSession(v.page)
+    const key = { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 }
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key, commands: ['deleteToEndOfParagraph'] })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+    await cdp.detach()
+    await v.page.waitForTimeout(150)
+  }
+
+  test('the rest of a line is deleted, not what floats there; at the end of a paragraph the next one is joined', async () => {
+    // (the float at the start of the next paragraph, at the caret, at the end, alone in both, before a line break)
+    const cases: [body: string, pa: number, o: number, want: string[], floats: number][] = [
+      [p(run('one')) + p(pic(), run('two')) + p(run('end')), 0, 3, ['onetwo', 'end'], 1],
+      [p(run('one')) + p(pic(), run('two')) + p(run('end')), 1, 0, ['one', '', 'end'], 1],
+      [p(run('one '), pic(), run('two')) + p(run('end')), 0, 2, ['on', 'end'], 1],
+      [p(run('one'), pic()) + p(run('two')) + p(run('end')), 0, 3, ['onetwo', 'end'], 1],
+      [p(pic()) + p(pic({ y: 3 })) + p(run('end')), 0, 0, ['', 'end'], 2],
+      [p(pic(), run('one'), '<w:r><w:br/></w:r>', run('two')) + p(run('end')), 0, 0, ['two', 'end'], 1],
+    ]
+    for (const [body, pa, o, want, n] of cases) {
+      const v = await open(body)
+      const before = await texts(v)
+      await at(v, pa, o)
+      await restOfLine(v)
+      expect(await texts(v)).toEqual(want)
+      expect(await floats(v)).toBe(n)
+      await undo(v)
+      expect(await texts(v)).toEqual(before)
+      expect(v.errors).toEqual([])
+      await v.ctx.close()
+    }
+  }, 60_000)
+
   test('a range that holds it deletes it, and it is cut and pasted with its text', async () => {
     const v = await open(p(run('ab'), pic(), run('cd')) + p(run('end')))
     await at(v, 0, 1)
@@ -351,6 +385,34 @@ describe('a click on a float', () => {
     await v.page.mouse.click(under.x, under.y)
     await v.page.waitForTimeout(200)
     expect(await selected(v)).toBe(0)
+    // with Alt it is for the picture, and a press that moves for the text again
+    await v.page.keyboard.down('Alt')
+    await v.page.mouse.click(under.x, under.y)
+    await v.page.keyboard.up('Alt')
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(1)
+    const frame = (await v.page.locator('.de-img-sel').boundingBox())!
+    expect(Math.abs(frame.x - over.x) + Math.abs(frame.y - over.y)).toBeLessThan(4)
+    await v.page.mouse.click(under.x, under.y)
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(0)
+    // and the menu of the text has it, but where there is none behind
+    const item = v.page.getByRole('menuitem', { name: 'Select object behind the text' })
+    await v.page.mouse.click(under.x, under.y, { button: 'right' })
+    await item.click()
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(1)
+    await v.page.mouse.click(under.x, under.y, { button: 'right' })
+    await v.page.getByRole('menuitem').first().waitFor()
+    // (it is selected)
+    expect(await item.count()).toBe(0)
+    await v.page.getByRole('menuitem', { name: 'Delete image' }).click()
+    await v.page.waitForTimeout(200)
+    expect(await floats(v)).toBe(3)
+    const line = (await v.page.locator('.de-pages [data-pa="3"]').boundingBox())!
+    await v.page.mouse.click(line.x + 5, line.y + 5, { button: 'right' })
+    await v.page.getByRole('menuitem').first().waitFor()
+    expect(await item.count()).toBe(0)
     expect(v.errors).toEqual([])
   })
 

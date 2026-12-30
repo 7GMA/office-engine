@@ -123,21 +123,28 @@ function onText(float: Element, x: number, y: number): boolean {
 
 /**
  * The floating object of the body a press is on: the one pressed, or one behind the text where no paragraph lies over it.
- * `behind`: that one is selected by a click only, a press that moves is for the text
+ * `behind`: that one is selected by a click only, a press that moves is for the text. `through`: what is meant is the one
+ * behind the text, also where a paragraph lies over it
  */
-function floatPressed(t: HTMLElement, x: number, y: number): { el: HTMLElement; behind: boolean } | null {
+function floatPressed(t: HTMLElement, x: number, y: number, through = false): { el: HTMLElement; behind: boolean } | null {
   let el = t.closest<HTMLElement>('.de-float')
   if (el?.closest('.de-hf')) return null
   if (!el) {
     const page = t.closest('.de-page')
-    if (!page || t.closest('[data-pa], .de-hf, .de-page-notes, .de-endnote')) return null
+    if (!page || t.closest('.de-hf, .de-page-notes, .de-endnote') || (!through && t.closest('[data-pa]'))) return null
     el =
       [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((f) => {
         const r = f.getBoundingClientRect()
         return x >= r.left && x < r.right && y >= r.top && y < r.bottom
       }).at(-1) ?? null
   }
-  return el && !onText(el, x, y) ? { el, behind: el.hasAttribute('data-behind') } : null
+  return el && (through || !onText(el, x, y)) ? { el, behind: el.hasAttribute('data-behind') } : null
+}
+
+/** where the floating object `el` is in the text: of a paragraph a page cuts, it may be drawn in another part than its character is in */
+function floatPlace(root: HTMLElement, el: HTMLElement) {
+  const of = el.closest<HTMLElement>('.de-float-of')
+  return of ? { pa: of.closest<HTMLElement>('[data-pa]')!.dataset.pa!, o: Number(of.dataset.float) } : posFromDom(root, el, 0)
 }
 
 interface Box {
@@ -288,7 +295,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const takesComments = client.info?.protection?.edit === 'comments'
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number; replace?: boolean }>({ open: false, q: '', idx: 0, tick: 0 })
   const openFind = (replace = false) => setFind((f) => ({ ...f, open: true, replace, tick: f.tick + 1 }))
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  /** `behind`: the object behind the text there */
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; behind: { pa: string; o: number } | null } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   useEffect(() => {
@@ -1888,6 +1896,13 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     win.addEventListener('mouseup', up)
   }
 
+  /** whether the floating object there is what is selected */
+  const floatSelected = (at: { pa: string; o: number } | null) => {
+    const sel = editor.input.sel()
+    const on = at && sel && editor.floatIn(sel)
+    return !!on && on.pa === at.pa && on.o === at.o
+  }
+
   // ---- context menu ----
   const ctxItems = (): MenuItem[] => {
     const s = editor.state()
@@ -1905,6 +1920,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         { label: str.docx.deleteImage, icon: 'trash', run: () => editor.deleteSelection() },
       )
     }
+    const behind = ctxMenu?.behind
+    if (behind && !floatSelected(behind)) items.push({ label: str.docx.selectBehind, icon: 'image', sep: items.length > 0, run: () => editor.selectObject(behind.pa, behind.o) })
     items.push(
       { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
       { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
@@ -2396,11 +2413,11 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           // (before the input sees the press: it would put the caret beside the text, see `RichInput`)
           onMouseDownCapture={(e) => {
             const root = pagesRef.current
-            const on = isEditing && root && floatPressed(e.target as HTMLElement, e.clientX, e.clientY)
-            if (!on) return
-            // (of a paragraph a page cuts, the float may be in another part than its character)
-            const of = on.el.closest<HTMLElement>('.de-float-of')
-            const at = of ? { pa: of.closest<HTMLElement>('[data-pa]')!.dataset.pa!, o: Number(of.dataset.float) } : posFromDom(root, on.el, 0)
+            if (!isEditing || !root) return
+            // (with Alt it is for what is behind the text; so is the press for the menu of that one while it is selected)
+            const [t, own] = [e.target as HTMLElement, e.button === 2 ? floatPressed(e.target as HTMLElement, e.clientX, e.clientY, true) : null]
+            const on = own && floatSelected(floatPlace(root, own.el)) ? own : floatPressed(t, e.clientX, e.clientY, e.altKey)
+            const at = on && floatPlace(root, on.el)
             if (!at) return
             const select = () => editor.selectObject(at.pa, at.o)
             // (at the release Chromium may put a caret where the pointer is, beside a picture behind the text, whatever was
@@ -2461,7 +2478,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           onContextMenu={(e) => {
             if (!isEditing) return
             e.preventDefault()
-            setCtxMenu({ x: e.clientX, y: e.clientY })
+            const root = pagesRef.current
+            const under = root && floatPressed(e.target as HTMLElement, e.clientX, e.clientY, true)
+            setCtxMenu({ x: e.clientX, y: e.clientY, behind: under?.behind ? floatPlace(root!, under.el) : null })
           }}
         >
           {pages.map((p, i) =>

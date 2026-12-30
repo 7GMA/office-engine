@@ -785,24 +785,39 @@ function wordFrom(host: RichHost, p: RichPara, pa: string, o: number, dir: 1 | -
 
 /**
  * A deletion the browser names by a range (of a line, from a caret): the floating objects in it stay. One that holds
- * nothing else is the key beside them.
+ * nothing else is the key beside them, or goes on to the end of the line where that is known (of a "hard" line).
  */
-function opDeleteLine(host: RichHost, sel: Sel, range: Sel, forward: boolean) {
-  const [s, e] = ordered(host, range)
+function opDeleteLine(host: RichHost, sel: Sel, range: Sel, type: string) {
+  let [s, e] = ordered(host, range)
+  const forward = type.endsWith('Forward')
   const key = () => (forward ? opDeleteForward(host, sel) : opBackspace(host, sel))
   const count = (pa: string, from: number, to: number) => {
     const p = host.para(pa)
     return Array.from({ length: to - from }, (_, i) => from + i).filter((o) => p && host.floating?.(p, o, pa)).length
   }
   if (s.pa !== e.pa) {
-    // (from a paragraph into the next with nothing but floating objects to take: the two are joined, as by the key)
-    const first = host.para(s.pa)
-    const rest = first ? plen(first.runs) - s.o : 0
-    return rest + e.o && count(s.pa, s.o, s.o + rest) === rest && count(e.pa, 0, e.o) === e.o ? key() : opDelete(host, range)
+    if (!type.includes('Line')) return opDelete(host, range)
+    // (a line ends with its paragraph. Past that the browser goes where only floating objects are left of it, and then
+    // takes from the next one what stands after those: the two are joined, as by the key)
+    const at = forward ? s : e
+    const own = host.para(at.pa)
+    const [from, to] = forward ? [s.o, own ? plen(own.runs) : s.o] : [0, e.o]
+    if (count(at.pa, from, to) === to - from) return key()
+    s = { pa: at.pa, o: from }
+    e = { pa: at.pa, o: to }
   }
   const p = host.para(s.pa)
-  const floats = count(s.pa, s.o, e.o)
-  if (!p || !floats) return opDelete(host, range)
+  let floats = count(s.pa, s.o, e.o)
+  if (!p || (!floats && e.o > s.o)) return opDelete(host, { a: s, f: e })
+  if (floats === e.o - s.o && type.includes('Hard')) {
+    // (the browser stops at them, or names a place out of the text where a paragraph has nothing else)
+    const text = runsText(p.runs)
+    const end = text.indexOf('\n', e.o)
+    // (it takes the line break along)
+    if (forward) e = { pa: e.pa, o: end < 0 ? text.length : end + 1 }
+    else s = { pa: s.pa, o: Math.min(s.o, text.lastIndexOf('\n', e.o - 1) + 1) }
+    floats = count(s.pa, s.o, e.o)
+  }
   if (floats === e.o - s.o) return key()
   const runs = allButFloats(host, p, s.pa, s.o, e.o)
   host.replace([s.pa], [host.withRuns(p, runs)], caret({ pa: s.pa, o: s.o + (forward ? 0 : floats) }), { label: 'delete', keep: [s.o, plen(p.runs) - e.o] })
@@ -2144,7 +2159,7 @@ export class RichInput {
       case 'deleteContent':
       case 'deleteEntireSoftLine':
         if (!collapsed(sel)) opDelete(h, sel)
-        else if (target && !collapsed(target)) opDeleteLine(h, sel, target, t.endsWith('Forward'))
+        else if (target ? !collapsed(target) : t.includes('Hard')) opDeleteLine(h, sel, target ?? sel, t)
         break
       case 'historyUndo':
         h.undo()
