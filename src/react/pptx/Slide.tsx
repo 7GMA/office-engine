@@ -301,7 +301,7 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
 }
 
 /** the look of a list's mark: as wide as the hanging indent at least */
-const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
+const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minInlineSize: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
 
 /**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
@@ -373,8 +373,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           textAlign: p.algn,
           // (`marL` is from the side the paragraph begins at)
           direction: p.rtl ? 'rtl' : undefined,
-          paddingLeft: (!p.rtl && p.marL) || undefined,
-          paddingRight: (p.rtl && p.marL) || undefined,
+          paddingInlineStart: p.marL || undefined,
           textIndent: p.indent || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,

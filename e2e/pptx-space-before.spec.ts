@@ -130,3 +130,42 @@ test('the space after a paragraph and the one before the next add up, at an empt
   expect(Math.abs(spaced.two.y - spaced.one.y - (plain.two.y - plain.one.y) - 120)).toBeLessThan(2)
   expect(Math.abs(centred.two.y - centred.one.y - (spaced.two.y - spaced.one.y))).toBeLessThan(2)
 })
+
+test('a list in vertical text: the indent and the bullet are along its lines, also right to left, shown and edited', async () => {
+  const list = (id: number, x: number, vert: string, rtl: boolean) =>
+    box(id, x, 200, 15, ['one', 'two'], '', vert && ` vert="${vert}"`).replaceAll('<a:pPr>', `<a:pPr marL="${emu(20)}" indent="${emu(-20)}" algn="${rtl ? 'r' : 'l'}" rtl="${rtl ? 1 : 0}">`).replaceAll('</a:spcAft>', '</a:spcAft><a:buChar char="•"/>')
+  const kinds = ['', 'vert', 'vert270', 'eaVert']
+  for (const rtl of [false, true]) {
+    const v = await open(kinds.map((k, i) => list(10 + i, 10 + i * 310, k, rtl)).join(''))
+    /** how far the letters of the two lines are from the side the text begins at, and from line to line */
+    const measure = (i: number) =>
+      v.page.evaluate(({ id, kind, rtl }) => {
+        const el = document.querySelector<HTMLElement>(`.de-slide-frame [data-top="${id}"]`)!
+        const box = el.getBoundingClientRect()
+        const k = el.offsetHeight / box.height
+        const at = ['one', 'two'].map((t) => {
+          const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+          let n = walk.nextNode()
+          while (n && n.textContent !== t) n = walk.nextNode()
+          const range = document.createRange()
+          range.selectNodeContents(n!)
+          return range.getBoundingClientRect()
+        })
+        const near = { top: (r: DOMRect) => r.top - box.top, bottom: (r: DOMRect) => box.bottom - r.bottom, left: (r: DOMRect) => r.left - box.left, right: (r: DOMRect) => box.right - r.right }
+        const start = !kind ? (rtl ? 'right' : 'left') : (kind === 'vert270') === rtl ? 'top' : 'bottom'
+        const step = kind ? Math.abs(at[1].left - at[0].left) : at[1].top - at[0].top
+        return [...at.map(near[start]), step].map((x) => Math.round(x * k))
+      }, { id: 10 + i, kind: kinds[i], rtl })
+    for (const edit of [false, true])
+      for (const i of kinds.keys()) {
+        if (edit) {
+          await v.page.locator(`.de-slide-frame [data-top="${10 + i}"]`).getByText('one', { exact: true }).click()
+          await v.page.locator(`.de-slide-frame [data-top="${10 + i}"] .de-txt-edit`).waitFor()
+        }
+        // (a line of 24 px and 15 pt before the second)
+        near(await measure(i), [20, 20, 44])
+      }
+    expect(v.errors).toEqual([])
+    await v.page.close()
+  }
+})
