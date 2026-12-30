@@ -1,5 +1,7 @@
 /** Word and old Windows list a font once for each character set, with an ending: it is no part of the font's name (#1255). */
 import { describe, expect, test } from 'bun:test'
+import { Bytes } from '../src/core/legacy/doc/bin'
+import { readFonts } from '../src/core/legacy/doc/styles'
 import { rtfToDocx } from '../src/core/legacy/rtf'
 import { fontOfSet } from '../src/core/legacy/rtf/codepage'
 import { BlobSource } from '../src/core/source'
@@ -41,6 +43,15 @@ describe('the names of fonts in RTF', () => {
       [238, 'Book Antiqua CE', '{\\*\\falt Book Antiqua}'],
     ])
     expect(got.slice(1)).toEqual(['Arial Greek', 'Euro CE', 'Impact', 'Book Antiqua'])
+  })
+
+  test('the alternate name of a font in DOC (\\falt in RTF) loses its ending too', () => {
+    const utf16 = (s: string) => [...s + '\0'].flatMap((c) => [c.charCodeAt(0), 0])
+    const [name, alt] = [utf16('Verdana CE'), utf16('Tahoma CE')]
+    // (SttbfFfn with one FFN: family, weight, set, where the alternate name begins, panose and signature, the names)
+    const ffn = [0x26, 0x90, 1, 238, name.length / 2, ...new Array(34).fill(0), ...name, ...alt]
+    const table = new Uint8Array([1, 0, 0, 0, ffn.length, ...ffn])
+    expect(readFonts(new Bytes(table), 0, table.length)[0]).toMatchObject({ name: 'Verdana', alt: 'Tahoma' })
   })
 
   test('the same rule for the fonts of the binary formats', () => {

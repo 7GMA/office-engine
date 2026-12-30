@@ -79,7 +79,9 @@ export function readFonts(tbl: Bytes, fc: number, lcb: number): Font[] {
       if (!ch) break
       alt += String.fromCharCode(ch)
     }
-    out.push({ name: fontOfSet(name, tbl.u8(f + 3)) || 'Times New Roman', ...(alt ? { alt } : {}), charset: tbl.u8(f + 3), family: (ffid >> 4) & 7, pitch: ffid & 3 })
+    const charset = tbl.u8(f + 3)
+    alt = fontOfSet(alt, charset)
+    out.push({ name: fontOfSet(name, charset) || 'Times New Roman', ...(alt ? { alt } : {}), charset, family: (ffid >> 4) & 7, pitch: ffid & 3 })
     p += 1 + cb
   }
   return out
