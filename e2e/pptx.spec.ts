@@ -260,6 +260,21 @@ describe('pptx editing', () => {
       expect(await taken(v)).toEqual([true, true])
     })
 
+    test('a show started before the one just closed has left full screen stays', async () => {
+      const v = await atSlide3()
+      await v.page.keyboard.press('F5')
+      await v.page.waitForFunction(() => document.fullscreenElement?.classList.contains('de-present'))
+      await v.page.evaluate(async () => {
+        const press = (key: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }))
+        press('Escape')
+        while (document.querySelector('.de-present')) await Promise.resolve()
+        press('F5')
+      })
+      await v.page.waitForTimeout(700)
+      expect((await v.page.locator('.de-present-n').innerText({ timeout: 2000 })).replace(/\s/g, '')).toBe('1/5')
+      expect(v.errors).toEqual([])
+    })
+
     test('Shift+F5 starts at the current slide', async () => {
       const v = await atSlide3()
       expect(await startsAt(v, 'Shift+F5')).toBe('3/5')

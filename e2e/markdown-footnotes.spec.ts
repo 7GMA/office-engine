@@ -31,22 +31,19 @@ async function download(v: Viewer, action: string) {
   const [d] = await Promise.all([v.page.waitForEvent('download'), v.page.evaluate((a) => void window.__ctl.fileAction(a as 'text:md'), action)])
   return (await readFile((await d.path())!)).toString()
 }
-/** whether the element is in the part of the document that is seen */
-const seen = (v: Viewer, css: string) =>
-  v.page.waitForFunction((css) => {
+/** whether the element is in the part of the document that is seen; `end`: scrolled to the end until it is */
+const seen = (v: Viewer, css: string, end = false) =>
+  v.page.waitForFunction(({ css, end }) => {
+    const box = document.querySelector('.de-scroll')!
+    const { top, bottom } = box.getBoundingClientRect()
     const r = document.querySelector(css)?.getBoundingClientRect()
-    const box = document.querySelector('.de-scroll')!.getBoundingClientRect()
-    return !!r && r.top >= box.top && r.bottom <= box.bottom
-  }, css)
+    if (r && r.top >= top && r.bottom <= bottom) return true
+    if (end) box.scrollTop = 1e6
+    return false
+  }, { css, end }, { polling: 100 })
 
-/** to the last page, whose note is `css` (more pages come while the document is laid out) */
-const toEnd = async (v: Viewer, css: string) => {
-  await v.page.waitForFunction((css) => {
-    document.querySelector('.de-scroll')!.scrollTop = 1e6
-    return !!document.querySelector(css)
-  }, css, { polling: 100 })
-  await seen(v, css)
-}
+/** to the last page, whose note is `css` (more pages come while the document is laid out, and a jump may still be under way) */
+const toEnd = (v: Viewer, css: string) => seen(v, css, true)
 
 test('the marks are numbers, and each note stands at the foot of the page of its mark', async () => {
   const v = await open(MD)
