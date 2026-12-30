@@ -72,4 +72,26 @@ describe('#249 a form control follows the rows and columns in every record of it
     const p = await parts(o, src)
     expect(p.vml).toContain("<x:FmlaRange>'Now &amp; then'!$A$1:$A$3</x:FmlaRange>")
   }, 60000)
+
+  test('#1250 a text box on another sheet follows rows inserted on the sheet it links to, without moving its own anchor', async () => {
+    const src = await book({
+      sheets: [
+        { name: 'Overview', rows: rows([['=Data!B6']]), tail: '<drawing r:id="rId1"/>' },
+        { name: 'Data', rows: rows([['h', 'v'], ['a', 1], ['b', 2], ['c', 3], ['d', 4], ['total', 10]]) },
+      ],
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+        'xl/drawings/drawing1.xml': `<xdr:wsDr xmlns:xdr="${XDR}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor>${corner('xdr:from', 1, 2)}${corner('xdr:to', 3, 4)}<xdr:sp macro="" textlink="Data!$B$6"><xdr:nvSpPr><xdr:cNvPr id="2" name="Box"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`,
+      },
+    })
+    const o = await openBook(src)
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'insertRows', at: 2, n: 1 }])
+    const saved = await o.save()
+    await assertPackageClosed(saved.blob, src)
+    const drawing = await saved.text('xl/drawings/drawing1.xml')
+    expect(drawing).toContain('textlink="Data!$B$7"')
+    expect(drawing).toContain(corner('xdr:from', 1, 2))
+    await o.engine.call('xlsx.undo', [])
+    expect(await (await o.save()).text('xl/drawings/drawing1.xml')).toContain('textlink="Data!$B$6"')
+  }, 60000)
 })
