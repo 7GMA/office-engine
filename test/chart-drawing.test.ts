@@ -322,6 +322,34 @@ describe('data labels', () => {
     for (const by of ['0', '-5', 'NaN', '1e999']) expect(await draw(value(`<c:dispUnits><c:custUnit val="${by}"/></c:dispUnits>`))).toContain('>3000000<')
   })
 
+  test('the values in data labels are in the display units of their axis', async () => {
+    const unit = (u: string, name = '') => `<c:dispUnits>${u}${name}</c:dispUnits>`
+    const M = unit('<c:builtInUnit val="millions"/>')
+    const [a, b] = [74_460_000, -58_200_000]
+    const v = (i: number, o: Ser = {}, values = [a, null, b]) => ser(i, 'V', values, { after: dl('<c:numFmt formatCode="#,##0.0" sourceLinked="0"/>'), ...o })
+    const axes = (u: string, id = 1) => axis('catAx', id, id + 1, 'b') + axis('valAx', id + 1, id, 'l', u)
+    const has = async (plot: string, ...want: string[]) => {
+      const svg = await draw(chart(plot))
+      for (const w of want) expect(svg).toContain(`>${w}<`)
+      return svg
+    }
+    for (const plot of [bar(v(0)), bar(v(0), { dir: 'bar' }), bar(v(0), { grouping: 'stacked' }), line(v(0)), `<c:areaChart>${v(0)}${IDS}</c:areaChart>`, `<c:radarChart><c:radarStyle val="marker"/>${v(0)}${IDS}</c:radarChart>`])
+      expect(await has(plot + axes(M), '74.5', '-58.2')).not.toContain('>74,460,000.0<')
+    const xy = v(0).replace('<c:cat>', '<c:xVal>').replace('</c:cat>', '</c:xVal>').replace('<c:val>', '<c:yVal>').replace('</c:val>', '</c:yVal>')
+    // (the unit of the X axis is not that of the Y values)
+    await has(`<c:scatterChart>${xy}${IDS}</c:scatterChart>` + axis('valAx', 1, 2, 'b', M) + axis('valAx', 2, 1, 'l', unit('<c:custUnit val="1000"/>')), '74,460.0')
+    // each series by the axis it is on; a pie has none
+    const two = bar(v(0)) + line(v(1, {}, [2_000_000, 1, 3])).replaceAll(IDS, '<c:axId val="3"/><c:axId val="4"/>')
+    await has(two + axes(M) + axes(unit('<c:builtInUnit val="thousands"/>'), 3), '74.5', '2,000.0')
+    await has(two + axes(M) + axes('', 3), '74.5', '2,000,000.0')
+    await has(two + axes('') + axes(M, 3), '74,460,000.0', '2.0')
+    // the source's format, a value as a field of the label's own text, and what is no value of the axis: a share, a text of a cell
+    await has(bar(v(0, { after: dl() })) + axes(M), '74.46', '-58.2')
+    const own = '<c:dLbls><c:dLbl><c:idx val="0"/><c:tx><c:rich><a:p><a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>'
+    expect(await draw(chart(bar(v(0, { after: own })) + axes(M)))).toMatch(/<tspan[^>]*>74\.46</)
+    for (const bad of ['0', '-5', 'x']) await has(bar(v(0)) + axes(unit(`<c:custUnit val="${bad}"/>`)), '74,460,000.0')
+  })
+
   test("a format linked to the source is the values' own", async () => {
     const svg = await draw(chart(bar(ser(0, 'V', [0.5]).replace('General', '0%')) .replace('</c:ser>', `${dl('<c:numFmt formatCode="General" sourceLinked="1"/>')}</c:ser>`) + AXES))
     expect(svg).toContain('>50%<')
