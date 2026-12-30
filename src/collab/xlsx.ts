@@ -7,7 +7,7 @@
 import type { DocumentClient } from '../core/worker/client'
 import type { CallsOf, Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, MAX_JOINED, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
-import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
+import { clearedClip, cutBlock, cutFrom, withCleared } from '../core/xlsx/clip'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
@@ -173,6 +173,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private steps = new Map<XOp, Inverse>()
   /** cells being cut and pasted: the paste, by the operation that clears them where they were */
   private moves = new WeakMap<XOp, Extract<XOp, { t: 'sheet' }>>()
+  /** of the pastes among them, the tables their clear takes (see `SheetOp` clear `keeps`) */
+  private kept = new WeakMap<XOp, string[]>()
   /** the last comment set here as a step of Undo */
   private commented?: { id: string; cid: string }
   /** operations made here that changed nothing */
@@ -493,7 +495,7 @@ export class XlsxCollab implements Adapter<XOp> {
    * are one step of undo and one batch, and done both or not at all (see `CollabSession.submitAll`).
    */
   private async move(sheet: string, { clears: _, ...op }: Extract<SheetOp, { op: 'paste' }>, name?: string): Promise<unknown> {
-    const clear = { t: 'sheet' as const, id: this.id(), sheet: op.from.sheet, op: { op: 'clear' as const, range: cutFrom(op), hidden: true } }
+    const clear = { t: 'sheet' as const, id: this.id(), sheet: op.from.sheet, op: { op: 'clear' as const, range: cutFrom(op), hidden: true, cut: cutBlock(op) } }
     const paste = { t: 'sheet' as const, id: this.id(), sheet, op, ...(name !== undefined ? { name } : {}) }
     this.moves.set(clear, paste)
     const [cleared, pasted] = await this.step([clear, paste])
@@ -763,6 +765,10 @@ export class XlsxCollab implements Adapter<XOp> {
     // (cells cut hold the header of a table: their formulas say its columns as the clear left them)
     const paste = kind === 'local' && op.renamed ? this.moves.get(op) : undefined
     if (paste?.op.op === 'paste') paste.op = { ...paste.op, cells: clearedClip(paste.op.cells, paste.op.from, paste.op.from.name ?? '', op.renamed!) }
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'clear' && op.op.keeps) {
+      const after = this.moves.get(op)
+      if (after) this.kept.set(after, op.op.keeps)
+    }
     return res
   }
 
@@ -799,6 +805,7 @@ export class XlsxCollab implements Adapter<XOp> {
     }
     // (checked where the paste was made, in that one call: nobody else is asked about it)
     if (op.t === 'set') delete op.around
+    if (kind === 'local' && carried?.keeps && op.t === 'sheet' && op.op.op === 'clear') op.op = { ...op.op, keeps: carried.keeps }
     // one that wrote header cells of tables, with the columns it renamed
     if (carried?.renamed) op.renamed = carried.renamed
     if (carried?.did) op.did = carried.did
@@ -869,6 +876,8 @@ export class XlsxCollab implements Adapter<XOp> {
     // the table the edit made here is beside takes it in: an operation of its own, applied and shared right after it
     let after: XOp | undefined
     if (kind === 'local' && carried?.grows && (op.t === 'set' || op.t === 'sheet')) after = this.follower(op, carried.grows)
+    // a table went to another sheet: the header cells it left are emptied, now that no table is over them
+    if (kind === 'local' && res?.tablesAlso && op.t === 'sheet' && op.op.op === 'paste' && op.op.moved && op.op.from.sheet !== op.sheet) after = this.emptying(op, op.op)
     if (op.t === 'set') delete op.grow
     else if (op.t === 'sheet' && op.op.op === 'paste' && op.op.grow) op.op = { ...op.op, grow: undefined }
     if (this.followers.delete(op)) {
@@ -889,6 +898,24 @@ export class XlsxCollab implements Adapter<XOp> {
     // (past the merged cells of a pasted table, which stay one step with it)
     for (let e = this.undoStack[at + 1]; at >= 0 && e?.kind === 'op' && e.with === op.id; e = this.undoStack[at + 1]) at++
     this.undoStack.splice(at < 0 ? this.undoStack.length : at + 1, 0, { kind: 'op', id: next.id })
+    this.publishHistory()
+    return next
+  }
+
+  /** the operation that empties what the paste `op` of cells cut left of its tables, one step of Undo with the two */
+  private emptying(op: XOp, paste: Extract<SheetOp, { op: 'paste' }>): XOp {
+    const next: XOp = { t: 'sheet', id: this.id(), sheet: paste.from.sheet, op: { op: 'clear', range: cutFrom(paste), hidden: true, cut: cutBlock(paste), keeps: this.kept.get(op) } }
+    this.followers.add(next)
+    this.grown.set(op, next.id)
+    for (const stack of [this.undoStack, this.redoStack]) {
+      const at = stack.findIndex((e) => e.kind === 'op' && e.id === op.id)
+      const pasted = stack[at]
+      if (pasted?.kind !== 'op' || pasted.with === undefined) continue
+      const cleared = stack.find((e): e is Own => e.kind === 'op' && e.id === pasted.with)
+      if (cleared) cleared.table = true
+      pasted.table = true
+      stack.splice(at + 1, 0, { kind: 'op', id: next.id, with: pasted.with, table: true })
+    }
     this.publishHistory()
     return next
   }

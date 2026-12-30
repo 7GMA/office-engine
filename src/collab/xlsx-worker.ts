@@ -61,6 +61,8 @@ export interface Carried {
   renamed?: HeaderRename[]
   /** the rows an edit of a selection leaves as they are (see `SkipRows`), whether or not it changed anything here */
   skip?: SkipRows
+  /** the tables a cut's clear takes whole where it was made (see `SheetOp` clear) */
+  keeps?: string[]
   /** what a change of rows, columns or sheets found (see `Did`) */
   did?: Did
   /** the growth of a table that a cell edit made here asks for, to be applied and shared after it */
@@ -199,6 +201,8 @@ export class XlsxCollabWorker {
     // do here must find nothing in those rows elsewhere either
     const skip = kind === 'local' ? await this.skipOf(op) : undefined
     if (skip) carried = { ...carried, skip }
+    // and a cut the tables it takes whole, as they lie here
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'clear' && op.op.cut && !op.op.keeps) carried = { ...carried, keeps: this.ed.wholeIn(this.wb.sheets.findIndex((s) => s.path === op.sheet), op.op.cut) }
     // an operation taken back: what it changed, from this copy's record of it, when the operation does not say it
     if (op.t === 'revert' && op.rec === undefined) {
       const r = this.own(op.target)
@@ -218,6 +222,7 @@ export class XlsxCollabWorker {
               ? { ...op, rec: carried.rec }
               : op
     if (skip) run = leaving(run, skip)
+    if (carried?.keeps && run.t === 'sheet' && run.op.op === 'clear') run = { ...run, op: { ...run.op, keeps: carried.keeps } }
     // What the editor recorded before is not this operation's (edits made before the room was joined; an operation
     // that changes nothing records nothing): reverting it would undo those instead.
     this.ed.takeRecord()

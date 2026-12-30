@@ -194,6 +194,31 @@ describe('a whole table that is cut goes with its cells (#1233)', () => {
     expect(await tableIn(o)).toMatchObject({ ref: 'B3:E9', holds: [2] })
   })
 
+  test('a table whose last rows are empty, or that has its header alone, is cut whole with the selection', async () => {
+    for (const data of [2, 0]) {
+      const grid = [['Item', 'Qty', 'Note'], ...[['pen', 2, 'x'], ['ink', 3, 'y']].slice(0, data)]
+      const o = await open({
+        sheets: [
+          { name: 'S', rows: rows(grid), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' },
+          { name: 'T', rows: rows([[{ f: 'SUM(List[Qty])' }]]) },
+        ],
+        types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+        parts: {
+          'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+          'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="List" displayName="List" ref="A1:C4"><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="3" name="Note"/></tableColumns></table>',
+        },
+      })
+      await o.load(1)
+      const clip = (await o.engine.call('xlsx.copy', [0, range('A1:C4'), true])) as XlsxClip
+      const at_ = { r0: 9, c0: 7, r1: 12, c1: 9 }
+      await o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: at_, cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true }])
+      const table = async () => / ref="([^"]*)"/.exec(await (await o.save()).text('xl/tables/table1.xml'))![1]
+      expect([await table(), await shown(o, 0, 'H10', 'J10', 'A1'), await formulas(o, 1, 'A1'), await shown(o, 1, 'A1')]).toEqual(['H10:J13', ['Item', 'Note', ''], ['=SUM(List[Qty])'], [data ? '5' : '0']])
+      await undo(o)
+      expect([await table(), await shown(o, 0, 'A1', 'C1', 'H10')]).toEqual(['A1:C4', ['Item', 'Note', '']])
+    }
+  })
+
   test('not onto merged cells, and nothing changes; a part of a table stays', async () => {
     const o = await open(sales({ more: '<mergeCells count="1"><mergeCell ref="J8:K8"/></mergeCells>' }))
     await expect(cutPaste(o, 'A1:D6', 'H5')).rejects.toThrow('cannot be moved onto')

@@ -6,7 +6,7 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 /** a sheet `Data` with the table `Sales` in A1:D6 (Amount computed), totals of it beside and on `Summary` */
 export function sales({ totals = false, more = '' }: { totals?: boolean; more?: string } = {}): BookSpec {
   const data = [['Item', 'Qty', 'Price', 'Amount'], ...[['pen', 2, 10], ['ink', 3, 20], ['pad', 4, 30], ['cap', 5, 40], ['bag', 6, 100]].map(([item, q, p]) => [item as string, q as number, p as number, { f: `Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]`, v: (q as number) * (p as number) }])]
-  const total = totals ? rows([['Total', null, null, { f: 'SUBTOTAL(109,Sales[Amount])', v: 0 }]], 6) : ''
+  const total = totals ? rows([['Total', null, null, { f: 'SUBTOTAL(109,Sales[Amount])', v: 1000 }]], 6) : ''
   const table =
     `<table xmlns="${NS}" id="1" name="Sales" displayName="Sales" ref="A1:D${totals ? 7 : 6}"${totals ? ' totalsRowCount="1"' : ''}><autoFilter ref="A1:D6"/><tableColumns count="4">` +
     ['Item', 'Qty', 'Price'].map((c, i) => `<tableColumn id="${i + 1}" name="${c}"/>`).join('') +

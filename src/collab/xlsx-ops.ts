@@ -3,7 +3,7 @@ import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
-import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
+import { blockSize, carryCut, cutBlock, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import { findLinks } from '../core/url'
@@ -146,13 +146,14 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const s = shiftSpan(op.at, op.at + op.n - 1, at, n)
       return s ? { ...op, at: s[0], n: s[1] - s[0] + 1 } : null
     }
+    case 'clear':
     case 'merge':
     case 'unmerge':
-    case 'clear':
     case 'link':
     case 'validate': {
       const range = shiftRange(op.range, axis, at, n)
-      return range ? { ...op, range } : null
+      if (!range) return null
+      return op.op === 'clear' && op.cut ? { ...op, range, cut: shiftRange(op.cut, axis, at, n) ?? range } : { ...op, range }
     }
     case 'fill': {
       const range = shiftRange(op.range, axis, at, n)
@@ -642,7 +643,8 @@ export function footprints(op: XOp): Foot[] {
         const dest: Range = { r0: o.range.r0, c0: o.range.c0, r1: Math.max(o.range.r1, last), c1: Math.max(o.range.c1, o.range.c0 + w - 1) }
         const out: Foot[] = [{ sheet: op.sheet, range: dest }]
         // (the cells cleared where they were: those carried, see `cutFrom`)
-        const g = o.moved && o.from ? cutFrom(o) : undefined
+        // (and the empty ones at their end: a table that holds something there does not go)
+        const g = o.moved && o.from ? cutBlock(o) : undefined
         if (g) out.push({ sheet: o.from.sheet, range: { ...g, r1: Math.max(g.r0, g.r1), c1: Math.max(g.c0, g.c1) } })
         return out
       }

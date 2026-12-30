@@ -825,7 +825,13 @@ export type SheetOp =
   | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
-  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
+  /**
+   * `cut`: of cells cut, the block selected, empty cells at its end too. The header cells of a table that lies whole in
+   * it are left as they are: the paste that moves the table empties them (a table is never over a blank header).
+   * `keeps`: those tables (their parts) as the one who cut had them, whose headers are left wherever a change made
+   * meanwhile has put them: what a header cell says must not turn on the order two copies apply operations in.
+   */
+  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows; cut?: Range; keeps?: string[] }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.

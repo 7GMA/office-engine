@@ -103,6 +103,70 @@ describe('a table cut and pasted in a room', () => {
   }, 30000)
 })
 
+/** the header cells of the table and what its columns are called, which are to be the same */
+async function header({ client }: Copy) {
+  const zip = await unzip(await client.call('save'))
+  const xml = await zip.text('xl/tables/table1.xml')
+  const g = range(/ ref="([^"]*)"/.exec(xml)![1])
+  const names = [...xml.matchAll(/<tableColumn [^>]*?name="([^"]*)"/g)].map((m) => m[1])
+  const rels = 'xl/worksheets/_rels/sheet1.xml.rels'
+  const sheet = zip.has(rels) && (await zip.text(rels)).includes('table1.xml') ? 0 : 1
+  const cells = []
+  for (let i = 0; i < names.length; i++) cells.push(String((await client.call('xlsx.block', sheet, g.r0, g.r0 + 1)).rows[0]?.cells.find((x) => x[0] === g.c0 + i)?.[1] ?? ''))
+  expect(cells).toEqual(names)
+  return { at: `${sheet}:${g.r0},${g.c0}`, names: names.join() }
+}
+const kept = 'Item,Qty,Price,Amount'
+const sortRows = (c: Copy) => c.client.call('xlsx.sheetOp', 0, { op: 'sort', range: range('A2:D6'), col: 0 })
+
+describe('a cut table and what somebody else does meanwhile: its header cells say its columns', () => {
+  const others: [string, (b: Copy) => Promise<unknown>][] = [
+    ['sorts its rows', sortRows],
+    ['inserts a row inside', (b) => b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 3, n: 1 })],
+    ['deletes a row inside', (b) => b.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 3, n: 1 })],
+    ['deletes the sheet cut to', (b) => b.client.call('xlsx.bookOp', { op: 'delete', index: 1 })],
+    ['merges cells where it goes', (b) => b.client.call('xlsx.sheetOp', 0, { op: 'merge', range: range('H2:I2') })],
+  ]
+  for (const [what, does] of others)
+    for (const first of [true, false])
+      test(`another ${what}, ${first ? 'before' : 'after'} the cut arrives; Undo and Redo`, async () => {
+        const { a, b } = await two()
+        const cut = () => cutPaste(a, 'A1:D6', what.includes('sheet') ? 'B3' : 'H1', 0, what.includes('sheet') ? 1 : 0)
+        await Promise.all(first ? [does(b), cut()] : [cut(), does(b)])
+        await settle([a.collab, b.collab])
+        for (const step of [undefined, 'xlsx.undo', 'xlsx.redo'] as const) {
+          if (step) await a.client.call(step)
+          await settle([a.collab, b.collab])
+          for (const c of [a, b]) expect((await header(c)).names).toBe(kept)
+        }
+      }, 30000)
+
+  test('a column renamed where the table was cut to stays renamed when the cut is taken back', async () => {
+    const { a, b } = await two()
+    await cutPaste(a, 'A1:D6', 'H1')
+    await same([a, b])
+    await b.client.call('xlsx.set', 0, [{ ...at('I1'), input: 'Count' }])
+    await same([a, b])
+    await a.client.call('xlsx.undo')
+    await same([a, b])
+    expect(await header(b)).toEqual({ at: '0:0,0', names: 'Item,Count,Price,Amount' })
+    expect((await b.client.call('xlsx.cell', 1, 0, 0))?.value).toBe('1000')
+  }, 30000)
+
+  test('two cut the same table at once and both take it back: it is over its data again', async () => {
+    const { a, b } = await two()
+    await Promise.all([cutPaste(a, 'A1:D6', 'H1'), cutPaste(b, 'A1:D6', 'M10')])
+    await same([a, b])
+    expect((await header(a)).at).toBe('0:0,7')
+    for (const c of [a, b]) {
+      await c.client.call('xlsx.undo')
+      await same([a, b])
+    }
+    expect(await header(b)).toEqual({ at: '0:0,0', names: kept })
+    expect((await b.client.call('xlsx.cell', 1, 0, 0))?.value).toBe('1000')
+  }, 30000)
+})
+
 describe('a row inserted into a table in a room', () => {
   test('both copies fill the calculated column, and its Undo takes the row out again', async () => {
     const r = await two()

@@ -281,7 +281,8 @@
  *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
  *   references to other sheets as they are; `Table[@Column]` reads the row of the
  *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
- *   inserted right after them
+ *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
+ *   paste that moves the table empties them
  */
 export const OPS_REV = 127
 
