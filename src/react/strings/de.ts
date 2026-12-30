@@ -803,6 +803,7 @@ export const de: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
+    overCells: 'Was Sie angeklickt haben, liegt über den Zellen. Klicken Sie auf eine Zelle, um etwas einzugeben.',
     cellLocked: 'Diese Zelle ist gesperrt und das Blatt ist geschützt. Heben Sie den Blattschutz auf (in Excel), um sie zu ändern.',
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     fitGivenUp: 'Das Anpassen wurde nicht abgeschlossen: Zeilen oder Spalten haben sich beim Messen verschoben. Versuchen Sie es erneut.',
