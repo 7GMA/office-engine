@@ -39,6 +39,7 @@ import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
+import { mergeTable, tableShape } from './table-merge'
 import { added, changeSpans, deletion, hasChanges, moveVerdict, resolveBreaks, resolveMarks, resolveRuns, reviewed, trackEdit, verdictOf, wholeDeleted, type Verdict } from './track'
 import { followedCells, keepCells, mergedInto } from './cells'
 import { Holds, QUOTE_MAX, quoteOf, type CommentRange, type TextHeld } from './held'
@@ -3967,14 +3968,18 @@ export class DocxEditor implements RichHost<Paragraph> {
         const [w, x] = [had.get(p.pid!), there.get(p.pid!)]
         return w && x && w.runs !== p.runs && this.sameNow(w, x)
       })
-      const out = pidsIn(b).filter((pid) => !had.has(pid))
-      return keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), new Set(own.map((p) => p.pid!)), mergedInto(was, b), new Set(out))
+      const [set, out, into] = [new Set(own.map((p) => p.pid!)), new Set(pidsIn(b).filter((pid) => !had.has(pid))), mergedInto(was, b)]
+      // (what others changed of its rows, columns and cells since stays: see `mergeTable`)
+      const grid = (t: Table) => (cur.fit ? t : this.gridded(t, e.blocks!.bi))
+      const merged = mergeTable(tableShape(grid(was)), grid(b), cur, { set, put: out, into: new Map(into.map((x) => [x[0], x])) })
+      return merged ?? keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), set, into, out)
     })
     if (this.remoteLast > (e.made ?? 0)) {
       const [stays, had, last] = [new Set(put.flatMap(pidsIn)), heldIn(from), e.at ?? e.made ?? 0]
       for (const [pid, { text, objects }] of heldIn(now)) {
-        const was = had.get(pid)
-        if (!stays.has(pid) && (was?.text !== text || (was.objects !== objects && (this.remoteAt.get(pid) ?? 0) > last))) return false
+        // (an empty cell of a column somebody put through a row that goes, goes with it)
+        const was = had.get(pid) ?? { text: '', objects: objects.replace(/[^[\]]/g, '') }
+        if (!stays.has(pid) && (was.text !== text || (was.objects !== objects && (this.remoteAt.get(pid) ?? 0) > last))) return false
       }
     }
     e.blocks = { bi: e.blocks!.bi, before: put, after: put, [other]: now }
@@ -4155,7 +4160,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the table at `bi` as a change of it starts from: with a grid, where the file's holds only placeholders */
   private tableAt(bi: number): Table | undefined {
     const t = this.st.blocks[bi]
-    if (t?.t !== 'tbl') return undefined
+    return t?.t === 'tbl' ? this.gridded(t, bi) : undefined
+  }
+
+  /** `t`, which stands at `bi`, with a grid, where the file's holds only placeholders */
+  gridded(t: Table, bi: number): Table {
     return t.fit ? { ...t, cols: columnWidths(t, this.widthAt(bi)), fit: undefined } : t
   }
 
