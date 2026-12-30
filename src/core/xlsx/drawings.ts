@@ -210,7 +210,7 @@ async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: Po
  * yet (loaded for it). Null for a defined name, another workbook or an unknown sheet: the chart's saved values stand in.
  */
 export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
-  return async (ref) => {
+  return async (ref, levels) => {
     // (`[0]!Name` is a name of this workbook)
     const text = ref.replace(/^\[0\]!/, '')
     let refs
@@ -219,8 +219,9 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
     } catch {
       return null
     }
-    // a defined name or a table: the cells it stands for now
+    // a defined name or a table of several levels of categories: the cells it stands for now
     if (!refs.length) {
+      if (!levels) return null
       // (what a name computes its range from, `OFFSET` with `COUNTA`, is read from sheets that must be there)
       for (const def of wb.names.get(text.slice(text.lastIndexOf('!') + 1).toLowerCase()) ?? []) {
         let used
@@ -236,7 +237,7 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
       }
       await wb.settled()
       const at = wb.calc.cellsOf(self, text, 0, 0)
-      if (!at) return null
+      if (!at || at.r1 === at.r0 || at.c1 === at.c0) return null
       refs = [{ sheet: wb.sheets[at.sheet].name, r0: at.r0, c0: at.c0, r1: at.r1, c1: at.c1 }]
     }
     const out: RangeValues = { values: [], formats: [], hidden: [] }

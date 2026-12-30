@@ -376,8 +376,11 @@ export interface RangeValues {
   cols?: number
 }
 
-/** reads a series reference (`'Sheet 1'!$B$2:$B$9`) from the workbook; null where it cannot */
-export type RangeReader = (ref: string) => Promise<RangeValues | null>
+/**
+ * Reads a series reference (`'Sheet 1'!$B$2:$B$9`) from the workbook; null where it cannot. `levels`: a defined name
+ * or a table is read too where the cells it stands for are of several rows and columns (categories of several levels).
+ */
+export type RangeReader = (ref: string, levels?: boolean) => Promise<RangeValues | null>
 
 const GROUPS: Record<string, ChartType> = dict({
   barChart: 'bar', bar3DChart: 'bar', lineChart: 'line', line3DChart: 'line', areaChart: 'area', area3DChart: 'area',
@@ -856,13 +859,13 @@ async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, siz
 }
 
 /** a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache */
-async function source(el: XEl | undefined, src: Sources): Promise<Read | null> {
+async function source(el: XEl | undefined, src: Sources, levels?: boolean): Promise<Read | null> {
   if (!el) return null
   const ref = kid(el, 'numRef') ?? kid(el, 'strRef') ?? kid(el, 'multiLvlStrRef')
   const lit = kid(el, 'numLit') ?? kid(el, 'strLit')
   const f = textOf(kid(ref, 'f'))
   if (f) {
-    const got = await src.read(f).catch(() => null)
+    const got = await src.read(f, levels).catch(() => null)
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
     const points = multi ? num(val(kid(kid(ref, 'multiLvlStrCache'), 'ptCount'))) : undefined
@@ -949,7 +952,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
   const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const scatter = type === 'scatter' || type === 'bubble'
-  let catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read)
+  let catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter)
   const valSrc = await source(kid(ser, scatter ? 'yVal' : 'val'), read)
   if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
