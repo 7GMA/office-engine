@@ -57,12 +57,12 @@ const caret = (v: Viewer) =>
   })
 
 /** puts the caret at `o` of the text of paragraph `pa` */
-async function at(v: Viewer, pa: number, o: number) {
+async function at(v: Viewer, pa: number | string, o: number) {
   await v.page.evaluate(
     ([pa, o]) => {
       const el = document.querySelector<HTMLElement>(`.de-pages [data-pa="${pa}"]`)!
       const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-      let left = o!
+      let left = o
       let last: Text | null = null
       for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) {
         if (n.parentElement!.closest('.de-float') || n.data === '\u200b') continue
@@ -249,7 +249,8 @@ describe('the character of a float in the text', () => {
   /** Ctrl+K as it is on a Mac: from the caret to the end of the line, or the end of the paragraph alone */
   const restOfLine = async (v: Viewer) => {
     const cdp = await v.ctx.newCDPSession(v.page)
-    const key = { key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 }
+    // (a key that nothing else is on: Ctrl+K, which does this on a Mac, asks for a link elsewhere)
+    const key = { key: 'F20', code: 'F20', windowsVirtualKeyCode: 131 }
     await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key, commands: ['deleteToEndOfParagraph'] })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
     await cdp.detach()
@@ -552,12 +553,10 @@ describe('a selected float is an object', () => {
     const cell = (body: string, tcPr = '') => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${tcPr}</w:tcPr>${body}</w:tc>`
     const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="3000"/></w:trPr>${cell(p(run('ab'), floatPicture({ w: 1, h: 1 }), run('cd')), '<w:textDirection w:val="btLr"/>')}${cell(p(run('x')))}</w:tr></w:tbl>`
     const v = await open(table + p(run('end'), pic()))
-    await at(v, 0, 0).catch(() => {})
     const turned = v.page.locator('.de-pages [data-pa="0.0.0.0"]')
-    await turned.click()
-    const press2 = async () => press(v, process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home')
-    await press2()
-    for (let i = 0; i < 2; i++) await press(v, 'ArrowRight')
+    expect(await turned.locator('img').count()).toBe(1)
+    // (not by the arrow keys: which of them goes along a turned line is the system's)
+    await at(v, '0.0.0.0', 2)
     // (Delete takes what stands after the caret, the picture, at once)
     await press(v, 'Delete')
     expect(await turned.locator('img').count()).toBe(0)
