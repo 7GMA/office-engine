@@ -1,0 +1,279 @@
+/**
+ * #1372: the worker may be busy (a large sheet still being read, a recalculation) when a place is typed in the Name box.
+ * An address needs no answer of it; for a name, what is done meanwhile waits and is for the cells named.
+ */
+import { expect, test } from 'bun:test'
+import { book, rows } from '../test/xlsx-builder'
+import { useBrowser, viewer, type Params, type Viewer } from './harness'
+
+useBrowser()
+
+const COLS = ['A', 'B', 'C', 'D', 'E']
+const file = () =>
+  book({
+    sheets: [
+      { name: 'Data', rows: rows(Array.from({ length: 12 }, (_, r) => COLS.map((c) => `${c.toLowerCase()}${r + 1}`))) },
+      { name: 'Second one', rows: rows(Array.from({ length: 12 }, (_, r) => COLS.map((c) => `${c}${r + 1}`))) },
+      { name: 'Third', rows: rows([['t']]) },
+    ],
+    names: "<definedName name=\"Rates\">Data!$B$2:$B$4</definedName><definedName name=\"Away\">'Second one'!$C$3</definedName>",
+  })
+
+/** the worker's answers to where a name is come only once `answer` is called; with `fail`, as errors */
+const open = async (params: Params = {}) => {
+  const v = await viewer(
+    { src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await (await file()).arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true, onSave: true, controller: true, ...params },
+    {
+      viewport: { width: 1100, height: 600 },
+      setup: (v) =>
+        v.page.addInitScript(() => {
+          const asked = new Set<number>()
+          const held: ((fail: boolean) => void)[] = []
+          const post = Worker.prototype.postMessage
+          Worker.prototype.postMessage = function (this: Worker, m: { id: number; method?: string }, ...more: never[]) {
+            if (m?.method === 'xlsx.placeOf') asked.add(m.id)
+            return post.call(this, m, ...more)
+          } as typeof post
+          const set = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!.set!
+          Object.defineProperty(Worker.prototype, 'onmessage', {
+            set(on: (e: { data: unknown }) => void) {
+              set.call(this, (e: MessageEvent) => {
+                if (asked.has(e.data?.id)) held.push((fail) => on(fail ? { data: { id: e.data.id, ok: false, error: 'lost' } } : e))
+                else on(e)
+              })
+            },
+          })
+          ;(window as unknown as { __answer: (fail: boolean) => boolean }).__answer = (fail) => {
+            const one = held.shift()
+            one?.(fail)
+            return !!one
+          }
+        }),
+    },
+  )
+  return v
+}
+const answer = (v: Viewer, fail = false) => v.page.waitForFunction((fail) => (window as unknown as { __answer: (fail: boolean) => boolean }).__answer(fail), fail, { timeout: 10_000 })
+const box = (v: Viewer) => v.page.locator('.de-fx-ref input')
+const says = (v: Viewer, text: string) => v.page.waitForFunction((t) => document.querySelector('.de-fx-ref')?.textContent === t, text, { timeout: 5000 })
+const go = async (v: Viewer, text: string) => {
+  await box(v).click()
+  await v.page.keyboard.type(text)
+  await v.page.keyboard.press('Enter')
+}
+const button = (v: Viewer, title: string) => v.page.locator(`button[title^="${title}"]`).first()
+const tab = (v: Viewer) => v.page.locator('.de-tab[role=tab][aria-selected=true]').innerText()
+/** the cells whose text is bold, and those that do not hold what the file has, on the sheet shown */
+const state = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const [bold, other]: string[][] = [[], []]
+    const second = document.querySelector('.de-tab[role=tab][aria-selected=true]')!.textContent !== 'Data'
+    const there = new Set<string>()
+    for (const el of document.querySelectorAll<HTMLElement>('.de-cell[id]')) {
+      const [, r, c] = /-(\d+)-(\d+)$/.exec(el.id)!
+      const ref = `${'ABCDE'[Number(c)]}${Number(r) + 1}`
+      there.add(ref)
+      if (Number(getComputedStyle(el).fontWeight) >= 600) bold.push(ref)
+      if (el.innerText !== (second ? ref : ref.toLowerCase())) other.push(`${ref}=${el.innerText}`)
+    }
+    for (let r = 1; r <= 12; r++) for (const c of 'ABCDE') if (!there.has(`${c}${r}`)) other.push(`${c}${r}=`)
+    return { bold: bold.sort(), other: other.sort() }
+  })
+const becomes = async (v: Viewer, bold: string[], other: string[] = []) => {
+  for (let i = 0; i < 100 && JSON.stringify(await state(v)) !== JSON.stringify({ bold, other }); i++) await v.page.waitForTimeout(50)
+  expect(await state(v)).toEqual({ bold, other })
+}
+
+test('an address is gone to without asking the worker: what follows is for the cells named', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'B2:B5')
+  await button(v, 'Bold').click()
+  await says(v, 'B2:B5')
+  await becomes(v, ['B2', 'B3', 'B4', 'B5'])
+  await v.clickCell('A5')
+  await go(v, '$c$6')
+  await v.page.keyboard.press('Delete')
+  await becomes(v, ['B2', 'B3', 'B4', 'B5'], ['C6='])
+  await v.clickCell('A5')
+  await go(v, '=D7')
+  await v.page.keyboard.type('typed')
+  await v.page.keyboard.press('Enter')
+  await says(v, 'D8')
+  await becomes(v, ['B2', 'B3', 'B4', 'B5'], ['C6=', 'D7=typed'])
+  await v.clickCell('A5')
+  await go(v, 'E1')
+  await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: object): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
+  await becomes(v, ['B2', 'B3', 'B4', 'B5', 'E1'], ['C6=', 'D7=typed'])
+  // on another sheet
+  await go(v, "'second one'!A2")
+  await button(v, 'Bold').click()
+  await says(v, 'A2')
+  expect(await tab(v)).toBe('Second one')
+  await becomes(v, ['A2'])
+  expect(v.errors).toEqual([])
+})
+
+test('a name the worker looks up later: a button, keys, text and a size wait for it, and so does the next place typed', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await button(v, 'Bold').click()
+  await v.page.keyboard.press('Delete')
+  await v.page.keyboard.type('new')
+  await v.page.keyboard.press('Enter')
+  // (the text gone to is still to be read)
+  expect(await box(v).inputValue()).toBe('Rates')
+  await go(v, 'E8')
+  await button(v, 'Bold').click()
+  await v.clickCell('D9')
+  await v.page.keyboard.press('Delete')
+  await v.page.waitForTimeout(300)
+  expect(await state(v)).toEqual({ bold: [], other: [] })
+  await answer(v)
+  await says(v, 'D9')
+  await becomes(v, ['B2', 'B3', 'B4', 'E8'], ['B2=new', 'B3=', 'B4=', 'D9='])
+  // each is a step of its own, on the cells it was for
+  for (let i = 0; i < 5; i++) await v.page.keyboard.press('ControlOrMeta+z')
+  await becomes(v, [])
+  const size = v.page.locator('input[aria-label="Font size"]')
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await size.click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.type('20')
+  await v.page.keyboard.press('Enter')
+  await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: object): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
+  await answer(v)
+  await says(v, 'Rates')
+  await becomes(v, ['B2', 'B3', 'B4'])
+  const px = (ref: string) => v.page.locator(`.de-cell[id$="-${Number(ref.slice(1)) - 1}-${ref.charCodeAt(0) - 65}"]`).evaluate((el) => Math.round((parseFloat(getComputedStyle(el).fontSize) * 72) / 96))
+  expect([await px('B3'), await px('A5')]).toEqual([20, 11])
+  expect(v.errors).toEqual([])
+})
+
+test('a name of cells on another sheet: what waited is done there', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Away')
+  await button(v, 'Bold').click()
+  await v.page.keyboard.press('ArrowDown')
+  await v.page.keyboard.type('x')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await says(v, 'C5')
+  expect(await tab(v)).toBe('Second one')
+  await becomes(v, ['C3'], ['C4=x'])
+  await v.page.locator('.de-tab[role=tab]').first().click()
+  await becomes(v, [])
+  expect(v.errors).toEqual([])
+})
+
+test('a menu and the formula bar opened meanwhile are of the cells they are for', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await button(v, 'Bold').click()
+  const p = await v.cellPoint('D3')
+  await v.page.mouse.click(p.x, p.y, { button: 'right' })
+  await v.page.waitForTimeout(200)
+  expect(await v.page.locator('.de-ctx').count()).toBe(0)
+  await answer(v)
+  await v.page.locator('.de-ctx').waitFor()
+  await says(v, 'D3')
+  await v.page.keyboard.press('Escape')
+  await becomes(v, ['B2', 'B3', 'B4'])
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await v.page.locator('.de-fx-input').click()
+  await v.page.keyboard.type('!')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await becomes(v, ['B2', 'B3', 'B4'], ['B2=b2!'])
+  expect(v.errors).toEqual([])
+})
+
+test('a name that is none, or no answer: nothing is done to the cell selected before, and the text stays to be put right', async () => {
+  const v = await open()
+  for (const fail of [false, true]) {
+    await v.clickCell('A5')
+    await go(v, 'Nope')
+    await button(v, 'Bold').click()
+    await v.page.keyboard.press('Delete')
+    await v.page.keyboard.type('lost')
+    await answer(v, fail)
+    await v.page.waitForFunction(() => document.querySelector('.de-toast')?.textContent?.includes('Nope'))
+    await v.page.waitForFunction(() => document.activeElement?.matches('.de-fx-ref input'))
+    expect(await box(v).inputValue()).toBe('Nope')
+    // (all of it is selected: typed over)
+    await v.page.keyboard.type(fail ? 'C2' : 'C1')
+    await v.page.keyboard.press('Enter')
+    await button(v, 'Bold').click()
+    await becomes(v, fail ? ['C1', 'C2'] : ['C1'])
+  }
+  // what is for a cell chosen since is done, and the keyboard stays there
+  await go(v, 'Nope')
+  await v.page.keyboard.press('Delete')
+  await v.clickCell('D6')
+  await v.page.keyboard.type('mine')
+  await v.page.keyboard.press('Enter')
+  await answer(v)
+  await says(v, 'D7')
+  await becomes(v, ['C1', 'C2'], ['D6=mine'])
+  await v.page.keyboard.press('Delete')
+  await becomes(v, ['C1', 'C2'], ['D6=mine', 'D7='])
+  expect(v.errors).toEqual([])
+})
+
+test('another sheet clicked meanwhile stays; what was typed is in the cell named, what is typed in the Name box too', async () => {
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await v.page.keyboard.type('late')
+  await v.page.locator('.de-tab[role=tab]').nth(2).click()
+  await answer(v)
+  await v.page.waitForTimeout(300)
+  expect(await tab(v)).toBe('Third')
+  await v.page.locator('.de-tab[role=tab]').first().click()
+  await becomes(v, [], ['B2=late'])
+  await v.clickCell('A5')
+  // for a name of another sheet: that one is not shown any more
+  await go(v, 'Away')
+  await v.page.locator('.de-tab[role=tab]').nth(2).click()
+  await answer(v)
+  await v.page.waitForTimeout(300)
+  expect(await tab(v)).toBe('Third')
+  await v.page.locator('.de-tab[role=tab]').first().click()
+  // the box is typed in again before the first name is found
+  await go(v, 'Rates')
+  await box(v).click()
+  await v.page.keyboard.type('E')
+  await answer(v)
+  await says(v, 'Rates')
+  await v.page.waitForTimeout(200)
+  await v.page.keyboard.type('9')
+  expect(await box(v).inputValue()).toBe('E9')
+  await v.page.keyboard.press('Enter')
+  await says(v, 'E9')
+  await becomes(v, [], ['B2=late'])
+  expect(v.errors).toEqual([])
+})
+
+test('a sheet that is only read, and a save, wait for the name too', async () => {
+  const r = await open({ editable: false })
+  await go(r, 'Rates')
+  await r.page.keyboard.press('ArrowDown')
+  await answer(r)
+  await says(r, 'B3')
+  expect(r.errors).toEqual([])
+  const v = await open()
+  await v.clickCell('A5')
+  await go(v, 'Rates')
+  await v.page.keyboard.type('saved')
+  const done = v.page.evaluate(() => (window as unknown as { __ctl: { save(): Promise<unknown> } }).__ctl.save().then(() => 'saved'))
+  await v.page.waitForTimeout(200)
+  await answer(v)
+  expect(await done).toBe('saved')
+  await becomes(v, [], ['B2=saved'])
+  expect(v.errors).toEqual([])
+})
