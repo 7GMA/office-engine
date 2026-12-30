@@ -5,6 +5,10 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FontBook } from '../src/core/font/book'
 import { slidePage } from '../src/core/pptx/draw'
+import { shapeParts } from '../src/core/pptx/geometry'
+import { readSavedChart } from '../src/core/xlsx/chart'
+import { renderChart } from '../src/core/xlsx/chart-svg'
+import { parseXml, type XEl } from '../src/core/xml'
 import { symbolShown } from '../src/core/symbol'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
@@ -265,4 +269,38 @@ test('a picture of a Word document that is only there as SVG is drawn too', asyn
   await engine.open(new Blob([zipSync(doc) as BlobPart]), { name: 'a.docx' })
   await engine.call('docx.start', [])
   expect(JSON.stringify(told)).toContain('"target":"word/media/i.svg"')
+})
+
+describe('charts', () => {
+  const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+  const ser = (i: number) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>-3</c:v></c:pt></c:numLit></c:val></c:ser>`
+  const chart = (series: string, said = '') =>
+    parseXml(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${said}${series}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`)
+  const theme = { colors: { accent1: '#4472c4', accent2: '#ed7d31', tx1: '#000000', dk1: '#000000' }, major: '', minor: '', fillStyles: [], bgFillStyles: [], lineStyles: [] } as never
+  const read = async (root: XEl, slides: boolean) => (await readSavedChart(root, { theme, slides }))!
+
+  test('a bar chart of one series that says nothing varies its colors and inverts negative bars on a slide (#1344)', async () => {
+    const on = await read(chart(ser(0)), true)
+    expect([on.groups[0].varyColors, on.groups[0].series[0].invertIfNegative]).toEqual([true, true])
+    expect(renderChart(on, 400, 300)).toContain('fill="#ffffff" stroke="#000000"')
+    for (const m of [await read(chart(ser(0)), false), await read(chart(ser(0) + ser(1)), true), await read(chart(ser(0).replace('<c:val>', '<c:invertIfNegative val="0"/><c:val>'), '<c:varyColors val="0"/>'), true)])
+      expect([m.groups[0].varyColors, m.groups[0].series[0].invertIfNegative]).toEqual([false, false])
+  })
+})
+
+describe('speech bubbles', () => {
+  const bubble = (geom: string, adj1: number, adj2: number) => shapeParts({ geom, adj: { adj1, adj2 } }, 200, 100).map((p) => p.d).join()
+  const plain = (geom: string) => shapeParts({ geom }, 200, 100).map((p) => p.d).join()
+
+  test('one whose tail ends in its body is its body alone (#1391)', () => {
+    expect(bubble('wedgeRectCallout', 0, 0)).toBe(plain('rect'))
+    expect(bubble('wedgeRectCallout', 50000, -50000)).toBe(plain('rect'))
+    expect(bubble('wedgeEllipseCallout', 0, 0)).toBe(plain('ellipse'))
+    expect(bubble('wedgeRoundRectCallout', 20000, 20000)).toBe(plain('roundRect'))
+    // a tail that comes out keeps its tail: below, past the ellipse's side, in what a rounded corner leaves out
+    const tails = [['wedgeRectCallout', 'rect', 0, 62500], ['wedgeEllipseCallout', 'ellipse', 40000, 40000], ['wedgeRoundRectCallout', 'roundRect', 49500, 49500], ['wedgeRoundRectCallout', 'roundRect', -60000, 0]] as const
+    for (const [geom, body, x, y] of tails) expect(bubble(geom, x, y)).not.toBe(plain(body))
+    // the formulas of the file are untouched: its default tail is drawn
+    expect(plain('wedgeRectCallout')).not.toBe(plain('rect'))
+  })
 })
