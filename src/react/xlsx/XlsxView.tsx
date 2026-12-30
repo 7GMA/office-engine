@@ -5200,7 +5200,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       if (k === 'd' || k === 'r') {
         e.preventDefault()
-        fillFrom(k === 'd' ? 'down' : 'right')
+        // (with Shift they fill nothing: what a cell holds is not lost to a slip of the finger, nor the page read again by the browser)
+        if (!e.shiftKey) fillFrom(k === 'd' ? 'down' : 'right')
         return
       }
       if (k === 'k' && !e.shiftKey) {
