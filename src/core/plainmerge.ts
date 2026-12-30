@@ -90,6 +90,9 @@ function lookSet(d: Ctx | NonNullable<ImportPara['runs'][number]['set']>, href: 
 /** of a formula or a picture, which a web page gives no look the save would write */
 const NO_LOOK: Look = { b: false, i: false, u: false, s: false, va: '', href: '', color: '', hl: '', sz: 0, font: '' }
 
+/** of a picture, which a web page gives no look but a link: its address, when a document may keep it */
+const picLook = (href: string | undefined): Look => ({ ...NO_LOOK, href: safeHref(href) ? withoutControls(href!) : '' })
+
 const lookKey = (l: Look) => `${+l.b}${+l.i}${+l.u}${+l.s}${l.va},${l.href},${l.color},${l.hl},${l.sz},${l.font}`
 const PROPS = ['b', 'i', 'u', 's', 'va', 'href', 'color', 'hl', 'sz', 'font'] as const
 const differ = (a: Look, b: Look) => PROPS.reduce((n, p) => n + +(a[p] !== b[p]), 0)
@@ -150,7 +153,7 @@ function fileUnit(p: ImportPara): Unit {
   for (const r of p.runs) {
     const look = lookSet(r.set ?? {}, r.href ?? undefined, h)
     if (r.math) chars.push({ t: '\uFFFC', look: NO_LOOK, math: r.math })
-    else if (r.picture) chars.push({ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: pictureKey(bytesBase64(r.picture.data)), alt: r.picture.alt ?? '', w: 0, h: 0 } })
+    else if (r.picture) chars.push({ t: '\uFFFC', look: picLook(r.href), img: { url: '', key: pictureKey(bytesBase64(r.picture.data)), alt: r.picture.alt ?? '', w: 0, h: 0 } })
     else {
       const ch = charOf(look)
       for (const t of r.text) if (!CONTROL.test(t)) chars.push(ch(t))
@@ -190,7 +193,7 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       if ((r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || r.tc?.k === 'del') continue
       if (r.t === 'img') {
         const url = images.get(r.target) ?? ''
-        chars.push({ t: '\uFFFC', look: NO_LOOK, img: { url, key: !url || /^data:image\/svg/.test(url) ? '' : pictureKey(url), alt: r.alt ?? '', w: r.w, h: r.h } })
+        chars.push({ t: '\uFFFC', look: picLook(r.href), img: { url, key: !url || /^data:image\/svg/.test(url) ? '' : pictureKey(url), alt: r.alt ?? '', w: r.w, h: r.h } })
         continue
       }
       if (r.s.vanish) continue
@@ -669,6 +672,20 @@ class Writer {
     return chain
   }
 
+  /** the elements around a picture that give it the link `href` (`''`: none): its links are taken out, its link's address
+   * is changed or one is made; what else is around it stays, a web page gives a picture no other look */
+  linkChain(chain: LElement[], href: string): LElement[] {
+    const links = chain.filter((el) => el.tagName === 'A')
+    if (!href) return links.length ? chain.filter((el) => el.tagName !== 'A') : chain
+    if (links.some((el) => el.getAttribute('href') !== null && withoutControls(safeHref(el.getAttribute('href')!.trim()) ?? '') === href)) return chain
+    if (!links.length) return [...chain, this.make('a', ` href="${escAttr(href)}"`)]
+    return chain.map((el) => {
+      if (el.tagName !== 'A' || el.getAttribute('href') === null) return el
+      const attrs = this.without(el).slice(2, -1).replace(ATTR_NAME, (m, n: string) => (n.toLowerCase() === 'href' ? `${n}="${escAttr(href)}"` : m))
+      return this.make('a', attrs)
+    })
+  }
+
   /** a character typed or pasted, as source */
   char(c: Ch, pre: boolean): string {
     if (c.math) return texMathml(c.math.tex, c.math.delim === '$$')
@@ -961,13 +978,15 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       const was = paras[has.i!].unit
       const kept = has.i === p.home[j] && was.h === h && !differ(was.chars[has.k!].look, want)
       if (!kept && !c.math && !c.img && differ(w.look(base, has.chain, h), want)) has.chain = w.chain(base, [has.chain], want, h)
+      // (a picture has no look but its link: only the link around it is changed)
+      if (!kept && c.img) has.chain = w.linkChain(has.chain, want.href)
       left = has
       return
     }
     const near = [left?.chain, replaced?.chain, rights[k]?.chain].filter((c): c is LElement[] => !!c)
     // (on an empty line: in the elements around its `<br>`)
     if (!near.length) near.push(...out.filter((l) => isBreak(w, l)).slice(0, 1).map((l) => l.chain))
-    const chain = c.math || c.img ? (near[0] ?? []) : w.chain(base, near.length ? near : [[]], want, h)
+    const chain = c.math ? (near[0] ?? []) : c.img ? w.linkChain(near[0] ?? [], want.href) : w.chain(base, near.length ? near : [[]], want, h)
     const leaf: Kept = { t: c.t, s: -1, e: -1, raw: w.char(c, pre), chain }
     let group = before.get(left)
     if (!group) before.set(left, (group = []))
@@ -1808,7 +1827,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
     const inner = paras.map((d) => {
       if (d.table) return table(d.table)
       const base = like ? ctxOf(like) : {}
-      const leaves: Leaf[] = d.unit.chars.map((c) => ({ t: c.t, s: -1, e: -1, raw: w.char(c, false), chain: c.math || c.img ? [] : w.chain(base, [[]], c.look, 0) }))
+      const leaves: Leaf[] = d.unit.chars.map((c) => ({ t: c.t, s: -1, e: -1, raw: w.char(c, false), chain: c.math ? [] : c.img ? w.linkChain([], c.look.href) : w.chain(base, [[]], c.look, 0) }))
       const html = w.write(leaves, -1) || (paras.length > 1 ? `<${w.name('br')}>` : '')
       return paras.length > 1 ? `<${w.name('p')}>${html}</${w.name('p')}>` : html
     })
