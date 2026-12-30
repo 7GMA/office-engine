@@ -1,7 +1,7 @@
 /** Excel number-format subset: General, fixed/grouped/percent/scientific/fraction, dates & times, sections & colors. */
 import { INDEXED } from '../color'
 import { dict } from '../dict'
-import { noThousands } from '../number-input'
+import { foreignDecimal } from '../number-input'
 
 /** Round a nonnegative value's 15 significant decimal digits without returning to binary. */
 export function fixedDecimal(v: number, decimals: number): string {
@@ -90,6 +90,8 @@ interface Section {
   /** `[DBNum1]`: numbers in East Asian numerals */
   dbnum?: boolean
   hasDigits: boolean
+  /** it has a text in quotes, be it an empty one: `""` alone shows nothing */
+  quoted?: boolean
 }
 
 const COLORS: Record<string, string> = dict({
@@ -235,6 +237,7 @@ function parseSection(src: string): Section {
   let lcid: number | undefined
   let dbnum = false
   let isDate = false
+  let quoted = false
   let i = 0
   /** a fill read, and the place of the token it stands before (of several, the first counts) */
   let fill: { v: string; at: number } | undefined
@@ -259,6 +262,7 @@ function parseSection(src: string): Section {
     if (c === '"') {
       const e = src.indexOf('"', i + 1)
       lit(src.slice(i + 1, e < 0 ? undefined : e))
+      quoted = true
       i = e < 0 ? src.length : e + 1
     } else if (c === '\\') {
       lit(src[i + 1] ?? '')
@@ -379,7 +383,77 @@ function parseSection(src: string): Section {
   const hasDigits = toks.some((t) => t.k === 'digit')
   if (hasDigits) for (const j of eastAsianAt) toks[j.at] = { k: 'lit', v: j.v, fill: toks[j.at].fill }
   else if (eastAsianAt.length) isDate = true
-  return { toks, color, isDate, cond, lcid, hasDigits, ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
+  return { toks, color, isDate, cond, lcid, hasDigits, ...(quoted ? { quoted } : {}), ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
+}
+
+/** the words of a format code that are not letters to show: General, the two halves of the day, a scientific exponent */
+const CODE_WORD = /^(?:general|am\/pm|a\/p|上午\/下午|午前\/午後|e[+-])/i
+/** letters that are fields of a date (`e` and `g` of an era, `b` of the Buddhist year, `aaa` the day of the week), alone */
+const DATE_LETTERS = /^(?:[ymdhsbge]|a{3,})+$/i
+/** Chinese, Japanese and Korean, where a word is not parted from the date field beside it (`yyyy年m月`) */
+const CJK_LETTERS = /([\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}ー々]+)/u
+
+/**
+ * `code` as a file can hold it: the letters that are no code of the format are put in quotes. They show the same here,
+ * but Excel takes a file's code as it stands and offers to repair a workbook with `0 kg` or `#,##0 VND` in it (where
+ * a `D` would be read as the day, too). In a section with places for digits no letter is a date field.
+ */
+export function quotedFormat(code: string): string {
+  if (code === 'e' || code === 'b') return code
+  return splitSections(code).map(quotedSection).join(';')
+}
+
+function quotedSection(src: string): string {
+  // (the zeros after seconds are their fraction, not places for a number)
+  // (nor beside `General` or `@`: there a number or a text is shown, not a date)
+  const number = /[0#?@]|general/i.test(src.replace(/"[^"]*"?|[\\_*]./gu, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
+  let out = ''
+  let word = ''
+  /** the length of `out` when it ends in quotes made here: letters that follow go inside them */
+  let closed = -1
+  const put = (s: string) => {
+    out = closed === out.length ? `${out.slice(0, -1)}${s}"` : `${out}"${s}"`
+    closed = out.length
+  }
+  const flush = () => {
+    for (const [i, part] of word.split(CJK_LETTERS).entries()) {
+      if (!part) continue
+      const iso = /^([ymd]*)T([hms]*)$/i.exec(part)
+      if (i % 2) put(part)
+      else if (!number && DATE_LETTERS.test(part)) out += part
+      else if (!number && iso && (iso[1] || iso[2])) {
+        out += iso[1]
+        put('T')
+        out += iso[2]
+      } else put(part)
+    }
+    word = ''
+  }
+  for (let i = 0; i < src.length; ) {
+    const c = String.fromCodePoint(src.codePointAt(i)!)
+    const known = CODE_WORD.exec(src.slice(i, i + 7))?.[0]
+    if (!known && /[\p{L}\p{M}]/u.test(c)) {
+      word += c
+      i += c.length
+      continue
+    }
+    flush()
+    let end = i + c.length
+    if (known) end = i + known.length
+    else if (c === '"' || c === '[') {
+      const close = src.indexOf(c === '"' ? '"' : ']', i + 1)
+      end = close < 0 ? src.length : close + 1
+      // (a quote left open is closed)
+      if (c === '"' && close < 0) {
+        out += src.slice(i) + '"'
+        break
+      }
+    } else if (c === '\\' || c === '_' || c === '*') end = i + 1 + (src.codePointAt(i + 1) !== undefined ? String.fromCodePoint(src.codePointAt(i + 1)!).length : 0)
+    out += src.slice(i, end)
+    i = end
+  }
+  flush()
+  return out
 }
 
 const cache = new Map<string, Section[]>()
@@ -402,16 +476,21 @@ export function isDateFormat(fmt: string): boolean {
   return compile(fmt)[0].isDate
 }
 
+/** how many of the sections of a format are for numbers: in a date's, a last one with `@` is for text (`h:mm;@`, as Excel writes them) */
+const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[0].isDate && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
+
 /**
  * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
  * hours (31:12 reads 7:12), which is wrong of a duration, so the largest unit the format writes goes on counting: the
  * hours from a day on (`[h]`); where it writes none, the minutes from an hour on (`[mm]`), the seconds from a minute on.
  * A format of a date, one that counts on already and one with AM / PM (a time of the clock: an average of them is one,
- * a sum runs round as it does in a cell) stay as they are.
+ * a sum runs round as it does in a cell) stay as they are. A negative sum has the section for negative numbers.
  */
 export function elapsedFormat(fmt: string, v: number): string {
   if (!fmt || fmt === 'General') return fmt
-  const { isDate, toks } = compile(fmt)[0]
+  const secs = compile(fmt)
+  const used = v < 0 && forNumbers(secs) > 1 && !secs.some((s) => s.cond) ? 1 : 0
+  const { isDate, toks } = secs[used]
   if (!isDate) return fmt
   const fields = toks.flatMap((t) => (t.k === 'date' ? [t] : []))
   if (toks.some((t) => t.k === 'elapsed') || fields.some((t) => !/^[hms.]/.test(t.v))) return fmt
@@ -419,9 +498,11 @@ export function elapsedFormat(fmt: string, v: number): string {
   const seconds = of('s')
   // (an `m` with neither hours nor seconds is the month)
   const [code, from] = of('h') ? [of('h'), 1] : seconds && of('m') ? [of('m'), 1 / 24] : [seconds, 1 / 1440]
-  if (!code || v < from) return fmt
-  const [first, ...rest] = splitSections(fmt)
-  return [`${first.slice(0, code.at)}[${first.slice(code.at, code.at! + code.v.length)}]${first.slice(code.at! + code.v.length)}`, ...rest].join(';')
+  if (!code || Math.abs(v) < from) return fmt
+  const parts = splitSections(fmt)
+  const own = parts[used]
+  parts[used] = `${own.slice(0, code.at)}[${own.slice(code.at, code.at! + code.v.length)}]${own.slice(code.at! + code.v.length)}`
+  return parts.join(';')
 }
 
 /** whether `fmt` shows a number as a percentage: a `%` that is not quoted, nor the width of one (`0_%`) */
@@ -496,9 +577,9 @@ export const spaced = (text: string, signs: ShownSigns | undefined): string => (
  * What came of replacing in a number shown with the signs of `s`, as `parseInput` reads it without a locale. Null: it
  * has a separator and is no number written with these signs ("1.5", "0.250" or "1,500 €" where a comma is the decimal
  * sign), so it could be read as another number: it stays the text. By the signs alone, not by a locale's data: every
- * copy of a room replaces alike.
+ * copy of a room replaces alike. `padded`: the cell itself writes 250 as "0.250" (its format is `0,000`).
  */
-export function replacedNumber(text: string, s: ShownSigns): string | null {
+export function replacedNumber(text: string, s: ShownSigns, padded = false): string | null {
   // (a space is typed for the no-break one between thousands, and either apostrophe for the other)
   const group = s.group === '\u00a0' ? ' ' : s.group
   const t = spaced(text, s).replace(/\u2019/g, "'").trim()
@@ -507,7 +588,7 @@ export function replacedNumber(text: string, s: ShownSigns): string | null {
   const lit = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
   const whole = group ? `(?:\\d{1,3}(?:${lit(group)}\\d{3})+|\\d+)` : '\\d+'
   const m = new RegExp(`^([-+]?)(${whole})?(?:${lit(s.decimal)}(\\d*))?((?:[eE][-+]?\\d+)?%?)$`).exec(t)
-  return m && (m[2] || m[3]) && !noThousands(m[2] ?? '') ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
+  return m && (m[2] || m[3]) && (padded || !!m[3] || !foreignDecimal(m[2] ?? '')) ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
 }
 
 function group(intStr: string, sign: string): string {
@@ -1041,7 +1122,7 @@ export interface Formatted {
   color?: string
   /** where in `text` the format fills the width of the cell (`*`), and with which character */
   fill?: Fill
-  /** a date outside the serials Excel has (TEXT() gives #VALUE!; a cell shows ########) */
+  /** a date outside the serials Excel has, or below 0 where days are counted from 1900 (TEXT() gives #VALUE!; a cell shows ########) */
   invalid?: boolean
 }
 
@@ -1055,6 +1136,18 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
   if (at < 0) return f
   // (Excel fills at the first one of a section)
   return { ...f, text: withoutFills(f.text), fill: [at, String.fromCodePoint(f.text.codePointAt(at + 1)!)] }
+}
+
+/**
+ * Whether section `sec` of a format with conditions is for negative numbers alone: by its own condition, or as what is
+ * left after `[>=0]`. It writes the sign itself then, as the second section of a plain format does. (Not what is left
+ * after two conditions, nor after `[>0]`: Excel puts the minus there.) A number shown by `@` is shown as it is.
+ */
+function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
+  if (sec.toks.some((t) => t.k === 'text')) return false
+  const { cond } = sec
+  if (cond) return cond.op === '<' ? cond.v <= 0 : (cond.op === '<=' || cond.op === '=') && cond.v < 0
+  return sec === second && first.cond?.op === '>=' && first.cond.v === 0
 }
 
 /** `formatValue`, the fills still in the text */
@@ -1073,8 +1166,10 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     }
     sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
     if (secs.length > 1 && !sec.toks.length) return { text: '' }
+    // (one whose condition does not hold is taken where nothing else is: it is not for this number)
+    if (v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs)) val = -v
   } else {
-    const idx = pickSection(v, secs.length, (i) => !secs[i].toks.length)
+    const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
     if (idx === null) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
@@ -1086,11 +1181,17 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
   const finite = Number.isFinite(scaled)
   if (!finite && sec.toks.some((t) => t.k === 'slash' || t.k === 'exp')) return { text: String(scaled), color: sec.color }
   if (sec.isDate) {
-    if (!finite || v < 0 || v > 2958465) return { text: '#'.repeat(8), invalid: true }
-    return { text: formatDate(v, sec, date1904, signs.decimal), color: sec.color }
+    // (where days are counted from 1904 a time may be negative, and a date: that of the number without its sign, with a
+    // minus before it unless the section is the one for negative numbers)
+    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0)) return { text: '#'.repeat(8), invalid: true }
+    const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
+    return { text: (val < 0 && (!forText || /[1-9]/.test(shown)) ? '-' : '') + shown, color: sec.color }
   }
   const neg = val < 0
-  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
+  // no minus before what shows as zero: in TEXT(), and in a cell where no condition took the number (-0.25 is 0 in
+  // `[>100]0.0;[<-100]0.0;0`)
+  const bareZero = forText || (hasCond && !sec.cond)
+  const signed = (text: string): Formatted => ({ text: neg && (!bareZero || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
     const x = Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length)
@@ -1098,11 +1199,11 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     return signed(sec.toks.map((t) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {
-    // pure literal / text section ("-" for zero etc.)
+    // pure literal / text section ("-" for zero, "" to hide it, etc.)
     // (a section of nothing but `@`s shows a number once: `@@`)
     const once = sec.toks.every((t) => t.k === 'text' || (t.k === 'lit' && !t.v))
     const lit = sec.toks.map((t, i) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? plain(val) : '')).join('')
-    if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
+    if (sec.quoted || sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: plain(v), color: sec.color }
   }
   return signed(formatNumber(val, sec, signs))
