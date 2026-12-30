@@ -1,7 +1,8 @@
 /** numbers of the clipboard: read back from what is shown, and written with the signs they have there (#1223, #1226, #1232) */
 import { describe, expect, test } from 'bun:test'
 import { formatValue, numberShown, type ShownSigns } from '../src/core/xlsx/numfmt'
-import { copyHtml, serialFrom1900, SHORT_DATE, writtenIn } from '../src/react/xlsx/html'
+import { serialFrom1900, serialFrom1904 } from '../src/core/xlsx/typed-date'
+import { copyHtml, SHORT_DATE, writtenIn } from '../src/react/xlsx/html'
 
 const COMMA: ShownSigns = { decimal: ',', group: '.' }
 const SPACE: ShownSigns = { decimal: ',', group: '\u00a0' }
@@ -97,5 +98,8 @@ describe('what a cell shows does not say its value', () => {
     expect(serialFrom1900(44592.5, 'h:mm', true)).toBe(46054.5)
     expect(serialFrom1900(0.25, '[Red]m/d/yyyy h:mm', true)).toBe(1462.25)
     expect(serialFrom1900(0.25, '[Red]h:mm', true)).toBe(0.25)
+    // and back; a day before 1904 is none there
+    for (const [v, fmt] of [[0.5, 'h:mm'], [1.5, '[h]:mm'], [2000.25, '[h]:mm'], [44592, 'm/d/yyyy'], [44592.5, 'h:mm'], [0.25, '[Red]m/d/yyyy h:mm'], [7, '0.00'], [7, undefined]] as const) expect(serialFrom1904(serialFrom1900(v, fmt, true), fmt)).toBe(v)
+    expect(serialFrom1904(244, 'yyyy-mm-dd')).toBeUndefined()
   })
 })

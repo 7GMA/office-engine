@@ -256,3 +256,16 @@ export function dateEditText(serial: number, fmt: string, shown: string, ctx: Da
   const iso = `${y}-${two(mo)}-${two(d)}`
   return (s === NONE ? [] : [secs ? `${local} ${time}` : local]).concat(secs ? `${iso} ${clock}` : iso).find(reads)
 }
+
+/** whether `v` in the format `fmt` is a day of a calendar, not a number, a time of day or a duration */
+const isDay = (v: number, fmt: string | undefined): boolean =>
+  !!fmt && isDateFormat(fmt) && !countsOn(fmt) && (v >= 1 || /[yd]/i.test(fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '')))
+
+/** the days from 1900 to 1904, the two years a workbook may count from */
+const YEARS = 1462
+
+/** A number of a workbook counting from 1904 as other programs count it, from 1900: a day moves, a time of day and a duration stay. */
+export const serialFrom1900 = (v: number, fmt: string | undefined, date1904: boolean): number => (date1904 && isDay(v, fmt) ? v + YEARS : v)
+
+/** The other way: undefined for a day such a workbook does not have, before 1904. */
+export const serialFrom1904 = (v: number, fmt: string | undefined): number | undefined => (!isDay(v, fmt) ? v : v < YEARS ? undefined : v - YEARS)
