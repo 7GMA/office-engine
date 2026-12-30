@@ -398,7 +398,7 @@ describe('names, tables, 3-D references', () => {
     // in a cell of the table: an optional parameter of LAMBDA is not a column of it
     await o.set(0, 'A3', '=LAMBDA(a,[b],IF(ISOMITTED(b),a,a+b))(5)')
     expect(await shown(o, ['A3'])).toEqual(['5'])
-    expect(cellXml(await (await o.save()).text(SHEET), 'A3')).toContain('_xlfn.LAMBDA(_xlpm.a,[_xlpm.b],')
+    expect(cellXml(await (await o.save()).text(SHEET), 'A3')).toContain('_xlfn.LAMBDA(_xlpm.a,_xlop.b,')
     await o.set(0, 'A3', 'b')
     // a change in the cells a name stands for computes what uses the name
     await o.set(0, 'B3', '30')
@@ -651,7 +651,8 @@ describe('OFFSET with arrays of offsets', () => {
   test('an area stays an area, a reference used as a value is #VALUE!, an error stays itself', async () => {
     const o = await openBook(await list())
     expect(await typed(o, ['=SUM(OFFSET(B2,0,0,3))', '=ROWS(OFFSET(B2,0,0,3))', '=COLUMN(OFFSET(B2,0,1))', '=SUM(B2:OFFSET(B2,2,0))', '=OFFSET(#REF!,1,0)', '=SUM(OFFSET(B2,{0,1},0)*2)', '=SUBTOTAL(9,OFFSET(#REF!,1,0))', '=OFFSET(1,1,0)']))
-      .toEqual(['6', '3', '3', '6', '#REF!', '#VALUE!', '#REF!', '#VALUE!'])
+      // (OFFSET of a value is none of Excel's formulas: it stays the text typed)
+      .toEqual(['6', '3', '3', '6', '#REF!', '#VALUE!', '#REF!', '=OFFSET(1,1,0)'])
     await o.set(0, 'B3', '20')
     expect(await shown(o, ['H5', 'H8'])).toEqual(['24', '24'])
   })

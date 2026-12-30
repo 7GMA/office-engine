@@ -256,8 +256,12 @@
  * - 119: in a workbook, deleting a thread of comments deletes its replies, and a reply to a thread that is not there
  *   is not kept (a copy of before keeps them aside); an Undo or Redo of a comment with nothing left to take back goes on
  *   to the step before
+ * - 120: in a workbook, a formula is taken in as Excel reads it (`formula/excel.ts`): a long dash or a space before a
+ *   bracket is mended, `A1:.A9`, `A2:A` and an optional parameter of LAMBDA are written as a file writes them, a name of
+ *   LET that is a cell's address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text. A copy of
+ *   before would hold the other formula
  */
-export const OPS_REV = 119
+export const OPS_REV = 120
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

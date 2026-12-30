@@ -964,6 +964,18 @@ export const LIMIT_MESSAGE = {
   text: `A text inside a formula can be ${EXCEL_TEXT} characters long at most, Excel's limit.`,
 }
 
+/** how a formula Excel cannot read is refused, after the name of the function where one is at fault (`ExcelFault`) */
+export const FAULT_MESSAGE = {
+  few: 'Too few arguments for this function.',
+  many: 'Too many arguments for this function.',
+  range: 'This argument of the function has to be a range of cells.',
+  twice: 'The same name is used twice.',
+  noName: 'A name has to stand here.',
+  empty: 'There is nothing to calculate: the last argument is empty.',
+  rc: 'C and R mean a column and a row: they cannot be names.',
+  big: 'The number is larger than Excel takes (9.99999999999999E+307).',
+}
+
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
 export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'
 
