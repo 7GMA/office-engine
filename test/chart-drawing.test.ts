@@ -223,6 +223,61 @@ describe('series and legend order', () => {
     expect(names(await draw(xml('r', 'Sales'))).map((t) => t.text)).toEqual(['Sales', B])
   })
 
+  test('beside a plot that the file places, a long legend name has the room that is free there', async () => {
+    const A = 'Total revenue of the northern region before discounts and returns, all branches'
+    const B = 'Costs of the southern region with rent, wages and energy, all of the branches'
+    const inner = (x: number, y: number, w: number, h: number, target = '<c:layoutTarget val="inner"/>') =>
+      `<c:layout><c:manualLayout>${target}<c:xMode val="edge"/><c:yMode val="edge"/><c:x val="${x}"/><c:y val="${y}"/><c:w val="${w}"/><c:h val="${h}"/></c:manualLayout></c:layout>`
+    const plot = bar(ser(0, A, [20, 35, 30]) + ser(1, B, [15, 10, 25]))
+    const title = '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+    const turned = '<c:txPr><a:bodyPr rot="-5400000"/><a:p/></c:txPr>'
+    const split = (svg: string) => {
+      const all = texts(svg)
+      const own = (t: Text) => /^(Q\d|-?\d+|Quarter)$/.test(t.text)
+      return { names: all.filter((t) => !own(t)), others: all.filter(own) }
+    }
+    const PX = 96 / 72
+    const right = (t: Text) => t.x + textWidth(t.text, 10 * PX)
+
+    // no room for a second line under the plot: a name stays in its line, as it was before names took several
+    const low = split(await draw(chart(inner(0.1, 0.05, 0.85, 0.78) + plot + AXES, { legend: 'b' })))
+    expect(low.names).toHaveLength(2)
+    for (const t of low.names) (expect(t.text).toEndWith('…'), expect(right(t)).toBeLessThanOrEqual(480))
+    // the same above it
+    const high = split(await draw(chart(inner(0.1, 0.13, 0.85, 0.75) + plot + AXES, { legend: 't' })))
+    expect(high.names).toHaveLength(2)
+    expect(Math.max(...high.names.map((t) => t.y))).toBeLessThan(0.13 * 320)
+
+    // room for them: whole, and under what the axis has there, also a title and turned labels
+    for (const [h, extra] of [[0.6, ''], [0.52, title], [0.5, turned]] as const) {
+      const svg = await draw(chart(inner(0.1, 0.05, 0.85, h) + plot + axis('catAx', 1, 2, 'b', extra) + axis('valAx', 2, 1, 'l'), { legend: 'b' }))
+      const { names, others } = split(svg)
+      expect(names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+      const lowest = Math.max(...others.map((t) => t.y + (extra === turned && /^Q/.test(t.text) ? textWidth(t.text, 10 * PX) : 0)))
+      expect(names[0].y - 10 * PX).toBeGreaterThanOrEqual(lowest - 1)
+    }
+
+    // beside it: as wide as the free part, off the axis' numbers and the columns
+    for (const pos of ['l', 'r', 'tr']) for (const target of [undefined, '']) {
+      const svg = await draw(chart(inner(pos === 'l' ? 0.32 : 0.1, 0.05, 0.6, 0.8, target) + plot + AXES, { legend: pos }))
+      const { names, others } = split(svg)
+      expect(names.length).toBeGreaterThan(4)
+      expect(names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+      if (pos === 'l') expect(Math.max(...names.map(right))).toBeLessThan(Math.min(...others.map((t) => t.x - (/^\d+$/.test(t.text) ? textWidth(t.text, 10 * PX) : 0))))
+      else expect(Math.min(...names.map((t) => t.x))).toBeGreaterThan(Math.max(...bars(svg).map((b) => b.x + b.w)))
+    }
+    // no room beside it: one line a name
+    for (const pos of ['l', 'r']) expect(split(await draw(chart(inner(0.02, 0.05, 0.96, 0.8) + plot + AXES, { legend: pos }))).names).toHaveLength(2)
+
+    // 3D columns and a pie: the same
+    const solid = (h: number) => chart(inner(0.1, 0.05, 0.85, h) + plot.replaceAll('barChart>', 'bar3DChart>') + AXES, { legend: 'b' }).replace('<c:plotArea>', '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>')
+    expect(split(await draw(solid(0.78))).names).toHaveLength(2)
+    expect(split(await draw(solid(0.6))).names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+    const round = (h: number) => chart(inner(0.3, 0.05, 0.4, h) + `<c:pieChart><c:varyColors val="1"/>${ser(0, 'P', [1, 2], { cats: str([A, B]) })}</c:pieChart>`, { legend: 'b' })
+    expect(split(await draw(round(0.85))).names).toHaveLength(2)
+    expect(split(await draw(round(0.65))).names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+  })
+
   test('a legend name without a space is broken within it, and names too long for the chart end in an ellipsis', async () => {
     const legend = async (names: string[], pos = 'r', h = 320) => {
       const svg = await draw(chart(bar(names.map((n, i) => ser(i, n, [i + 1])).join('')) + AXES, { legend: pos }), 480, h)
