@@ -6485,6 +6485,8 @@ export class XlsxEditor {
     expandShared(d)
     // (Excel refuses too: "all the merged cells need to be the same size")
     if (d.merges.some((m) => m.r1 >= range.r0 && m.r0 <= range.r1 && m.c1 >= range.c0 && m.c0 <= range.c1)) {
+      // (merged in a room since the sort was asked for: it does nothing, in every copy)
+      if (this.unchecked) return { sheet, range }
       throw new Error('This range has merged cells: unmerge them to sort it.')
     }
     // (Excel refuses too: the cells a formula fills are not cells to move, and the formula moved would fill others. Asked

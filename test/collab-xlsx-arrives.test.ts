@@ -125,4 +125,18 @@ describe('a merge and a table made without seeing each other', () => {
     const x = await race((c) => cut(c, 'A1:B3', 'E6'), redo, [(_a, b) => merge('E6:F7')(b), (_a, b) => undo(b)])
     expect([x.merges, x.table]).toEqual([[], 'E6:F8'])
   })
+
+  test('a sort that arrives over merged cells does nothing, quietly', async () => {
+    const said: unknown[] = []
+    const was = console.warn
+    const error = console.error
+    console.warn = console.error = (...x: unknown[]) => void said.push(x)
+    try {
+      const x = await race(merge('E6:F6'), op({ op: 'sort', range: R('E5:F7'), col: 4, desc: true }))
+      expect([x.merges, said]).toEqual([['E6:F6'], []])
+    } finally {
+      console.warn = was
+      console.error = error
+    }
+  })
 })
