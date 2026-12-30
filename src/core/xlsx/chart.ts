@@ -214,6 +214,7 @@ export interface ChartGroup {
   gapWidth: number
   /** % of a bar's width, -100…100 */
   overlap: number
+  /** each point is drawn in a color of its own (see `variesColors`) */
   varyColors: boolean
   /** doughnut: % of the radius */
   holeSize: number
@@ -1247,6 +1248,13 @@ export async function readChart(root: XEl | undefined, opts: ChartOptions & { da
   }
 }
 
+/**
+ * Whether "Vary colors by point" has an effect on a group of this kind in a chart of `count` series: on the slices of
+ * pies, else where the chart has one series. Office ignores it in a chart of several, and in areas and filled radars
+ * ([MS-OI29500] 21.2.2.227). Lines, scatter charts and other radars are drawn in one color here, so they are named by it.
+ */
+export const variesColors = (type: ChartType | 'ofPie', count: number): boolean => type === 'pie' || type === 'doughnut' || type === 'ofPie' || (count === 1 && (type === 'bar' || type === 'bubble'))
+
 async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean }, src: Sources): Promise<ChartModel | null> {
   const chart = kid(root, 'chart')
   const plot = kid(chart, 'plotArea')
@@ -1269,11 +1277,9 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const type = GROUPS[g.n]
     if (!type) continue
     const grouping = val(kid(g, 'grouping'), type === 'bar' ? 'clustered' : 'standard') as Grouping
-    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut')
     const radarStyle = type === 'radar' ? val(kid(g, 'radarStyle'), 'marker') : undefined
     const series: ChartSeries[] = []
-    // a pie shows its first series, a slice per point in its own color; other kinds vary colors for a lone series only
-    const vary = varyColors && type !== 'surface' && type !== 'stock' && (type === 'pie' || type === 'doughnut' || kids(g, 'ser').length === 1)
+    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut') && variesColors(type, count)
     // a line chart marks its points unless it says not to; a scatter chart of style line or smooth has no markers
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
@@ -1286,7 +1292,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const sers = kids(g, 'ser').map((ser, at) => ({ ser, at, order: num(val(kid(ser, 'order')), at)! })).sort((a, b) => a.order - b.order || a.at - b.at)
     for (const { ser, at } of sers) {
       places[at] = seriesIndex
-      series.push(await seriesOf(ser, inFile + at, type, vary, sc))
+      series.push(await seriesOf(ser, inFile + at, type, varyColors, sc))
       seriesIndex++
     }
     places.forEach((to, at) => listedAt.set(inFile + at, to))
