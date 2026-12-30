@@ -321,6 +321,7 @@ export class PptxCollab implements Adapter<POp> {
     // so, and does nothing anywhere: applied by the others from what they hold, it would be applied by some of them.
     if (kind === 'local' && op.t === 'text' && !op.xml) {
       op.xml = carried?.xml ?? []
+      if (carried?.lines) op.lines = carried.lines
       delete op.paras
     }
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null

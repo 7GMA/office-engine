@@ -1,6 +1,7 @@
 /** PPTX collaboration operations. Slides are addressed by part path (indexes move), shapes by element id. */
 import type { TextSize } from '../core/pptx/fit'
 import type { PParaSpec, ShapeOp } from '../core/pptx/types'
+import type { ParaMoves } from '../core/pptx/parser'
 
 export type PSlideOp =
   | { op: 'add'; after: string | null; layout?: string }
@@ -25,6 +26,8 @@ export interface PRec {
   bg?: { before: string | null; after: string | null }
   /** the part of the slide's layout */
   layout?: { before: string | null; after: string | null }
+  /** the slide's animations (`p:timing`): a paste, a duplication and the paragraphs of a text change them */
+  timing?: { before: string | null; after: string | null }
 }
 
 /**
@@ -42,7 +45,7 @@ export type POp =
    * edit did nothing where it was made (its shape was gone), and does nothing anywhere. `size`: what the text takes as
    * laid out where it was typed, which a shape that grows to its text gets in every copy (from revision 24).
    */
-  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[]; size?: TextSize }
+  | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[]; lines?: ParaMoves; size?: TextSize }
   /** shape edits; an inserted picture refers to its image by `key`, and by the part that holds it (`media`) */
   | { t: 'shapes'; id: string; slide: string; ops: (ShapeOp & { key?: string; media?: string })[] }
   | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
@@ -88,7 +91,8 @@ export function readableRec(x: unknown): x is PRec {
     (!r.cells || list(r.cells, (c) => Array.isArray(c) && str(c[0]) && idx(c[1]) && idx(c[2]) && str(c[3]) && str(c[4]))) &&
     (!r.order || sides(r.order, (l) => list(l, str))) &&
     (!r.bg || sides(r.bg, strOrNull)) &&
-    (!r.layout || sides(r.layout, strOrNull))
+    (!r.layout || sides(r.layout, strOrNull)) &&
+    (!r.timing || sides(r.timing, strOrNull))
   )
 }
 

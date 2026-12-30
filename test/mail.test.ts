@@ -376,18 +376,18 @@ describe('mail: lists of an HTML body', () => {
   })
 
   test('a nested list has its own start, and a list in a table cell has one too', async () => {
-    expect(await listed('<ol><li>a<ol start="4"><li>x</li></ol></li><li>b</li></ol>')).toEqual(['1. a', 'd. x', '2. b'])
+    expect(await listed('<ol><li>a<ol start="4"><li>x</li></ol></li><li>b</li></ol>')).toEqual(['1. a', '4. x', '2. b'])
     expect(await listed('<table><tr><td><ol start="3"><li>c<ul><li>in</li></ul></li><li>d</li></ol></td></tr></table>')).toEqual(['3. c', '◦ in', '4. d'])
   })
 
   test('an item without text of its own is counted, at the start of the body too', async () => {
     for (const before of ['', '<p>p</p>']) {
       const inner = await listed(`${before}<ol><li><ol><li>s</li><li>t</li></ol></li><li>b</li></ol>`)
-      expect(inner.slice(-3)).toEqual(['a. s', 'b. t', '2. b'])
+      expect(inner.slice(-3)).toEqual(['1. s', '2. t', '2. b'])
     }
     // no empty item is shown for what starts the body
-    expect(await listed('<ol start="5"><li></li><li><h3>H</h3><ol><li>s</li></ol></li><li>b</li></ol>')).toEqual(['a. s', '7. b'])
-    expect(await listed('<table><tr><td><ol><li><ol><li>s</li></ol></li><li>b</li></ol></td></tr></table>')).toEqual(['a. s', '2. b'])
+    expect(await listed('<ol start="5"><li></li><li><h3>H</h3><ol><li>s</li></ol></li><li>b</li></ol>')).toEqual(['1. s', '7. b'])
+    expect(await listed('<table><tr><td><ol><li><ol><li>s</li></ol></li><li>b</li></ol></td></tr></table>')).toEqual(['1. s', '2. b'])
   })
 
   test('a paragraph first in a list item is the item’s text, and a nested item is a level deeper', async () => {

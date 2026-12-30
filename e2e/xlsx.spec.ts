@@ -620,7 +620,10 @@ describe('xlsx arrays over several cells', () => {
     await v.waitShown('B2', '10')
     await v.clickCell('B2')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     await v.page.locator('.de-toast').filter({ hasText: 'PivotTable' }).waitFor()
+    // (the cell is open again with the date, to be put right)
+    await v.page.keyboard.press('Escape')
     // (what is typed after it is applied after whatever the stamp sent)
     await v.typeCell('D4', 'after')
     await v.waitShown('D4', 'after')
@@ -1109,6 +1112,7 @@ describe('xlsx input and keys (QA 19/11/2026)', () => {
     // today, as a date
     await v.clickCell('L28')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -1203,6 +1207,7 @@ describe('xlsx paste (QA 19/11/2026, N1-016)', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.clickCell('B2')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -2306,6 +2311,7 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     await v.typeCell('J12', '5%')
     await v.clickCell('J12')
     await v.page.keyboard.press('Control+Semicolon')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
