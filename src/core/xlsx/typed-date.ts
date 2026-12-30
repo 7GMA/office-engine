@@ -137,8 +137,8 @@ function dayInput(t: string, ctx: DateContext, s: DateSyntax): TypedDate | undef
   }
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t)
   if (m) return day(Number(m[1]), Number(m[2]), Number(m[3]), 'yyyy-mm-dd')
-  // "/" in every locale, and the locale's own separator ("2.1.2025" in German)
-  const seps = typed && s.sep === '.' ? '/|\\.\\s?' : typed && s.sep === '-' ? '/|-' : '/'
+  // "/" in every locale, the locale's own separator ("2.1.2025" in German), and a dash where the day comes first
+  const seps = '/' + (typed && s.sep === '.' ? '|\\.\\s?' : '') + (typed && (s.sep === '-' || s.dayFirst) ? '|-' : '')
   m = new RegExp(`^(\\d{4})(${seps})(\\d{1,2})\\2(\\d{1,2})\\.?$`).exec(t)
   // (with the locale's separator only where the locale writes the year first: "2024.1.2" elsewhere may be a version)
   if (m && typed && (m[2] === '/' ? !t.endsWith('.') : s.short.startsWith('yyyy'))) return day(Number(m[1]), Number(m[3]), Number(m[4]), 'yyyy/mm/dd')
@@ -150,6 +150,8 @@ function dayInput(t: string, ctx: DateContext, s: DateSyntax): TypedDate | undef
     // (without its year only "1/2": "1.2" is a number or a version)
     if (m[4] === undefined && (!typed || m[2] !== '/')) return undefined
     if (m[4]?.length === 2 && !typed) return undefined
+    // (with a dash that is not the locale's only a full date: "10-11-12" is a number of a part)
+    if (m[2] === '-' && s.sep !== '-' && m[4]?.length !== 4) return undefined
     const y = m[4] === undefined ? ctx.year : year2(m[4])
     const dayFirst = typed ? s.dayFirst : true
     let [d, mo] = dayFirst ? [a, b] : [b, a]
