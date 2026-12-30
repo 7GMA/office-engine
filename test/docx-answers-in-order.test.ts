@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import type { Block, EditResult } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, together, type DocState } from '../src/react/docx/DocxEditor'
-import { opEnter } from '../src/react/edit/input'
+import { opBackspace, opEnter } from '../src/react/edit/input'
 import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
 import { bareDocx, item, listParts, para, table } from './docx-builder'
 
@@ -82,6 +82,69 @@ describe('the numbers left are those of the last write', () => {
     expect(await settled(x)).toBe('1.a 2. b 3.c 4.d end []  [x] z')
     const made = x.st.blocks.filter((b) => b.t === 'tbl')
     expect(made.map((t) => t.t === 'tbl' && !!t.look)).toEqual([true, true])
+  })
+})
+
+describe('answers that come in another order than their writes', () => {
+  /** the calls that answer an edit wait until they are let go, in the order asked for */
+  function hold(x: Open) {
+    const out: (() => void)[] = []
+    const call = x.client.call.bind(x.client) as (m: string, ...a: unknown[]) => Promise<unknown>
+    ;(x.client as unknown as { call: typeof call }).call = (m, ...a) => {
+      const answer = call(m, ...a)
+      return m === 'docx.edit' || m === 'docx.table' ? new Promise((done, fail) => out.push(() => void answer.then(done, fail))) : answer
+    }
+    return async (order: (n: number) => number = () => 0) => {
+      while (out.length) {
+        out.splice(order(out.length), 1)[0]()
+        await Bun.sleep(3)
+      }
+    }
+  }
+  const lastFirst = (n: number) => n - 1
+
+  test('the number told before a conversion that was taken in first is not put over it', async () => {
+    const x = await editor(LIST)
+    const go = hold(x)
+    opEnter(x.ed, at('0', 1))
+    plain(x, '2')
+    await go(lastFirst)
+    expect(await settled(x)).toBe('1.a 2. b 3.c 4.d')
+  })
+
+  test('a conversion taken in late has the number told since', async () => {
+    const x = await editor(LIST + para('e'))
+    const go = hold(x)
+    x.ed.setPara({ list: 'number' }, {}, at('4'))
+    opEnter(x.ed, at('0', 1))
+    await go(lastFirst)
+    expect(await settled(x)).toBe('1.a 2. 3.b 4.c 5.d 6.e')
+  })
+
+  test('random edits, their answers in any order', async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      let s = seed * 7919
+      const rnd = (n: number) => ((s = (s * 1103515245 + 12345) & 0x7fffffff), (s >> 8) % n)
+      const x = await editor(LIST + para('e') + LIST)
+      const go = hold(x)
+      for (let k = 0; k < 12; k++) {
+        const pa = String(rnd(x.st.blocks.length))
+        const what = rnd(6)
+        if (what === 0) opEnter(x.ed, at(pa, rnd(2)))
+        else if (what === 1) plain(x, pa)
+        else if (what === 2) x.ed.setPara({ list: 'number' }, {}, at(pa))
+        else if (what === 3) x.ed.setPara({ align: 'right' }, {}, at(pa))
+        else if (what === 4) opBackspace(x.ed, at(pa))
+        else x.ed.undo()
+        if (!rnd(4)) await go(rnd)
+      }
+      await go(rnd)
+      try {
+        await settled(x)
+      } catch (e) {
+        throw new Error(`seed ${seed}: ${(e as Error).message}`)
+      }
+    }
   })
 })
 

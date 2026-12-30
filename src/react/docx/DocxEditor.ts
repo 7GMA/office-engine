@@ -524,6 +524,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   private writtenIn = new Map<number, number>()
   /** paragraph id → the last write that asked for its conversion (see `overtaken`) */
   private askedIn = new Map<number, number>()
+  /**
+   * paragraph id or key of a note → the last write whose answer told its number: an answer to a write before that one,
+   * taken in after it, has an old one (kept while answers are out)
+   */
+  private toldIn = new Map<number | string, number>()
   /** answers that came during an IME composition, applied when it ends */
   private held: { res: EditResult; seq: number; noRefocus: boolean; looks: Looks }[] = []
   onState?: (s: FormatState | null) => void
@@ -1477,19 +1482,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     target.noRefocus ||= noRefocus
   }
 
-  /** the answers before are taken in */
-  private turn: Promise<unknown> = Promise.resolve()
-
-  /**
-   * Takes in the answers to some writes, as one, after those to the writes before them: each says the numbers that changed
-   * with it, so an older one taken in later would bring back old numbers.
-   */
+  /** takes in the answers to some writes, one after the other, as one */
   private answered(answers: Promise<Answer>[], noRefocus: boolean) {
-    const all = Promise.all(answers)
-    // (one that fails is told below, and holds nothing up)
-    all.catch(() => {})
-    this.turn = this.turn
-      .then(() => all)
+    void Promise.all(answers)
       .finally(() => (this.inflight -= answers.length))
       .then((all) => {
         const last = all[all.length - 1].seq
@@ -1499,7 +1494,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         // after completing the edit, so the toolbar also sees the current history and busy state. The last answer
         // in is told even when it changed nothing (an obsolete one): what is published then is the model as it
         // stands, no longer busy, never the look of an obsolete answer.
-        if (this.applyResult(res, last, noRefocus, looks) || this.settled) this.emitState(this.input.sel())
+        const applied = this.applyResult(res, last, noRefocus, looks)
+        if (this.settled) this.toldIn.clear()
+        if (applied || this.settled) this.emitState(this.input.sel())
       })
       // (a listener that throws included: reported here, not left as an unhandled rejection)
       .catch((e) => console.error('[office-engine] edit failed', e))
@@ -1694,6 +1691,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     // written again since: the later write's answer is the one applied
     res = this.overtaken(res, seq)
+    const isOld = (of: number | string) => (this.toldIn.get(of) ?? 0) > seq
+    const told: (number | string)[] = []
     let touched = false
     // the caret inside a rebuilt paragraph is put back after the render (same offsets: the text is the same)
     const sel = this.input.readSel()
@@ -1723,6 +1722,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       locs.forEach((l, i) => {
         const was = l.list[l.index] as Paragraph
         const p = { ...paras[i], ...(was.ro ? { ro: true } : {}), from: was.from, orig: was.orig, pd: was.pd, edited: was.edited, ver: was.ver, pb: was.pb }
+        if (i === 0 && isOld(pid)) Object.assign(p, { marker: was.marker, lst: was.lst })
         this.put(l.pa, p)
         // (the first part starts a page when the file says so: the property set or taken off, another style; the others
         // follow a page break in the text)
@@ -1732,16 +1732,18 @@ export class DocxEditor implements RichHost<Paragraph> {
         this.converted(was, p)
         rebuilt.add(l.pa)
       })
+      told.push(pid)
       touched = true
     }
     // list numbering changes anywhere in the document. A paragraph converted above but written again since gets its
     // marker with that later write's conversion (the marker it has then may be this one, so it is not in that answer's).
     const inner = new Map<number, EditResult['markers'][number]>()
-    const markers = Object.entries(res.markers)
+    const markers = Object.entries(res.markers).filter(([k]) => !isOld(Number(k)))
     const places = markers.length ? this.places() : undefined
     for (const [k, m] of markers) {
       const pid = Number(k)
       const locs = places!.get(pid)
+      told.push(pid)
       if (!locs) inner.set(pid, m)
       for (const loc of locs ?? []) {
         const p = loc.list[loc.index] as Paragraph
@@ -1764,9 +1766,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         touched = true
       }
     // the numbers of the notes, anywhere in the document too
-    if (res.notes)
+    const notes = Object.entries(res.notes ?? {}).filter(([k]) => !isOld(k))
+    for (const [k] of notes) told.push(k)
+    if (notes.length)
       for (const [bi, b] of this.st.blocks.entries()) {
-        const now = withNotes(b, res.notes, (was, p) => this.converted(was, p))
+        const now = withNotes(b, Object.fromEntries(notes), (was, p) => this.converted(was, p))
         if (now === b) continue
         if (b.t !== 'p') this.renumbered.set(now, this.unnumbered(b))
         else rebuilt.add(String(bi))
@@ -1775,6 +1779,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         this.index = undefined
         touched = true
       }
+    for (const of of told) if (!isOld(of)) this.toldIn.set(of, seq)
     if (!touched) return false
     if (sel && !this.pendingSel && (rebuilt.has(sel.a.pa) || rebuilt.has(sel.f.pa))) {
       this.pendingSel = sel
@@ -1788,6 +1793,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   composed() {
     let applied = false
     for (const { res, seq, noRefocus, looks } of this.held.splice(0)) applied = this.applyResult(res, seq, noRefocus, looks) || applied
+    if (this.settled) this.toldIn.clear()
     if (applied || this.settled) this.emitState(this.input.sel())
   }
 
