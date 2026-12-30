@@ -817,6 +817,7 @@ export class RtfReader {
     if (story.items.length || !last?.startsWith('<w:p>')) this.endPara(story, st.pp, st.ch, depth)
     const lvl = story.tbl[depth - 1]
     lvl.cells.push(lvl.cur.join(''))
+    lvl.marked = { ins: lvl.marked.ins && !!st.ch.ins, del: lvl.marked.del && !!st.ch.del }
     lvl.cur = []
     lvl.loose = undefined
   }
@@ -841,8 +842,11 @@ export class RtfReader {
     }
     lvl.loose = undefined
     lvl.def = def
-    if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells, marks: this.revMarks(st.ch) })
+    // (rejecting a row's mark takes all of it away: the row is a tracked one only where each of its cells says so too)
+    const marks = this.revMarks({ ...st.ch, ins: st.ch.ins && lvl.marked.ins, del: st.ch.del && lvl.marked.del })
+    if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells, marks })
     lvl.cells = []
+    lvl.marked = { ins: true, del: true }
   }
 
   /** the end of a story: its last paragraph and tables; the XML of its blocks */

@@ -62,6 +62,8 @@ export class TableLevel {
   cells: string[] = []
   /** blocks of the current cell */
   cur: string[] = []
+  /** whether every finished cell of the current row is put in, and whether each is taken out, by tracked changes */
+  marked = { ins: true, del: true }
   /** where in `cur` the paragraphs without \intbl begin that nothing of the row has followed yet */
   loose?: number
   /** the last row definition seen (rows without one of their own repeat it) */

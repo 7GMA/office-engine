@@ -75,3 +75,16 @@ describe('table rows', () => {
     expect(await decided(body)).toEqual({ accepted: ['a|b;new|row', 'after'], rejected: ['a|b;old|row', 'after'] })
   })
 })
+
+describe('a row whose end alone says it is tracked', () => {
+  test('rejecting does not take away a cell that is not', async () => {
+    const body = String.raw`\pard\intbl \trowd\cellx2000\cellx4000 a\cell ${ins}b\cell\row\pard after\par`
+    expect((await (await open(body)).xml())).not.toContain('<w:trPr><w:ins ')
+    expect((await decided(body)).rejected[0]).toStartWith('a|')
+  })
+
+  test('the same of a row taken out', async () => {
+    const body = String.raw`\pard\intbl \trowd\cellx2000\cellx4000 a\cell ${del}b\cell\row\pard after\par`
+    expect((await decided(body)).accepted[0]).toStartWith('a|')
+  })
+})
