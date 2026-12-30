@@ -768,12 +768,13 @@ function convergent(x: number, maxDen: number): [number, number] {
   }
 }
 
-/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); and whether it is a zero that shows no sign; that is added by formatValue. */
-function formatFraction(val: number, sec: Section): [text: string, zero: boolean] {
+type Place = Extract<Tok, { k: 'digit' }>
+const isDigit = (t: Tok): t is Place => t.k === 'digit'
+
+/** the whole part, numerator and denominator a fraction format shows for |val|, and the places it has for them */
+function fractionOf(val: number, sec: Section) {
   const toks = sec.toks
   const slash = toks.findIndex((t) => t.k === 'slash')
-  type Place = Extract<Tok, { k: 'digit' }>
-  const isDigit = (t: Tok): t is Place => t.k === 'digit'
   // numerator: the placeholders before the slash (`ns` to `ne`); whole part: those before them
   let ne = slash
   while (isSpace(toks[ne - 1])) ne--
@@ -824,6 +825,12 @@ function formatFraction(val: number, sec: Section): [text: string, zero: boolean
     whole++
     n = 0
   }
+  return { toks, ns, ne, numPh, wholePh, hasWhole, fixedDen, fixedRest, denTaken, denPh, lead, after, ds, slash, whole, n, d }
+}
+
+/** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); and whether it is a zero that shows no sign; that is added by formatValue. */
+function formatFraction(val: number, sec: Section): [text: string, zero: boolean] {
+  const { toks, ns, ne, numPh, wholePh, hasWhole, fixedDen, fixedRest, denTaken, denPh, lead, after, ds, slash, whole, n, d } = fractionOf(val, sec)
   const blank = hasWhole && n === 0
   const wholeText = hasWhole ? padPlaces(whole === 0 && n > 0 ? '' : String(whole), wholePh) : ''
   const numText = padPlaces(String(n), numPh)
@@ -1204,30 +1211,80 @@ function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
   return sec === second && first.cond?.op === '>=' && first.cond.v === 0
 }
 
-/** `formatValue`, the fills still in the text */
-function formatted(v: number, fmt: string | undefined, date1904: boolean, signs: ShownSigns): Formatted {
-  const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
-  if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: plain(v) }
-  const secs = compile(fmt)
-  let sec = secs[0]
-  let val = v
-  const hasCond = secs.some((s) => s.cond)
-  if (hasCond) {
+/**
+ * The section of a format that shows `v`, and the number it is given: without its sign where the section is for negative
+ * numbers alone, which writes it itself. Null: the number shows nothing.
+ */
+function sectionFor(v: number, secs: Section[]): { sec: Section; val: number } | null {
+  if (secs.some((s) => s.cond)) {
     const test = (s: Section) => {
       if (!s.cond) return false
       const { op, v: c } = s.cond
       return op === '<' ? v < c : op === '<=' ? v <= c : op === '>' ? v > c : op === '>=' ? v >= c : op === '=' ? v === c : v !== c
     }
-    sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
-    if (secs.length > 1 && !sec.toks.length) return { text: '' }
+    const sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
+    if (secs.length > 1 && !sec.toks.length) return null
     // (one whose condition does not hold is taken where nothing else is: it is not for this number)
-    if (v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs)) val = -v
-  } else {
-    const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
-    if (idx === null) return { text: '' }
-    sec = secs[idx]
-    if (idx === 1) val = -v
+    return { sec, val: v < 0 && (!sec.cond || test(sec)) && negativeAlone(sec, secs) ? -v : v }
   }
+  const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
+  return idx === null ? null : { sec: secs[idx], val: idx === 1 ? -v : v }
+}
+
+/** `a` (not negative) rounded half up to `places` decimals (under 0: to tens, thousands…), from its 15 digits */
+function roundPlaces(a: number, places: number): number {
+  const [m, e] = a.toExponential(14).split('e')
+  const shift = Number(e) - 14 + places
+  if (shift >= 0) return a
+  // (further out than all its digits: nothing is left)
+  if (shift < -16) return 0
+  const divisor = 10n ** BigInt(-shift)
+  return Number(`${(BigInt(m.replace('.', '')) + divisor / 2n) / divisor}e${-places}`)
+}
+
+/**
+ * The number a cell with the format `fmt` holds for `v` in a workbook that is computed with "precision as displayed"
+ * (`calcPr fullPrecision="0"`): what the format shows of it, by the section that shows it. A number as it is where the
+ * format does not say how many digits: General, a text's, one that shows nothing or no digits, and dates and times
+ * (LibreOffice does not round them either: `ScDocument::RoundValueAsShown`; what Excel does with them is not documented).
+ */
+export function roundAsShown(v: number, fmt: string | undefined): number {
+  if (!fmt || !Number.isFinite(v) || v === 0 || /^\s*(general|@)\s*$/i.test(fmt)) return v
+  const found = sectionFor(v, compile(fmt))
+  if (!found) return v
+  const { sec } = found
+  const { toks } = sec
+  if (sec.isDate || !sec.hasDigits || toks.some((t) => t.k === 'general' || t.k === 'text')) return v
+  const percent = 100 ** toks.filter((t) => t.k === 'pct').length
+  const exp = toks.findIndex((t) => t.k === 'exp')
+  const dot = toks.findIndex((t) => t.k === 'dot')
+  const last = toks.reduce((n, t, i) => (t.k === 'digit' ? i : n), -1)
+  const decimals = dot < 0 ? 0 : toks.slice(dot + 1, exp < 0 ? undefined : exp).filter((t) => t.k === 'digit').length
+  const a = Math.abs(v)
+  let out: number
+  if (toks.some((t) => t.k === 'slash')) {
+    const x = fractionOf(a * percent, sec)
+    out = (x.whole + x.n / x.d) / percent
+  } else if (exp >= 0) {
+    const places = toks.slice(0, dot >= 0 ? dot : exp).filter((t) => t.k === 'digit').length
+    const { fixed, exp: e } = scientific(a * percent, places, decimals)
+    out = Number(`${fixed}e${e}`) / percent
+  } else {
+    // (commas after the last place show thousands, millions…)
+    let thousands = 0
+    for (let i = last + 1; i < toks.length && toks[i].k === 'comma'; i++) thousands++
+    out = roundPlaces(a, decimals + Math.log10(percent) - 3 * thousands)
+  }
+  return !Number.isFinite(out) ? v : v < 0 && out ? -out : out
+}
+
+/** `formatValue`, the fills still in the text */
+function formatted(v: number, fmt: string | undefined, date1904: boolean, signs: ShownSigns): Formatted {
+  const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
+  if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: plain(v) }
+  const found = sectionFor(v, compile(fmt))
+  if (!found) return { text: '' }
+  const { sec, val } = found
   // Infinity and NaN (a file's 1e999, or a number that its % takes past the largest) have no digits to compute with.
   // Said here for all that follows: no date is made of them, and no fraction or exponent; a plain number section
   // writes their name among its literals.

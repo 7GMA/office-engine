@@ -45,7 +45,7 @@ import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
-import { staleDataTables } from './datatable'
+import { dataTablesOf, staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
 import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
@@ -1941,6 +1941,8 @@ export class XlsxEditor {
   private apply(d: SheetData, cells: CellChange[], which: 'prev' | 'next') {
     const sheet = [...this.wb.sheetsData].find(([, x]) => x === d)?.[0] ?? 0
     if (which === 'next') for (const ch of cells) if (ch.nextF !== undefined) [ch.next, ch.nextF] = this.spelled(d, ch.key, ch.next, ch.nextF)
+    // "precision as displayed": a number that is written is what its format shows of it
+    if (which === 'next' && d.asShown) for (const ch of cells) if (ch.nextF === undefined && ch.next?.[0] === T_NUM && ch.next[2]) ch.next = [T_NUM, d.asShown(Number(ch.next[1]), ch.next[2]), ch.next[2]]
     const formulaKeys: { sheet: number; key: number }[] = []
     const reach = [d.maxRow, d.maxCol]
     // A value a dynamic array formula spilled into a cell is not the cell's own: what is typed over it replaces
@@ -2925,8 +2927,9 @@ export class XlsxEditor {
     // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
     if (dayFirst === this.wb.dayFirst || (dayFirst !== undefined && (await this.datesOpen()))) dayFirst = undefined
     this.wb.dayFirst = dayFirst ?? this.wb.dayFirst
-    this.apply(d, changes, 'next')
+    // (the new formats are read first: what a cell holds may go by its format)
     const styles = ed ? this.restyled(ed, xfs.length) : undefined
+    this.apply(d, changes, 'next')
     const res = this.record(sheet, changes, inputs.length || !unlink ? range : unlink.range, rowsBefore && layoutDelta({ rowAttrs: rowsBefore }, { rowAttrs: layoutState(d).rowAttrs }))
     const ch = this.undoStack[this.undoStack.length - 1]
     ch.dayFirst = dayFirst
@@ -3833,7 +3836,8 @@ export class XlsxEditor {
     // Whole columns of a sheet read by pages: the cells that have their column's format follow it, those of the file
     // among them whether in memory or not (`followColumns`); only the ones with a format of their own are written.
     // (An outline gives rows different borders, and rows a filter hides keep their format: those take every row.)
-    const follows = !!d.pages && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
+    // (not where each cell's number goes by its format: all of them are read)
+    const follows = !!d.pages && !d.asShown && wholeCols && !skip.length && !block && !patch.lines && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
     if (!follows) await this.writable(d, R.r0, R.r1)
     else if (range.c0 > 0 || range.c1 < MAX_COL - 1) {
       // (some columns get a cell where a row has a format of its own, which may be in a row of the file)
@@ -3920,12 +3924,16 @@ export class XlsxEditor {
       }
     }
     if (keys.length > MAX_CELLS_AT_ONCE * 2) throw new Error(`Too many cells to format at once (${keys.length.toLocaleString()})`)
+    // (the new formats are read first: the step looks at what they ask of a row's height, and a cell may hold another
+    // number in its new one)
+    const added = this.restyled(ed, before)
+    const cells = d.asShown ? this.reformatted(d, sheet, keys, was, now) : []
     const restyle = { keys: Float64Array.from(keys), before: Int32Array.from(was), after: Int32Array.from(now) }
     this.restyle(d, restyle, 'next')
-    this.lastRecalc = []
-    // (the new formats are read first: the step looks at what they ask of a row's height)
-    const added = this.restyled(ed, before)
-    const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
+    if (cells.length) this.apply(d, cells, 'next')
+    else this.lastRecalc = []
+    this.reshow(d, sheet, keys)
+    const res = this.record(sheet, cells, range, lay && layoutDelta(lay, layoutState(d)), restyle)
     if (wholeCols) this.undoStack[this.undoStack.length - 1].byColumn = follows
     res.styles = added
     return skipping(res, skip)
@@ -4019,6 +4027,48 @@ export class XlsxEditor {
   }
 
   /** gives the cells of a format change the format they had before it, or have after (a cell the change made goes with it) */
+  /**
+   * "Precision as displayed", as cells are given other formats: the numbers among them that show as other ones, taken out
+   * of `keys` (and `was` and `now`, which go with them) to be written as cells, so that Undo brings the digits back.
+   */
+  private reformatted(d: SheetData, sheet: number, keys: number[], was: number[], now: number[]): CellChange[] {
+    const out: CellChange[] = []
+    const tables = [...dataTablesOf(d)]
+    let kept = 0
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const r = Math.floor(key / MAX_COL)
+      const c = key % MAX_COL
+      const e = was[i] >= 0 ? getEntry(d, r, c) : null
+      // (what a formula gives is computed again: see `reshow`)
+      const typed = e && e[0] === T_NUM && !d.formulas.has(key) && !this.wb.calc.spilledAt(sheet, key) && !this.arrayCell(d, r, c) && !tables.some((t) => r >= t.range.r0 && r <= t.range.r1 && c >= t.range.c0 && c <= t.range.c1)
+      if (typed && d.asShown!(Number(e[1]), now[i]) !== Number(e[1])) out.push({ key, prev: e, prevF: undefined, next: [T_NUM, e[1], now[i]], nextF: undefined })
+      else {
+        keys[kept] = key
+        was[kept] = was[i]
+        now[kept++] = now[i]
+      }
+    }
+    keys.length = was.length = now.length = kept
+    return out
+  }
+
+  private arrayCell(d: SheetData, r: number, c: number): boolean {
+    for (const rg of d.arrays.values()) if (r >= rg.r0 && r <= rg.r1 && c >= rg.c0 && c <= rg.c1) return true
+    return false
+  }
+
+  /** "precision as displayed": the formulas of cells given other formats are computed again, to what those show */
+  private reshow(d: SheetData, sheet: number, keys: ArrayLike<number>) {
+    if (!d.asShown || !keys.length) return
+    // (a cell an array or a spilled formula fills has its value from that formula's cell)
+    const again = new Set([...d.arrays.keys(), ...d.dynamic])
+    for (let i = 0; i < keys.length; i++) if (d.formulas.has(keys[i])) again.add(keys[i])
+    if (!again.size) return
+    const formulas = [...again].map((key) => ({ sheet, key })).sort(inOrder)
+    this.lastRecalc = [...new Set([...this.lastRecalc, ...this.wb.calc.recalc([], formulas)])]
+  }
+
   private restyle(d: SheetData, x: NonNullable<Change['restyle']>, which: 'prev' | 'next') {
     const to = which === 'next' ? x.after : x.before
     // many cells: their rows are written whole, where a set of every cell would take more room than the cells
@@ -4141,6 +4191,7 @@ export class XlsxEditor {
     const headed = () => ch.headers?.forEach((h) => this.apply(this.sheet(h.sheet), h.cells, which))
     if (which === 'prev') headed()
     this.apply(d, ch.cells, which)
+    if (ch.restyle) this.reshow(d, ch.sheet, ch.restyle.keys)
     if (which === 'next') headed()
     if (ch.lay) applyDelta(d, ch.lay, which)
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
