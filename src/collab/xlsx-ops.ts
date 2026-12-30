@@ -58,6 +58,8 @@ export interface Did {
 /** the rows / columns an insert or delete made come or go: where, and how many */
 export function shiftOf(op: Extract<XOp, { t: 'sheet' }>): { at: number; n: number } {
   const o = op.op as { at: number; n: number }
+  // (a peer may send anything: such an operation is refused by every copy, so nothing moves by it)
+  if (![o.at, o.n].every((x) => Number.isSafeInteger(x) && x >= 0)) return { at: 0, n: 0 }
   return op.did?.kept === true ? { at: o.at + 1, n: o.n - 1 } : o
 }
 
