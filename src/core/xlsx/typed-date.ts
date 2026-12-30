@@ -229,7 +229,8 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
  * keep what the cell shows (a number that is no date of the calendar, a duration that reads back).
  */
 export function dateEditText(serial: number, fmt: string, shown: string, ctx: DateContext): string | undefined {
-  const code = fmt.replace(/"[^"]*"|\\.|\[\$[^\]]*\]/g, '')
+  // (what is in brackets is a color, a currency or a locale here: `[Red]` has no day)
+  const code = fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '')
   if (serial < 0 || !isDateFormat(fmt)) return undefined
   const s = dateSyntax(ctx.locale)
   // (to the second, which is what a time is typed to; a cell reads a number first)
