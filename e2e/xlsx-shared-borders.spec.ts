@@ -50,7 +50,7 @@ test('all four lines around a cell go, also where the rows above it are read apa
   await borders('Clear borders')
   await until('129', { top: '', right: '', bottom: '', left: '' })
   await until('131', all)
-  await v.page.keyboard.press('Control+z')
+  await v.page.keyboard.press('ControlOrMeta+z')
   await until('129', all)
   expect(v.errors).toEqual([])
 })
