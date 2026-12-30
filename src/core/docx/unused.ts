@@ -56,7 +56,7 @@ async function asItWas(pkg: OpcPackage, file: OpcPackage, path: string) {
 }
 
 /**
- * The lists made here (those not in `own`), and the definitions made for them (not in `had`), get their ids by where
+ * The lists that were pasted or made to start again (of those not in `own`), and the definitions made for them (not in `had`), get their ids by where
  * they first stand in the text, not by when they were made: two people who paste at once make theirs in another order in
  * each copy, and a paste that was undone leaves a gap. `used`: the lists of the text, in its order.
  */
@@ -70,13 +70,16 @@ async function idsByPlace(pkg: OpcPackage, root: RNode, own: Set<string>, had: M
     const made = all.filter((n) => !files(id(n, name)))
     const ids = new Map<string, string>()
     if (!made.length) return ids
-    let last = Math.max(tag === 'num' ? 0 : -1, ...all.filter((n) => !made.includes(n)).map((n) => Number(id(n, name)) || 0))
+    const base = Math.max(tag === 'num' ? 0 : -1, ...all.filter((n) => !made.includes(n)).map((n) => Number(id(n, name)) || 0)) + 1
+    // (the bulleted and the numbered one of `ensureList` have the first two ids after the file's, in every copy)
+    const fixed = (n: RNode) => Number(id(n, name)) < base + 2
+    const others = made.filter((n) => !fixed(n)).sort((a, b) => at(a) - at(b))
     const slots = new Set<RChild>(made)
-    const sorted = [...made].sort((a, b) => at(a) - at(b))
-    for (const n of sorted) {
-      ids.set(id(n, name), String(++last))
-      setAttr(n, W + name, String(last))
-    }
+    const sorted = [...made.filter(fixed).sort((a, b) => Number(id(a, name)) - Number(id(b, name))), ...others]
+    others.forEach((n, i) => {
+      ids.set(id(n, name), String(base + 2 + i))
+      setAttr(n, W + name, String(base + 2 + i))
+    })
     let k = 0
     root.c = root.c.map((c) => (slots.has(c) ? sorted[k++] : c))
     return ids

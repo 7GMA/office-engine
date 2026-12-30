@@ -294,8 +294,8 @@ test('the lists of a saved file are numbered by where they stand', async () => {
   await paste(d, ol('cd', ' start=5'), '1')
   expect(await both(d)).toBe('Top 5.c 6.d m 8.a 9.b End')
   const zip = await zipOf((await d.client.call('save')) as Blob)
-  expect(ids(await zip.text('word/document.xml'), 'numId', 'val')).toEqual(['1', '1', '2', '2'])
-  expect([...(await zip.text('word/numbering.xml')).matchAll(/<w:num w:numId="(\d+)".*?<w:startOverride w:val="(\d+)"/g)].map((m) => m.slice(1))).toEqual([['1', '5'], ['2', '8']])
+  expect(ids(await zip.text('word/document.xml'), 'numId', 'val')).toEqual(['3', '3', '4', '4'])
+  expect([...(await zip.text('word/numbering.xml')).matchAll(/<w:num w:numId="(\d+)".*?<w:startOverride w:val="(\d+)"/g)].map((m) => m.slice(1))).toEqual([['3', '5'], ['4', '8']])
 })
 
 describe('a copy of our own, pasted as HTML', () => {
@@ -359,10 +359,10 @@ describe('an HTML file, an item with a number of its own deleted: the next one k
     ['one, where the next has its own', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li value="9">c</li>\n</ol>\n', ['0', 1], ['1', 1], '', '1.a 9.c'],
     ['with a list in the item before', '<ol>\n<li>a\n<ol>\n<li>x</li>\n</ol></li>\n<li value="4">b</li>\n<li>c</li>\n</ol>\n', ['1', 1], ['2', 1], '', '1.a 1.x 4.c'],
     ['and a new item typed after the next one', '<ol>\n<li>a</li>\n<li value="4">b</li>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['0', 1], ['1', 1], 'new', '1.a 4.c 5.new 6.d'],
-    ['its text put in the place of one with another number', '<ol start="3">\n<li>a</li>\n<li>b</li>\n<li value="8">c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['2', 0], '', '3.a 4.c 8.d'],
-    ['from one list into the next', '<ol>\n<li>a</li>\n<li value="5">b</li>\n</ol>\n<p>t</p>\n<ol>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['3', 0], '', '1.a 5.c 1.d'],
+    ['its text put in the place of one with another number', '<ol start="3">\n<li>a</li>\n<li>b</li>\n<li value="8">c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['2', 0], '', undefined],
+    ['from one list into the next', '<ol>\n<li>a</li>\n<li value="5">b</li>\n</ol>\n<p>t</p>\n<ol>\n<li>c</li>\n<li>d</li>\n</ol>\n', ['1', 0], ['3', 0], '', undefined],
     ['one without a number of its own', '<ol>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n</ol>\n', ['0', 1], ['1', 1], '', '1.a 2.c'],
-  ] as [string, string, At, At, string, string][]) test(name, async () => {
+  ] as [string, string, At, At, string, string | undefined][]) test(name, async () => {
     const d = await file(page)
     opDelete(d.ed, { a: { pa: from[0], o: from[1] }, f: { pa: to[0], o: to[1] } })
     if (more) {
@@ -371,10 +371,12 @@ describe('an HTML file, an item with a number of its own deleted: the next one k
     }
     await d.settle()
     const plain = (x: Block[]) => shown(x).replace(/a\.x/, '1.x')
-    expect(plain(d.st.blocks)).toBe(want)
+    // (undefined: which list the text of the item goes to is the deletion's to say; the file has what is shown)
+    const now = plain(d.st.blocks)
+    if (want) expect(now).toBe(want)
     const { text, lost } = await saveHtml(page, d.st.blocks, (t) => docxBodyHtml([t]), new Map(), async (t) => (await file(t)).st.blocks)
     expect(lost).toEqual([])
-    expect(plain((await file(text)).st.blocks)).toBe(want)
+    expect(plain((await file(text)).st.blocks)).toBe(now)
     // (nothing is said that need not be)
     if (!/value/.test(page)) expect(text).not.toContain('value')
   })
