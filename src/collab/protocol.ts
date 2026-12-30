@@ -334,8 +334,10 @@
  *   none of them (`header: false`).
  * - 136: a header or footer the dialog makes anew in bold says so of complex scripts too (`w:bCs`), as a line it changes
  *   already did: a copy of before writes `w:b` alone.
+ * - 137: a format of a whole row gives a cell to each place where the row crosses a column of another format, also when
+ *   that format has all the row is given: a copy of before makes none there, and shows the row's format in it.
  */
-export const OPS_REV = 136
+export const OPS_REV = 137
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
