@@ -67,11 +67,11 @@ function userOf(u: CommentUser): CommentUser {
   return out
 }
 
-/** where the shape `id` of slide `slide` stands by its layout or master, when the slide itself does not say */
-type LayoutPlace = (slide: string, id: number) => Promise<{ x: number; y: number } | undefined>
+/** where the placeholders of slide `slide` stand, by their ids: also those whose place only the layout or the master says */
+type Placeholders = (slide: string) => Promise<Map<number, { x: number; y: number }>>
 
 export class PptxComments extends CommentStore<PptxOrig> {
-  constructor(readonly byLayout: LayoutPlace = async () => undefined) {
+  constructor(readonly placeholders: Placeholders = async () => new Map()) {
     super()
   }
   readonly authors = new Map<string, Author>()
@@ -110,10 +110,17 @@ export class PptxComments extends CommentStore<PptxOrig> {
   }
 }
 
+/** the shapes of one slide, as its comments ask for them: its placeholders are read once, when one is asked for */
+class SlideShapes {
+  private read?: ReturnType<Placeholders>
+  constructor(private store: PptxComments, private slide: string, readonly xml: string) {}
+  placeholder = async (id: number) => (await (this.read ??= this.store.placeholders(this.slide))).get(id)
+}
+
 /** where the anchor a thread was read with puts it now (slide px): the shape it names may have moved, or gone */
-async function anchored(store: PptxComments, o: PptxOrig, slideXml: string): Promise<{ x: number; y: number } | undefined> {
+async function anchored(store: PptxComments, o: PptxOrig, on: SlideShapes): Promise<{ x: number; y: number } | undefined> {
   if (!o.anchor || !o.rel) return undefined
-  const from = /sldMkLst/.test(o.anchor.slice(0, 20)) ? undefined : await shapeOrigin(store, o.slide, slideXml, o.anchor)
+  const from = /sldMkLst/.test(o.anchor.slice(0, 20)) ? undefined : await shapeOrigin(on, o.anchor)
   return store.point(o.rel.x + (from?.x ?? 0), o.rel.y + (from?.y ?? 0))
 }
 
@@ -123,13 +130,13 @@ async function anchored(store: PptxComments, o: PptxOrig, slideXml: string): Pro
  * the thread anchored to its slide where the document has it.
  */
 export async function staleAnchors(pkg: OpcPackage, store: PptxComments, slides: { path: string }[]): Promise<boolean> {
-  const xml = new Map<string, string>()
+  const shapes = new Map<string, SlideShapes>()
   const has = new Set(slides.map((s) => s.path))
   for (const c of store.map.values()) {
     const o = store.orig.get(c.id)
     if (c.parent || !o?.anchor || !o.rel || /sldMkLst/.test(o.anchor.slice(0, 20)) || !c.at || !('slide' in c.at) || !has.has(c.at.slide) || !pkg.has(c.at.slide)) continue
-    if (!xml.has(c.at.slide)) xml.set(c.at.slide, await pkg.text(c.at.slide))
-    const p = await anchored(store, o, xml.get(c.at.slide)!)
+    if (!shapes.has(c.at.slide)) shapes.set(c.at.slide, new SlideShapes(store, c.at.slide, await pkg.text(c.at.slide)))
+    const p = await anchored(store, o, shapes.get(c.at.slide)!)
     if (!p || p.x !== c.at.x || p.y !== c.at.y) return true
   }
   return false
@@ -198,19 +205,20 @@ function legacyId(slide: string, key: string): string {
  * The top left corner (px) of the shape a moniker list names (`id` of its cNvPr), if the slide has it. A placeholder
  * that was never moved says none: its layout (or master) does.
  */
-async function shapeOrigin(store: PptxComments, slide: string, slideXml: string, anchor: string): Promise<{ x: number; y: number } | undefined> {
+async function shapeOrigin({ xml, placeholder }: SlideShapes, anchor: string): Promise<{ x: number; y: number } | undefined> {
   const m = /<(?:\w+:)?(?:sp|pic|grpSp|graphicFrame|cxnSp)Mk\b[^>]*\sid="(\d+)"/.exec(anchor)
   if (!m) return undefined
-  const at = new RegExp(`<(?:\\w+:)?cNvPr\\b[^>]*\\sid="${m[1]}"`).exec(slideXml)
+  const at = new RegExp(`<(?:\\w+:)?cNvPr\\b[^>]*\\sid="${m[1]}"`).exec(xml)
   if (!at) return undefined
   // (what comes before the next `cNvPr` is this shape's own: after it, that of the next shape, or of one inside this one)
-  const own = slideXml.slice(at.index + at[0].length).split(/<(?:\w+:)?cNvPr\b/, 1)[0]
-  const off = /<(?:\w+:)?off\b[^>]*\sx="(-?\d+)"[^>]*\sy="(-?\d+)"/.exec(own)
-  return off ? { x: Number(off[1]) / EMU_PER_PX, y: Number(off[2]) / EMU_PER_PX } : store.byLayout(slide, Number(m[1]))
+  const rest = xml.slice(at.index + at[0].length)
+  const next = rest.search(/<(?:\w+:)?cNvPr\b/)
+  const off = /<(?:\w+:)?off\b[^>]*\sx="(-?\d+)"[^>]*\sy="(-?\d+)"/.exec(next < 0 ? rest : rest.slice(0, next))
+  return off ? { x: Number(off[1]) / EMU_PER_PX, y: Number(off[2]) / EMU_PER_PX } : placeholder(Number(m[1]))
 }
 
-export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: { path: string }[], size: { w: number; h: number }, byLayout?: LayoutPlace): Promise<PptxComments> {
-  const store = new PptxComments(byLayout)
+export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: { path: string }[], size: { w: number; h: number }, placeholders?: Placeholders): Promise<PptxComments> {
+  const store = new PptxComments(placeholders)
   store.size = { w: size.w, h: size.h }
   store.undated = await savedTime(pkg)
   const ar = relsOfType(presRels, 'authors').find((r) => r.type === REL_AUTHORS && !r.external && pkg.has(r.target))
@@ -226,7 +234,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
   const named = (id: string | undefined, u: CommentUser): Map<string, string> | undefined => (id && store.authors.has(id) ? new Map([[userKey(u), id]]) : undefined)
   for (const s of slides) {
     const rels = [...(await pkg.rels(s.path)).values()].filter((r) => !r.external && pkg.has(r.target))
-    let slideXml: string | undefined
+    let shapes: SlideShapes | undefined
     for (const r of rels.filter((x) => isModern(x.type))) {
       const text = await pkg.text(r.target)
       for (const cm of kids(await pkg.xml(r.target), 'cm')) {
@@ -238,9 +246,9 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         const pos = kid(cm, 'pos')
         const rel = { x: num(pos?.a.x, 0)! / EMU_PER_PX, y: num(pos?.a.y, 0)! / EMU_PER_PX }
         // (the position is relative to the shape the comment points at, when it points at one)
-        if (anchor && !/sldMkLst/.test(anchor.slice(0, 20))) slideXml ??= await pkg.text(s.path)
+        if (anchor && !/sldMkLst/.test(anchor.slice(0, 20))) shapes ??= new SlideShapes(store, s.path, await pkg.text(s.path))
         const o: PptxOrig = { slide: s.path, anchor, pos: posRaw, rel }
-        const { x, y } = anchor ? (await anchored(store, o, slideXml ?? ''))! : store.point(rel.x, rel.y)
+        const { x, y } = anchor ? (await anchored(store, o, shapes ?? new SlideShapes(store, s.path, '')))! : store.point(rel.x, rel.y)
         const root: DocComment = { id, author: author(cm.a.authorId), time: timeOf(cm.a.created, store.undated), text: bodyText(kid(cm, 'txBody')), at: { slide: s.path, x, y } }
         if (cm.a.status === 'resolved' || cm.a.status === 'closed') root.done = true
         store.map.set(id, root)
@@ -460,7 +468,7 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
       continue
     }
     const { sldId, cId } = await slideMonikers(pkg, presPath, s.path)
-    const slideXml = await pkg.text(s.path)
+    const shapes = new SlideShapes(store, s.path, await pkg.text(s.path))
     let body = ''
     for (const t of list) {
       const c = t.root
@@ -474,7 +482,7 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
       const anchor = n.c.filter(isNode).find((x) => ANCHOR.test(local(x.q)))
       const pos = kidOf(n, 'pos')
       const rel = { x: (Number(pos && getAttr(pos, 'x')) || 0) / EMU_PER_PX, y: (Number(pos && getAttr(pos, 'y')) || 0) / EMU_PER_PX }
-      const says = anchor && (await anchored(store, { slide: s.path, anchor: serialize(anchor), rel }, slideXml))
+      const says = anchor && (await anchored(store, { slide: s.path, anchor: serialize(anchor), rel }, shapes))
       if (!says || says.x !== at.x || says.y !== at.y) {
         n.c = n.c.filter((x) => x !== anchor && x !== pos)
         const now = parseRaw(`<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`) as RNode[]
