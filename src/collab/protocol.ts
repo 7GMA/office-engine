@@ -265,11 +265,22 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
- * - 125: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
+ * - 125: what a filter and *Replace* find in cells whose number format hides or signs a number (`""`, `[<0]`, a negative time
+ *   counted from 1904), and what is computed of totals among totals and of dates past the year 9999, is as Excel has it: a
+ *   copy of before would hide other rows
+ * - 126: deleting a slide takes its entry out of the outline view (`viewProps.xml`), and text written to a slide takes
+ *   no link whose relationship went with a deleted slide: a copy of before would keep both. In a workbook, deleting a
+ *   thread of comments deletes its replies, and a reply to a thread that is not there is not kept (a copy of before keeps
+ *   them aside); an Undo or Redo of a comment with nothing left to take back goes on to the step before; a number format
+ *   typed or pasted with bare letters (`0 kg`) goes into the style table with them quoted (`quotedFormat`), and shows so;
+ *   and a formula is taken in as Excel reads it (`formula/excel.ts`): a long dash or a space before a bracket is mended,
+ *   `A1:.A9`, `A2:A` and an optional parameter of LAMBDA are written as a file writes them, a name of LET that is a cell's
+ *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text
+ * - 127: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
  *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
  *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint
  */
-export const OPS_REV = 125
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
