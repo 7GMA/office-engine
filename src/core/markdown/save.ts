@@ -672,7 +672,7 @@ function follow(u: DocUnit, addresses: Addresses, table: Table): DocUnit {
 }
 
 /** whether the unit is as the file has it, what its text stands for too */
-const asWas = (u: Unit, o: Unit) => same(u, o, false) && marksKey(u) === marksKey(o)
+const asWas = (u: Unit & { ruled?: boolean }, o: Unit) => !u.ruled && same(u, o, false) && marksKey(u) === marksKey(o)
 
 // ---------------------------------------------------------------- the line breaks of the source
 
@@ -896,9 +896,10 @@ interface Written {
 
 /**
  * A drawing with text typed beside it, which a file can only say as two blocks: the drawing (the source of it), and a
- * paragraph after it. Any other unit is one.
+ * paragraph after it; text with a rule under it: the paragraph, and the rule. Any other unit is one.
  */
 function blocksOf(u: DocUnit, o: SourceUnit | undefined): DocUnit[] {
+  if (u.ruled) return [...blocksOf({ ...u, ruled: false }, o), { k: 'rule', q: u.q, depth: u.depth, pid: u.pid }]
   if (!o?.image || u.k !== 'text') return [u]
   const picture = u.runs.filter((r) => r.pic !== undefined)
   const typed = settle(u.runs.filter((r) => r.pic === undefined))
@@ -928,6 +929,11 @@ interface Forms {
 /** the unit's lines, and the item it opens */
 function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined, level: Level, pictures: Known, from: SourceUnit | undefined, how: Forms): Written {
   const html = !!how.html
+  if (u.k === 'text' && u.ruled) {
+    const text = unitLines(file, w, { ...u, ruled: false }, o, level, pictures, from, how)
+    const mark = marksFor(w, u).first
+    return { lines: [...text.lines, mark.trimEnd(), `${mark}---`], item: text.item, anew: true }
+  }
   /** the item as its own lines have it */
   const had = (first: string): Item | undefined => {
     if (u.k !== 'text' || !u.list) return undefined
@@ -1610,7 +1616,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   doc.forEach((u, i) => {
     const v = result.verdicts[i]
     if (result.wrong[i] || v?.added.length) say('content', u)
-    if (blocksOf(u, tie[i] === undefined ? undefined : units[tie[i]!]).length > 1) say('break', u)
+    if (blocksOf({ ...u, ruled: false }, tie[i] === undefined ? undefined : units[tie[i]!]).length > 1) say('break', u)
     for (const c of [...(v?.missing ?? []), ...(v?.changed ?? [])]) say(KIND[c.kind], u)
     if (result.around[i]) say('container', u)
     // (in a block of HTML nothing is Markdown: what was written as that there, GitHub shows as typed)

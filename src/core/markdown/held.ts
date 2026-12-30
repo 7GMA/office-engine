@@ -527,6 +527,8 @@ export type DocUnit = Unit & {
   pictures?: { pic: number; alt: string; src: string }[]
   /** the footnotes with a mark in it that is text now: of a code block */
   noted?: number[]
+  /** text with a rule under it (typed on a rule, or joined to one): a file says it as the paragraph and then a rule */
+  ruled?: boolean
 }
 
 const MONO = /courier|mono|consolas|menlo|fira code|source code/i
@@ -561,6 +563,22 @@ interface Shown {
   noted: number
 }
 
+const colored = (c: string | null | undefined) => !!c && c !== 'auto' && c !== '#000000'
+
+/** whether marks the paragraph's style gives all of it (`given`) were taken off some of its words: a file cannot say so */
+const takenOff = (runs: DocInline[], gives: number) =>
+  runs.some((r) => r.t === 'text' && r.tc?.k !== 'del' && !!r.text.trim() && ((!!(gives & BOLD) && r.d?.b === false) || (!!(gives & ITALIC) && r.d?.i === false)))
+
+/** whether anything of a look or a link is set on the text of a code block, which is its characters and nothing else */
+const dressed = (p: Paragraph) =>
+  (p.ps.align !== undefined && p.ps.align !== 'left') ||
+  p.runs.some((r) => {
+    // (a footnote's mark is raised as it is, and written as its text there)
+    if (r.t !== 'text' || r.tc?.k === 'del' || !r.text) return false
+    const s = r.s
+    return !!(s.b || s.i || s.strike || s.dstrike || s.va || (s.u && s.u !== 'none') || (s.hl && s.hl !== 'none') || colored(s.color) || r.href)
+  })
+
 /** the runs of a paragraph of the document, and whether they have a look no file holds */
 function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonNullable<DocUnit['pictures']>): { runs: Run[]; extra: boolean } {
   const out: Run[] = []
@@ -591,7 +609,9 @@ function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonN
     const s = r.s
     const href = r.t === 'text' ? safeHref(r.href) : undefined
     const m = (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0) | (s.va === 'sup' ? SUP : s.va === 'sub' ? SUB : 0)
-    if ((s.hl && s.hl !== 'none') || (hyper && !href && ((s.u && s.u !== 'none') || (s.color && s.color !== 'auto' && s.color !== '#000000')))) extra = true
+    // (a heading's color is its style's: only one set on its words counts)
+    const own = hyper ? s : (r.t === 'text' ? r.d : undefined)
+    if ((s.hl && s.hl !== 'none') || (!href && ((own?.u && own.u !== 'none') || colored(own?.color)))) extra = true
     out.push({ t: r.text, m, ...(href ? { href } : {}), ...(r.t === 'text' && typeof r.mk === 'string' ? { mk: r.mk } : {}) })
   }
   return { runs: out, extra }
@@ -621,6 +641,11 @@ export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new
       out.push(u)
     }
   }
+  // (paragraphs with one border are one box, with its line under the last: what follows says it)
+  out.forEach((u, i) => {
+    const next = out[i + 1]
+    if (u.k === 'text' && u.ruled && (next?.k === 'rule' || (next?.k === 'text' && next.ruled))) delete u.ruled
+  })
   asWritten(out, notes)
   return out
 }
@@ -665,6 +690,8 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
   const pictures: NonNullable<DocUnit['pictures']> = []
   let pid = 0
   const align: string[] = []
+  // (a table as the editor puts one in has these lines, and no message is owed for them, set again by a paste or not)
+  const asPutIn = t.rows.every((r) => r.cells.every((c) => [c.borders.t, c.borders.r, c.borders.b, c.borders.l].every((b) => b === NEW_BORDER)))
   const rows = t.rows.map((r, y) =>
     r.cells.flatMap((c, x) => {
       if (c.colSpan > 1 || c.rowSpan !== 1) extra.add('cells')
@@ -672,9 +699,13 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
       pid ||= paras[0]?.pid ?? 0
       const a = paras[0]?.ps.align
       align[x] ||= a === 'left' || a === 'center' || a === 'right' ? a : ''
+      // (a cell's background, its borders and where its text stands in it: a file's table has none of them to say)
+      if (c.shd || (c.vAlign && c.vAlign !== 'top') || (c.set?.borders && !asPutIn && [c.borders.t, c.borders.r, c.borders.b, c.borders.l].some((b) => b !== FILE_BORDER))) extra.add('format')
+      // (a line drawn under an empty cell's paragraph comes along with the paragraph a table is put in beside)
+      if (paras.some((p) => (p.runs.some((r) => r.t !== 'text' || !!r.text.trim()) && (p.ps.bBottom || p.ps.bTop)) || (!y && takenOff(p.runs, BOLD)))) extra.add('format')
       // (the lines of a cell are one in a file)
       const runs = paras.flatMap((p, k) => {
-        const { runs: read, extra: look } = docRuns(p.runs, false, shown, pictures)
+        const { runs: read, extra: look } = docRuns(p.runs, true, shown, pictures)
         // (a color, a font: as of a paragraph outside a table)
         if (look) extra.add('format')
         if ((k && read.length) || read.some((run) => run.t.includes('\n'))) extra.add('break')
@@ -683,8 +714,16 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
       return [oneLine(settle(runs, y ? 0 : BOLD)), ...Array.from({ length: c.colSpan - 1 }, () => [] as Run[])]
     }),
   )
+  // (a file aligns whole columns, and gives them one width each)
+  if (t.rows.some((r) => r.cells.some((c, x) => c.blocks.some((p) => p.t === 'p' && p.runs.length > 0 && (p.ps.align ?? 'left') !== (align[x] || 'left'))))) extra.add('format')
+  if (!t.fit && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
   return { k: 'table', q: 0, depth: 0, align, rows, pid, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
 }
+
+/** the line around each cell of a table as a file opens (see `parasToDocx`) */
+const FILE_BORDER = '0.5pt solid #bfbfbf'
+/** the line around each cell of a table put in by the editor (see `react/docx/tables.ts`) */
+const NEW_BORDER = '0.5pt solid #000000'
 
 /** points between a quote's bar and its text, before the quote's depth: see the writer of the document */
 export const QUOTE_SPACE = 6
@@ -712,7 +751,8 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
       noted.push(Number(r.note![1]))
       return note.mark
     }).join('')
-    return { ...base, k: 'code', lang: p.code, text, ...(noted.length ? { noted } : {}), ...(left ? { extra: ['picture'] } : {}) }
+    const unsaid: Unsaid[] = [...(left ? (['picture'] as const) : []), ...(dressed(p) ? (['format'] as const) : [])]
+    return { ...base, k: 'code', lang: p.code, text, ...(noted.length ? { noted } : {}), ...(unsaid.length ? { extra: unsaid } : {}) }
   }
   const h = p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
   const pictures: NonNullable<DocUnit['pictures']> = []
@@ -723,8 +763,10 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
     extra.push('break')
     runs = settle(runs.map((r) => (r.t === '\n' ? { t: ' ', m: 0 } : r)), given(h))
   }
-  if (read.extra || (p.ps.align !== undefined && p.ps.align !== 'left' && !(runs.length === 1 && runs[0].pic !== undefined))) extra.push('format')
   if (!runs.length && !list && !h && p.ps.bBottom) return { ...base, k: 'rule' }
+  // (a line under a heading or an item is none a file has; under a paragraph's text it is a rule after it)
+  const ruled = !!p.ps.bBottom && !list && !h
+  if (read.extra || takenOff(p.runs, given(h)) || p.ps.bTop || (p.ps.bBottom && !ruled) || (p.ps.align !== undefined && p.ps.align !== 'left' && !(runs.length === 1 && runs[0].pic !== undefined))) extra.push('format')
   if (h) runs = oneLine(runs)
-  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
+  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), ...(ruled ? { ruled } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
 }

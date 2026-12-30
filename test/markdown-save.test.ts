@@ -1662,6 +1662,51 @@ describe('a formula on lines of its own keeps them (#1409)', () => {
   })
 })
 
+describe('what a file cannot say is named, what it can is written (#1366)', () => {
+  const MD = '```\nrun --force now\n```\n\n| Book | n |\n|---|---|\n| a | b |\n\n---\n\ntail\n'
+  const cases: [string, (d: Doc) => unknown][] = [
+    ['bold in a code block', (d) => (part(d, 'run', '--force'), d.ed.toggle('b'))],
+    ['color in a code block', (d) => (part(d, 'run', '--force'), d.ed.setColor('#ff0000'))],
+    ['a link in a code block', async (d) => d.ed.setLink('https://a.example', part(d, 'run', '--force'))],
+    ['a cell color', (d) => (whole(d, 'a'), d.ed.setCellShade('#ff0000'))],
+    ['cell borders', (d) => (whole(d, 'a'), d.ed.setCellBorders('none'))],
+    ['the vertical alignment of a cell', (d) => (whole(d, 'a'), d.ed.setCellVAlign('middle'))],
+    ['column widths', (d) => d.ed.setColumnWidths(d.st.blocks.findIndex((b) => b.t === 'tbl'), [300, 168])],
+    ['bold taken off a header cell', (d) => (whole(d, 'Book'), d.ed.toggle('b'))],
+  ]
+  for (const [name, change] of cases)
+    test(`named: ${name}`, async () => {
+      expect(await after(MD, change)).toEqual({ text: MD, lost: ['format'] })
+    })
+  test('a table that looks as one just put in: nothing is said of its lines, set again or not', async () => {
+    const out = await after(
+      'one\n',
+      async (d) => {
+        whole(d, 'one')
+        d.ed.insertTable(2, 2)
+        await d.settled()
+        const cells = { a: { pa: '1.0.0.0', o: 0 }, f: { pa: '1.1.1.0', o: 0 } }
+        d.ed.input.sel = () => cells
+        d.ed.input.lastSel = cells
+        await d.ed.setCellBorders('all')
+      },
+    )
+    expect(out.lost).toEqual([])
+  })
+  // (Markdown aligns whole columns: the column is centered, which is said)
+  test('named: one cell centered', async () => {
+    expect(await after(MD, (d) => (whole(d, 'a'), d.ed.setPara({ align: 'center' }, { align: 'center' })))).toEqual({ text: MD.replace('|---|---|', '| :---: | --- |'), lost: ['format'] })
+  })
+  test('text typed on a rule: the text, and the rule under it', async () => {
+    const out = await after(MD, (d) => opInsert(d.ed, at(paragraphs(d).find(([, p]) => p.ps.bBottom)![0], 0), 'Break'))
+    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'Break\n\n---\n\ntail'), lost: [] })
+  })
+  test('Backspace after a rule: the line stays on the page, and in the file', async () => {
+    const out = await after(MD, (d) => opBackspace(d.ed, at(find(d, 'tail')[0], 0)))
+    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'tail\n\n---'), lost: [] })
+  })
+})
+
 describe('HTML edited that reads as the page shows it is no loss (#1411)', () => {
   for (const [md, word, from, to] of [
     ['See <a href="https://example.com/v1">the page</a> for files.\n', 'See', 'v1', 'v2'],
