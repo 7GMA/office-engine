@@ -578,11 +578,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     return cell ? { list: cell.blocks, at: p[3], cell: [p[0], p[1], p[2]] } : undefined
   }
 
+  /** the paragraph at `pa`, where it can be edited (or any, while a room's op is made: see `readOnlyToo`) */
   para(pa: string): Paragraph | undefined {
     const c = this.container(pa)
     const b = c?.list[c.at]
-    return b && b.t === 'p' && b.pid !== undefined && !b.ro ? b : undefined
+    return b && b.t === 'p' && b.pid !== undefined && (!b.ro || this.readOnlyToo) ? b : undefined
   }
+
+  /**
+   * Two changes put together in a room can leave a field half before a page break and half after it, and the paragraph
+   * with it cannot be edited then. What was done in it at the same time still comes, and is taken back and put again.
+   */
+  readOnlyToo = false
 
   span(a: string, b: string): string[] | null {
     const pa = path(a)

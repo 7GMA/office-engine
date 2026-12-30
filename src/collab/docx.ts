@@ -1217,12 +1217,18 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
   }
 
-  /** `fn` changes the document through the editor, at once: nobody's own edit comes in between (see `driven`) */
+  /**
+   * `fn` changes the document through the editor, at once: nobody's own edit comes in between (see `driven`). It finds
+   * the paragraphs that cannot be edited too: an op was made while they could be, here or on another copy.
+   */
   private drive<T>(fn: () => T): T {
+    const { editor } = this.host!
     driven.add(this.client)
+    editor.readOnlyToo = true
     try {
       return fn()
     } finally {
+      editor.readOnlyToo = false
       driven.delete(this.client)
     }
   }

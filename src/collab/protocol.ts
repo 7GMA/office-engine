@@ -252,8 +252,10 @@
  *   of case keeps letters outside the Basic Multilingual Plane whole
  * - 119: in a presentation, taking back a change made only in cells of a table carries those cells (`PRec.cells`), not the
  *   whole table: a copy of before does not read `cells`
+ * - 120: in a document, an operation on a paragraph that a merge left with half a field (a page break of somebody else in
+ *   it) is made: it was left out by a copy that knew already that such a paragraph cannot be edited
  */
-export const OPS_REV = 119
+export const OPS_REV = 120
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
