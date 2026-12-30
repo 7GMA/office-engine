@@ -350,47 +350,87 @@ function trendName(t: Trendline, series: string): string {
   return `${kind} (${series})`
 }
 
-function drawLegend(svg: Svg, entries: LegendEntry[], box: Box, vertical: boolean, size: number, color: string, bold?: boolean, font?: string) {
-  const sw = size * 0.8
-  const lh = lineHeight(size) + 2
-  let x = box.x
-  let y = box.y
-  const rowW = box.w
-  for (const e of entries) {
-    const w = sw + 4 + textWidth(e.label, size, bold) + 12
-    if (!vertical && x + w > box.x + rowW + 1 && x > box.x) {
-      x = box.x
-      y += lh
+/** a legend laid out: its size, and each entry's place in it, its name as the lines that fit there */
+interface LegendLayout {
+  w: number
+  h: number
+  /** `entry.label` is the name's first line, `more` the others; `key`: the room its key takes */
+  at: { entry: LegendEntry; more: string[]; key: number; x: number; y: number }[]
+}
+
+/** `name` in lines of `max` px: broken at its spaces, and within a word that is longer than a line */
+function nameLines(name: string, max: number, size: number, bold?: boolean): string[] {
+  if (textWidth(name, size, bold) <= max) return [name]
+  // no more than 1,000 characters are laid out, as a crafted name may have millions; what is left out is said by the
+  // ellipsis (without half of a character of two units before it)
+  const all = name.trim()
+  const some = all.length > 1000 ? all.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…' : all
+  return wrap([some.replace(/\s+/g, ' ')], max, size, bold).flatMap((line) => {
+    if (textWidth(line, size, bold) <= max) return [line]
+    const parts: string[] = []
+    let part = ''
+    let w = 0
+    // (a letter keeps its marks, and an emoji what is joined to it)
+    for (const [ch] of line.matchAll(/\P{M}\p{M}*(?:\u200d\P{M}\p{M}*)*|\p{M}+/gu)) {
+      const cw = textWidth(ch, size, bold)
+      if (part && w + cw > max) (parts.push(part), (part = ''), (w = 0))
+      part += ch
+      w += cw
     }
-    const cy = y + lh / 2
+    return [...parts, part]
+  })
+}
+
+/**
+ * The legend's entries below each other (`vertical`) or in rows, names longer than `max.w` in several lines. Where
+ * that is taller than `max.h`, the longest names keep fewer lines, down to one, and end in an ellipsis.
+ */
+function layLegend(entries: LegendEntry[], vertical: boolean, size: number, max: { w: number; h: number }, bold?: boolean): LegendLayout {
+  const lh = lineHeight(size)
+  const wide = (line: string) => textWidth(line, size, bold)
+  const names = entries.map((entry) => {
+    const key = size * 0.8 * (entry.line || entry.marker ? 1.6 : 1) + 4
+    const lines = nameLines(entry.label, max.w - key, size, bold)
+    return { entry, key, lines, widths: lines.length > 1 ? lines.map(wide) : [wide(lines[0])] }
+  })
+  const lay = (most: number): LegendLayout => {
+    const at: LegendLayout['at'] = []
+    let [x, y, row, w] = [0, 0, 0, 0]
+    for (const { entry, key, lines: all, widths } of names) {
+      const cut = all.length > most
+      const lines = cut ? [...all.slice(0, most - 1), ellipsis(all.slice(most - 1).join(' '), max.w - key, size, bold)] : all
+      const ew = key + (cut ? Math.max(highest(widths.slice(0, most - 1)), wide(lines[most - 1])) : highest(widths)) + 12
+      if (!vertical && x + ew > max.w + 1 && x > 0) (x = 0), (y += row), (row = 0)
+      at.push({ entry: { ...entry, label: lines[0] }, more: lines.slice(1), key, x, y })
+      const eh = lines.length * lh + 2
+      if (vertical) (y += eh), (w = Math.max(w, ew))
+      else (x += ew), (row = Math.max(row, eh)), (w += ew)
+    }
+    return { w: Math.min(max.w, w), h: y + row, at }
+  }
+  let most = Math.min(highest(names.map((x) => x.lines.length)), Math.max(1, Math.ceil(max.h / lh)))
+  let out = lay(most)
+  while (most > 1 && out.h > max.h) out = lay(--most)
+  return out
+}
+
+function drawLegend(svg: Svg, layout: LegendLayout, box: Box, size: number, color: string, bold?: boolean, font?: string) {
+  const sw = size * 0.8
+  const lh = lineHeight(size)
+  for (const { entry: e, more, key, ...at } of layout.at) {
+    const x = box.x + at.x
+    // the key stands at the first line
+    const cy = box.y + at.y + (lh + 2) / 2
     if (e.line || e.marker) {
       if (e.line) svg.line(x, cy, x + sw * 1.6, cy, { stroke: e.line.color, sw: Math.min(3, e.line.width * PX), dash: dashOf(e.line.dash, e.line.width) })
       if (e.marker) marker(svg, x + sw * 0.8, cy, { ...e.marker, size: Math.min(e.marker.size, 7) })
       svg.text(x + sw * 1.6 + 4, cy, e.label, { size, color, bold, font })
-      x += sw * 1.6 + 4 + textWidth(e.label, size, bold) + 12
     } else {
       svg.rect(x, cy - sw / 2, sw, sw, { fill: fillPaint(svg, e.fill, e.look) })
       svg.text(x + sw + 4, cy, e.label, { size, color, bold, font })
-      x += w
     }
-    if (vertical) {
-      x = box.x
-      y += lh
-    }
+    if (more.length) svg.text(x + key, cy + ((more.length + 1) * lh) / 2, more, { size, color, bold, font })
   }
-}
-
-function legendSize(entries: LegendEntry[], vertical: boolean, size: number, maxW: number, bold?: boolean): { w: number; h: number } {
-  const lh = lineHeight(size) + 2
-  const widths = entries.map((e) => size * 0.8 * (e.line || e.marker ? 1.6 : 1) + 4 + textWidth(e.label, size, bold) + 12)
-  if (vertical) return { w: Math.min(maxW, Math.max(0, highest(widths))), h: entries.length * lh }
-  let rows = 1
-  let x = 0
-  for (const w of widths) {
-    if (x + w > maxW && x > 0) (rows++, (x = 0))
-    x += w
-  }
-  return { w: Math.min(maxW, widths.reduce((a, b) => a + b, 0)), h: rows * lh }
 }
 
 // ---------------------------------------------------------------- pie and doughnut
@@ -647,14 +687,15 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     const lt = textOf(m, m.legend.text)
     const pos = m.legend.pos
     const vertical = pos === 'r' || pos === 'l' || pos === 'tr'
-    const ls = legendSize(entries, vertical, lt.size, vertical ? area.w * 0.4 : area.w, lt.bold)
+    // (names in several lines may take its height at the side, half of it above or below the plot)
+    const ls = layLegend(entries, vertical, lt.size, vertical ? { w: area.w * 0.4, h: area.h } : { w: area.w, h: area.h / 2 }, lt.bold)
     let lb: Box
     if (pos === 't') lb = { x: area.x + (area.w - ls.w) / 2, y: area.y, w: ls.w, h: ls.h }
     else if (pos === 'b') lb = { x: area.x + (area.w - ls.w) / 2, y: area.y + area.h - ls.h, w: ls.w, h: ls.h }
     else if (pos === 'l') lb = { x: area.x, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
     else if (pos === 'tr') lb = { x: area.x + area.w - ls.w, y: area.y, w: ls.w, h: ls.h }
     else lb = { x: area.x + area.w - ls.w, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
-    drawLegend(svg, entries, lb, vertical, lt.size, lt.color, lt.bold, lt.font)
+    drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
     if (!m.legend.overlay) {
       if (pos === 't') area = { ...area, y: area.y + ls.h + 6, h: area.h - ls.h - 6 }
       else if (pos === 'b') area = { ...area, h: area.h - ls.h - 6 }

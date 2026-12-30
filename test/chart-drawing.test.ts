@@ -193,6 +193,88 @@ describe('series and legend order', () => {
     expect(bars(svg)[0].fill).toBe('#ed7d31')
   })
 
+  test('a long name in the legend is written in several lines, whole, inside the chart and off the plot', async () => {
+    const A = 'Total revenue of the northern region before discounts and returns'
+    const B = 'Orders'
+    const xml = (pos: string, a = A) => chart(bar(ser(0, a, [20, 35, 30]) + ser(1, B, [15, 10, 25])) + AXES, { legend: pos })
+    const names = (svg: string) => texts(svg).filter((t) => !/^(Q\d|-?\d+)$/.test(t.text))
+    const keys = (svg: string) => [...svg.matchAll(/<rect x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="\3"/g)].map((m) => ({ x: +m[1], y: +m[2] + +m[3] / 2 }))
+    for (const [pos, w] of [['r', 480], ['tr', 480], ['l', 480], ['b', 300], ['t', 300], ['r', 200]] as const) {
+      const svg = await draw(xml(pos), w)
+      const lines = names(svg)
+      const mine = lines.slice(0, -1)
+      expect(mine.length).toBeGreaterThan(1)
+      expect(mine.map((t) => t.text).join(' ')).toBe(A)
+      for (const t of lines) expect(t.x + textWidth(t.text, 10 * 96 / 72)).toBeLessThanOrEqual(w)
+      // one under the other, each a line down, at one left edge; the other name is clear of them
+      for (let i = 1; i < mine.length; i++) (expect(mine[i].x).toBe(mine[0].x), expect(mine[i].y - mine[i - 1].y).toBeGreaterThan(12))
+      const other = lines.at(-1)!
+      expect(other.text).toBe(B)
+      if (other.x === mine[0].x) expect(other.y - mine.at(-1)!.y).toBeGreaterThan(12)
+      // the key at the first line
+      expect(keys(svg)).toHaveLength(2)
+      expect(Math.abs(keys(svg)[0].y - (mine[0].y - 4.5))).toBeLessThan(3)
+      // off the plot: the columns begin after a legend at the left, end before one at the right
+      const box = bars(svg)
+      if (pos === 'l') expect(Math.min(...box.map((b) => b.x))).toBeGreaterThan(Math.max(...lines.map((t) => t.x + textWidth(t.text, 10 * 96 / 72))))
+      if (pos === 'r') expect(Math.max(...box.map((b) => b.x + b.w))).toBeLessThan(keys(svg)[0].x)
+    }
+    // short names: one line, as ever
+    expect(names(await draw(xml('r', 'Sales'))).map((t) => t.text)).toEqual(['Sales', B])
+  })
+
+  test('a legend name without a space is broken within it, and names too long for the chart end in an ellipsis', async () => {
+    const legend = async (names: string[], pos = 'r', h = 320) => {
+      const svg = await draw(chart(bar(names.map((n, i) => ser(i, n, [i + 1])).join('')) + AXES, { legend: pos }), 480, h)
+      return texts(svg).filter((t) => !/^(Q\d|-?[\d.]+)$/.test(t.text))
+    }
+    const word = 'Donaudampfschifffahrtsgesellschaftskapitänswitwenrente'
+    const parts = await legend([word])
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.map((t) => t.text).join('')).toBe(word)
+    // what is one character to a reader is not taken apart
+    for (const one of ['😀', 'e\u0301', '👩\u200d💻']) {
+      const lines = await legend([one.repeat(60)])
+      expect(lines.length).toBeGreaterThan(1)
+      expect(lines.map((t) => t.text.replaceAll(one, '')).join('')).toBe('')
+    }
+    for (const pos of ['r', 'b']) {
+      const lines = await legend(['a long name '.repeat(5000), 'Orders'], pos)
+      expect(lines.length).toBeLessThan(30)
+      expect(lines.some((t) => t.text.endsWith('…'))).toBe(true)
+      expect(lines.at(-1)!.text).toBe('Orders')
+      for (const t of lines) (expect(t.y).toBeLessThanOrEqual(320), expect(t.y).toBeGreaterThan(0))
+    }
+    // many names: the long ones get fewer lines before one falls out below
+    const many = Array.from({ length: 12 }, (_, i) => `Series number ${i} with a name that is long`)
+    const lines = await legend(many)
+    expect(Math.max(...lines.map((t) => t.y))).toBeLessThanOrEqual(320)
+    for (const n of many) expect(lines.some((t) => n.startsWith(t.text.replace('…', '').trim()))).toBe(true)
+  })
+
+  test('a legend name too long to be laid out ends in an ellipsis where there would be room for all its lines, too', async () => {
+    const legend = async (name: string, w: number, h: number) => {
+      const svg = await draw(chart(bar(ser(0, name, [1])) + AXES, { legend: 'r' }), w, h)
+      return texts(svg).filter((t) => !/^(Q\d|-?[\d.]+)$/.test(t.text)).map((t) => t.text)
+    }
+    for (const n of [1001, 1500]) for (const unit of ['word ', '😀', 'a😀', '👩\u200d💻', 'e\u0301'])
+      for (const [w, h] of [[3000, 1500], [600, 400]]) {
+        // (the last character is told from the others)
+        const name = unit.repeat(n).slice(0, n - 1).replace(/[\uD800-\uDBFF]$/, 'x') + 'z'
+        const lines = await legend(name, w, h)
+        const said = lines.join(unit === 'word ' ? ' ' : '')
+        expect(said.endsWith('…')).toBe(true)
+        expect(name.startsWith(said.slice(0, -1).trimEnd())).toBe(true)
+        // no half of a character
+        expect(said).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\ufffd/)
+      }
+    // as many as are laid out: whole
+    const whole = 'word '.repeat(200).trim()
+    expect((await legend(whole, 3000, 1500)).join(' ')).toBe(whole)
+    // spaces behind a name are not a part left out
+    expect((await legend(`${whole}${' '.repeat(500)}`, 3000, 1500)).join(' ')).toBe(whole)
+  })
+
   test('a deleted legend entry stays with its series when the order moves it', async () => {
     const xml = chart(bar(ser(0, 'North', [1], { order: 1 }) + ser(1, 'South', [1], { order: 0 })) + AXES, { legend: 'r' })
     const svg = await draw(xml.replace('<c:legendPos val="r"/>', '<c:legendPos val="r"/><c:legendEntry><c:idx val="0"/><c:delete val="1"/></c:legendEntry>'))
