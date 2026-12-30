@@ -48,7 +48,9 @@ function scan(src: string): Scan {
   } catch (e) {
     if (!(e instanceof FormulaSyntaxError)) return { toks: [], tail: 0, openString: false }
     const pos = Math.max(0, Math.min(e.pos, src.length))
-    const head = pos > 0 ? scan(src.slice(0, pos)) : { toks: [], tail: 0, openString: false }
+    // (a failure at the very end, `Sheet1!` with nothing behind it, is looked for one character short: asked of the
+    // same text again it would fail the same way for ever)
+    const head = pos > 0 ? scan(src.slice(0, Math.min(pos, src.length - 1))) : { toks: [], tail: 0, openString: false }
     if (head.tail < pos) return head
     return { toks: head.toks, tail: pos, openString: e.message === 'unterminated string' }
   }

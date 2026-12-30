@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { textFollows } from '../src/collab/xlsx-typed'
 import type { XOp } from '../src/collab/xlsx-ops'
-import { followTyped } from '../src/core/xlsx/formula/assist'
+import { followTyped, formulaContext } from '../src/core/xlsx/formula/assist'
 import { shiftFormula } from '../src/core/xlsx/formula'
 
 const inserted = (f: string) => shiftFormula(f, { sheet: 'S', formulaSheet: 'S', axis: 'row', at: 0, delta: 1 })
@@ -24,6 +24,10 @@ describe('a formula being typed follows what moved', () => {
     expect(typed('C|9')).toBe('C|10')
     expect(typed('')).toBe('')
     expect(typed('SUM(')).toBe('SUM(')
+  })
+
+  test('a sheet name with nothing behind it: the rest of the formula is still read', () => {
+    expect(formulaContext('=SUM(A1,Sheet1!', 15).refs.map((r) => r.text)).toEqual(['A1'])
   })
 
   const op = (o: object) => o as XOp
