@@ -289,7 +289,9 @@
  *   edit's `lines` which paragraph went where when the words do not say it). A paste
  *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
  *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
- *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them.
+ *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell
+ *   is written for the cell it goes into
  */
 export const OPS_REV = 127
 

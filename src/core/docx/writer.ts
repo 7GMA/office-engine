@@ -428,6 +428,8 @@ function objectRun(run: RNode, k: number): RNode {
 
 // ---------------------------------------------------------------- generation
 
+/** what hides text */
+const HIDES = new Set(['vanish', 'specVanish', 'webHidden'])
 /** of the properties of text, those that are no format: its language and direction, that it is hidden, tracked changes */
 const KEPT_WHEN_CLEARED = new Set(['lang', 'rtl', 'cs', 'noProof', 'vanish', 'webHidden', 'specVanish', 'ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'oMath', 'mdMark'])
 /** and those that stay on what is more than text (`RunSet.clear`): the look of a link, a note's mark raised, the font of an equation */
@@ -1954,12 +1956,12 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     // A run of the file with no properties of its own has none: the paragraph mark's (w:pPr/w:rPr) is how the mark itself
     // looks (and the default of text typed into an empty paragraph), not a property of the runs, which Word never takes from
     // it ("Marks" in a paragraph whose mark is bold stays plain). Only text with no source run (just typed, a field made
-    // here) starts from the mark's.
+    // here) starts from the mark's, and is not hidden as that may be: it would be gone from the page as it is typed.
     const r = own ?? (src || spec.pd?.mark?.bare ? undefined : markRPr)
     if (!r) return undefined
     const c = clone(r)
     // a format change of the run's own properties is the file's (someone else's, to review); the paragraph mark's is not the run's
-    removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
+    removeKids(c, (l) => (!own && (l === 'rPrChange' || (of !== 'mark' && HIDES.has(l)))) || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
     if (own && of !== 'gone' && offPrompt(src!, sr!, of === 'mark', around)) dropPromptStyle(c, doc.styles)
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
@@ -2894,12 +2896,12 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
   const { item, ord } = at
   const blocks: Record<number, Block[]> = {}
   for (const spec of op.list) {
-    const tplInfo = doc.info.get(spec.from) ?? anchor
     const prev = doc.info.get(spec.pid)
     const x = await paraXml(doc, spec)
     keepPara(doc, spec.pid, x)
     const inBoxes = boxParas(doc, spec, x.file)
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.typed)
+    // (what a table style gives it is that of the cell it is in now, not of the place it was made at)
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, op.beside ? undefined : anchor.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.typed)
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
