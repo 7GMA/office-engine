@@ -108,3 +108,17 @@ describe('#1264: nothing kept of a part by its name outlives it', () => {
     expect((await chartOf(d, 0)).text).toBe(JSON.stringify(Array(2).fill(JSON.parse(first.text)[0])))
   })
 })
+
+describe('#1347: the id of a new slide', () => {
+  test('stays below the limit when the file holds the highest one', async () => {
+    const file = await buildDeck({ els: [], rels: [], parts: {}, types: {} })
+    const xml = new TextDecoder().decode((await unzipBlob(file))['ppt/presentation.xml'])
+    const d = await open(await withParts(file, { 'ppt/presentation.xml': xml.replace(/(<p:sldId id=")\d+/, '$12147483647') }))
+    await d.slides({ op: 'duplicate', index: 0 })
+    await d.slides({ op: 'add', after: 0 })
+    const ids = [...(await d.part('ppt/presentation.xml')).matchAll(/<p:sldId id="(\d+)"/g)].map((m) => Number(m[1]))
+    expect(ids).toHaveLength(new Set(ids).size)
+    expect(Math.max(...ids)).toBe(2147483647)
+    expect(Math.min(...ids)).toBeGreaterThanOrEqual(256)
+  })
+})

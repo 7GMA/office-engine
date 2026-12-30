@@ -1363,6 +1363,16 @@ function syncSections(root: RNode, lst: RNode, placed?: string): void {
   }
 }
 
+/** an id for a new slide: they go from 256 up to below 2147483648 (`ST_SlideId`); a file may already hold the highest */
+function freeSlideId(ids: number[]): number {
+  const next = ids.reduce((a, b) => Math.max(a, b), 255) + 1
+  if (next < 0x80000000) return next
+  const used = new Set(ids)
+  let id = 256
+  while (used.has(id)) id++
+  return id
+}
+
 async function insertSlidePart(pres: PptxPresentation, after: number, xml: string, rels: string): Promise<string> {
   const path = pres.pkg.freeName('ppt/slides', 'slide', 'xml')
   pres.pkg.setPart(path, xml)
@@ -1370,8 +1380,7 @@ async function insertSlidePart(pres: PptxPresentation, after: number, xml: strin
   await pres.pkg.setContentType(path, SLIDE_CT)
   const rid = await pres.pkg.addRel(pres.mainPath, SLIDE_REL, path)
   const { nodes, root, P, lst } = await presNodes(pres)
-  const ids = kidsOf(lst, 'sldId').map((s) => Number(getAttr(s, 'id') ?? 0))
-  const id = Math.max(255, ...ids) + 1
+  const id = freeSlideId(kidsOf(lst, 'sldId').map((s) => Number(getAttr(s, 'id') ?? 0)))
   const entry = el(P + 'sldId', { id: String(id), ...relIdAttrs(root, 'id', rid) })
   const items = kidsOf(lst, 'sldId')
   const at = after < 0 ? 0 : lst.c.indexOf(items[Math.min(after, items.length - 1)]) + 1
