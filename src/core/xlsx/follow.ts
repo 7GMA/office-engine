@@ -24,7 +24,7 @@ import { byTop, originOf } from './cond-area'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
-import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import { quoteSheet } from './formula/refs'
 import { runsOf } from './filtered'
 import type { Range } from './types'
@@ -483,8 +483,11 @@ export function rewriteFor(t: Transform): Rewrite {
       }
       same.source = (on, ref) => {
         const g = areasOf(ref)
-        const whole = sameName(on, m.from) && g?.length === 1 && g[0].r0 >= from.r0 && g[0].r1 <= from.r1 && g[0].c0 >= from.c0 && g[0].c1 <= from.c1
-        return whole ? { sheet: m.to, ref: areaText(carried(g![0])) } : { sheet: on, ref }
+        if (!sameName(on, m.from) || g?.length !== 1) return { sheet: on, ref }
+        if (g[0].r0 >= from.r0 && g[0].r1 <= from.r1 && g[0].c0 >= from.c0 && g[0].c1 <= from.c1) return { sheet: m.to, ref: areaText(carried(g[0])) }
+        const ends = sameName(m.from, m.to) ? stretched({ ...g[0], kind: 'area' }, m) : undefined
+        const { r0, c0, r1, c1 } = g[0]
+        return { sheet: on, ref: ends ? areaText({ r0: r0 + (ends.r0 ? m.dr : 0), c0: c0 + (ends.c0 ? m.dc : 0), r1: r1 + (ends.r1 ? m.dr : 0), c1: c1 + (ends.c1 ? m.dc : 0) }) : ref }
       }
       return same
     }
