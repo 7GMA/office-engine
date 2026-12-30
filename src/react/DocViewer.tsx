@@ -785,7 +785,8 @@ function Viewer(props: DocViewerProps) {
       if (!saveSession.live) throw closed()
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
-      if (!original && !saveFormat) saveSession.core = await coreXml(blob)
+      // (of a document that is closed nothing is shown any more: whoever waits for the save is told at once)
+      if (saveSession.live && !original && !saveFormat) saveSession.core = await coreXml(blob)
       if (saveSession.live && (!original || !onSave)) {
         saveSession.stored = Math.max(saveSession.stored, revision)
         setUnsigned(signatureGone.current)
