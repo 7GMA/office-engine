@@ -211,7 +211,7 @@ export class XlsxCollab implements Adapter<XOp> {
   private publishHistory() {
     const count = (stack: UndoEntry[]) => stack.length - stack.filter((x) => x.kind === 'op' && x.with !== undefined && stack.some((y) => y.kind === 'op' && y.id === x.with)).length
     const waits = (stack: UndoEntry[]) => stack[stack.length - 1]?.kind === 'inverse'
-    setLocalHistory(this.client, { undo: count(this.undoStack), redo: count(this.redoStack), waits: { undo: waits(this.undoStack), redo: waits(this.redoStack) } })
+    setLocalHistory(this.client, { undo: count(this.undoStack), redo: count(this.redoStack) }, { undo: waits(this.undoStack), redo: waits(this.redoStack) })
   }
 
   private get meta() {
@@ -681,7 +681,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // of a step of several, all or nothing: asked when its turn comes, right before it is taken
     const check = async () => {
       const whole = await this.whole(steps, which)
-      this.withPeers(ops, steps, whole).forEach((op, i) => (ops[i].peers = op.peers))
+      this.withPeers(ops, steps, whole).forEach((op, i) => Object.assign(ops[i], op))
       return !!whole
     }
     let all: (XlsxEditResult | null)[]

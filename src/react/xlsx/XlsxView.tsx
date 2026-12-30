@@ -11,7 +11,7 @@ import { translateFormula } from '../../core/xlsx/formula'
 import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory, type LocalHistory } from '../../collab/hosts'
+import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory, getLocalWaits } from '../../collab/hosts'
 import { TOO_LARGE } from '../../collab/protocol'
 import { claimFocus, isTextEntry, useForceUpdate, useSize } from '../common/hooks'
 import { Finder, type FindState } from './finder'
@@ -464,9 +464,9 @@ class XlsxStore {
   /** edit results applied (here or a collaborator's): charts read their cells again */
   edits = 0
   /** edits that undo / redo can still take back (counted here: the worker's history says nothing until asked) */
-  private standaloneHistory: LocalHistory = { undo: 0, redo: 0 }
+  private standaloneHistory = { undo: 0, redo: 0 }
   get history() { return getLocalHistory(this.client) ?? this.standaloneHistory }
-  set history(history: LocalHistory) {
+  set history(history: { undo: number; redo: number }) {
     if (!getLocalHistory(this.client)) this.standaloneHistory = history
   }
   private listeners = new Set<() => void>()
@@ -4987,7 +4987,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       })
     }
     // (the selection moved on meanwhile, where the room made this wait: it stays where it is by then)
-    const shifts = store.history.waits?.[kind]
+    const shifts = getLocalWaits(client)?.[kind]
     const off = shifts ? whenLost(w, () => release()) : undefined
     const done = stepBack(kind, grid, w, () => released && s.sel !== on)
     // (another step the room holds back is taken when the hub has ordered it, however long that is: nothing typed waits
@@ -5031,7 +5031,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /** Undo or Redo, by a button too: behind what is kept for something under way */
   const takeBack = (kind: 'undo' | 'redo') => {
-    if (store.history.waits?.[kind] && unlinked(client, store.say, str.xlsx.offlineStructure)) return
+    if (getLocalWaits(client)?.[kind] && unlinked(client, store.say, str.xlsx.offlineStructure)) return
     if (!draining.current && store.walk) return gather({ back: kind })
     store.taking++
     void step(kind).finally(() => store.taking--)
