@@ -117,8 +117,11 @@ class Known extends Map<number, Picture> {
   }
 }
 
-/** the Markdown of runs; a hard break is "\\\n". `html`: they stand in a block of HTML (see `escape`), where marks are tags */
-function inline(runs: Run[], pictures: Known, cell = false, html = false, head = cell): string {
+/**
+ * the Markdown of runs; a hard break is "\\\n". `html`: they stand in a block of HTML (see `escape`), where marks are tags.
+ * `tags`: the marks written as tags all the same
+ */
+function inline(runs: Run[], pictures: Known, cell = false, html = false, head = cell, tags = 0): string {
   runs = resolve({ k: 'text', q: 0, depth: 0, h: 0, list: 0, num: 0, runs }, pictures.table).unit.runs as Run[]
   // (two "$" of different runs may make a formula of what stands between)
   const dollars = findMath(runs.map((r) => (r.m & CODE ? ' ' : r.t)).join('')).length > 0
@@ -185,7 +188,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
           end = j
           flag = bit
           linked = false
-          wrap = html || !mark || unflanked(runs, i, j, used) ? (s) => `<${tag}>${s}</${tag}>` : (s) => `${mark}${s}${mark}`
+          wrap = html || !mark || tags & bit || unflanked(runs, i, j, used) ? (s) => `<${tag}>${s}</${tag}>` : (s) => `${mark}${s}${mark}`
         }
       }
       if (wrap) {
@@ -754,8 +757,14 @@ function unbroken(file: File, o: SourceUnit, u: DocUnit, written: string[]): boo
   return unsure
 }
 
+/**
+ * The marks written as tags, tried in turn when signs beside one another are read as others: `**` that ends where an
+ * `*` begins makes one run with it, which CommonMark may not pair (its rule of three), so the reader says.
+ */
+const TAGGED = [BOLD, BOLD | ITALIC | STRIKE]
+
 /** the lines of a unit without the marks of its containers */
-function body(u: Unit, pictures: Known, html = false): string[] {
+function body(u: Unit, pictures: Known, html = false, tags = 0): string[] {
   if (u.k === 'rule') return ['---']
   if (u.k === 'code') {
     const tick = u.lang.includes('`') ? '~' : '`'
@@ -765,7 +774,7 @@ function body(u: Unit, pictures: Known, html = false): string[] {
     return [fence + u.lang, ...(u.text ? u.text.split('\n') : []), fence]
   }
   if (u.k === 'table') {
-    const row = (cells: Run[][]) => `|${cells.map((c) => ` ${inline(c, pictures, true, html)} `.replace(/^ {2}$/, ' ')).join('|')}|`
+    const row = (cells: Run[][]) => `|${cells.map((c) => ` ${inline(c, pictures, true, html, true, tags)} `.replace(/^ {2}$/, ' ')).join('|')}|`
     const marks = u.align.map((a) => (a === 'center' ? ':---:' : a === 'right' ? '---:' : a === 'left' ? ':---' : '---'))
     return [row(u.rows[0]), `| ${marks.join(' | ')} |`, ...u.rows.slice(1).map(row)]
   }
@@ -778,7 +787,7 @@ function body(u: Unit, pictures: Known, html = false): string[] {
     if (runs.length > 1 && !runs[0].t.trim()) runs = runs.slice(1)
     if (runs[0].raw === undefined) runs = [{ ...runs[0], t: runs[0].t.replace(/^ +/, '') }, ...runs.slice(1)]
   }
-  const text = inline(runs, pictures, false, html, !!u.h || !!task)
+  const text = inline(runs, pictures, false, html, !!u.h || !!task, tags)
   if (u.h) return [`${'#'.repeat(u.h)} ${text.replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
   return (task + text).split('\n').map((l, i) => (i || !task ? lead(l) : l))
 }
@@ -810,7 +819,7 @@ function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Leve
       if (spliced?.length === 1) return spliced[0]
     }
     anew = true
-    return ` ${inline(runs, pictures, true, html)} `
+    return ` ${inline(runs, pictures, true, html, true, how.tags)} `
   }
   for (let y = 0; y < u.rows.length; y++) {
     let line = had.get(rowKey(u.rows[y]))
@@ -823,7 +832,7 @@ function cells(file: File, o: SourceUnit, u: DocUnit, pictures: Known, way: Leve
         line = parts.map((p, i) => (i < lead || i - lead >= u.rows[y].length ? p : cell(u.rows[y][i - lead], o.rows[y][i - lead], p))).join('|')
       else {
         anew = true
-        line = prefix + `|${u.rows[y].map((c) => ` ${inline(c, pictures, true, html)} `).join('|')}|`
+        line = prefix + `|${u.rows[y].map((c) => ` ${inline(c, pictures, true, html, true, how.tags)} `).join('|')}|`
       }
     }
     // (a row with no bar at an end loses the cell there when it is empty: that row gets the bar)
@@ -884,6 +893,8 @@ interface Forms {
   html?: boolean
   /** a paragraph on one line: the source's line breaks do not fit it any more */
   flat?: boolean
+  /** marks written as tags (see `TAGGED`) */
+  tags?: number
 }
 
 /** the unit's lines, and the item it opens */
@@ -940,7 +951,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
   // `<pre>` of a block of HTML, shows the lines as they are
   const source = o ?? from
   const soft = !how.flat && u.k === 'text' && !u.h && source?.k === 'text' && !source.h && u.q === source.q && u.depth === source.depth ? breaksOf(file, source, u).breaks : []
-  const written = body(soft.length ? broken(u as DocUnit & { k: 'text' }, soft) : u, pictures, html)
+  const written = body(soft.length ? broken(u as DocUnit & { k: 'text' }, soft) : u, pictures, html, how.tags)
   const prefixes: (string | undefined)[] = []
   const ends: (string | undefined)[] = []
   let next = 0
@@ -981,7 +992,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
 const blank = (s: string) => /^[ \t>]*$/.test(s)
 
 /** the saved text, and the lines [first, after the last] each unit of the document has in it, those of footnotes that are text now */
-function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: Level[], pictures: Known, from: (u: DocUnit) => SourceUnit | undefined, forms: Forms[]): { text: string; ranges: [number, number][]; texts: Set<number> } {
+function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: Level[], pictures: Known, from: (u: DocUnit) => SourceUnit | undefined, forms: Forms[]): { text: string; ranges: [number, number][]; texts: Set<number>; made: boolean[] } {
   const out: Line[] = []
   const ranges: [number, number][] = []
   const w: Writing = { items: [] }
@@ -1019,6 +1030,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   let prevK: number | undefined
   let prev: DocUnit | undefined
   let apart = false
+  /** the units written from the document, in part or whole */
+  const made: boolean[] = []
   doc.forEach((u, i) => {
     const k = tie[i]
     const o = unit(i)
@@ -1027,6 +1040,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     // (lines two drawings of one block share are written once)
     const again = !!o?.image && prevK !== undefined && !!file.units[prevK].image && o.from === file.units[prevK].from
     let { lines, item, anew } = unitLines(file, w, u, o, levels[i], pictures, from(u), forms[i])
+    made.push(anew)
     if (!anew && o && !joins && i > 0 && tie[i - 1] !== undefined && unit(i - 1)!.shares && unit(i - 1)!.from === o.from) {
       // (the item above stands on a line of its own now)
       lines = unmarked(lines, file.cut[o.from])
@@ -1091,7 +1105,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   if (!file.front && /^---[ \t]*$/.test(out[0]?.text ?? '') && out.some((l, k) => k > 0 && /^(---|\.\.\.)[ \t]*$/.test(l.text))) out[0] = { ...out[0], text: '***' }
   const usual = file.eols.find((e) => e) ?? '\n'
   const ended = !file.eols.length || !!file.eols[file.eols.length - 1]
-  return { text: out.map((l, i) => l.text + (i < out.length - 1 ? l.eol || usual : ended ? l.eol || usual : '')).join(''), ranges, texts }
+  return { text: out.map((l, i) => l.text + (i < out.length - 1 ? l.eol || usual : ended ? l.eol || usual : '')).join(''), ranges, texts, made }
 }
 
 /** units with their pictures numbered by what they show */
@@ -1160,6 +1174,12 @@ function reads(want: Unit, have: Unit, written: Table, table: Table): boolean {
   const places = new Set(placesOf(resolve(have, written).unit))
   return placesOf(resolve(want, table).unit).every((p) => places.has(p))
 }
+
+/** the marks of each character of a unit but those that may be signs */
+const marked = (u: Unit) => runsOfUnit(u).map((r) => String(r.m & (BOLD | ITALIC | STRIKE)).repeat(r.math ? 1 : plain(r.t).length)).join('')
+
+/** whether what was read is the unit but for its marks: signs that were not paired show, or paired as others */
+const unpaired = (want: Unit, have: Unit) => want.k === have.k && plain(textOf(want)) === plain(textOf(have)) && marked(want) !== marked(have)
 
 /** text without what Markdown may write around or into it */
 const plain = (s: string) => s.replace(/[\\*_~`\s]/g, '')
@@ -1422,6 +1442,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
     const wrong = new Array<boolean>(doc.length).fill(false)
     const verdicts = new Array<Verdict | undefined>(doc.length)
     const around = new Array<boolean>(doc.length).fill(false)
+    const signs = new Array<boolean>(doc.length).fill(false)
     // the units of the document that have the same lines are read together
     let n = 0
     for (let i = 0; i < doc.length; ) {
@@ -1441,6 +1462,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
         const got_ = read.slice(r, (r += want.length))
         if (!fits || got_.some((g, p) => g.from < a || !reads(want[p], g, got.marked, table))) {
           wrong[k] = true
+          signs[k] = fits && got_.some((g, p) => unpaired(want[p], g))
           continue
         }
         // (angle brackets left around what the text no longer gives as an address would make a link of it)
@@ -1454,13 +1476,14 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
       }
       i = j
     }
-    return { wrong, verdicts, around }
+    return { wrong, verdicts, around, signs }
   }
 
   let text = ''
   let result: ReturnType<typeof check>
   let ranges: [number, number][] = []
   let texts: Set<number>
+  let made: boolean[] = []
   // the units that stand in a block of HTML as CommonMark reads the text, which this reader shows as any other
   const sourceHtml = htmlBlockLines(source, true)
   // (one that stood in such a block is written so from the start: written as any other it might leave it)
@@ -1477,7 +1500,7 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   const large = source.length > 1_000_000
   const rounds = large ? 2 : 8
   for (let round = 0; ; round++) {
-    ;({ text, ranges, texts } = write(file, doc, tie, levels, pictures, madeFrom, forms))
+    ;({ text, ranges, texts, made } = write(file, doc, tie, levels, pictures, madeFrom, forms))
     text = bom + text
     result = check(text, ranges, texts)
     htmlLines = htmlBlockLines(text, true)
@@ -1491,6 +1514,12 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
       if (now === forms[i].html) return
       forms[i].html = now
       moved = true
+    })
+    if (moved) continue
+    // (before another way of writing the unit: signs that were not paired are written as tags)
+    result.signs.forEach((bad, i) => {
+      const next = bad && made[i] ? TAGGED.find((t) => t > (forms[i].tags ?? 0)) : undefined
+      if (next) moved = !!(forms[i].tags = next)
     })
     if (moved) continue
     const up = (i: number) => {

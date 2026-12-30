@@ -1601,6 +1601,17 @@ describe('a rule is never the first line of a file that had no front matter (#12
   })
 })
 
+describe('marks whose signs run together (#1368)', () => {
+  const rows: [string, string, string, string][] = [
+    ['bold that ends inside italic', 'Please see *the report* today.\n', 'see', 'Please <strong>see *the rep*</strong>*ort* today.\n'],
+    ['the same in a table', '| a |\n|---|\n| Please see *the report* today. |\n', 'see', '| a |\n|---|\n| Please <strong>see *the rep*</strong>*ort* today. |\n'],
+  ]
+  for (const [name, md, word, want] of rows)
+    test(name, async () => {
+      expect(await after(md, (d) => (part(d, word, 'see', 'rep'), d.ed.toggle('b')))).toEqual({ text: want, lost: [] })
+    })
+})
+
 describe('the lines of a paragraph stay as they were (#1408)', () => {
   const MD = 'Chairs are delivered in two days\nin the city and in three days\nin other towns.\n'
   test('a mark added', async () => {
