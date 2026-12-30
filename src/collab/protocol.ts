@@ -265,8 +265,11 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
+ * - 125: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
+ *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
+ *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint
  */
-export const OPS_REV = 124
+export const OPS_REV = 125
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
