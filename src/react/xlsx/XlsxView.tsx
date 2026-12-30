@@ -1878,9 +1878,10 @@ interface EditState {
 function followEdit(e: EditState, f: TextFollows, pathOf: (id: string) => string, idAt: (path: string) => string): EditState {
   const home = pathOf(e.sheet)
   const move = (text: string, places: number[] = []) => {
-    if (!isFormula(text)) return { text, at: places }
+    // ("+A1", "-A1" and "@SUM(A1)" are entered as formulas too; "- buy A4 paper" is text, and stays)
+    if (!isFormula(text) && !(/^[+@-](?=[\p{L}\p{N}_$'(])/u.test(text) && !/[\p{L}\p{N}]\s+[\p{L}$]/u.test(text))) return { text, at: places }
     const x = followTyped(text.slice(1), (g) => f.text(g, home, { r: e.r, c: e.c }), places.map((p) => Math.max(0, p - 1)))
-    return { text: '=' + x.text, at: x.at.map((p, i) => (places[i] ? p + 1 : 0)) }
+    return { text: text[0] + x.text, at: x.at.map((p, i) => (places[i] ? p + 1 : 0)) }
   }
   const p = e.point
   const value = move(e.value, [e.caret, e.caretEnd, p?.s ?? 0, p?.e ?? 0, e.noSuggest ?? 0])

@@ -138,7 +138,8 @@ export function followTyped(body: string, rewrite: (formula: string) => string, 
   // (it follows a rename: asked about with a cell put behind it)
   if (sheet && rest === sheet) {
     const probed = rewrite(sheet + 'A1')
-    rest = probed.slice(0, probed.lastIndexOf('!') + 1)
+    // (A1 itself may be gone: `#REF!` has a `!` of its own)
+    rest = probed.replace(/(?:#REF!|\$?[A-Z]+\$?\d+)$/, '')
   }
   const text = next + rest
   if (text === body) return { text, at: [...at] }

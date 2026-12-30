@@ -80,7 +80,7 @@ describe('Undo of cells cut in a room after what others did', () => {
     ['sorted the list', (a) => a.client.call('xlsx.sheetOp', 0, { op: 'sort', range: range('A2:C13'), col: 0, desc: true })],
     ['typed where one was', (a) => a.client.call('xlsx.set', 0, [{ ...at('A6'), input: 'typed' }])],
     ['typed over one where it is', (a) => a.client.call('xlsx.set', 0, [{ ...at('E6'), input: 'typed' }])],
-    ['deleted the row of one where it is', (a) => a.client.call('xlsx.sheetOp', 0, { op: 'deleteCols', at: 4, n: 1 })],
+    ['deleted the column one goes back to', (a) => a.client.call('xlsx.sheetOp', 0, { op: 'deleteCols', at: 1, n: 1 })],
   ]
   for (const [what, act] of others)
     test(`somebody ${what}: the step is left whole, and said`, async () => {
@@ -94,6 +94,19 @@ describe('Undo of cells cut in a room after what others did', () => {
       expect(b.left).toEqual(['undo'])
       expect(a.left).toEqual([])
     })
+
+  test('somebody deleted the column of some where they are: all of them go back, once', async () => {
+    const { a, b } = await two()
+    const was = await same(a, b)
+    await cutPaste(b, 'A6:C8', 'E6')
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'deleteCols', at: 4, n: 1 })
+    await settle([a.collab, b.collab])
+    await b.client.call('xlsx.undo')
+    const cells = (s: string[]) => s.filter((x) => !x.startsWith('list'))
+    expect(cells(await same(a, b))).toEqual(cells(was))
+    expect(b.left).toEqual([])
+  })
 
   test('where the step before is taken back in its place, that is said', async () => {
     const { a, b } = await two()

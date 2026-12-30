@@ -159,6 +159,20 @@ describe('what is typed follows what others move (#1221)', () => {
   })
 })
 
+describe('a formula typed without "=" follows too', () => {
+  test('"+C2" reads the cell it read when a row is inserted above', async () => {
+    const id = await room()
+    const a = (await join(id, 'Ann')).v
+    const b = (await join(id, 'Bob')).v
+    await a.clickCell('E3')
+    await a.page.keyboard.type('+C2&"x"')
+    await menu(b, 'A1', 'Insert 1 row above')
+    await until(() => editor(a).inputValue(), '+C3&"x"')
+    await a.page.keyboard.press('Enter')
+    for (const v of [a, b]) await until(() => v.formula('E4'), '=+C3&"x"')
+  })
+})
+
 describe('what waits for the hub says so (#1253)', () => {
   test('offline, rows are not inserted, and Undo of rows is not taken back: both said', async () => {
     const id = await room()
