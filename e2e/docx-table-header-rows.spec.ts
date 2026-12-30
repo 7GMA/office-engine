@@ -17,7 +17,7 @@ test('two header rows, on both pages, and the bands below them; the second one d
   /** the first rows of a page: text, fill, colour of the letters */
   const top = (page: number, n: number) =>
     v.page.locator('.de-page-inner').nth(page).evaluate(
-      (p, n) => [...p.querySelectorAll<HTMLElement>('td')].slice(0, n).map((c) => `${c.innerText.trim()} ${getComputedStyle(c).backgroundColor} ${getComputedStyle(c.querySelector('[data-pa] span, p span, span') ?? c).color}`), n)
+      (p, n) => [...p.querySelectorAll<HTMLElement>('td')].slice(0, n).map((c) => `${c.innerText.replace(/\u200b/g, '').trim()} ${getComputedStyle(c).backgroundColor} ${getComputedStyle(c.querySelector('[data-pa] span, p span, span') ?? c).color}`), n)
   const [dark, light, none] = ['rgb(31, 78, 121) rgb(255, 255, 255)', 'rgb(222, 235, 247) rgb(0, 0, 0)', 'rgba(0, 0, 0, 0) rgb(0, 0, 0)']
   await v.page.locator('.de-page-inner td').first().waitFor()
   expect(await top(0, 4)).toEqual([`Quarter ${dark}`, `Planned ${dark}`, `Team 1 ${light}`, `Team 2 ${none}`])
@@ -30,5 +30,17 @@ test('two header rows, on both pages, and the bands below them; the second one d
   await v.page.getByText('Delete row', { exact: true }).last().click()
   await v.page.waitForFunction(() => document.querySelectorAll<HTMLElement>('.de-page-inner td')[1]?.innerText.trim() === 'Team 1')
   expect(await top(0, 3)).toEqual([`Quarter ${dark}`, `Team 1 ${light}`, `Team 2 ${none}`])
+  // a row put in below the header row is a row of the body, not repeated on the next page
+  await v.page.locator('.de-page-inner td', { hasText: 'Quarter' }).first().click()
+  await v.page.locator('.de-page-inner td', { hasText: 'Quarter' }).first().click({ button: 'right' })
+  await v.page.getByText('Insert row below', { exact: true }).last().click()
+  await v.page.waitForFunction(() => document.querySelectorAll<HTMLElement>('.de-page-inner td')[2]?.innerText.trim() === 'Team 1')
+  const fills = async (page: number, n: number) => (await top(page, n)).map((x) => x.replace(/ rgb\(\d+, \d+, \d+\)$/, ''))
+  expect(await fills(0, 3)).toEqual(['Quarter rgb(31, 78, 121)', ' rgb(222, 235, 247)', 'Team 1 rgba(0, 0, 0, 0)'])
+  await v.page.locator('.de-page-inner').nth(1).scrollIntoViewIfNeeded()
+  await v.page.locator('.de-page-inner').nth(1).locator('td').first().waitFor()
+  const next = await fills(1, 2)
+  expect(next[0]).toBe('Quarter rgb(31, 78, 121)')
+  expect(next[1]).toStartWith('Team ')
   expect(v.errors).toEqual([])
 })

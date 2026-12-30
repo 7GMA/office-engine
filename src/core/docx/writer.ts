@@ -4014,6 +4014,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (trPr) setChange(trPr, row.tc, ['ins', 'del'])
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
+    if (trPr && row.header === false) removeKids(trPr, 'tblHeader')
     const repeats = kidOf(trPr, 'tblHeader')
     if (repeats && heads === ri && !/^(0|false|off|none)$/.test(getAttr(repeats, 'val', true) ?? '')) heads++
     const tcs: Unit[] = []

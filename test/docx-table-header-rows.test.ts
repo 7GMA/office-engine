@@ -1,5 +1,7 @@
 /** Every header row at the top of a table has the look of the style's first row, and the bands begin below them (#1335) */
 import { describe, expect, test } from 'bun:test'
+import { CollabHub, MemoryTransport, startCollab } from '../src/collab'
+import { registerHost } from '../src/collab/hosts'
 import type { Paragraph, Table } from '../src/core/docx/types'
 import { bareDocx, para } from './docx-builder'
 import { caret, load, looks, tableAt } from './docx-table-harness'
@@ -68,7 +70,7 @@ test('a cell merged over both header rows', async () => {
 
 describe('after a command, the page shows what the saved file shows', () => {
   for (const [name, at, op, want] of [
-    ['a row put in below the header rows', '0.1.0.0', 'rowBelow', 'HHHB-B'],
+    ['a row put in below the header rows', '0.1.0.0', 'rowBelow', 'HHB-B-'],
     ['a row put in between them', '0.0.0.0', 'rowBelow', 'HHHB-B'],
     ['a row of the body put in', '0.2.0.0', 'rowBelow', 'HHB-B-'],
     ['the second header row deleted', '0.1.0.0', 'delRow', 'HB-B'],
@@ -91,4 +93,102 @@ describe('after a command, the page shows what the saved file shows', () => {
       d.close()
       again.close()
     })
+})
+
+describe('a row put in below the last header row is a row of the body', () => {
+  const ONE: Row[] = [[true, 'Team', 'Q1'], [false, 'a', '1'], [false, 'b', '2']]
+  const ONLY: Row[] = [[true, 'Team', 'Q1']]
+  const paste = (d: Awaited<ReturnType<typeof load>>, pa: string, html: string) =>
+    d.ed.pasteRich(caret(pa), { files: [], getData: (t: string) => (t === 'text/html' ? html : '') } as unknown as DataTransfer)
+  /** which rows are header rows: in the model, and in the file */
+  const heads = (t: Table) => t.rows.map((r) => (r.header ? 'H' : '-')).join('')
+  const inFile = (xml: string) => [...xml.matchAll(/<w:tr[ >].*?<\/w:tr>/gs)].map((m) => (m[0].includes('<w:tblHeader') ? 'H' : '-')).join('')
+  type D = Awaited<ReturnType<typeof load>>
+  const op = (at: string, kind: 'rowAbove' | 'rowBelow') => (d: D) => {
+    d.ed.input.sel = () => caret(at)
+    d.ed.tableOp(kind)
+  }
+  for (const [name, rows, act, want] of [
+    ['below the one header row', ONE, op('0.0.0.0', 'rowBelow'), 'H---'],
+    ['above the first row of the body', ONE, op('0.1.0.0', 'rowAbove'), 'H---'],
+    ['above the header row: one more header row', ONE, op('0.0.0.0', 'rowAbove'), 'HH--'],
+    ['below the first of two: one more', TWO, op('0.0.0.0', 'rowBelow'), 'HHH---'],
+    ['above the second of two: one more', TWO, op('0.1.0.0', 'rowAbove'), 'HHH---'],
+    ['below the second of two', TWO, op('0.1.0.0', 'rowBelow'), 'HH----'],
+    ['Tab in the last cell of a table of one row', ONLY, (d) => ((d.ed.input.sel = () => caret('0.0.1.0')), d.ed.tab(caret('0.0.1.0'), false)), 'H-'],
+    ['cells pasted over a table of one row', ONLY, (d) => paste(d, '0.0.0.0', '<table><tr><td>x</td></tr><tr><td>y</td></tr><tr><td>z</td></tr></table>'), 'H--'],
+    ['as a tracked change', ONE, (d) => (d.ed.setTracking(true), op('0.0.0.0', 'rowBelow')(d)), 'H---'],
+  ] as [string, Row[], (d: D) => void, string][])
+    test(name, async () => {
+      const d = await open(rows)
+      act(d)
+      await d.settle()
+      expect(heads(tableAt(d.blocks))).toBe(want)
+      expect(inFile(await d.xml())).toBe(want)
+      const again = await d.reopen()
+      expect(heads(tableAt(again.blocks))).toBe(want)
+      expect(looks(tableAt(d.blocks))).toEqual(looks(tableAt(again.blocks)))
+      d.ed.undo()
+      await d.settle()
+      expect(heads(tableAt(d.blocks))).toBe(rows.map(([h]) => (h ? 'H' : '-')).join(''))
+      expect(inFile(await d.xml())).toBe(rows.map(([h]) => (h ? 'H' : '-')).join(''))
+      d.ed.redo()
+      await d.settle()
+      expect(inFile(await d.xml())).toBe(want)
+      d.close()
+      again.close()
+    })
+
+  test('the new row stays one: rows put in beside it, the header row deleted', async () => {
+    const d = await open(ONE)
+    op('0.0.0.0', 'rowBelow')(d)
+    await d.settle()
+    op('0.1.0.0', 'rowBelow')(d)
+    await d.settle()
+    op('0.1.0.0', 'rowAbove')(d)
+    await d.settle()
+    expect(inFile(await d.xml())).toBe('H-----')
+    d.ed.input.sel = () => caret('0.0.0.0')
+    d.ed.tableOp('delRow')
+    await d.settle()
+    expect(inFile(await d.xml())).toBe('-----')
+    expect(heads(tableAt(d.blocks))).toBe('-----')
+    d.close()
+  })
+
+  test('in a room, on both copies', async () => {
+    const hub = new CollabHub()
+    const src = await bareDocx(table(ONE) + para('z'), { styles: STYLE })
+    const copies = await Promise.all(
+      ['Ann', 'Bob'].map(async (name) => {
+        const x = await load(src)
+        registerHost(x.client, 'docx', { editor: x.ed, st: x.st } as any)
+        return { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 0), room: 'h', user: { name } }) }
+      }),
+    )
+    const [a, b] = copies
+    const same = async () => {
+      for (let [i, end] = [0, Date.now() + 5000]; Date.now() < end; i++) {
+        await new Promise<void>((r) => setImmediate(r))
+        if (i > 20 && copies.every((c) => !c.collab.pending && !c.ed.busy && c.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) break
+      }
+      const files = [inFile(await a.xml()), inFile(await b.xml())]
+      expect(files[1]).toBe(files[0])
+      expect([a, b].map((c) => heads(tableAt(c.blocks)))).toEqual(files)
+      expect(await b.client.direct('collab.digest')).toEqual(await a.client.direct('collab.digest'))
+      return files[0]
+    }
+    await same()
+    a.ed.input.lastSel = caret('0.0.0.0')
+    a.ed.tableOp('rowBelow')
+    expect(await same()).toBe('H---')
+    // both at once
+    a.ed.tableOp('rowBelow')
+    b.ed.input.lastSel = caret('0.0.0.0')
+    b.ed.tableOp('rowBelow')
+    expect(await same()).toMatch(/^H-+$/)
+    a.ed.undo()
+    expect(await same()).toMatch(/^H-+$/)
+    for (const c of copies) (c.collab.close(), c.close())
+  })
 })
