@@ -259,3 +259,43 @@ test('random rooms: formulas with names copied, cut, undone while sheets are ren
   expect(ran).toBeGreaterThan(0)
   expect(carried).toBeGreaterThan(0)
 }, 60000)
+
+test('a list, a conditional format and the Name box read a name that is called with its sheet before it', async () => {
+  const names = '<definedName name="Pick" localSheetId="0">LAMBDA(n,North!$B$2:$B$3)</definedName>'
+  const rule = (type: string, inner: string) => `<conditionalFormatting sqref="D2"><cfRule type="${type}" priority="1"${type === 'expression' ? ' dxfId="0"' : ''}>${inner}</cfRule></conditionalFormatting>`
+  const list = '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="D2"><formula1>Pick(1)</formula1></dataValidation></dataValidations>'
+  const bar = '<dataBar><cfvo type="num" val="0"/><cfvo type="formula" val="Twice(100)"/><color rgb="FF0000FF"/></dataBar>'
+  const styles =
+    '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><font><b/></font></dxf></dxfs></styleSheet>'
+  for (const [cond, look] of [[rule('expression', '<formula>Twice(D2)=200</formula>'), 'css'], [rule('dataBar', bar), 'bar']]) {
+    const o = await openBook(
+      await book({
+        styles,
+        sheets: [
+          { name: 'North', rows: rows([['', 'n'], ['', 100], ['', 150]]), tail: cond + list },
+          { name: 'South', rows: rows([['', 'n'], ['', 1], ['', 2]]) },
+        ],
+        names: NORTH + names,
+      }),
+    )
+    await carried(o, '100', { cut: true })
+    expect(((await o.engine.call('xlsx.listValues', [1, 1, 3])) as { values: unknown[] }).values).toEqual(['100', '150'])
+    const b = (await o.engine.call('xlsx.block', [1, 1, 2, true])) as { rows: { cf?: [number, number, object][] }[] }
+    expect(b.rows[0].cf?.flatMap(([, , l]) => Object.keys(l))).toContain(look)
+    expect(await o.engine.call('xlsx.placeOf', [1, 'North!Pick(1)', { r: 0, c: 0 }])).toMatchObject({ sheet: 0, r0: 1, c0: 1, r1: 2, c1: 1 })
+  }
+})
+
+test("a table's column filled with a formula that calls a name of another sheet, a link and a date such a name makes", async () => {
+  const o = await openBook(await book({ ...sales(), names: '<definedName name="Twice" localSheetId="1">LAMBDA(x,x*2)</definedName>' }))
+  const other = sales().sheets[1].name
+  await o.engine.call('xlsx.set', [0, [{ r: 0, c: 4, input: 'New' }], { grow: true }])
+  await o.engine.call('xlsx.set', [0, [{ r: 1, c: 4, input: `=${other}!Twice([@Qty])` }], { grow: true }])
+  expect([await o.shown(0, 1, 4), await o.shown(0, 3, 4)]).toEqual(['4', '8'])
+  await o.set(0, 'G1', `=HYPERLINK("#A"&${other}!Twice(2),"go")`)
+  expect(await o.engine.call('xlsx.cell', [0, 0, 6])).toMatchObject({ links: [{ from: 'formula', location: 'A4' }] })
+  // (a date and some days is shown as a date)
+  await o.set(0, 'H1', '12/25/2026')
+  await o.set(0, 'H2', `=H1+${other}!Twice(3)`)
+  expect(await o.shown(0, 1, 7)).toBe('12/31/2026')
+})

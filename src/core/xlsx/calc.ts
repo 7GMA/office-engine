@@ -816,7 +816,7 @@ export class Calc {
     // the index is built anew, as every change of cells ends in one of them)
     this.passing = true
     try {
-      const rg = evaluateRange(parseFormula(text), { provider: this.provider(new Set(), new Map()), sheet: this.wb.sheets[sheet]?.name, r, c })
+      const rg = evaluateRange(parseFormula(text, undefined, this.wb.callable), { provider: this.provider(new Set(), new Map()), sheet: this.wb.sheets[sheet]?.name, r, c })
       const s = rg ? this.sheetIndex(rg.sheet, sheet) : -1
       return rg && s >= 0 ? { sheet: s, r0: rg.r0, c0: rg.c0, r1: rg.r1, c1: rg.c1 } : undefined
     } catch {

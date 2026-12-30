@@ -7,7 +7,7 @@ import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr 
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type CellRef, type RangeRef } from './types'
 
 /** a formula that is one already: what it calls was asked about when it was entered or read */
-const ANY_NAME = () => true
+export const ANY_NAME = () => true
 
 /** Re-emit `text`, replacing tokens for which `map` returns a string. Unlexable text is returned unchanged. */
 function rewrite(text: string, map: (t: Token) => string | undefined): string {

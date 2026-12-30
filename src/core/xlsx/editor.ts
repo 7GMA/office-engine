@@ -3142,7 +3142,7 @@ export class XlsxEditor {
   private formulaFormat(sheet: number, f: string, locale?: string): string | undefined {
     let ast: Ast
     try {
-      ast = parseFormula(f)
+      ast = parseFormula(f, undefined, this.wb.callable)
     } catch {
       return undefined
     }
