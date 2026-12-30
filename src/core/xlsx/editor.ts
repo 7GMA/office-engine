@@ -1559,9 +1559,21 @@ export class XlsxEditor {
     return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
-  /** a protected sheet refuses to change a locked cell of `range` (no cell in it is locked: the cell formats say so) */
+  /** a protected sheet refuses to change a locked cell of `range`, but for those in a range that everyone may edit */
   private denyLocked(d: SheetData, range: Range | undefined, what = 'changing it') {
     if (!d.protection || !range) return
+    const ranges = this.wb.editRanges(this.indexOf(d), d)
+    for (const g of ranges ? ranges.rest(range) : [range]) this.denyLockedIn(d, g, what)
+  }
+
+  /** whether the protected sheet `d` refuses to change the cell (r, c) */
+  private lockedAt(d: SheetData, r: number, c: number): boolean {
+    const at = { r0: r, c0: c, r1: r, c1: c }
+    return (this.wb.styles.xfs[this.lockStyleAt(d, r, c)]?.locked ?? true) && (this.wb.editRanges(this.indexOf(d), d)?.rest(at).length ?? 1) > 0
+  }
+
+  /** the same of cells in no such range: their formats say it (none of them is locked) */
+  private denyLockedIn(d: SheetData, range: Range, what: string) {
     const xfs = this.wb.styles.xfs
     const locked = (st: number) => xfs[st]?.locked ?? true
     const fail = () => {
@@ -5732,7 +5744,7 @@ export class XlsxEditor {
           const from = formula !== undefined ? key : owner
           if (!whole && from !== undefined && this.wb.hides(d, from)) {
             line.push(taken(undefined, entry))
-            if (hidden && this.wb.styles.xfs[getEntry(d, Math.floor(from / MAX_COL), from % MAX_COL)![2]]?.locked === false) secret.push([cells.length, c - R.c0, taken(formula)])
+            if (hidden && !this.lockedAt(d, Math.floor(from / MAX_COL), from % MAX_COL)) secret.push([cells.length, c - R.c0, taken(formula)])
           } else line.push(taken(formula))
           if (entry || formula !== undefined) filled++
           text.push(tsvCell(shown.get(r)?.get(c) ?? ''))

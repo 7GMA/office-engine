@@ -556,7 +556,7 @@ export class Engine {
       case 'xlsx.unlocked': {
         const wb = this.need(this.xlsx)
         const d = wb.sheetsData.get(args[0] as number)
-        return d?.done ? wb.unlocked(d) : undefined
+        return d?.done ? wb.unlocked(args[0] as number, d) : undefined
       }
       case 'xlsx.hrefs':
         return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)

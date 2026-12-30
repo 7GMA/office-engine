@@ -27,7 +27,7 @@ import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
-import { unlockedCells } from './unlocked'
+import { EditRanges, unlockedCells } from './unlocked'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
@@ -360,6 +360,8 @@ export class SheetData implements MarkHolder {
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
+  /** the ranges everyone may edit though the sheet is protected, as the file has them: see `EditRanges` */
+  editRanges: string[] = []
   /** whole-sheet rewrite needed (rows/cols inserted or deleted) */
   get structural() {
     return this.marks.has(F.structural)
@@ -574,6 +576,8 @@ export interface ListItem {
 
 /** links of a sheet past which the rest are not read (Excel keeps 65,530 at most) */
 const MAX_LINKS = 100_000
+/** what a <protectedRange> says of who may edit it: with one of these not everyone may, unasked */
+const EDIT_LIMITS = ['password', 'algorithmName', 'hashValue', 'saltValue', 'securityDescriptor']
 
 /** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep */
 const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
@@ -632,6 +636,8 @@ class SheetHandler implements SaxHandler {
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
   private rowLast = -1
   private rowUnordered = false
+  /** the <protectedRange> being read lets everyone edit its cells */
+  private forAll = false
   /** inside <rowBreaks> / <colBreaks>; the header or footer of <headerFooter> being read */
   private breaks: 'row' | 'col' | '' = ''
   private hf = ''
@@ -788,6 +794,15 @@ class SheetHandler implements SaxHandler {
       case 'sheetProtection':
         if (a.sheet === '1' || a.sheet === 'true') this.d.protection = { ...a }
         return
+      case 'protectedRange':
+        this.forAll = a.sqref !== undefined && !EDIT_LIMITS.some((x) => a[x] !== undefined)
+        if (this.forAll) this.d.editRanges.push(a.sqref!)
+        return
+      // (the people who may edit the range: written as an attribute, or as an element of it)
+      case 'securityDescriptor':
+        if (this.forAll) this.d.editRanges.pop()
+        this.forAll = false
+        return true
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
           this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
@@ -1701,8 +1716,22 @@ export class XlsxWorkbook {
   }
 
   /** the cells of a protected sheet that can be typed in; undefined: it is not protected */
-  unlocked(d: SheetData): UnlockedRows[] | undefined {
-    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
+  unlocked(sheet: number, d: SheetData): UnlockedRows[] | undefined {
+    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs, this.editRanges(sheet, d)) : undefined
+  }
+
+  private editRangesAt = new WeakMap<SheetData, { rev: number; ranges: EditRanges }>()
+
+  /** the ranges of the protected sheet `d` everyone may edit, where they are now; undefined: it has none */
+  editRanges(sheet: number, d: SheetData): EditRanges | undefined {
+    if (!d.editRanges.length) return undefined
+    let had = this.editRangesAt.get(d)
+    if (had?.rev !== this.followRev) {
+      const { path } = this.sheets[sheet]
+      const shifts = this.followLog.slice(this.followSince.get(path) ?? 0).flatMap((c) => (c.kind === 'shift' && c.path === path ? [c.shift] : []))
+      this.editRangesAt.set(d, (had = { rev: this.followRev, ranges: new EditRanges(d.editRanges, shifts) }))
+    }
+    return had.ranges
   }
 
   /**
@@ -2013,7 +2042,7 @@ export class XlsxWorkbook {
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
       p.tableEnds = this.tableEnds(sheet)
-      p.unlocked = this.unlocked(d)
+      p.unlocked = this.unlocked(sheet, d)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }

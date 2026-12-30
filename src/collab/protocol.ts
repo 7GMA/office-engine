@@ -305,7 +305,8 @@
  *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
  *   paste that moves the table empties them. The
  *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
- * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty.
+ * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
+ *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it.
  */
 export const OPS_REV = 128
 
