@@ -3381,8 +3381,8 @@ export class XlsxEditor {
         case 'name': {
           const own = a.sheet === undefined ? sheet : this.wb.sheets.findIndex((s) => s.name.toLowerCase() === a.sheet!.toLowerCase())
           if (this.wb.names.get(a.name.toLowerCase())?.some((n) => n.local === undefined || n.local === own)) return true
-          const table = parseStructured(a.name)?.table
-          return table !== undefined && !!this.tableNamed(table)
+          // (a table, or a column of one: Excel has neither here as it is, the file gets it through INDIRECT, see `ruleForFile`)
+          return a.sheet === undefined && !!this.tableNamed(parseStructured(a.name)?.table ?? a.name)
         }
         case 'call':
           return a.name === INTERSECT ? a.args.every(cells) : LIST_FUNCTIONS.has(a.name)
