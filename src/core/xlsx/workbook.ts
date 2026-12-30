@@ -1386,7 +1386,6 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
-      macros: this.macros,
     }
   }
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */

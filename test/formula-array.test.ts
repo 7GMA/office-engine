@@ -344,9 +344,9 @@ describe('as a file writes them', () => {
   })
 
   test('what is shown is written as it was: a function not known here keeps its prefix, a range from SINGLE() its words', () => {
-    // (`_xludf.` is not shown: the save puts it before a function Excel does not have)
-    expect(stripFunctionPrefixes('_xludf.MYFN(A1)')).toBe('MYFN(A1)')
-    for (const f of ['_xlfn.ECMA.CEILING(A1,1)', '=_xlfn._xlws.PY(0,1,A1)']) expect([stripFunctionPrefixes(f), withFunctionPrefixes(f)]).toEqual([f, f])
+    // (nor is the `_xludf.` the save puts before a macro command or a function with wrong arguments)
+    expect(stripFunctionPrefixes('_xludf.EVALUATE(A1)+_xludf.ROUND(A1)')).toBe('EVALUATE(A1)+ROUND(A1)')
+    for (const f of ['_xlfn.ECMA.CEILING(A1,1)', '=_xlfn._xlws.PY(0,1,A1)', '_xludf.MYFN(A1)']) expect([stripFunctionPrefixes(f), withFunctionPrefixes(f)]).toEqual([f, f])
     expect(stripFunctionPrefixes('SUM(_xlfn.SINGLE(A1):B9)')).toBe('SUM(SINGLE(A1):B9)')
   })
 

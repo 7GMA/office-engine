@@ -1,4 +1,5 @@
 /** Formula text rewriting (fill/copy, row/col insert/delete, sheet rename) and dependency extraction. */
+import { excelArity, MACRO_NAMES } from './excel-names'
 import { bracketed } from './structured'
 import { tokenize, type Token } from './lexer'
 import { parseFormula, type Ast, type WrittenOut } from './parser'
@@ -816,8 +817,8 @@ function stripPrefixes(text: string): string {
     if (t.t === 'name' && t.sheet === undefined && /_xlpm\./i.test(src)) return src.replace(/^(\[?)_xlpm\./i, '$1')
     if (t.t !== 'func') return undefined
     if (/^_xlpm\./i.test(src)) return src.slice(6)
-    // (what is written as a function of no program is written so again where it has to be: `xludf`)
-    if (/^_xludf\./i.test(src)) return src.slice(7)
+    // (what the save marks as a function of no program — a macro command, wrong arguments — it marks again: `xludf`)
+    if (/^_xludf\./i.test(src)) return MACRO_NAMES.has(src.slice(7).toUpperCase()) || excelArity(src.slice(7).toUpperCase()) ? src.slice(7) : undefined
     const bare = src.replace(/^_xlfn\.(?:_xlws\.)?/i, '')
     return bare !== src && isNew(bare) ? bare : undefined
   })

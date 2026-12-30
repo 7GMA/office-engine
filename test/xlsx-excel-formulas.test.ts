@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { asExcel, excelArity, excelFault, formulaForFile, type Book } from '../src/core/xlsx/formula/excel'
+import { asExcel, excelFault, formulaForFile, type Book } from '../src/core/xlsx/formula/excel'
+import { excelArity, MACRO_NAMES } from '../src/core/xlsx/formula/excel-names'
 import { FUNCTIONS } from '../src/core/xlsx/formula/functions'
 import { stripFunctionPrefixes, withFunctionPrefixes } from '../src/core/xlsx/formula'
 import { startCollab } from '../src/collab'
@@ -53,7 +54,12 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=SPLIT("a b"," ")', '_xludf.SPLIT("a b"," ")', 'a'],
     ['=EVALUATE("1+2")', '_xludf.EVALUATE("1+2")', '#NAME?'],
     ['=NEXT()', '_xludf.NEXT()', '#NAME?'],
-    ['+A1\u2013B1', '+A1-B1', '-1'],
+    ['+A1-B1', '+A1-B1', '-1'],
+    ['+SUM (A1:B1)', '+SUM(A1:B1)', '3'],
+    ['=SUM(T2!A2:A)', 'SUM(T2!A2:A$1048576)', '50'],
+    ["=COUNTA('T2'!A2:A)", "COUNTA('T2'!A2:A$1048576)", '2'],
+    ['=SUM\uff08A1\uff0cT2!A1\uff09\uff0b1', 'SUM(A1,T2!A1)+1', '12'],
+    ['=SUM \uff08A1\uff1aB1\uff09', 'SUM(A1:B1)', '3'],
     ['=SUM(T2!A1:A3)', 'SUM(T2!A1:A3)', '60'],
   ]
   for (const [input, f, shown] of READ) {
@@ -77,6 +83,7 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=SUBTOTAL(9,FILTER(A1:A2,A1:A2>0))', 'SUBTOTAL: This argument'],
     ['=LET(x,1,x,2,x)', 'LET: The same name'],
     ['=LET(1,2,3)', 'LET: A name'],
+    ['=LET(x1,A1,SUM(x1:B1))', 'LET: A name'],
     ['=LAMBDA(x,)(5)', 'LAMBDA: There is nothing'],
     ['=C(1)', 'C: C and R'],
     ['=1E308*10', 'The number is larger'],
@@ -93,13 +100,30 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     })
   }
 
-  for (const input of ['-5:00', '+7:00', '-1:30', '=-5:00', '=(1,2)', '=A1:5', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1']) {
+  for (const input of ['-5:00', '+7:00', '-1:30', '=-5:00', '=(1,2)', '=A1:5', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1',
+    // (signs of running text are mended in a formula only: they do not make one)
+    '+A1\u2013B1', '-5\u201310', '+10\u201315', '+49\u201389\u20131234567', '+1\u2013800\u2013555\u20131234', '- Q1\u2013Q4', '-A1\u00d7B1']) {
     test(`${input} stays a text`, async () => {
       const got = await typed(await openBook(await sheets()), input)
       expect([got.bar, got.shown]).toEqual([undefined, input])
       expect(got.file).not.toContain('<f')
     })
   }
+
+  test('the name of a function Excel does not have stays as typed: an add-in may have it, and a row put in above does not change that', async () => {
+    const rule = '<dataValidations count="1"><dataValidation type="custom" sqref="H2"><formula1>BDP(A2)&gt;0</formula1></dataValidation></dataValidations>'
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2, 3, 4], [5, 6, 7, 8]]), tail: rule }] }))
+    const theirs = ['BDP(A2,"PX_LAST")', 'USDOLLAR(A2)', 'THAIDIGIT(A2)', 'CONTOSO.ADD(A2,1)', 'MyUdf(A2)', 'FLATTEN(A2:B2)', 'JOIN(",",A2:B2)']
+    for (const [i, f] of theirs.entries()) await o.set(0, `F${i + 1}`, `=${f}`)
+    const file = async () => (await o.save()).text(SHEET)
+    let xml = await file()
+    for (const [i, f] of theirs.entries()) expect(held(xml, `F${i + 1}`)).toContain(`>${f}</f>`)
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 1 }])
+    xml = await file()
+    for (const [i, f] of theirs.entries()) expect(held(xml, `F${i + 2}`)).toContain(`>${f.replace(/([AB])2/g, '$13')}</f>`)
+    expect(xml).toContain('<formula1>BDP(A3)&gt;0</formula1>')
+    expect(xml).not.toContain('_xludf')
+  })
 
   test('a sheet renamed to a name with a sign gets quotes, in formulas and in the file', async () => {
     for (const name of ['T1\u2013T6', 'A\u20ab', '\u2713', 'x\u20acy']) {
@@ -193,9 +217,18 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
     expect(file('C(1)')).toEqual({ text: '=C(1)' })
   })
 
-  test('a function of the workbook keeps its name: a defined one, one of the macros', () => {
-    expect(file('Double(A1)', { names: new Set(['double']) })).toEqual({ f: 'Double(A1)' })
-    expect(file('MyUdf(A1)+EVALUATE("1")', { macros: true })).toEqual({ f: 'MyUdf(A1)+_xludf.EVALUATE("1")' })
+  test('only a command of the old macros is marked: any other unknown name may be a function of the workbook or of an add-in', () => {
+    expect(file('Split(A1)', { names: new Set(['split']) })).toEqual({ f: 'Split(A1)' })
+    expect(file('MyUdf(A1)+BDP(A1,"x")+QUERY(A1:B2,"q")+EVALUATE("1")')).toEqual({ f: 'MyUdf(A1)+BDP(A1,"x")+QUERY(A1:B2,"q")+_xludf.EVALUATE("1")' })
+    expect([...MACRO_NAMES].filter((n) => excelArity(n))).toEqual([])
+  })
+
+  test('a formula longer than Excel takes is not gone through', () => {
+    let f = 'A1'
+    for (let i = 0; f.length < 32000; i++) f = `COUNTIF(LET(a${i},1,${f}),1)`
+    const t0 = performance.now()
+    expect(file(f)).toEqual({ f: withFunctionPrefixes(f) })
+    expect(performance.now() - t0).toBeLessThan(3000)
   })
 
   test('what is right is left as it is', () => {
@@ -207,12 +240,13 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
       expect(file(f)).toEqual({ f })
   })
 
-  test('ODS: the arguments LibreOffice leaves out are given, what Excel has not is marked', () => {
+  test('ODS: the arguments LibreOffice leaves out are given, a macro command is marked', () => {
     expect(excelFormula('of:=ROUND([.B2])')).toBe('ROUND(B2,0)')
     expect(excelFormula('of:=ROUNDUP([.B2])+ROUNDDOWN([.B2])')).toBe('ROUNDUP(B2,0)+ROUNDDOWN(B2,0)')
     expect(excelFormula('of:=IF([.B2])')).toBe('IF(B2,TRUE())')
     expect(excelFormula('of:=IF([.B2];)')).toBe('IF(B2,)')
-    expect(excelFormula('of:=JOIN(",";[.B2])')).toBe('_xludf.JOIN(",",B2)')
+    expect(excelFormula('of:=JOIN(",";[.B2])')).toBe('JOIN(",",B2)')
+    expect(excelFormula('of:=EVALUATE([.B2])')).toBe('_xludf.EVALUATE(B2)')
     expect(excelFormula('of:=SOMETHING([.B2])')).toBe('SOMETHING(B2)')
   })
 })

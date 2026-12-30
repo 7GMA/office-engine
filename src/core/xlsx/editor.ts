@@ -541,7 +541,7 @@ function typedFormula(f: string, book?: Book): string | undefined {
 /** why a typed input is no formula Excel takes, where there is something to say of it (`input` as typed) */
 function faultOf(input: string, book: Book): string | undefined {
   if (!/^[=+\-@]/.test(input.startsWith('=') ? input : input.trim()) || SIGNED_TIME.test(input.trim())) return undefined
-  const t = input.startsWith('=') ? input.slice(1) : plainSigns(input.trim(), book).replace(/^@/, '')
+  const t = input.startsWith('=') ? input.slice(1) : input.trim().replace(/^@/, '')
   // (only what would be taken for a formula: "- item" and "-5" are not asked about)
   if (!input.startsWith('=') && !readsOrCalls(t)) return undefined
   const f = closedFormula(t, book)
@@ -655,7 +655,7 @@ function readsOrCalls(text: string): boolean {
 function isFormulaTyped(input: string): boolean {
   if (input.startsWith('=')) return true
   const t = input.trim()
-  return t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && !SIGNED_TIME.test(t) && readsOrCalls(plainSigns(t[0] === '@' ? t.slice(1) : t))
+  return t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && !SIGNED_TIME.test(t) && readsOrCalls(t[0] === '@' ? t.slice(1) : t)
 }
 
 /** whether `text` is a sum or a product of numbers as written ("+1+1", "-5+3"), which Excel enters as a formula */
@@ -763,9 +763,10 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // calls a function: "-5" is a number, "- item" and "+84 912 345 678" are text.
   // ("-5:00" is an offset from a time, not the rows 5 to 0)
   if (t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && !SIGNED_TIME.test(t)) {
-    const f = asExcel(t[0] === '@' ? t.slice(1) : t, ctx.book)
+    const typed = t[0] === '@' ? t.slice(1) : t
+    const f = asExcel(typed, ctx.book)
     // (+1-800-555-1234, +84-91-234-5678: a phone number, which Excel would take for a sum)
-    if ((readsOrCalls(f) || (t[0] !== '@' && ctx.year !== 0 && !isPhone(t) && !readTyped(t, ctx.locale) && sumsNumbers(f, numberSyntax(ctx.locale).decimal))) && !excelFault(f, ctx.book)) return { e: [T_STR, '=' + f, style], f }
+    if ((readsOrCalls(typed) || (t[0] !== '@' && ctx.year !== 0 && !isPhone(t) && !readTyped(t, ctx.locale) && sumsNumbers(typed, numberSyntax(ctx.locale).decimal))) && !excelFault(f, ctx.book)) return { e: [T_STR, '=' + f, style], f }
   }
   if (ERROR_INPUT.test(t)) return { e: [T_ERR, t.toUpperCase(), style] }
   // a number in the separators of the locale it is typed in (a number too large to be one, 1e999, stays the text
