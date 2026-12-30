@@ -705,6 +705,17 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     await sameTables({ body: text(10) + floating(2, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`, 3, 1800) + text(30), sectPr: A4('<w:cols w:num="2" w:space="567"/>') }, 1)
   })
 
+  test('a heading kept with the next goes with it and its table; a place off the paper is held on it', async () => {
+    const caption = para(run('Caption'), '<w:keepNext/>')
+    for (const fill of [18, 19]) {
+      seed = 12
+      const { v, pages } = await open({ body: text(fill) + caption + floating(1, `${TEXT} w:tblpXSpec="left" w:tblpY="1"`, 10, 2800, '', false) + para(run(sentence(30))) })
+      expect(await shown(v)).toEqual(printed(pages, /^Tab\d/))
+    }
+    seed = 12
+    await sameTables({ body: text(3) + floating(1, 'w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="15000"', 20, 2800, '', false) + text(8) }, 1)
+  })
+
   test('a drop cap goes to the next page with its paragraph, and a table begins below it', async () => {
     const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
     const plain = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${para(run('plain'))}</w:tc></w:tr></w:tbl>`

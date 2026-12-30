@@ -305,6 +305,27 @@ describe('a floating table (w:tblpPr)', () => {
     expect(!!word(pages[1], 'after')).toBe(true)
   })
 
+  test('one that says a place off the paper is held on it', async () => {
+    for (const pos of ['w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="15000"', 'w:vertAnchor="page" w:horzAnchor="page" w:tblpX="-99999" w:tblpY="-99999"', 'w:vertAnchor="margin" w:horzAnchor="margin" w:tblpX="99999" w:tblpY="99999"']) {
+      const [p] = await layout(table(at(pos), 12) + `<w:p>${run('after')}</w:p>`)
+      for (const t of texts(p).filter((t) => t.text === 'cell')) {
+        expect(t.x >= 0 && t.x < 816).toBe(true)
+        expect(t.y >= 0 && t.y < 1056).toBe(true)
+      }
+    }
+  })
+
+  test('a paragraph kept with the next one goes on with it, and a table before it', async () => {
+    const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const caption = '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>'
+    // (the table floats; one higher than a page is in the flow, and kept with as any table)
+    for (const [before, rows] of [[48, 8], [48, 70]] as const) {
+      const pages = await layout(fill(before) + caption + left().replace(/<w:tr>[\s\S]*<\/w:tr>/, (r) => r.slice(0, r.indexOf('</w:tr>') + 7).repeat(rows)) + `<w:p>${run(words(30))}</w:p>`)
+      const on = (w: string) => pages.findIndex((p) => !!word(p, w))
+      expect([on('Caption'), on('cell')]).toEqual(rows === 8 ? [1, 1] : [0, 0])
+    }
+  })
+
   test('one Word takes for no floating table, and one higher than a page, are in the flow', async () => {
     for (const t of [table('<w:tblpPr w:horzAnchor="text" w:vertAnchor="margin"/>'), table('<w:tblpPr/>'), left().replace(/(<w:tr>[\s\S]*<\/w:tr>)/, (r) => r.repeat(30))]) {
       const [p] = await layout(t + `<w:p>${run('after')}</w:p>`)
@@ -322,6 +343,12 @@ describe('a drop cap goes with its paragraph', () => {
     // (the letter fits at the foot of the page, the paragraph, kept together, does not)
     const pages = await layout(fill(48) + cap + `<w:p><w:pPr><w:keepLines/></w:pPr>${run(words(200))}</w:p>`)
     expect(pages.map((p) => !!word(p, 'Q'))).toEqual([false, true])
+  })
+
+  test('and a paragraph kept with the next one with them', async () => {
+    // (heading and letter fit at the foot of the page by one line, the letter's three lines do not)
+    const pages = await layout(fill(51) + '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>' + cap + `<w:p>${run('short')}</w:p>`)
+    expect(['Caption', 'Q'].map((w) => pages.findIndex((p) => !!word(p, w)))).toEqual([1, 1])
   })
 
   test('a table after a short paragraph beside it begins below it', async () => {

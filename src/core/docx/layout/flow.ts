@@ -781,6 +781,8 @@ class Flow {
     if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
     const seen: [number, number][] = []
     let done = false
+    /** how far below its paragraph's top what floats before it reaches: the paragraph takes that much with it */
+    let low = 0
     for (; end < blocks.length; end++) {
       const b = blocks[end]
       if (b.t === 'p' && end > kept && b.pb) {
@@ -795,7 +797,13 @@ class Flow {
         break
       }
       // (what takes no height beside a paragraph after it)
-      if (rides(b) && anchorComes(blocks, end, blocks.length)) continue
+      if (rides(b) && anchorComes(blocks, end, blocks.length)) {
+        const beside = await this.rideLow(b, blocks, end)
+        if (beside !== undefined) {
+          low = Math.max(low, beside)
+          continue
+        }
+      }
       let h: number
       /** nothing after this block is kept with it */
       let last = false
@@ -807,6 +815,8 @@ class Flow {
         const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
         h = partH(bb, 0, bb.lines.length)
       }
+      h = Math.max(h, low)
+      low = 0
       need += h
       if (end > kept) seen.push([end, h])
       if (last) {
@@ -830,6 +840,28 @@ class Flow {
     let c = this.rowKeeps.get(tb)
     if (!c || c.limit !== limit) this.rowKeeps.set(tb, (c = { limit, keeps: keptRows(withoutHidden(t), (r) => tb.rows[r].h, limit) }))
     return c.keeps
+  }
+
+  /**
+   * How far below the top of its paragraph a drop cap or floating table reaches, where it goes on with that paragraph
+   * (one placed by the page or a margin: not at all). Undefined for a table that is laid out in the flow.
+   */
+  private async rideLow(b: Block, blocks: Block[], i: number): Promise<number | undefined> {
+    if (b.t === 'p') {
+      const box = await this.box(b, blocks, i, this.frame, null)
+      return partH(box, 0, box.lines.length)
+    }
+    const t = b as Table
+    if (this.page.setup.colOwn) return undefined
+    const tb = await this.tableBox(t)
+    if (!this.floats(tb)) return undefined
+    return BY_PARAGRAPH.has(t.fl!.vRel) ? t.fl!.y * PX + tb.rows.reduce((a, r) => a + r.h, 0) : 0
+  }
+
+  /** whether a floating table as laid out floats: one higher than a page or with a footnote call is in the flow */
+  private floats(tb: TBox): boolean {
+    const h = tb.rows.reduce((a, r) => a + r.h, 0)
+    return floatsTable(h, this.bottom - this.frame.top) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
   }
 
   /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
@@ -1059,8 +1091,8 @@ class Flow {
     const fl = t.fl
     if (!fl || this.page.setup.colOwn || (!this.riders.length && !anchorComes(blocks, i, blocks.length))) return false
     let tb = await this.tableBox(t)
+    if (!this.floats(tb)) return false
     const h = tb.rows.reduce((a, r) => a + r.h, 0)
-    if (!floatsTable(h, this.bottom - this.frame.top) || tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))) return false
     const at = this.bodyAt.get(t)
     const key = at === undefined ? '' : `t${at}`
     this.riders.push({

@@ -754,6 +754,8 @@ function cutPages(
    */
   const chain = (i: number, kept = i): { need: number; end: number } => {
     let need = 0
+    /** how far below its paragraph's top what floats before it reaches: the paragraph takes that much with it */
+    let low = 0
     for (let m = i; m < count; m++) {
       const b = blocks[m]
       // (the body keeps nothing with the endnotes)
@@ -761,7 +763,18 @@ function cutPages(
       // (what is not there is kept with nothing, and nothing is kept with it)
       if (gone(blocks, m)) continue
       // (nor does what takes no height beside a paragraph after it)
-      if (m > i && wraps && rides(b) && anchorComes(blocks, m, count, (j) => gone(blocks, j))) continue
+      if (m > i && wraps && rides(b) && anchorComes(blocks, m, count, (j) => gone(blocks, j))) {
+        const [h, l] = sizeOf(b)
+        if (b.t !== 'tbl') {
+          low = Math.max(low, h)
+          continue
+        }
+        // (a table higher than a page or with a footnote call is in the flow: it is kept with as any table)
+        if (!(uneven && setup?.widths) && floatsTable(h, avail) && !l?.notes?.length) {
+          if (BY_PARAGRAPH.has(b.fl!.vRel)) low = Math.max(low, b.fl!.y * PX + h)
+          continue
+        }
+      }
       // a page break comes before the next block anyway
       if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
       const s = shape(b)
@@ -774,11 +787,12 @@ function cutPages(
         while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
         last = !keeps[r]
         need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
-      } else if (s.ps?.keepNext) need += s.h
+      } else if (s.ps?.keepNext) need += Math.max(s.h, low)
       else {
-        need += firstPart(s)
+        need += Math.max(firstPart(s), low)
         last = true
       }
+      low = 0
       if (last) return { need: need > avail + EPS ? Infinity : need, end: m }
       if (need > avail + EPS) {
         let end = m + 1

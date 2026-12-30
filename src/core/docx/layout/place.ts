@@ -46,11 +46,14 @@ export function placeObject(fl: Float, w: number, h: number, colX: number, colW:
 
 /**
  * Where a floating table stands: as a drawing of its size does, and below the floating tables before it that it may not
- * overlap (w:tblOverlap)
+ * overlap (w:tblOverlap). Unlike a drawing it is held on the paper: what hangs off it could be neither read nor edited.
  */
 export function placeTableFloat(fl: Float, w: number, h: number, colX: number, colW: number, paraTop: number, s: Parameters<typeof placeFloat>[6], even: boolean, floats: readonly Placed[]): { x: number; y: number } {
   const at = placeFloat(fl, w, h, colX, colW, paraTop, s, even)
-  if (fl.noOverlap) at.y = belowSolid(floats, at.x, w, at.y, h)
+  const hold = (v: number, size: number, own: number) => Math.max(0, Math.min(v, size * PX - own))
+  at.x = hold(at.x, s.w, w)
+  at.y = hold(at.y, s.h, h)
+  if (fl.noOverlap) at.y = hold(belowSolid(floats, at.x, w, at.y, h), s.h, h)
   return at
 }
 
