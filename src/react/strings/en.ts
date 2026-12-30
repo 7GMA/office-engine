@@ -390,6 +390,7 @@ export const en = {
     originalSize: 'Original size',
     replaceImage: 'Replace image',
     replaceImageMenu: 'Replace image…',
+    selectBehind: 'Select object behind the text',
     downloadImage: 'Download image',
     deleteImage: 'Delete image',
     imageHead: 'Image',
@@ -713,6 +714,7 @@ export const en = {
     arrayMerge: 'These cells hold an array formula: they cannot be merged.',
     tableMerge: 'These cells are part of a table: cells of a table cannot be merged.',
     tableHeader: 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.',
+    tableOverlap: 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.',
     pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
     insertKept: 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.',
     linkPart: 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.',
@@ -843,6 +845,7 @@ export const en = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,
+    overCells: 'What you clicked lies over the cells. Click a cell to type in it.',
     cellLocked: 'This cell is locked and the sheet is protected. Unprotect the sheet (in Excel) to change it.',
     sheetLoading: 'The sheet is still loading — try again in a moment',
     fitGivenUp: 'Fitting was not finished: rows or columns moved while they were measured. Try again.',
@@ -970,6 +973,7 @@ export const en = {
   },
 
   pptx: {
+    noSlides: 'No slides',
     show: 'Slide show',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',
@@ -1115,6 +1119,7 @@ export const en = {
     deleteThreadTitle: 'Delete this thread?',
     deleteCommentText: 'The reply is removed for everyone.',
     deleteThreadText: 'The comment and its replies are removed for everyone.',
+    tooLong: (most: number, now: number) => `A comment holds at most ${most.toLocaleString('en-US')} characters, and this one has ${now.toLocaleString('en-US')}: it was not saved.`,
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
     openDraft: 'Open draft',

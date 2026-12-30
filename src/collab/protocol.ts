@@ -279,8 +279,34 @@
  *   (`(?i)`), REGEXEXTRACT with return mode 1, VDB from a part of a period and INDEX with one number over a block give
  *   what Excel gives: a copy of before would sort and filter by other results. In a document, a numbered list pasted from
  *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
+ * - 127: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
+ *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
+ *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint.
+ *   In a presentation, a connector duplicated with its shapes is joined to the copies, and one moved or resized
+ *   without them lets go (a copy of before leaves its ends as they were); a first slide of a deck without any takes the
+ *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
+ *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
+ *   edit's `lines` which paragraph went where when the words do not say it). A paste
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
+ *   The text of a new slide, shape or placeholder is in the language of the slide's layout, not in US English.
+ *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them.
+ *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell
+ *   is written for the cell it goes into. An HTML file is read into another document: its lists have levels,
+ *   colors by name and the look of table rows count.
+ *   In a sheet, a negative number that rounds to zero is shown without a sign: `TEXT()` and filters of a copy of before
+ *   would give another text. `COUNTIF` counts the empty cells of a whole column, and a bond function without one of its
+ *   dates is `#N/A`.
+ *   Cells cut that hold a whole end of a range take that end along; a duplicated
+ *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
+ *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
+ *   references to other sheets as they are; `Table[@Column]` reads the row of the
+ *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
+ *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
+ *   paste that moves the table empties them. The
+ *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
  */
-export const OPS_REV = 126
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
