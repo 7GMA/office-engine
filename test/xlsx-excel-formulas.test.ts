@@ -145,7 +145,10 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     expect(xml).not.toContain('<v>#CALC!')
     expect(xml).not.toContain('<v>#SPILL!')
     const again = await openBook(saved.blob)
-    expect([await again.shown(0, 0, 5), await again.shown(0, 0, 6)]).toEqual(['#CALC!', '#SPILL!'])
+    const shown = async () => [await again.shown(0, 0, 5), await again.shown(0, 0, 6)]
+    // (computed once all the sheets are read, the other one behind this one)
+    for (let i = 0; i < 400 && (await shown()).includes('#VALUE!'); i++) await new Promise((r) => setTimeout(r, 5))
+    expect(await shown()).toEqual(['#CALC!', '#SPILL!'])
   })
 
   test('a list whose source is a table column, or an array', async () => {
