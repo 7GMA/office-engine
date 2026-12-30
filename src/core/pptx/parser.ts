@@ -17,7 +17,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
-import { DELETED_PART, dropDeleted, dropThumbnail, idleLinks, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
+import { DELETED_PART, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
@@ -422,6 +422,8 @@ export interface PartPatch {
   path: string
   before: string | Uint8Array | null
   after: string | Uint8Array | null
+  /** the content type of a part that went when the step was taken back or made again (see `applyParts`) */
+  type?: string
 }
 
 /**
@@ -1312,8 +1314,9 @@ export class PptxPresentation {
     if (this.keepDeleted) writeDeleted(pkg, this.deleted)
     else {
       for (const { path } of this.meta.slides) {
-        const idle = this.pkg.has(path) ? await idleLinks(this.pkg, path) : undefined
-        if (idle?.size) await pkg.removeRels(path, idle)
+        if (!this.pkg.has(path)) continue
+        const idle = [...(await idleLinks(this.pkg, path)), ...(await lostRels(this.pkg, path))]
+        if (idle.length) await pkg.removeRels(path, idle)
       }
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
