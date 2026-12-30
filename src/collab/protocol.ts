@@ -281,7 +281,13 @@
  *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
  * - 127: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
  *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
- *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint
+ *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint.
+ *   In a presentation, a connector duplicated with its shapes is joined to the copies, and one moved or resized
+ *   without them lets go (a copy of before leaves its ends as they were); a first slide of a deck without any takes the
+ *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
+ *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
+ *   edit's `lines` which paragraph went where when the words do not say it). A paste
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes
  */
 export const OPS_REV = 127
 

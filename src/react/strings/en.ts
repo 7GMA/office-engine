@@ -971,6 +971,7 @@ export const en = {
   },
 
   pptx: {
+    noSlides: 'No slides',
     show: 'Slide show',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',

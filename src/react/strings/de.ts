@@ -936,6 +936,7 @@ export const de: Strings = {
   },
 
   pptx: {
+    noSlides: 'Keine Folien',
     show: 'Bildschirmpräsentation',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Folie ${slide.toLocaleString(locale)} von ${count.toLocaleString(locale)}`,
     slides: 'Folien',
