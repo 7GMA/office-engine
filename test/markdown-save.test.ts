@@ -1707,9 +1707,12 @@ describe('what a file cannot say is named, what it can is written (#1366)', () =
     const out = await after(MD, (d) => opInsert(d.ed, at(paragraphs(d).find(([, p]) => p.ps.bBottom)![0], 0), 'Break'))
     expect(out).toEqual({ text: MD.replace('---\n\ntail', 'Break\n\n---\n\ntail'), lost: [] })
   })
-  test('Backspace after a rule: the line stays on the page, and in the file', async () => {
-    const out = await after(MD, (d) => opBackspace(d.ed, at(find(d, 'tail')[0], 0)))
-    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'tail\n\n---'), lost: [] })
+  test('Backspace after a rule takes it away, as any empty line: on the page, and in the file', async () => {
+    const out = await after(MD, (d) => {
+      opBackspace(d.ed, at(find(d, 'tail')[0], 0))
+      expect(paragraphs(d).filter(([, p]) => p.ps.bBottom)).toEqual([])
+    })
+    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'tail'), lost: [] })
   })
 })
 
