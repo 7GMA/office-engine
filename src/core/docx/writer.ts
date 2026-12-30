@@ -1057,6 +1057,9 @@ interface PointMark {
   key?: string
 }
 
+/** the paragraphs with a part of the marks of one of the file, that is cut in two (see `Carried`): edits made at once may leave a range with an end alone, see `fixRanges` */
+const cutParas = new WeakMap<DocxDocument, Set<number>>()
+
 /**
  * The points between the runs of the source paragraphs of `spec` (bookmarks, permission ranges, move ranges, and comment
  * ranges with nothing in them: the others come from the runs' own marks), to write back where they stood. A point stays between the source runs it was
@@ -1108,6 +1111,8 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
     const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
     if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs })
   }
+  if (has.some((c) => typeof c === 'string')) (cutParas.get(doc) ?? cutParas.set(doc, new Set()).get(doc)!).add(spec.pid)
+  else cutParas.get(doc)?.delete(spec.pid)
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
   return {
     /** the points before the run `src`: those of its paragraph up to it, and everything of the paragraphs that come before it (`to`: where they are written) */
@@ -4945,6 +4950,23 @@ function rangesIn(xml: string): Map<string, { start?: number; end?: number; many
   return out
 }
 
+/** `xml` with one start, the first, and one end, the last, of each range of `keys` */
+function onceIn(xml: string, keys: Set<string>): string {
+  const last = new Map<string, number>()
+  const keyOf = (kind: string, attrs: string) => {
+    const id = /\s(?:[\w.-]+:)?id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(attrs)
+    return id ? `${kind} ${id[1] ?? id[2]}` : ''
+  }
+  for (const m of xml.matchAll(RANGE_END)) if (m[2] && m[3] === 'End') last.set(keyOf(m[2], m[4]), m.index)
+  const begun = new Set<string>()
+  return xml.replace(RANGE_END, (all: string, _q, kind: string | undefined, end: string | undefined, attrs: string | undefined, at: number) => {
+    const key = kind ? keyOf(kind, attrs!) : ''
+    if (!keys.has(key)) return all
+    if (end === 'End') return last.get(key) === at ? all : ''
+    return begun.has(key) ? '' : (begun.add(key), all)
+  })
+}
+
 /**
  * The body `xml` with those ends of the bookmarks `keys` that went with deleted rows put at what is left of their text: a
  * start before the first paragraph of the file that is still there after it, an end after the last one before it (Word). A
@@ -5007,7 +5029,9 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
  * of some columns of a table (w:colFirst, w:colLast) covers its rows whole once columns moved: the numbers would name others.
  */
 function fixRanges(doc: DocxDocument, xml: string): string {
-  if (!doc.itemXml.size) return xml
+  const by = cutParas.get(doc)
+  const cuts = !!by?.size && doc.order().some((pid) => by.has(pid) && doc.genXml.has(pid))
+  if (!doc.itemXml.size && !cuts) return xml
   const items = new Set<number>()
   const shifted = new Set<string>()
   for (const id of doc.itemXml.keys()) {
@@ -5015,15 +5039,19 @@ function fixRanges(doc: DocxDocument, xml: string): string {
     items.add(item)
     if (colsShifted.get(doc)?.has(id)) for (const key of rangesIn(doc.items[item]).keys()) shifted.add(key)
   }
-  const ours = new Set([...items].flatMap((i) => [...rangesIn(doc.items[i]).keys()]))
-  if (!ours.size) return xml
   const file = rangesIn(doc.items.join(''))
+  const ours = new Set([...items].flatMap((i) => [...rangesIn(doc.items[i]).keys()]))
+  if (cuts) for (const key of file.keys()) if (/^(bookmark|perm) /.test(key)) ours.add(key)
+  if (!ours.size) return xml
   for (const [key, r] of file)
     if (r.many) {
       ours.delete(key)
       shifted.delete(key)
     }
   let now = rangesIn(xml)
+  // (there twice, each half of a paragraph having it: around all of it)
+  const twice = new Set([...ours].filter((k) => now.get(k)?.many))
+  if (twice.size) now = rangesIn((xml = onceIn(xml, twice)))
   const whole = (r: { start?: number; end?: number } | undefined) => r?.start !== undefined && r.end !== undefined && r.start < r.end
   const cut = new Set([...ours].filter((k) => k.startsWith('bookmark ') && whole(file.get(k)) && (now.get(k)?.start === undefined || now.get(k)!.end === undefined)))
   const put = cut.size ? endsPut(doc, xml, cut, now) : undefined

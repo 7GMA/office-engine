@@ -187,4 +187,26 @@ describe('two people at once', () => {
       expect(b).toEqual(want)
     }
   })
+
+  test('made-up edits of two people over paragraphs with page breaks: no bookmark is there twice, or with one end', async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      let x = seed * 7919
+      const of = (n: number) => ((x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff) >> 8) % n
+      const { all, same, end } = await room([1, 2, 3].map((i) => p(S(`m${i}`, i) + r('abcd') + PAGE + r('efgh', BOLD) + E(i) + r('ij'))).join('') + p(S('over', 9) + r('k')) + p(r('l') + E(9)), 2)
+      for (let round = 0; round < 3; round++) {
+        for (const d of all)
+          for (let k = 1 + of(2); k--; ) {
+            const at = of(d.st.blocks.length)
+            const b = d.st.blocks[at]
+            const len = b.t === 'p' ? b.runs.reduce((n, x) => n + (x.t === 'text' ? x.text.length : 1), 0) : 0
+            ;[enter(String(at), of(len + 1)), enter(String(at), 0), back(String(at)), lines(String(at), of(len + 1)), (d: Doc) => d.ed.undo()][of(5)](d)
+          }
+        await same()
+      }
+      // (`marks` throws where one is not whole)
+      const [a, b] = [await all[0].marks(), await all[1].marks()]
+      end()
+      expect([seed, b]).toEqual([seed, a])
+    }
+  })
 })
