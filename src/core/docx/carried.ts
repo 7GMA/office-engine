@@ -146,7 +146,14 @@ export function carriedApart(has: Carried[][], said: [at: number, what: Carried]
 export function carriedMarks<M extends { at: number; start: boolean; key?: string }>(marks: M[], parts: Carried[]): M[] {
   const spans = spansOf(parts)
   if (spans.some(all)) return marks
-  const after = (m: M, i: number, place: number) =>
-    m.at > place || (m.at === place && (m.start || (m.key !== undefined && marks.slice(0, i).some((x) => x.start && x.at === place && x.key === m.key))))
-  return marks.filter((m, i) => spans.some((s) => after(m, i, s.from) && !after(m, i, s.to)))
+  // (the ends whose start is at the same place)
+  const empty = new Set<M>()
+  const begun = new Map<string, number>()
+  for (const m of marks) {
+    if (m.key === undefined) continue
+    if (m.start) begun.set(m.key, m.at)
+    else if (begun.get(m.key) === m.at) empty.add(m)
+  }
+  const after = (m: M, place: number) => m.at > place || (m.at === place && (m.start || empty.has(m)))
+  return marks.filter((m) => spans.some((s) => after(m, s.from) && !after(m, s.to)))
 }

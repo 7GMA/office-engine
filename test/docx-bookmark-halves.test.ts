@@ -107,6 +107,9 @@ const SPLIT: Case[] = [
   ['a page break before it', SEE, [(d) => (at(d, '0', 4), d.ed.insertPageBreak())], { x: 'rules' }],
   ['a table before it', SEE, [(d) => (at(d, '0', 4), d.ed.insertTable(1, 1))], { x: 'rules' }],
   ['after a page break of the paragraph', p(r('intro') + PAGE + S() + r('Safety') + E()), [enter('1', 3)], { x: 'Saf/ety' }],
+  // (what is deleted takes the paragraph that had the start: nothing left of it says that an end is gone)
+  ['the start deleted after an Enter before it', p(S() + r('Title')) + p(r('abc')) + p(r('def') + E()), [enter('0', 0), cut('0', 0, '2', 2)], { x: 'c/def' }],
+  ['the end deleted after an Enter in it', p(S() + r('abc')) + p(r('def')) + p(r('Title') + E() + r('gh', BOLD)), [enter('2', 2), cut('0', 1, '3', 3)], { x: 'a' }],
   ['before a page break of the paragraph', p(S('q', 7) + r('intro') + E(7) + PAGE + S() + r('Safety') + E()), [enter('0', 2)], { q: 'in/tro', x: 'Safety' }],
 ]
 const ROWS: Case[] = [
@@ -208,6 +211,19 @@ describe('two people at once', () => {
     }
   })
 
+  test('the end of a bookmark deleted, then Enter by both in what is left of it', async () => {
+    const { all, same, end } = await room(p(S() + r('ab', BOLD)) + p(r('cd') + E()) + p(r('ef')), 2)
+    cut('0', 1, '2', 0)(all[1])
+    await same()
+    enter('0', 0)(all[0])
+    enter('0', 1)(all[1])
+    await same()
+    const [a, b] = [await all[0].marks(), await all[1].marks()]
+    end()
+    expect(a).toEqual({ x: 'a' })
+    expect(b).toEqual(a)
+  })
+
   test('made-up edits of two people over paragraphs with page breaks: no bookmark is there twice, or with one end', async () => {
     for (let seed = 1; seed <= 12; seed++) {
       let x = seed * 7919
@@ -229,4 +245,15 @@ describe('two people at once', () => {
       expect([seed, b]).toEqual([seed, a])
     }
   })
+})
+
+test('twenty thousand bookmarks at one place: Enter behind them takes no longer than it has to', async () => {
+  const ids = Array.from({ length: 20000 }, (_, i) => i + 1)
+  const d = await load(await bareDocx(p(r('ab') + ids.map((i) => S(`m${i}`, i)).join('') + r('cd', BOLD) + ids.map((i) => E(i)).join('') + r('ef'))))
+  const from = performance.now()
+  enter('0', 4)(d)
+  await d.settle()
+  // (each mark compared with all others took 12 s)
+  expect(performance.now() - from).toBeLessThan(3000)
+  expect(d.st.blocks).toHaveLength(2)
 })

@@ -265,8 +265,10 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
+ * - 127: where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them
  */
-export const OPS_REV = 124
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

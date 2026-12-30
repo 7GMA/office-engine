@@ -1057,9 +1057,6 @@ interface PointMark {
   key?: string
 }
 
-/** the paragraphs with a part of the marks of one of the file, that is cut in two (see `Carried`): edits made at once may leave a range with an end alone, see `fixRanges` */
-const cutParas = new WeakMap<DocxDocument, Set<number>>()
-
 /** per document: the paragraphs of the file each generated one has text or marks of */
 const madeOf = new WeakMap<DocxDocument, Map<number, Set<number>>>()
 
@@ -1067,8 +1064,6 @@ function noteMade(doc: DocxDocument, spec: ParaSpec) {
   const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
   const of = new Set([...has.flatMap((c) => carriedPid(c) ?? []), ...carriedFrom(spec.parts.flat()).map((s) => s[0])])
   ;(madeOf.get(doc) ?? madeOf.set(doc, new Map()).get(doc)!).set(spec.pid, of)
-  if (has.some((c) => typeof c === 'string')) (cutParas.get(doc) ?? cutParas.set(doc, new Set()).get(doc)!).add(spec.pid)
-  else cutParas.get(doc)?.delete(spec.pid)
 }
 
 /**
@@ -1079,7 +1074,7 @@ function noteMade(doc: DocxDocument, spec: ParaSpec) {
  * bookmark of the whole paragraph (a REF field to it would then show all of it).
  */
 function pointMarks(doc: DocxDocument, spec: ParaSpec) {
-  const queues: { pid: number; list: PointMark[]; i: number; runs: number; met?: boolean }[] = []
+  const queues: { pid: number; list: PointMark[]; i: number; runs: number; ended: Set<string>; met?: boolean }[] = []
   const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
   for (const pid of carriedInOrder(has, carriedFrom(spec.parts.flat()))) {
     const op = origPara(doc, pid)
@@ -1120,7 +1115,7 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
     }, DOCX_UNDERSTOOD)
     // (one without any too: what stood before its text is of the paragraph joined before it)
     const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
-    if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs })
+    if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs, ended: new Set(mine.flatMap((m) => (!m.start && m.key ? [m.key] : []))) })
   }
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
   return {
@@ -1143,7 +1138,7 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
         for (; q.i < q.list.length; q.i++) {
           const m = q.list[q.i]
           // (a bookmark that goes on in the next paragraph, its text in this one deleted: behind the text before it)
-          const on = q.met && m.key?.startsWith('bookmark ') && !q.list.some((x) => !x.start && x.key === m.key)
+          const on = q.met && m.key?.startsWith('bookmark ') && !q.ended.has(m.key)
           if (m.start && m.at < q.runs && !on) starts += xmlOf(m, to)
           else ends += xmlOf(m, to)
         }
@@ -5057,8 +5052,8 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
  * of some columns of a table (w:colFirst, w:colLast) covers its rows whole once columns moved: the numbers would name others.
  */
 function fixRanges(doc: DocxDocument, xml: string): string {
-  const by = cutParas.get(doc)
-  const cuts = !!by?.size && doc.order().some((pid) => by.has(pid) && doc.genXml.has(pid))
+  // (whichever paragraph is written anew: the one that had an end can be gone by now, and nothing of it says so)
+  const cuts = doc.order().some((pid) => doc.genXml.has(pid))
   if (!doc.itemXml.size && !cuts) return xml
   const items = new Set<number>()
   const shifted = new Set<string>()
