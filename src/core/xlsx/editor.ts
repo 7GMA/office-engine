@@ -9,7 +9,7 @@ import { sheetName } from '../names'
 import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
-import { copyComments, writeXlsxComments } from './comments'
+import { copyComments, longComments, writeXlsxComments } from './comments'
 import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
   type RChild, type RNode,
@@ -61,6 +61,7 @@ import { rowSays,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
+  withZeros,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
@@ -1963,6 +1964,9 @@ export class XlsxEditor {
       if (ch.prevF || ch.nextF) this.formulaTouched = true
     }
   }
+
+  /** what the last save said of comments too long for Excel (a host may save after every change: said once) */
+  private saidLong?: string
 
   /** says on an action's result what circular references it left without a value (see `XlsxEditResult.circular`) */
   tellCircles(res: XlsxEditResult | null) {
@@ -5246,7 +5250,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? crit.shown.slice() : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */
@@ -6876,10 +6880,13 @@ export class XlsxEditor {
       await pkg.setContentType(chain.target, null)
     }
     // after the sheets: a sheet given comments here links its drawing of them
-    if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
+    if (this.wb.comments.dirty || (this.wb.comments.longCopies.size && this.dirty)) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     // after the parts the edits made, so that what says them again says what they are now
     await fitQueryTables(pkg, this.wb.sheets)
     await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
+    const long = longComments(this.wb.comments, this.wb.sheets)
+    if (long && long !== this.saidLong) this.onWarning?.(long)
+    this.saidLong = long
     await this.linkStyles(pkg)
     const rels = await pkg.rels(this.wb.mainPath)
     const over = await fitNumberFormats(pkg, stylesPartOf(pkg, rels), rels)

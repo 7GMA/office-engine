@@ -829,6 +829,7 @@ export const zhCn: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `共 ${total.toLocaleString(locale)} 页，仅打印前 ${n.toLocaleString(locale)} 页。要打印其余页面，请设置打印区域或隐藏已打印的行；如果应用提供了字体，“PDF 文档”生成的文件包含更多页面。`,
+    overCells: '您点击的对象位于单元格上方。请点击单元格后再输入。',
     cellLocked: '此单元格已锁定，工作表受保护。请先（在 Excel 中）撤消工作表保护，再进行更改。',
     sheetLoading: '工作表仍在加载中——请稍后重试',
     fitGivenUp: '自动调整未完成：测量期间行或列发生了移动。请重试。',
@@ -1099,6 +1100,7 @@ export const zhCn: Strings = {
     deleteThreadTitle: '删除此对话？',
     deleteCommentText: '该回复将对所有人删除。',
     deleteThreadText: '该批注及其回复将对所有人删除。',
+    tooLong: (most: number, now: number) => `一条批注最多容纳 ${most.toLocaleString('zh-CN')} 个字符，此批注有 ${now.toLocaleString('zh-CN')} 个：未保存。`,
     saveFailed: (message: string) => `无法保存批注：${message}`,
     textGone: '被批注的文本已不存在',
     openDraft: '打开草稿',

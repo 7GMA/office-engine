@@ -293,6 +293,13 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 }
 
 /**
+ * The values of a filter as a file names them, with what the cells of its column (`text`) show now for a number that is
+ * less than 0 and shows as zero: up to 0.24.0 that was `-0`, and is named so in the files saved then. Not where cells
+ * show `-0` still, as with the format `0;-0`.
+ */
+export const withZeros = (shown: string[], text: string[]): string[] => [...new Set(shown.flatMap((v) => (/^-[^1-9]*0[^1-9]*$/.test(v) && !text.includes(v) ? [v, v.slice(1)] : [v])))]
+
+/**
  * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
  * of an entry. (Under `zeroHeight` an entry that only says the row is shown says much: without it the row is hidden.)
  */
@@ -1585,8 +1592,8 @@ export class XlsxWorkbook {
     const pass = new Uint8Array(Math.max(0, f.r1 - f.r0)).fill(1)
     for (const [c, crit] of cols) {
       if (c === but || !('shown' in crit)) continue
-      const want = new Set(crit.shown.map((v) => v.toLowerCase()))
       const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1)
+      const want = new Set(withZeros(crit.shown, text).map((v) => v.toLowerCase()))
       for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
     }
     return pass
