@@ -102,3 +102,22 @@ test('vi-VN: in the reader’s order of day and month, also in a cell of percent
   }
   expect(v.errors).toEqual([])
 })
+
+test('the key held until it repeats writes the date once, into the grid’s cell and into one being typed in', async () => {
+  const v = await open()
+  const held = async () => {
+    await v.page.keyboard.down('Control')
+    for (let i = 0; i < 3; i++) await v.page.keyboard.down('Semicolon')
+    await v.page.keyboard.up('Semicolon')
+    await v.page.keyboard.up('Control')
+  }
+  await v.clickCell('A1')
+  await held()
+  expect(await typing(v)).toBe('2026-12-30')
+  await keys(v, 'Enter')
+  await v.clickCell('A2')
+  await v.page.keyboard.type('Paid ')
+  await held()
+  expect(await typing(v)).toBe('Paid 2026-12-30')
+  expect(v.errors).toEqual([])
+})

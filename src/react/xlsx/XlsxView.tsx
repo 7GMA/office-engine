@@ -3794,6 +3794,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (copy, cut and paste come as events of their own; the rest is the browser's)
     if ((!ours && !sheetCommand(e, whole)) || (mod && k === 'x' && !e.shiftKey)) return
     e.preventDefault()
+    if (e.repeat && mod && e.code === 'Semicolon') return
     const { key, code, shiftKey, ctrlKey, metaKey, altKey } = e
     gather({ key: { key, code, shiftKey, ctrlKey, metaKey, altKey } })
   }
@@ -5059,7 +5060,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (ctrl && !e.altKey && e.code === 'Semicolon') {
       e.preventDefault()
-      stamp(e.shiftKey)
+      // (once, however long it is held)
+      if (!e.repeat) stamp(e.shiftKey)
       return
     }
     if (e.key === 'F2') {
@@ -6196,7 +6198,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (not a letter at the place of `;`, as M on a French keyboard)
     if (mod && !e.altKey && e.code === 'Semicolon' && !/^[a-z]$/i.test(e.key)) {
       e.preventDefault()
-      stamp(e.shiftKey)
+      // (once, however long it is held)
+      if (!e.repeat) stamp(e.shiftKey)
       return
     }
     if (sugg.length) {
