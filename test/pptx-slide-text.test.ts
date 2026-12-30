@@ -1346,3 +1346,54 @@ describe('Change case (#444)', () => {
     expect(texts(s.editor)[0]).toBe('One Two')
   })
 })
+
+describe('a text entered again while what was typed in it is still on its way', () => {
+  /** the box is left and entered again with the slide as last read, which does not have the last edits yet */
+  async function again(paras: string, type: (s: Awaited<ReturnType<typeof session>>, k: number) => void, times = 3) {
+    const s = await session(paras)
+    for (let k = 0; k < times; k++) {
+      if (k) s.editor.begin(0, 900, s.text)
+      type(s, k)
+      s.editor.end()
+    }
+    return s
+  }
+  const atEnd = (s: Awaited<ReturnType<typeof session>>) => s.select(0, plen(s.editor.paras[0].runs))
+
+  test('keeps all of it, each entry a step of its own to take back', async () => {
+    const s = await again(para(run('Questions')), (s) => (atEnd(s), s.type('!')))
+    expect(await s.saved()).toContain('<a:t>Questions!!!</a:t>')
+    const texts: string[] = []
+    for (let k = 0; k < 3; k++) {
+      await s.engine.call('pptx.undo', [])
+      texts.push((await s.saved()).match(/<a:t>([^<]*)/)![1])
+    }
+    expect(texts).toEqual(['Questions!!', 'Questions!', 'Questions'])
+  })
+
+  test('a paragraph put in, a look given, then typed on in the first', async () => {
+    const s = await again(para(run('ab')), (s, k) => {
+      if (k === 0) atEnd(s), s.enter(), s.type('c')
+      else if (k === 1) s.all(), s.editor.toggle('b')
+      else atEnd(s), s.type('!')
+    })
+    const xml = await s.saved()
+    expect(xml.match(/<a:t>[^<]*/g)!.map((x) => x.slice(5))).toEqual(['ab!', 'c'])
+    expect(attrs(xml, 'b')).toEqual(['1', '1'])
+  })
+
+  test('another box, and the same one once all is written, begin with what the slide has', async () => {
+    const s = await session(para(run('ab')))
+    atEnd(s)
+    s.type('!')
+    s.editor.end()
+    const model = (await s.client.call('pptx.slide', 0)) as SlideModel
+    const other = model.els.find((e) => e.t === 'shape' && e.text && e.sid !== 900)
+    if (other?.t !== 'shape') throw new Error('no other box')
+    s.editor.begin(0, other.sid!, other.text!)
+    expect(s.editor.paras.map((p) => p.runs.map((r) => r.text).join(''))).toEqual(other.text!.paras.map((p) => p.runs.map((r) => ('text' in r ? r.text : '')).join('')))
+    await s.editor.flush()
+    await s.begin()
+    expect(s.editor.paras[0].runs.map((r) => r.text).join('')).toBe('ab!')
+  })
+})

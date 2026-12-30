@@ -736,6 +736,15 @@ export class PptxEditor implements RichHost<EPara> {
     this.cell = cell
     this.take(body)
     this.first = { paras: this.paras, size: box && { w: box.w, h: box.h, box: true }, fit: this.fit }
+    // (Left a moment ago, and what was typed is still on its way: the slide as read does not have it yet. The text goes on
+    // from what was sent, or its next write would take that out again.)
+    const late = this.commits.filter((c): c is Write => !('run' in c) && (c.part ?? c.slide) === (this.part ?? slide) && c.sid === sid && String(c.cell) === String(cell)).at(-1)
+    if (late) {
+      this.paras = late.paras
+      this.base = late.specs
+      this.written = JSON.stringify(late.specs)
+      this.first = undefined
+    }
     this.history = []
     this.future = []
     this.pend = null
