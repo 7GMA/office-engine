@@ -74,6 +74,16 @@ describe('the side text goes on (wp:wrapSquare wrapText)', () => {
   })
 })
 
+describe('the lines beside a float', () => {
+  test('keep their pitch, in a paragraph with space before it too', async () => {
+    const [p] = await layout(`${para('first')}<w:p><w:pPr><w:spacing w:before="480"/></w:pPr>${anchor({ w: 75, h: 90 })}${run(words(80))}</w:p>`)
+    const ys = [...new Set(texts(p).filter((t) => t.text.startsWith('aaa')).map((t) => Math.round(t.y * 10) / 10))]
+    expect(ys.length).toBeGreaterThan(3)
+    // (lines of this font are 16 px; the space before is above the first one only)
+    for (const [i, y] of ys.slice(1).entries()) expect(y - ys[i]).toBeCloseTo(16, 0)
+  })
+})
+
 describe('a float anchored in a table cell', () => {
   const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
   const two = (first: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr>${cell(first)}${cell(para('other'))}</w:tr></w:tbl>${para('after')}`

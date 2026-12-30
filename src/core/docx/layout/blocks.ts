@@ -100,7 +100,14 @@ export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldVal
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
   const frame = borderRoom(p.ps, joinTop, joinBottom)
   const [padT, padB] = [frame.top * PX, frame.bottom * PX]
-  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)), undefined, past)
+  // (`room` counts from the top of the box, the lines from where the text begins in it)
+  const beside =
+    room &&
+    ((top: number, h: number, first: boolean) => {
+      const r = room(top + before + padT, h, first)
+      return { ...r, top: r.top - before - padT }
+    })
+  const lines = breakPara(m, width, beside, undefined, past)
   return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
 }
 
