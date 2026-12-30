@@ -272,6 +272,8 @@ describe('depreciation', () => {
       ['VDB(1000,100,5.5,1.5,5.25,1.5,TRUE)', 438.50818571869667],
     ]
     for (const [f, x] of excel) expect([f, val(f).toFixed(8)]).toEqual([f, x.toFixed(8)])
+    // nothing is left to lose: 0 to the last digit, as Excel saves it, not 1.13687E-13
+    for (const f of ['VDB(2400,300,10,9.5,10)', 'VDB(1000,100,5,4.6,5,2)', 'VDB(1000,100,5,4.9,4.95,2)', 'VDB(8100,0,5,1.1,1.4,5)', 'VDB(9700,2910,9,8.65,9)']) expect([f, val(f)]).toEqual([f, 0])
     // so the two halves of a period are not the whole of it: 0.1479 less, in Excel too
     close('VDB(100,10,13,0,1,1)-VDB(100,10,13,0,0.5,1)-VDB(100,10,13,0.5,1,1)', 0.1479, 4)
     // round numbers stay round to the last digit: the worth times the factor first, then by the life
