@@ -1012,12 +1012,13 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const cap = capOf(p)
   if (cap) {
     const paged = ctx.float === 'body' && !ctx.cell && !ctx.web
-    const aside = !!cap.margin && !ctx.web
+    // (the web page has the margins of the pages: a letter of the margin stands in it there too)
+    const aside = !!cap.margin
     Object.assign(style, { width: 'max-content', textAlign: 'left' })
     if (!paged && !aside) Object.assign(style, { float: 'left', marginRight: pt(cap.space) })
     // (on the pages it is measured as high as it is: `paginate` needs that)
     else if (!(paged && ctx.measuring)) Object.assign(style, { height: 0, minHeight: 0, marginBottom: 0, position: 'relative', zIndex: 1 })
-    if (aside && !ctx.measuring) style.translate = `calc(-100% - ${pt(cap.space)}) 0`
+    if (aside && !ctx.measuring) style.translate = `calc(-100% - ${cap.space}pt) 0`
   }
   // the room floats take of its lines: what the pages give it, or in a cell what its own floats take
   const beside = gone ? undefined : (strips ?? (from ? undefined : cellStrips(p, ctx, space)))
@@ -1093,6 +1094,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       data-pa={pa}
       data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
       data-from={first ? undefined : from}
+      data-cap={cap ? '' : undefined}
       data-to={to}
       data-above={floats.length ? space.above : undefined}
       data-end={end?.k}
@@ -1448,6 +1450,8 @@ export interface BlockViewProps extends RowParts {
   place?: string
   /** a paragraph beside floats of its page: the room they take (`beside.tsx`) */
   strips?: string
+  /** a table that begins lower, below a drop cap (px) */
+  down?: number
 }
 
 export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block): string | undefined => {
@@ -1455,7 +1459,7 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
   return at && `${at.level} ${at.pos} ${at.size}`
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
@@ -1463,7 +1467,7 @@ export const BlockView = memo(function BlockView({ block, ctx, pa, above, below,
       return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} strips={strips} />
     case 'tbl':
       return (
-        <div className={goneBlock(block) ? 'de-gone' : undefined} style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
+        <div className={goneBlock(block) ? 'de-gone' : undefined} style={{ overflow: 'visible', paddingTop: down }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
           <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} />
         </div>
       )

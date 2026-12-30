@@ -16,7 +16,7 @@ import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled,
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { holdOnPage, placeObject } from './place'
-import { lineRoom, type Placed, capFloat, capOf } from '../wrap'
+import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
@@ -43,6 +43,21 @@ export interface FlowOptions {
 }
 
 type Section = DocSection & { blocks: Block[] }
+
+/** a drop cap that waits for the paragraph it goes with (see `rides`) */
+interface Rider {
+  /** where it stands beside a paragraph whose top is `top` on the page, its text beginning at `paraTop` */
+  stand(top: number, paraTop: number): Stood
+}
+
+interface Stood {
+  /** what text goes round */
+  box?: Placed
+  /** how far down it reaches, where that goes with its paragraph */
+  low: number
+  /** drawn once the first lines of the paragraph are on the page */
+  draw(): void
+}
 
 /** what a float's height on the page is counted from when it goes with its paragraph */
 const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
@@ -274,6 +289,7 @@ class Flow {
   page!: PageState
   /** the bookmarks met, by name: [section, page number] */
   bookmarks = new Map<string, [number, number]>()
+  private riders: Rider[] = []
   /** the page each footnote was first called on, by `noteKey` */
   notePages = new Map<string, number>()
   private noteStacks = new Map<string, Stack>()
@@ -778,6 +794,8 @@ class Flow {
         seen.length = 0
         break
       }
+      // (what takes no height beside a paragraph after it)
+      if (rides(b) && anchorComes(blocks, end, blocks.length)) continue
       let h: number
       /** nothing after this block is kept with it */
       let last = false
@@ -845,9 +863,12 @@ class Flow {
     }
     const cap = capOf(p)
     if (cap) {
-      await this.placeCap(p, blocks, i, cap)
+      this.riders.push(await this.capRider(p, blocks, i, cap))
+      // (one with no paragraph to go with stands where it is)
+      if (!anchorComes(blocks, i, blocks.length)) await this.dropRiders()
       return i
     }
+    let riding: Stood[] = []
     let k = 0
     let pb: PBox | null = null
     /** takes the paragraph's floats off the page it leaves */
@@ -900,9 +921,17 @@ class Flow {
         const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
         // (one the page was made with keeps the room it has there: only its drawing is placed now)
         free.m.floats.forEach((fo, n) => this.putFloat(fo, frame.x, frame.w, top + free.before, page, this.early.at.get(this.floatKey(p, n))?.page !== page.index, tags))
+        riding = this.riders.map((r) => r.stand(top, top + free.before))
+        for (const r of riding) if (r.box) page.floats.push(r.box)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = fitH(pb, 0, n)
+        // what goes with it does not fit below here: both go on
+        if (!this.atTop && riding.some((r) => r.low > this.bottom + 0.01)) {
+          unplace()
+          await this.advance()
+          continue
+        }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
           const { need, end } = await this.chainNeed(blocks, i, i, pb)
@@ -959,7 +988,11 @@ class Flow {
         while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + fitH(box, k, j))) j--
         if (j === k) j = k + 1
       }
-      if (k === 0) this.anchored(p, box, top, page, frame)
+      if (k === 0) {
+        this.anchored(p, box, top, page, frame)
+        for (const r of riding) r.draw()
+        this.riders = []
+      }
       // (where the text ends, the space below its last line and the paragraph left out: its notes may stand in it)
       const end = page.y + fitH(box, k, j)
       // (in text columns line by line: columns are balanced by their lines)
@@ -983,16 +1016,38 @@ class Flow {
   }
 
   /** a drop cap: drawn where the next paragraph begins, which goes around it (one in the margin stands left of it) */
-  private async placeCap(p: Paragraph, blocks: Block[], i: number, cap: NonNullable<ParaStyle['cap']>): Promise<void> {
+  private async capRider(p: Paragraph, blocks: Block[], i: number, cap: NonNullable<ParaStyle['cap']>): Promise<Rider> {
     const box = await this.box({ ...p, ps: { ...p.ps, align: 'left' } }, blocks, i, this.frame, null)
     const h = partH(box, 0, box.lines.length)
-    if (h > this.room + 0.01 && !this.atTop) await this.advance()
-    const { page, frame } = this
     const w = (box.lines[0]?.inked ?? 0) + box.m.padL
     const space = cap.space * PX
-    drawPara(box, 0, box.lines.length, cap.margin ? frame.x - w - space : frame.x, page.y, this.sinkOf(page), false)
-    if (!cap.margin) page.floats.push({ x: frame.x, y: page.y, w, h, fl: capFloat(cap.space) })
-    this.mark(page)
+    return {
+      stand: (top) => {
+        const { page, frame } = this
+        return {
+          ...(cap.margin ? {} : { box: { x: frame.x, y: top, w, h, fl: capFloat(cap.space) } }),
+          low: top + h,
+          draw: () => {
+            drawPara(box, 0, box.lines.length, cap.margin ? frame.x - w - space : frame.x, top, this.sinkOf(page), false)
+            this.mark(page)
+          },
+        }
+      },
+    }
+  }
+
+  /** those that wait for a paragraph stand where the text is: none comes for them */
+  private async dropRiders() {
+    for (const r of this.riders) {
+      let stood = r.stand(this.page.y, this.page.y)
+      if (!this.atTop && stood.low > this.bottom + 0.01) {
+        await this.advance()
+        stood = r.stand(this.page.y, this.page.y)
+      }
+      if (stood.box) this.page.floats.push(stood.box)
+      stood.draw()
+    }
+    this.riders = []
   }
 
   private floatKey(p: Paragraph, n: number): string {
@@ -1241,6 +1296,7 @@ class Flow {
 
   private async placeTable(blocks: Block[], i: number) {
     const t = blocks[i] as Table
+    await this.dropRiders()
     let tb = await this.tableBox(t)
     const n = tb.rows.length
     /** where the rows placed so far end (a row cut by a page end) */
@@ -1249,6 +1305,8 @@ class Flow {
     for (let guard = 0; n > 0; guard++) {
       if (guard > LIMIT_PAGES + n) throw new Error('A table could not be placed on the pages')
       tb = await this.tableBox(t)
+      // (it is not laid over a drop cap: it begins below)
+      if (!at && this.page.floats.length) this.page.y = belowSolid(this.page.floats, this.frame.x + tb.x, tb.w, this.page.y, tb.rows.reduce((a, r) => a + r.h, 0))
       const headH = tb.headH
       const page = this.page
       const frame = this.frame

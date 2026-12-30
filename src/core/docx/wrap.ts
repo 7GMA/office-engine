@@ -2,7 +2,8 @@
  * Where a line of text can stand beside the floating objects that text goes around. One rule for the pages of a PDF, the
  * cells of its tables, and the pages on screen. All lengths are px but the distances of a float (pt).
  */
-import type { Float, ParaStyle, Paragraph } from './types'
+import { markOnly } from './sections'
+import type { Block, Float, ParaStyle, Paragraph } from './types'
 
 const PX = 96 / 72
 
@@ -31,7 +32,40 @@ export interface Placed {
 }
 
 /** a drop cap as the float text goes around: on its right, `space` pt off */
-export const capFloat = (space: number): Float => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square', side: 'right', dist: [0, space, 0, 0] })
+export const capFloat = (space: number): Float => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square', side: 'right', dist: [0, space, 0, 0], solid: true })
+
+/** A block that takes no height and stands beside the paragraph after it: a drop cap. It goes where that paragraph goes. */
+export const rides = (b: Block): boolean => b.t === 'p' && !!capOf(b)
+
+/** whether a paragraph comes for blocks[i] to go with: the first after it that is not another such block, before `end` */
+export function anchorComes(blocks: readonly Block[], i: number, end: number, gone?: (j: number) => boolean): boolean {
+  for (let j = i + 1; j < end; j++) {
+    const b = blocks[j]
+    if (rides(b) || gone?.(j)) continue
+    return b.t === 'p' && !markOnly(b)
+  }
+  return false
+}
+
+/**
+ * The top a block that is not text (a table) `h` high at [x, x + w) has from `y`: below the drop caps it would
+ * lie over
+ */
+export function belowSolid(floats: readonly Placed[], x: number, w: number, y: number, h: number): number {
+  let top = y
+  for (let again = true, guard = 0; again && guard < 50; guard++) {
+    again = false
+    for (const f of floats) {
+      if (!f.fl.solid) continue
+      const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
+      const bottom = f.y + f.h + db
+      if (bottom <= top + 0.01 || f.y - dt >= top + h - 0.01 || f.x - dl >= x + w - 0.01 || f.x + f.w + dr <= x + 0.01) continue
+      top = bottom
+      again = true
+    }
+  }
+  return top
+}
 
 /** the widest stretch the floats leave of [x, x + w) for a line from `y`, h high; `below`: where the lowest of them ends */
 function stretch(floats: readonly Placed[], x: number, w: number, y: number, h: number): { best?: [number, number]; below: number } {

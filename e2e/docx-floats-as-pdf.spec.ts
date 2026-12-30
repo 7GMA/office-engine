@@ -88,12 +88,12 @@ function drawnAt(pages: Page[]): At[] {
 }
 
 /** the text of each line of each page of the PDF: the body's */
-function printed(pages: Page[]): string[][] {
+function printed(pages: Page[], but = /^$/): string[][] {
   type Text = Extract<DrawItem, { t: 'text' }>
   return pages.map((p) => {
     const lines = new Map<number, Text[]>()
     // (top level only: the text of a float is in the group it is drawn as)
-    for (const t of p.items) if (t.t === 'text') lines.set(Math.round(t.y * 10), [...(lines.get(Math.round(t.y * 10)) ?? []), t])
+    for (const t of p.items) if (t.t === 'text' && !but.test(t.text)) lines.set(Math.round(t.y * 10), [...(lines.get(Math.round(t.y * 10)) ?? []), t])
     // (lines of two columns or cells whose baselines are near are one, as on screen)
     const merged: { y: number; ts: Text[] }[] = []
     for (const [y, ts] of [...lines].sort((a, b) => a[0] - b[0])) {
@@ -114,7 +114,7 @@ const shown = (v: Viewer) =>
       for (const p of page.querySelectorAll('.de-page-body [data-pa]')) {
         const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
         for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) {
-          if (n.parentElement!.closest('.de-float, .de-float-of')) continue
+          if (n.parentElement!.closest('.de-float, .de-float-of, .de-float-tbl')) continue
           for (let i = 0; i < n.length; i++) {
             range.setStart(n, i)
             range.setEnd(n, i + 1)
@@ -581,4 +581,36 @@ describe('drop caps stand on screen as in the PDF', () => {
     expect(await (await zip.blob('word/document.xml')).text()).toContain('w:dropCap="drop"')
     expect(v.errors).toEqual([])
   }, 60000)
+})
+
+describe('a drop cap goes with its paragraph, on screen as in the PDF', () => {
+  beforeEach(() => void (seed = 12))
+
+  test('a drop cap goes to the next page with its paragraph, and a table begins below it', async () => {
+    const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
+    const plain = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${para(run('plain'))}</w:tc></w:tr></w:tbl>`
+    for (const fill of [20, 21, 22]) {
+      seed = 12
+      const { v, pages } = await open({ body: text(fill) + cap + para(run(sentence(150)), '<w:keepLines/>') + cap + para(run('short')) + plain + text(1) })
+      expect(await shown(v)).toEqual(printed(pages))
+      const where = await v.page.evaluate(() => [...document.querySelectorAll('.de-pages .de-page-inner')].map((p) => p.querySelectorAll('[data-cap]').length))
+      expect(where).toEqual(pages.map((p) => p.items.filter((i) => i.t === 'text' && i.text === 'Q').length))
+    }
+  })
+
+  test('a margin letter stands in the margin', async () => {
+    const cap = '<w:p><w:pPr><w:framePr w:dropCap="margin" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="page"/><w:spacing w:line="760" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
+    const { v } = await open({ body: text(2) + text(3) + cap + text(3) })
+    const { text: html } = await v.downloadAs('Web page')
+    const web = await v.ctx.newPage()
+    await web.setContent(html)
+    const at = await web.evaluate(() => {
+      const page = document.querySelector('.de-page-inner')!.getBoundingClientRect()
+      const letter = document.querySelector('[data-cap]')!.getBoundingClientRect()
+      const body = document.querySelector('.de-page-body')!.getBoundingClientRect()
+      return { letter: letter.right - body.left, page: letter.left - page.left }
+    })
+    expect(at.letter).toBeLessThanOrEqual(0)
+    expect(at.page).toBeGreaterThan(0)
+  })
 })

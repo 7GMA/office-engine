@@ -255,3 +255,25 @@ describe('tables in tables, in rows of exact height', () => {
     expect((await taken(12, own)) / shallow).toBeLessThan(16)
   })
 })
+
+describe('a drop cap goes with its paragraph', () => {
+  const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
+  const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+
+  test('to the next page, when that moves there whole', async () => {
+    // (the letter fits at the foot of the page, the paragraph, kept together, does not)
+    const pages = await layout(fill(48) + cap + `<w:p><w:pPr><w:keepLines/></w:pPr>${run(words(200))}</w:p>`)
+    expect(pages.map((p) => !!word(p, 'Q'))).toEqual([false, true])
+  })
+
+  test('a table after a short paragraph beside it begins below it', async () => {
+    const [p] = await layout(cap + `<w:p>${run('short')}</w:p><w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p>${run('plain')}</w:p></w:tc></w:tr></w:tbl><w:p/>`)
+    expect(word(p, 'plain').y).toBeGreaterThan(96 + 48)
+  })
+
+  test('and so in a table cell', async () => {
+    const inner = cap + `<w:p>${run('short')}</w:p><w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p>${run('plain')}</w:p></w:tc></w:tr></w:tbl><w:p/>`
+    const [p] = await layout(`<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>${inner}</w:tc></w:tr></w:tbl>`)
+    expect(word(p, 'plain').y).toBeGreaterThan(96 + 48)
+  })
+})

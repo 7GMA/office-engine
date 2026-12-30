@@ -311,3 +311,10 @@ function settledLines(t: Table): Map<TableCell, TableCell['borders']> | undefine
 
 /** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
 export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')
+
+/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px) */
+export function tableLeft(t: Table, total: number, width: number): number {
+  const side = tableSide(t)
+  const indent = t.align ? 0 : (t.indL ?? 0) * (4 / 3)
+  return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
+}

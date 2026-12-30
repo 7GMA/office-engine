@@ -401,6 +401,8 @@ export interface Float {
   behind?: boolean
   /** room kept free around it: top, right, bottom, left (pt) */
   dist: [number, number, number, number]
+  /** a drop cap: what is not text beside it (a table) begins below it, it is not laid over */
+  solid?: boolean
 }
 
 /** where the text of a text box stands on its shape (px of the drawing) */

@@ -545,6 +545,8 @@
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
+/* a table in a cell does not stand beside a drop cap above it: it begins below, as in the PDF */
+.de-doc td [data-cap] ~ div:has(> .de-tbl, > .de-tbl-wrap) { clear: both; }
 /* hidden text that is a whole paragraph or row takes no place; it keeps where it stands, for what goes there */
 .de-doc .de-p.de-gone, .de-doc div.de-gone { height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; visibility: hidden; }
 .de-doc tr.de-gone { visibility: collapse; }
