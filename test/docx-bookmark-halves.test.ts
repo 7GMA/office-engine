@@ -46,6 +46,8 @@ async function load(src: Blob) {
   ed.input.sel = () => ed.input.lastSel
   ed.input.readSel = () => null
   const settle = async () => {
+    // (a paste begins once its headings are there)
+    await Bun.sleep(1)
     while (ed.busy) await Bun.sleep(1)
   }
   const file = async () => (await settle(), client.call('save'))
@@ -103,7 +105,8 @@ const SPLIT: Case[] = [
   ['in a cell', table(SEE), [enter('0.0.0.0', 4)], { x: 'rules' }],
   ['three lines pasted before it', SEE, [lines('0', 2)], { x: 'rules' }],
   ['three lines pasted in it', SEE, [lines('0', 6)], { x: 'rua/b/cles' }],
-  ['paragraphs of a web page before a heading', HEAD, [paste('0', 0, '<h1>q</h1><p>w</p>')], { x: 'Safety rules' }],
+  // (the last of them is put in at its start, where text typed is of it too)
+  ['paragraphs of a web page before a heading', HEAD, [paste('0', 0, '<h1>q</h1><p>w</p>')], { x: 'wSafety rules' }],
   ['a page break before it', SEE, [(d) => (at(d, '0', 4), d.ed.insertPageBreak())], { x: 'rules' }],
   ['a table before it', SEE, [(d) => (at(d, '0', 4), d.ed.insertTable(1, 1))], { x: 'rules' }],
   ['after a page break of the paragraph', p(r('intro') + PAGE + S() + r('Safety') + E()), [enter('1', 3)], { x: 'Saf/ety' }],
