@@ -3,6 +3,7 @@ import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
 import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
+import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath } from '../../core/draw/path'
@@ -328,7 +329,7 @@ export const shownText = new WeakMap<Element, TextBody>()
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, flow, edit, bare, upended, client, live = true, frame }: { text: TextBody; flow?: boolean; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
+export const TextView = memo(function TextView({ text, flow, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; flow?: boolean; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
   const str = useStrings()
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
@@ -359,7 +360,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
-      ref={edit?.root ?? ((el) => void (el && shownText.set(el, text)))}
+      ref={edit?.root ?? ((el) => void (el && !cast && shownText.set(el, text)))}
       className={anchored ? undefined : box + (edit ? ' de-txt-edit' : '')}
       style={anchored ? colsStyle : style}
       data-placeholder={prompt}
@@ -406,6 +407,14 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
               </span>
             )
           }
+          if (cast)
+            return r.br ? (
+              <br key={k} />
+            ) : (
+              <span key={k} style={runStyle(r)}>
+                {runContent(r, laid, alone)}
+              </span>
+            )
           const href = openHref(r.href)
           return r.br ? (
             <br key={k} data-r={k} />
@@ -500,9 +509,39 @@ function EndedLine({ d, line: s, head, tail, transform }: { d: string; line: Str
   )
 }
 
+/**
+ * A shadow that is its shape scaled or slanted: `children`, a copy of what casts it, in the shadow's color, transformed
+ * about its point and blurred, under the shape. CSS `drop-shadow` only moves what it copies.
+ */
+function CastShadow({ shadow: sh, box, pad, children }: { shadow: Shadow; box: Box; pad: number; children: ReactNode }) {
+  const id = `sh${useId().replace(/:/g, '')}`
+  const c = parseColor(sh.c)
+  if (!c) return null
+  const m = shadowMatrix(sh, box)
+  // (room for the filter: the box where the shadow puts it, with what hangs over it and the blur)
+  const at = [[-pad, -pad], [box.w + pad, -pad], [-pad, box.h + pad], [box.w + pad, box.h + pad]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]])
+  const room = 1.5 * sh.blur + 2
+  const [x0, y0] = [0, 1].map((i) => Math.min(...at.map((p) => p[i])) - room)
+  const [x1, y1] = [0, 1].map((i) => Math.max(...at.map((p) => p[i])) + room)
+  return (
+    <>
+      <svg width="0" height="0" aria-hidden style={{ position: 'absolute' }}>
+        <filter id={id} filterUnits="userSpaceOnUse" x={x0} y={y0} width={x1 - x0} height={y1 - y0} colorInterpolationFilters="sRGB">
+          <feColorMatrix type="matrix" values={`0 0 0 0 ${c.r / 255} 0 0 0 0 ${c.g / 255} 0 0 0 0 ${c.b / 255} 0 0 0 ${c.a} 0`} />
+          <feGaussianBlur stdDeviation={sh.blur / 2} />
+        </filter>
+      </svg>
+      {/* (`inert`: no pointer, caret or reader goes into the copy) */}
+      <div className="de-cast" aria-hidden ref={(el) => el?.setAttribute('inert', '')} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', userSelect: 'none', filter: `url(#${id})` }}>
+        <div style={{ position: 'absolute', inset: 0, transformOrigin: '0 0', transform: `matrix(${m.map((v) => +v.toFixed(4)).join(',')})` }}>{children}</div>
+      </div>
+    </>
+  )
+}
+
 /** an outer shadow as CSS: of what the element draws (its transparent pixels cast none), turned with it */
 function shadowCss(sh: Shadow | undefined): CSSProperties {
-  const c = sh && cssColor(sh.c)
+  const c = sh && !slanted(sh) && cssColor(sh.c)
   return c ? { filter: `drop-shadow(${+sh.dx.toFixed(2)}px ${+sh.dy.toFixed(2)}px ${+(sh.blur / 2).toFixed(2)}px ${c})` } : {}
 }
 
@@ -518,7 +557,7 @@ const opaque = (c: string | undefined) => !!c && (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})
 function boxShadow(el: Extract<SlideEl, { t: 'shape' }>): CSSProperties | undefined {
   const { shadow: sh, stroke: s, fill, box } = el
   const c = sh && cssColor(sh.c)
-  if (!sh || !c || el.path || fill?.t !== 'solid' || fill.patt || !opaque(cssColor(fill.c))) return undefined
+  if (!sh || !c || slanted(sh) || el.path || fill?.t !== 'solid' || fill.patt || !opaque(cssColor(fill.c))) return undefined
   if (s && (s.dash || !(s.w > 0) || !opaque(cssColor(s.c)))) return undefined
   const ss = Math.min(box.w, box.h)
   const r =
@@ -578,7 +617,8 @@ function EffectsFilter({ id, fx, w, h }: { id: string; fx: Effects; w: number; h
             {/* what is outside the outline, moved and blurred, seen only inside it */}
             <feFlood floodColor={cssColor(inner.c)} result="color" />
             <feComposite in="color" in2="SourceAlpha" operator="out" />
-            <feOffset dx={inner.dx} dy={inner.dy} />
+            {/* (moved the other way: what lies outside the far side comes in from the side the shadow falls on) */}
+            <feOffset dx={-inner.dx} dy={-inner.dy} />
             <feGaussianBlur stdDeviation={inner.blur / 2} />
             <feComposite in2="SourceAlpha" operator="in" result="shade" />
             <feMerge result="shaded">
@@ -632,6 +672,27 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const frame = useMemo(() => frameOfText(el), [el])
   return (
     <div className="de-el" data-de-painting={painting} style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined} {...(el.alt && !el.text ? { role: 'img', 'aria-label': el.alt } : {})}>
+      {el.shadow && slanted(el.shadow) && (
+        <CastShadow shadow={el.shadow} box={box} pad={(s?.w ?? 0) / 2}>
+          {/* (a shape with no fill casts its text's shadow too, as in PowerPoint) */}
+          <svg width={w} height={h} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
+            {parts.map((p, i) => {
+              const filled = !isLine && !!fill && fill.t !== 'none' && p.fill !== 'none'
+              const line = p.stroke === false ? undefined : s
+              if (!filled && !line) return null
+              const head = !!line?.head && p === ends.head
+              const tail = !!line?.tail && p === ends.tail
+              return (
+                <Fragment key={i}>
+                  <path d={p.d} transform={flip} fill={filled ? '#000' : 'none'} fillRule="evenodd" {...(line && !head && !tail ? strokeProps(line, '#000') : { stroke: 'none' })} />
+                  {(head || tail) && <EndedLine d={p.d} line={{ ...line!, c: '#000000' }} head={head} tail={tail} transform={flip} />}
+                </Fragment>
+              )
+            })}
+          </svg>
+          {(!fill || fill.t === 'none') && el.text && !(editing && !editing.cell && editing.sid === el.sid) && <TextView text={el.text} upended={box.flipV} client={client} live={live} frame={frame} bare cast />}
+        </CastShadow>
+      )}
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
       {el.effects && <EffectsFilter id={`fx${id}`} fx={el.effects} w={w} h={h} />}
       {((outline) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#fx${id})` }}>{outline}</div> : outline))(
@@ -718,9 +779,12 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const framing: Framing = { w: box.w, h: box.h, crop: el.crop, rot: box.rot, flipH: box.flipH, flipV: box.flipV, clip: outline?.areas }
   // Use the same SVG stroke as a cut picture: a CSS outline cannot express the dash lengths.
   // (an effect is of what is drawn inside the outline: a plain box is cut to one too, so that its line is in it)
-  if (!outline && (el.stroke?.dash || el.effects)) {
+  const cast = !!el.shadow && slanted(el.shadow)
+  if (!outline && (el.stroke?.dash || el.effects || cast)) {
     const rect = `M0 0H${box.w}V${box.h}H0Z`
-    outline = { areas: [rect], line: rect }
+    // (the line around the box, outside it, as the outline of a plain one and a PDF have it)
+    const out = (el.stroke?.w ?? 0) / 2
+    outline = { areas: [rect], line: `M${-out} ${-out}H${box.w + out}V${box.h + out}H${-out}Z` }
   }
   const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
@@ -767,6 +831,13 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
             ))}
           </clipPath>
         </svg>
+      )}
+      {cast && url && url !== 'unsupported' && (
+        <CastShadow shadow={el.shadow!} box={box} pad={el.stroke?.w ?? 0}>
+          <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline!.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline!.areas[0]), transform: flipCss(box) }}>
+            <img src={url} alt="" style={img} draggable={false} />
+          </div>
+        </CastShadow>
       )}
       {el.effects && <EffectsFilter id={`${id}e`} fx={el.effects} w={box.w} h={box.h} />}
       {((drawn) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#${id}e)` }}>{drawn}</div> : drawn))(

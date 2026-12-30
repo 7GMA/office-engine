@@ -5,6 +5,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { FontBook } from '../src/core/font/book'
 import { slidePage } from '../src/core/pptx/draw'
+import { shadowMatrix } from '../src/core/pptx/shadow'
 import { dashArray, withEnds } from '../src/core/pptx/lines'
 import type { SlideEl, SlideModel, Stroke } from '../src/core/pptx/types'
 import type { DrawItem, Seg } from '../src/core/draw/types'
@@ -136,5 +137,43 @@ describe('lines', () => {
     const group = (await pdfItems(m)).find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.opacity === 0.5)!
     expect(group.items).toHaveLength(3)
     expect(ends((group.items[0] as Extract<DrawItem, { t: 'path' }>).d)).toEqual([[0, 0], [272.5, 0]])
+  })
+})
+
+describe('shadows', () => {
+  const slant = (attrs: string) => `<a:effectLst><a:outerShdw ${attrs}>${'<a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr>'}</a:outerShdw></a:effectLst>`
+  const rect = (id: number, attrs: string, more = '', xf = '') => sp(id, xfrm(100, 200, 200, 100, xf) + prst('rect') + solid('4472C4') + slant(attrs), more)
+
+  test('a slanted shadow is the shape scaled and slanted about the point it names (#1389)', async () => {
+    const [el] = shapes(await slide(rect(2, 'sy="23000" kx="-1200000" algn="bl"')))
+    expect(el.shadow).toMatchObject({ sy: 0.23, kx: -20, algn: 'bl', dx: 0, dy: 0 })
+    const m = shadowMatrix(el.shadow!, el.box)
+    const at = (x: number, y: number) => [+(m[0] * x + m[2] * y + m[4]).toFixed(1), +(m[1] * x + m[3] * y + m[5]).toFixed(1)]
+    // the bottom left corner stays; the top leans right by the height times tan 20°, and comes down to 23 %
+    expect(at(0, 100)).toEqual([0, 100])
+    expect(at(0, 0)).toEqual([36.4, 77])
+    const path = (await pdfItems({ index: 0, w: 960, h: 540, els: [el] })).find((i): i is Extract<DrawItem, { t: 'path' }> => i.t === 'path' && i.fill?.t === 'color' && i.fill.color.b === 0 && !i.stroke)!
+    expect(path.d.flatMap((p) => (p.k === 'Z' ? [] : [[+p.x.toFixed(1), +p.y.toFixed(1)]]))).toEqual([[36.4, 77], [236.4, 77], [200, 100], [0, 100]])
+    expect(html({ index: 0, w: 960, h: 540, els: [el] })).toContain('transform:matrix(1,0,-0.364,0.23,36.397,77)')
+  })
+
+  test('one that does not turn with its shape is laid out as the slide is', async () => {
+    const [el] = shapes(await slide(rect(2, 'sx="50000" algn="l" rotWithShape="0"', '', ' rot="5400000"')))
+    expect(el.shadow).toMatchObject({ sx: 0.5, still: true })
+    const m = shadowMatrix(el.shadow!, el.box)
+    // turned a quarter, the slide's width is the shape's height: half of that from the left side of the box around it,
+    // which is the foot of the shape
+    expect(m.map((v) => +v.toFixed(2) + 0)).toEqual([1, 0, 0, 0.5, 0, 50])
+  })
+
+  test('a shape with no fill casts the shadow of its text, once in what a PDF gives to copy', async () => {
+    const text = '<p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="4000"/><a:t>cast</a:t></a:r></a:p></p:txBody>'
+    const m = await slide(sp(2, xfrm(100, 100, 300, 100) + prst('rect') + slant('dist="190500" sx="110000" sy="110000" algn="tl"'), text))
+    const texts = (await pdfItems(m)).flatMap((i) => (i.t === 'text' ? [i] : []))
+    expect(texts.map((t) => [t.text, !!t.echo, t.fill.r])).toEqual([['cast', true, 0], ['cast', false, texts[1].fill.r]])
+    const out = html(m)
+    expect(out.match(/>cast</g)).toHaveLength(2)
+    // (the copy is no run that a link, a search or a copy goes by)
+    expect(out.match(/data-r="0"/g)).toHaveLength(1)
   })
 })

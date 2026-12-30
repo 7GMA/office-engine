@@ -77,7 +77,15 @@ export interface Shadow {
   dy: number
   sx?: number
   sy?: number
-  /** the point the shadow is scaled about: tl, t, tr, l, ctr, r, bl, b (default), br */
+  /** slanted: how many degrees its upright lines lean (`kx`), and its level ones (`ky`) */
+  kx?: number
+  ky?: number
+  /**
+   * of a shadow scaled or slanted: it does not turn with its shape (`rotWithShape="0"`), and is laid out as the slide is,
+   * about the point `algn` names of the box around the turned shape
+   */
+  still?: true
+  /** the point the shadow is scaled and slanted about: tl, t, tr, l, ctr, r, bl, b (default), br */
   algn?: string
 }
 

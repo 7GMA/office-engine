@@ -15,7 +15,7 @@ import { symbolTyped } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
 import { compoundLines, isCompound, lineStyle, withEnds } from './lines'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
-import { pictureShadow, png, type PictureShadow } from './shadow'
+import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { frameOfText, heightFor, type Margins } from './textframe'
@@ -282,9 +282,10 @@ class SlideDrawer {
       if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail))) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
-    // (a shape of no fill nor outline casts its text's shadow in PowerPoint: not drawn, as text drawn twice would be
-    // copied twice out of the PDF)
-    const shadow = el.shadow && shapeItems.length ? shadowItem(el.shadow, [items[0]], box) : null
+    // (a shape with no fill casts its text's shadow too, as in PowerPoint)
+    const bare = !el.fill || el.fill.t === 'none'
+    const cast = [...items, ...(bare ? text : [])]
+    const shadow = el.shadow ? shadowItem(el.shadow, cast, box) : null
     const glow = shapeItems.length ? this.effects(el.effects, [items[0]], box) : null
     items.push(...text)
     return [{ t: 'group', transform: boxMatrix(box), items: [...(shadow ? [shadow] : []), ...(glow ? [glow] : []), ...items] }]
@@ -855,8 +856,10 @@ function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
   const c = parseColor(sh.c)
   if (!c || c.a <= 0 || !items.length) return null
   const solid: Rgba = { ...c, a: 1 }
-  const shape = silhouette(items, solid)
-  if (!shape.length) return null
+  const flat = silhouette(items, solid)
+  if (!flat.length) return null
+  // (a shadow only moved is the group moved; a changed one has its paths changed, so that its blur is not changed with them)
+  const shape = slanted(sh) ? moved(flat, shadowMatrix(sh, box)) : flat
   const out: DrawItem[] = []
   if (sh.blur > 0.5) {
     const steps = Math.max(2, Math.min(8, Math.round(sh.blur / 2)))
@@ -871,17 +874,19 @@ function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
     }
   }
   out.push(...shape)
-  return { t: 'group', transform: shadowMatrix(sh, box), ...(c.a < 1 ? { opacity: c.a } : {}), items: out }
+  return { t: 'group', ...(slanted(sh) ? {} : { transform: shadowMatrix(sh, box) }), ...(c.a < 1 ? { opacity: c.a } : {}), items: out }
 }
 
-/** where a shadow is drawn, in its box's space: scaled about the point `algn` names, then moved */
-function shadowMatrix(sh: Shadow, box: Box): Matrix {
-  const [ax, ay] = ALIGN[sh.algn ?? 'b'] ?? [0.5, 1]
-  const px = ax * box.w
-  const py = ay * box.h
-  let m: Matrix = IDENTITY
-  if ((sh.sx ?? 1) !== 1 || (sh.sy ?? 1) !== 1) m = multiply(multiply(translate(-px, -py), scale(sh.sx ?? 1, sh.sy ?? 1)), translate(px, py))
-  return multiply(m, translate(sh.dx, sh.dy))
+/** `items` where the matrix `m` puts them: paths moved themselves, so that a blur grown around them stays as wide all round */
+function moved(items: DrawItem[], m: Matrix): DrawItem[] {
+  const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]))
+  return items.map((it): DrawItem => {
+    if (it.t === 'path') return { ...it, d: transformPath(it.d, m), ...(it.stroke ? { stroke: { ...it.stroke, width: it.stroke.width * k, ...(it.stroke.dash ? { dash: it.stroke.dash.map((v) => v * k) } : {}) } } : {}) }
+    if (it.t !== 'group') return { t: 'group', transform: m, items: [it] }
+    const { transform, clip, items: held, ...group } = it
+    const inner = transform ? multiply(transform, m) : m
+    return { ...group, ...(clip ? { clip: transformPath(clip, inner) } : {}), items: moved(held, inner) }
+  })
 }
 
 /** how opaque a paint is: a gradient as its most opaque stop */
@@ -900,7 +905,9 @@ function silhouette(items: DrawItem[], c: Rgba): DrawItem[] {
       const stroke = it.stroke && it.stroke.width > 0 && alphaOf(it.stroke.paint) > 0 ? { ...it.stroke, paint: as(alphaOf(it.stroke.paint)) } : undefined
       if (fill || stroke) out.push({ t: 'path', d: it.d, ...(fill ? { fill } : {}), ...(it.rule ? { rule: it.rule } : {}), ...(stroke ? { stroke } : {}) })
     } else if (it.t === 'text') {
-      if (it.fill.a > 0) out.push({ ...it, fill: { ...c, a: c.a * it.fill.a } })
+      // (an `echo`: a copy and a search of the page have the text once)
+      const a = it.paint ? alphaOf(it.paint) : Math.max(it.fill.a, it.outline?.color.a ?? 0)
+      if (a > 0) out.push({ ...it, fill: { ...c, a: c.a * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { ...it.outline, color: { ...c, a: c.a * it.outline.color.a } } } : {}), echo: true })
     } else if (it.t === 'image') out.push({ t: 'path', d: rectPath(it.x, it.y, it.w, it.h), fill: as(it.opacity ?? 1) })
     else if (it.t === 'group') {
       const inner = silhouette(it.items, c)

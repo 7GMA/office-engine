@@ -67,3 +67,43 @@ describe('lines of a slide', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('shadows of a slide', () => {
+  const black = '<a:srgbClr val="000000"/>'
+  const rect = (id: number, x: number, effects: string, geom = 'rect', fill = solid('9DC3E6')) => sp(id, xfrm(x, 200, 200, 140) + prst(geom) + fill + `<a:effectLst>${effects}</a:effectLst>`)
+
+  test('an inner shadow is on the side its direction names (#1345)', async () => {
+    const inner = (dir: number) => `<a:innerShdw blurRad="0" dist="${emu(20)}" dir="${dir * 60000}">${black}</a:innerShdw>`
+    const v = await open(rect(2, 100, inner(45)) + rect(3, 400, inner(270)))
+    const at = await pixels(v)
+    // 45°: right and bottom
+    expect(dark(at(290, 270))).toBe(true)
+    expect(dark(at(200, 330))).toBe(true)
+    expect(dark(at(110, 270))).toBe(false)
+    expect(dark(at(200, 210))).toBe(false)
+    // 270°: top
+    expect(dark(at(500, 210))).toBe(true)
+    expect(dark(at(500, 330))).toBe(false)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a slanted shadow lies flat beside its shape; one of a picture fill, a picture and a text is scaled (#1389)', async () => {
+    const flat = `<a:outerShdw sy="23000" kx="-1200000" algn="bl">${black}</a:outerShdw>`
+    const double = `<a:outerShdw sy="-100000" algn="bl">${black}</a:outerShdw>`
+    const text = '<p:txBody><a:bodyPr lIns="0" tIns="0"/><a:p><a:r><a:rPr lang="en-US" sz="7200" b="1"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:rPr><a:t>MMMM</a:t></a:r></a:p></p:txBody>'
+    // (the text's shadow is moved 250 px down, where nothing else is)
+    const moved = `<a:outerShdw dist="${emu(250)}" dir="5400000" sx="101000" algn="tl">${black}</a:outerShdw>`
+    const v = await open(rect(2, 100, flat) + rect(3, 600, double) + sp(4, xfrm(300, 30, 300, 100) + prst('rect') + `<a:effectLst>${moved}</a:effectLst>`, text))
+    const at = await pixels(v)
+    // right of the rectangle's foot, where the slanted shadow leans out; not by its middle
+    expect(dark(at(315, 325))).toBe(true)
+    expect(dark(at(315, 260))).toBe(false)
+    // mirrored below the foot
+    expect(dark(at(700, 400))).toBe(true)
+    // the text's own shape, in black, below the text
+    const under = Array.from({ length: 200 }, (_, i) => at(302 + i, 325)).filter(dark).length
+    expect(under).toBeGreaterThan(20)
+    expect(under).toBeLessThan(190)
+    expect(v.errors).toEqual([])
+  })
+})

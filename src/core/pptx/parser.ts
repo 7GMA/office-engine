@@ -1721,6 +1721,8 @@ class SlideRenderer {
     const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
     const sx = num(sh.a.sx, 100000)! / 100000
     const sy = num(sh.a.sy, 100000)! / 100000
+    // (a slant of a quarter turn would be a line without end)
+    const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89))
     return {
       c,
       blur: Math.max(0, emuToPx(num(sh.a.blurRad, 0))),
@@ -1728,6 +1730,9 @@ class SlideRenderer {
       dy: +(dist * Math.sin(dir)).toFixed(3),
       ...(sx !== 1 ? { sx } : {}),
       ...(sy !== 1 ? { sy } : {}),
+      ...(kx ? { kx } : {}),
+      ...(ky ? { ky } : {}),
+      ...(!turns && rot && (sx !== 1 || sy !== 1 || kx || ky) ? { still: true as const } : {}),
       ...(sh.a.algn && sh.a.algn !== 'b' ? { algn: sh.a.algn } : {}),
     }
   }

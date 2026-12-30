@@ -194,6 +194,12 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   let set = false
 
   const text = (it: TextItem, ox: number, oy: number, clip: string): string => {
+    const drawn = letters(it, ox, oy, clip)
+    // (the look of other text, its shadow: no reader of the picture is to meet the words twice)
+    return it.echo && drawn ? `<g aria-hidden="true" style="user-select:none">${drawn}</g>` : drawn
+  }
+
+  const letters = (it: TextItem, ox: number, oy: number, clip: string): string => {
     const look = lookOf(it, opts)
     let style = ''
     if (opts.words) {
