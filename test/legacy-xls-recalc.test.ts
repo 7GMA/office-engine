@@ -85,6 +85,22 @@ describe('xls: a formula stored as 0 whose result is a text (#1241)', () => {
     expect(x).toEqual(['', '0', '.'])
   })
 
+  test('what reads a 0 whose own result could not be had stays as it is stored', async () => {
+    const rows = [
+      number(0, 0, 8),
+      formula(0, 3, cat(ptg.nameX(0, 1), ptg.ref(0, 0), ptg.funcVar(255, 2)), 0), // an add-in
+      formula(0, 4, cat(ptg.ref3d(1, 0, 0)), 0), // another file
+      formula(0, 5, cat(ptg.str('a'), ptg.int(2), ptg.op(0x05))), // an error here
+      formula(0, 6, cat(ptg.ref(0, 0), ptg.int(8), ptg.op(0x04))), // a real 0
+      ...[3, 4, 5, 6].map((c) => formula(1, c, concat('Total: ', 0, c))),
+      // (and what reads that one, or a range with it)
+      formula(2, 3, concat('It says ', 1, 3)),
+      formula(2, 4, cat(ptg.str('Sum '), ptg.area(0, 1, 0, 6), ptg.funcVar(4, 1), ptg.op(0x08))),
+      formula(2, 6, concat('It says ', 1, 6)),
+    ]
+    expect(await values(file(rows, [...links, LIBRE]), [1, 3], [1, 4], [1, 5], [1, 6], [2, 3], [2, 4], [2, 6])).toEqual(['0', '0', '0', 'Total: 0', '0', '0', 'It says Total: 0'])
+  })
+
   test('a file with its results keeps them, whatever this engine would make of them', async () => {
     // the sheet's own name, a comma for the decimal point, and a result of numbers as they are shown
     const rows = [
@@ -128,6 +144,19 @@ describe('xls: a formula stored as 0 whose result is a text (#1241)', () => {
     }
     const [few, many] = [await time(15_000), await time(60_000)]
     console.log(`15,000: ${few.toFixed(0)} ms, 60,000: ${many.toFixed(0)} ms`)
+    expect(many).toBeLessThan(Math.max(few, 100) * 10)
+  }, 60_000)
+
+  test('many array formulas beside many of them take their time by their number', async () => {
+    const one = (r: number) => [formula(r, 2, ptg.exp(r, 2), 1), rec(0x0221, u16(r), u16(r), u8(2), u8(2), u16(0), u32(0), u16(3), ptg.int(1))].flat()
+    const time = async (n: number) => {
+      const bytes = file([...Array.from({ length: n }, (_, r) => one(r)), ...Array.from({ length: n * 3 }, (_, r) => formula(r, 1, ptg.int(0)))])
+      const from = performance.now()
+      await convertCfb(bytes)
+      return performance.now() - from
+    }
+    const [few, many] = [await time(5_000), await time(20_000)]
+    console.log(`5,000: ${few.toFixed(0)} ms, 20,000: ${many.toFixed(0)} ms`)
     expect(many).toBeLessThan(Math.max(few, 100) * 10)
   }, 60_000)
 })

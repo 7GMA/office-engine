@@ -13,6 +13,7 @@ const mhtml = (from: string) =>
 const BYTES = {
   page: '<html xmlns:w="urn:schemas-microsoft-com:office:word"><body><p>Total</p></body></html>',
   msoPage: `\ufeff<!DOCTYPE html><html xmlns:w="urn:schemas-microsoft-com:office:word"><head>${MSO}</head><body><p>Total</p></body></html>`,
+  ie8: mhtml('From: "Saved by Windows Internet Explorer 8"\r\nSubject: a page\r\nDate: Wed, 30 Dec 2026 10:00:00 -0000\r\n'),
   chrome: mhtml('From: <Saved by Blink>\r\nSnapshot-Content-Location: https://example.invalid/a\r\nSubject: a page\r\nDate: Wed, 30 Dec 2026 10:00:00 -0000\r\n'),
   word: mhtml(''),
   wordXml: '<?xml version="1.0"?>\r\n<?mso-application progid="Word.Document"?>\r\n<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml"><w:body/></w:wordDocument>',
@@ -35,22 +36,22 @@ function opens(name: string | undefined, kind: Kind, type?: string): string {
 }
 
 /** by the name: what each of the bytes above opens as */
-const SNIFFED = ['html', 'html', 'html', 'html', 'refused: Word XML', 'refused: Excel XML', 'text', 'html']
+const SNIFFED = ['html', 'html', 'html', 'html', 'html', 'refused: Word XML', 'refused: Excel XML', 'text', 'html']
 const TABLE: Record<string, string[]> = {
   'a.doc': SNIFFED,
   'a.xls': SNIFFED,
   // (not read as text whatever is in it: the reader of the packages says what it is)
-  'a.ppt': Array(8).fill('package'),
-  'a.html': Array(8).fill('html'),
-  'a.mhtml': ['html', 'html', 'html', 'html', 'text', 'text', 'text', 'html'],
-  'a.mht': ['html', 'html', 'html', 'html', 'text', 'text', 'text', 'html'],
+  'a.ppt': Array(9).fill('package'),
+  'a.html': Array(9).fill('html'),
+  'a.mhtml': ['html', 'html', 'html', 'html', 'html', 'text', 'text', 'text', 'html'],
+  'a.mht': ['html', 'html', 'html', 'html', 'html', 'text', 'text', 'text', 'html'],
   // (source code, shown as code)
-  'a.xml': Array(8).fill('code'),
-  'a.txt': Array(8).fill('text'),
-  'a.eml': Array(8).fill('mail'),
+  'a.xml': Array(9).fill('code'),
+  'a.txt': Array(9).fill('text'),
+  'a.eml': Array(9).fill('mail'),
   // a mail with no name is told by its headers
-  '': ['html', 'html', 'html', 'html', 'text', 'text', 'text', 'mail'],
-  'a.zzz': Array(8).fill('code'),
+  '': ['html', 'html', 'html', 'html', 'html', 'text', 'text', 'text', 'mail'],
+  'a.zzz': Array(9).fill('code'),
 }
 
 describe('a name and the bytes under it', () => {
