@@ -336,6 +336,27 @@ function movedSel(sel: Sel, was: EPara[], now: EPara[]): Sel {
   return { a: at, f: at }
 }
 
+/**
+ * `a` written over with `b`, taken apart where the greater part of the shorter of the two is in both: a letter deleted
+ * at the start of a word and a line put in after it are two changes, and the word is still there.
+ */
+function apart(a: string, b: string): { at: number; del: number; ins: number }[] {
+  if (!a || !b || a.length * b.length > 1e6) return a || b ? [{ at: 0, del: a.length, ins: b.length }] : []
+  // the longest piece that is in both: `run[j]`, how long the one is that ends at the letters looked at
+  let [end, to, len] = [0, 0, 0]
+  let run = new Uint32Array(b.length + 1)
+  for (let i = 1; i <= a.length; i++) {
+    const next = new Uint32Array(b.length + 1)
+    for (let j = 1; j <= b.length; j++) if (a[i - 1] === b[j - 1] && (next[j] = run[j - 1] + 1) > len) [end, to, len] = [i, j, next[j]]
+    run = next
+  }
+  // (no half of an emoji)
+  while (len && /[\uDC00-\uDFFF]/.test(a[end - len])) len--
+  if (len && /[\uD800-\uDBFF]/.test(a[end - 1])) [end, to, len] = [end - 1, to - 1, len - 1]
+  if (!len || len * 2 < Math.min(a.length, b.length)) return [{ at: 0, del: a.length, ins: b.length }]
+  return [...apart(a.slice(0, end - len), b.slice(0, to - len)), ...apart(a.slice(end), b.slice(to)).map((c) => ({ ...c, at: c.at + end }))]
+}
+
 /** a point as its place in the text of all paragraphs, and back */
 const placeIn = (paras: EPara[], at: Sel['a']) => paras.slice(0, Number(at.pa)).reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
 function pointAt(paras: EPara[], to: number): Sel['a'] {
@@ -380,7 +401,8 @@ function movedText({ a, f }: Sel, was: EPara[], now: EPara[], any = false): Sel 
           if (inA > 0) cuts.push({ at: c.at, del: inA, ins: 0 })
           const after = c.del - c.ins - inA
           if (after > 0) cuts.push({ at: c.at + inA + c.ins, del: after, ins: 0 })
-        } else cuts.push(c)
+        } else if (any) cuts.push(...apart(aCut, bCut).map((p) => ({ ...p, at: c.at + p.at })))
+        else cuts.push(c)
       } else cuts.push(c)
       rawShift += c.ins - c.del
     }

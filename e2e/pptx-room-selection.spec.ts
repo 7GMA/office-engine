@@ -38,12 +38,40 @@ function deck(cell: boolean) {
   return new Uint8Array(zipSync(z))
 }
 
-/** Ann and Bob in one room, both with the text open */
-async function pair(cell = false) {
+/** the fingerprints of its document each copy told the hub, by the state of the room they are of */
+const told = new WeakMap<Viewer, Map<number, string>>()
+
+/** Ann and Bob in one room, both with the text open; `lag`: how far away the hub is (ms, each way) */
+async function pair(cell = false, lag = 0) {
   const id = `s${Math.random().toString(36).slice(2, 8)}`
   await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: deck(cell), headers: { 'X-File-Name': 'a.pptx' } })
   const join = async (user: string) => {
-    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'a.pptx', collab: `ws://localhost:${PORT}/collab`, room: id, user, editable: true })
+    const digests = new Map<number, string>()
+    const v = await viewer(
+      { src: `${HTTP}/rooms/${id}/file?base=0`, name: 'a.pptx', collab: `ws://localhost:${PORT}/collab`, room: id, user, editable: true },
+      {
+        setup: (v) =>
+          v.page.routeWebSocket(/\/collab/, (ws) => {
+            const to = ws.connectToServer()
+            // (in order, each `lag` ms after it was sent)
+            const delayed = (send: (m: string | Buffer) => void) => {
+              let chain = Promise.resolve()
+              return (m: string | Buffer) => {
+                const at = Date.now() + lag
+                chain = chain.then(() => Bun.sleep(Math.max(0, at - Date.now()))).then(() => send(m))
+              }
+            }
+            const up = delayed((m) => to.send(m))
+            ws.onMessage((m) => {
+              const said = JSON.parse(String(m)) as { t: string; seq: number; d: string }
+              if (said.t === 'digest') digests.set(said.seq, said.d)
+              up(m)
+            })
+            to.onMessage(delayed((m) => ws.send(m)))
+          }),
+      },
+    )
+    told.set(v, digests)
     await v.page.locator('.de-collab-live').waitFor()
     await v.page.locator('.de-slide-frame[data-slide="1"]').getByText(LINES[0]).click()
     await v.page.locator('.de-txt-edit').waitFor()
@@ -56,6 +84,17 @@ const selected = (v: Viewer) => v.page.evaluate(() => getSelection()!.toString()
 const until = async (what: () => Promise<unknown>, want: unknown) => {
   for (let i = 0; i < 80 && JSON.stringify(await what()) !== JSON.stringify(want); i++) await Bun.sleep(100)
   expect(await what()).toEqual(want)
+}
+/** the two documents are the same, by what the copies themselves told of the last state of the room; no errors */
+async function alike(a: Viewer, b: Viewer) {
+  const last = (v: Viewer) => [...told.get(v)!].at(-1)
+  for (let i = 0; i < 100 && !(last(a) && last(a)?.[0] === last(b)?.[0]); i++) await Bun.sleep(100)
+  expect(last(a)).toBeDefined()
+  expect(last(b)).toEqual(last(a)!)
+  for (const v of [a, b]) {
+    expect(await v.page.locator('.de-collab-live').count()).toBe(1)
+    expect(v.errors).toEqual([])
+  }
 }
 /** the caret of `v` at one end of line `n` */
 async function caret(v: Viewer, n: number, end: boolean) {
@@ -77,10 +116,8 @@ for (const cell of [false, true])
     for (const v of [ann, bob]) await until(async () => (await lines(v)).filter(Boolean), [LINES[0], 'above', LINES[2]])
     // (what is typed next goes where it was: three clicks take the line with its end)
     await ann.page.keyboard.type('new')
-    for (const v of [ann, bob]) {
-      await until(() => lines(v), [LINES[0], 'above', `new${LINES[2]}`])
-      expect(v.errors).toEqual([])
-    }
+    for (const v of [ann, bob]) await until(() => lines(v), [LINES[0], 'above', `new${LINES[2]}`])
+    await alike(ann, bob)
   }, 60_000)
 
 test('a caret at the start of a line stays in it when a line is added above', async () => {
@@ -91,8 +128,18 @@ test('a caret at the start of a line stays in it when a line is added above', as
   await bob.page.keyboard.type('above')
   await until(() => lines(ann), [LINES[0], 'above', ...LINES.slice(1)])
   await ann.page.keyboard.type('My ')
-  for (const v of [ann, bob]) {
-    await until(() => lines(v), [LINES[0], 'above', `My ${LINES[1]}`, LINES[2]])
-    expect(v.errors).toEqual([])
-  }
+  for (const v of [ann, bob]) await until(() => lines(v), [LINES[0], 'above', `My ${LINES[1]}`, LINES[2]])
+  await alike(ann, bob)
+}, 60_000)
+
+test('the hub 100 ms away: the line comes, stays unselected, and Delete leaves it', async () => {
+  const [ann, bob] = await pair(false, 100)
+  await ann.page.locator('.de-txt-edit [data-pa="1"]').click({ clickCount: 3, position: { x: 20, y: 8 } })
+  await caret(bob, 0, true)
+  await bob.page.keyboard.press('Enter')
+  await bob.page.keyboard.type('above', { delay: 60 })
+  await until(() => lines(ann), [LINES[0], 'above', ...LINES.slice(1)])
+  await ann.page.keyboard.press('Delete')
+  for (const v of [ann, bob]) await until(() => lines(v), [LINES[0], 'above', LINES[2]])
+  await alike(ann, bob)
 }, 60_000)

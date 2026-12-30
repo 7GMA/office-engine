@@ -60,6 +60,8 @@ const cases: Record<string, string[]> = {
   'a line above and a line below at once': ['One\n[Two]\nThree', 'One\nabove\n[Two]\nbelow\nThree'],
   'a line above it and a word changed in it, at once': ['One\n[Two old words]\nThree', 'One\nabove\n[Two new words]\nThree'],
   'a word changed in it and a line below, at once': ['One\n[Two old words]\nThree', 'One\n[Two new words]\nbelow\nThree'],
+  'its first letter deleted and a line added below, at once': ['One\n[Second]\nThree', 'One\n[econd]\nbelow\nThree'],
+  'letters of it deleted, and a line above, at once': ['One\n[Second 😀 words]', 'One\nnew\n[Secon 😀 words]'],
   'words in it': ['One\n[Two words]\nThree', 'One\n[Two more words]\nThree'],
   'Enter in it': ['One\n[Two words]\nThree', 'One\n[Two\n words]\nThree'],
   'the first line, and one above it': ['[One]\nTwo', 'zero\n[One]\nTwo'],
