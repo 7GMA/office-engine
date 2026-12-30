@@ -370,6 +370,9 @@ export const noteKey = ([kind, id]: NoteRef) => `${kind}:${id}`
  * Where a floating object stands (pt) and how text flows around it: read for the PDF layout, which places it; the
  * view shows it in line.
  */
+/** a share (1: the whole) and what it is of, by `relativeFrom` */
+export type Share = [share: number, from: string]
+
 export interface Float {
   /** what `x` is from: 'page', 'margin', 'column', 'character', 'leftMargin', 'rightMargin', 'insideMargin', 'outsideMargin' */
   hRel: string
@@ -381,6 +384,11 @@ export interface Float {
   y: number
   /** 'top', 'center', 'bottom', 'inside', 'outside' */
   vAlign?: string
+  /** `x`, `y` said as a share of their frame, which wins (wp14:pctPosHOffset, pctPosVOffset) */
+  xPct?: number
+  yPct?: number
+  /** the size said as a share of the page or of a margin (wp14:sizeRelH, sizeRelV), see rel-size.ts */
+  size?: { w?: Share; h?: Share }
   /** how text goes around it: 'square', 'tight', 'through', 'topAndBottom', 'none' (over or behind the text) */
   wrap: 'square' | 'tight' | 'through' | 'topAndBottom' | 'none'
   /** the sides text goes on: 'bothSides', 'left', 'right', 'largest' */
@@ -1104,6 +1112,8 @@ export interface DocxMeta {
   parts?: Map<string, Block[]>
   /** the parts of the last section by kind (those the editor changes) */
   refs?: Partial<Record<HFKind, string>>
+  /** the headers and footers the file's section breaks name, in order, by the paragraph each is from (see `sectionsOf`) */
+  sectHf?: { from: number; hf: SectExtra['hf'] }[]
   /** the section breaks as a save writes them, once the page setup or a header / footer was changed here */
   sects?: SectSetups
 }

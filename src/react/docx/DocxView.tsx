@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageSetup, Paragraph, Table } from '../../core/docx/types'
+import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageBorders, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
-import { borderCss } from '../../core/docx/styles'
+import { screenLine, type LineSide } from '../../core/docx/border-lines'
+import { fitBody, fitParts } from '../../core/docx/rel-size'
 import { isHidden } from '../../core/docx/table-look'
 import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
@@ -80,6 +81,13 @@ const MAX_SHOWN_MATCHES = 5000
  * field over paragraphs, or (`part`) a header or footer
  */
 type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[] } }
+
+/** the style of the element that draws the lines around a page */
+function pageLines(pb: PageBorders): CSSProperties {
+  const sides = (['top', 'right', 'bottom', 'left'] as LineSide[]).map((side) => (pb[side as 'top'] ? screenLine(pb[side as 'top']!, side) : undefined))
+  const layers = sides.flatMap((s) => s?.layer ?? [])
+  return { borderTop: sides[0]?.border, borderRight: sides[1]?.border, borderBottom: sides[2]?.border, borderLeft: sides[3]?.border, ...(layers.length ? { background: layers.join(', ') } : {}) }
+}
 
 /** the elements drawn for the paragraphs that have no address, by `drawnKey` (header rows shown again left out) */
 function drawnUnaddressed(root: Element): Map<string, HTMLElement[]> {
@@ -361,6 +369,17 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   // every section's page setup: its text is measured, and its pages are cut, by it
   const sectionCache = useRef<SectionCache>(undefined)
   const secs = secsFor(st.blocks, meta, version, sectionCache)
+  // sizes said as a share of the page are made of the page of their section, once all of it is read: again when the page
+  // setup changes, or a block comes to stand in another section
+  const fittedTo = useRef(new WeakMap<Block, PageSetup>())
+  if (done && !done.error)
+    fitBody(st.blocks, secs, fittedTo.current, (next, old) => {
+      const h = st.heights.get(old)
+      if (h !== undefined) st.heights.set(next, h)
+      st.dirty.add(next)
+    })
+  // (the headers and footers, which are fitted to the page of the first section that shows each)
+  const shownMeta = useMemo(() => meta && fitParts(meta, secs), [meta, secs])
   const areasRef = useRef<PageAreas>(undefined)
   const metaRef = useRef(meta)
   const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[]; wants: { b: Block; i: number; o: number; w: number }[] } | null>(null)
@@ -491,7 +510,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       const own = sidesOf(s.page)
       const w = own.w - own.ml - own.mr
       for (const kind of ['default', ...(s.sx?.titlePg ? ['first'] : []), ...(meta?.evenOdd ? ['even'] : [])] as HFPageKind[]) {
-        const { header, footer } = pageHF(meta ?? undefined, { hfKind: kind, refs: s.hf })
+        const { header, footer } = pageHF(shownMeta ?? undefined, { hfKind: kind, refs: s.hf })
         for (const part of [movesText(own) && header, movesText(own, true) && footer]) {
           if (!part || !part.length || seen.get(part)?.has(w) || hfRead.get(part)?.get(w)?.by === hfBy) continue
           seen.set(part, (seen.get(part) ?? new Set()).add(w))
@@ -509,7 +528,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       evenOdd: meta?.evenOdd,
       of: (sec, kind, box) => {
         const s = secs[Math.min(sec, secs.length - 1)]
-        const { header, footer } = pageHF(meta ?? undefined, { hfKind: kind, refs: s.hf })
+        const { header, footer } = pageHF(shownMeta ?? undefined, { hfKind: kind, refs: s.hf })
         const own = sidesOf(s.page)
         const w = own.w - own.ml - own.mr
         return textArea(box, high(header, w), high(footer, w))
@@ -1387,7 +1406,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const pagesShowing = () => {
     const out = new Map<Block[], number[]>()
     numbered.forEach((n, i) => {
-      const { header, footer } = pageHF(meta ?? undefined, { hfKind: n.hfKind, refs: sectionAt(i).hf })
+      const { header, footer } = pageHF(shownMeta ?? undefined, { hfKind: n.hfKind, refs: sectionAt(i).hf })
       for (const part of [header, footer]) {
         if (!part) continue
         const on = out.get(part)
@@ -1592,7 +1611,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
             // (the sheet left empty for a section to begin on an odd or even page)
             numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
-              <PageView index={i} count={pages.length} places={places} slice={web ? p : (p.all ?? p)} blocks={web ? st.blocks : allBlocks} meta={meta} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={web || !notesView ? undefined : { ...notesView, ids: '' }} />
+              <PageView index={i} count={pages.length} places={places} slice={web ? p : (p.all ?? p)} blocks={web ? st.blocks : allBlocks} meta={shownMeta!} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={web || !notesView ? undefined : { ...notesView, ids: '' }} />
             </div>,
           ]
         }),
@@ -2494,7 +2513,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
                 slice={p.all ?? p}
                 blocks={allBlocks}
                 notes={notesView}
-                meta={meta}
+                meta={shownMeta!}
                 at={numbered[i]}
                 styled={styled}
                 noteNums={noteNums}
@@ -2811,7 +2830,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
             contentEditable={false}
             style={{
               left: `${box[0] - half(pb.left?.w)}pt`, top: `${box[1] - half(pb.top?.w)}pt`, width: `${box[2] - box[0] + half(pb.left?.w) + half(pb.right?.w)}pt`, height: `${box[3] - box[1] + half(pb.top?.w) + half(pb.bottom?.w)}pt`,
-              borderTop: borderCss(pb.top), borderRight: borderCss(pb.right), borderBottom: borderCss(pb.bottom), borderLeft: borderCss(pb.left),
+              ...pageLines(pb),
             }}
           />
         )}

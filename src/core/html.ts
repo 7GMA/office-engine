@@ -14,6 +14,7 @@ import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
+import { mathmlTex } from './math/mathml-tex'
 import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
@@ -485,6 +486,43 @@ function texAnnotation(n: HNode): string | null {
   return null
 }
 
+/** whether a node is white space between elements, or a comment */
+const blankNode = (n: HNode) => n.nodeType !== 1 && (n.nodeType !== 3 || !(n.textContent ?? '').trim())
+
+/** whether an element is a `math` element, or holds that and nothing else */
+function isFormula(el: HElement, depth = 0): boolean {
+  if (el.tagName.toUpperCase() === 'MATH') return true
+  const kids = Array.from(el.childNodes).filter((k) => !blankNode(k))
+  return depth < 4 && kids.length === 1 && kids[0].nodeType === 1 && isFormula(kids[0] as HElement, depth + 1)
+}
+
+/**
+ * The elements among `nodes`, all that one element holds, that are the picture of a formula standing beside them: a page
+ * writes it as MathML for who reads with the ears and again for the eyes, hidden from the ears (KaTeX's `katex-html`,
+ * MathJax's `mjx-math`, Wikipedia's picture of it). Only where the two are all the element holds: other hidden text stays.
+ */
+function formulaPictures(nodes: ArrayLike<HNode>): { pictures: Set<HNode>; formula: HNode } | undefined {
+  const hidden = new Set<HNode>()
+  let formula: HNode | undefined
+  let formulas = 0
+  for (const n of Array.from(nodes)) {
+    if (blankNode(n)) continue
+    if (n.nodeType !== 1) return undefined
+    const el = n as HElement
+    if (el.getAttribute('aria-hidden') === 'true') hidden.add(el)
+    else if (isFormula(el)) (formula = el), formulas++
+    else return undefined
+  }
+  return formulas === 1 && hidden.size ? { pictures: hidden, formula: formula! } : undefined
+}
+
+/** the formula of a `math` element: the TeX it says of itself, else read from its MathML */
+function formulaOf(el: HElement): TexMath | undefined {
+  const display = el.getAttribute('display') === 'block'
+  const tex = texAnnotation(el) ?? mathmlTex(el, display)
+  return tex === null ? undefined : { tex, delim: display ? '$$' : '$' }
+}
+
 /** whether the marker text Word writes in front of a list paragraph ("1.", "a)", "(i)") numbers, as opposed to a bullet ("·", "o", "§") */
 const NUMBERED = /^\(?[\dA-Za-z]{1,4}[.)]$/
 
@@ -668,7 +706,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     const nodes = Array.from(node.childNodes)
     // (Word writes the spaces of a row of them as no-break ones, and says that they are not)
     const spaceRun = c.paste && node.nodeType === 1 && /mso-spacerun:\s*yes/i.test((node as HElement).getAttribute?.('style') ?? '')
+    const twice = formulaPictures(nodes)
     for (const [i, child] of nodes.entries()) {
+      if (twice?.pictures.has(child)) continue
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
         // (white space beside a block is how the source is laid out, also where white space counts)
@@ -700,7 +740,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       const el = child as HElement
       // (what a browser does not show is left out of a file's view, where a save keeps it, and of a paste: rows hidden in
       // a spreadsheet, hidden text of Word. A mail shows it)
-      if (SKIP.has(el.tagName) || ((file || c.paste) && hidden(el))) continue
+      // (Wikipedia hides the MathML and shows its picture: the formula is read, the picture is not)
+      if (SKIP.has(el.tagName) || ((file || c.paste) && child !== twice?.formula && hidden(el))) continue
       const whole = read.special?.(el as LElement)
       if (whole) {
         out.push(...whole)
@@ -730,12 +771,12 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         if (c.paste && !cell) lastBr = { br, alone, mark: /\bApple-interchange-newline\b/.test(el.getAttribute('class') ?? '') }
         continue
       }
-      // MathML that says its TeX (a Markdown formula, ours copied, KaTeX / Wikipedia): the formula; other MathML: its text
+      // MathML is a formula, of the TeX it says (a Markdown formula, ours copied, KaTeX / Wikipedia) or of what it shows;
+      // what cannot be made one is its text
       if (el.tagName.toUpperCase() === 'MATH') {
-        const tex = texAnnotation(el)
-        if (tex !== null) {
-          const math: TexMath = { tex, delim: el.getAttribute('display') === 'block' ? '$$' : '$' }
-          add({ t: 'ref', text: tex.trim(), s: c.sz ? { sz: c.sz } : {}, math }, el)
+        const math = formulaOf(el)
+        if (math) {
+          add({ t: 'ref', text: math.tex.trim(), s: c.sz ? { sz: c.sz } : {}, math }, el)
           continue
         }
       }
@@ -1230,6 +1271,12 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
       parts.push('\n')
       return
     }
+    // (a cell holds no formula: its TeX, between the delimiters that say it is one)
+    const math = tag.toUpperCase() === 'MATH' ? formulaOf(n as HElement) : undefined
+    if (math) {
+      parts.push(math.delim + math.tex.trim() + math.delim)
+      return
+    }
     if (tag === 'TR') {
       if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
       let firstCell = true
@@ -1247,7 +1294,8 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
     }
     const block = PASTED_BLOCK.has(tag)
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
-    for (const k of Array.from(n.childNodes)) walk(k, depth + 1, pre || tag === 'PRE')
+    const twice = formulaPictures(n.childNodes)
+    for (const k of Array.from(n.childNodes)) if (!twice?.pictures.has(k)) walk(k, depth + 1, pre || tag === 'PRE')
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
   }
   for (const k of Array.from(root.childNodes)) walk(k, 0, false)
@@ -1468,7 +1516,9 @@ export function parseHtml(html: string, file = false): LElement {
     el.parent = top()
     el.parent.childNodes.push(el)
     // nested deeper than a browser's own parser allows: what follows stays at this depth
-    if (!VOID.has(tag) && stack.length < MAX_HTML_DEPTH) stack.push(el)
+    // (in MathML `<mspace/>` is all of the element, as a browser reads it)
+    const closedAtOnce = attrText.endsWith('/') && (tag === 'MATH' || stack.some((x) => x.tagName === 'MATH'))
+    if (!VOID.has(tag) && !closedAtOnce && stack.length < MAX_HTML_DEPTH) stack.push(el)
     return el
   }
   const n = html.length

@@ -3,6 +3,7 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { sizeOf, styleOf } from './border-lines'
 import { fitControls } from './control-kinds'
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { fixMoves, hasMoves } from './moves'
@@ -2276,6 +2277,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 }
                 // (the cut of the old picture says nothing of the new one)
                 if (run.rid && l === 'blipFill' && !replaced) removeKids(n, 'srcRect')
+                // (a share of the page would win over the size given here, in Word too)
+                if (cx && cy && l === 'anchor') n.c = n.c.filter((c) => !saysShare(c))
                 if (cx && cy && !several && (l === 'extent' || (!group && l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
@@ -2442,6 +2445,8 @@ const SLOT_RE = /\u0001(\d+)\u0001/g
 function keepPara(doc: DocxDocument, pid: number, x: { xml: string; read: boolean; sect: number | undefined }) {
   if (x.read) doc.genXml.delete(pid)
   else doc.genXml.set(pid, x.xml)
+  if (!x.read && x.sect !== undefined) doc.genSect.set(pid, x.sect)
+  else doc.genSect.delete(pid)
   if (x.read && x.sect !== ownSect(doc, pid)) doc.sectFrom.set(pid, x.sect)
   else doc.sectFrom.delete(pid)
 }
@@ -2891,6 +2896,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     if (listPids.includes(pid)) continue
     doc.genXml.delete(pid)
     doc.sectFrom.delete(pid)
+    doc.genSect.delete(pid)
   }
 
   const { item, ord } = at
@@ -3244,16 +3250,23 @@ export async function addLink(doc: DocxDocument, url: string): Promise<string> {
 
 // ---------------------------------------------------------------- tables
 
-const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', dashed: 'dashed', dotted: 'dotted', double: 'double' })
+// (a name of the model that is not one of CSS is Word's own)
+const CSS_TO_LINE: Record<string, string> = dict({ solid: 'single', ridge: 'threeDEmboss', groove: 'threeDEngrave' })
 
 /** a border element from a CSS line ('0.5pt solid #000000', 'none') */
 export function borderXml(W: string, side: string, css: string): string {
   const m = /^([\d.]+)pt\s+(\w+)\s+(#[0-9a-fA-F]{6}|\w+)/.exec(css.trim())
   if (!m || css.trim() === 'none') return `<${W}${side} ${W}val="nil"/>`
-  const sz = Math.max(2, Math.min(96, Math.round(Number(m[1]) * 8)))
+  const style = styleOf(CSS_TO_LINE[m[2]] ?? m[2])
+  // (the CSS width is that of the whole border, w:sz that of one of its lines)
+  const sz = Math.max(2, Math.min(96, Math.round(sizeOf(style, Number(m[1])) * 8)))
   const color = m[3].startsWith('#') ? m[3].slice(1).toUpperCase() : 'auto'
-  return `<${W}${side} ${W}val="${CSS_TO_LINE[m[2]] ?? 'single'}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
+  return `<${W}${side} ${W}val="${style === 'solid' ? 'single' : style}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
+
+/** whether a child of a `wp:anchor` says its size as a share of the page: `wp14:sizeRelH`, `sizeRelV`, or a choice of them */
+const saysShare = (c: RChild): boolean =>
+  isNode(c) && (/^sizeRel[HV]$/.test(local(c.q)) || (local(c.q) === 'AlternateContent' && kidsOf(c).every((branch) => kidsOf(branch).every(saysShare))))
 
 /** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
@@ -5126,19 +5139,52 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
 }
 
 /** references to the headers / footers the editor created, and "different first page", in every section */
+/** puts the header / footer reference `node` in `sect`, unless it has one of its kind */
+function addRef(sect: RNode, tag: string, type: string, node: RNode) {
+  const W = prefixOf(sect.q)
+  if (sect.c.some((c) => isNode(c) && local(c.q) === tag && (getAttr(c, W + 'type') ?? 'default') === type)) return
+  // references come first, headers before footers
+  const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
+  if (at < 0) sect.c.push(node)
+  else sect.c.splice(at, 0, node)
+  sect.self = false
+}
+
+/**
+ * A section without a header or footer of a kind has the one of the section before it. Where the breaks at the start of
+ * the file were deleted, the section that is first now gets the ones it had from them.
+ */
+function keptHeaders(body: string, doc: DocxDocument): string {
+  // the first break left, by the paragraph of the file it is from, as `sectionsOf` tells it
+  let left: number | undefined
+  for (const id of doc.order()) {
+    left = doc.genXml.has(id) ? doc.genSect.get(id) : doc.sectFrom.has(id) ? doc.sectFrom.get(id) : ownSect(doc, id)
+    if (left !== undefined) break
+  }
+  const refs = new Map<string, [tag: string, type: string, node: RNode]>()
+  for (const pid of doc.sectPids) {
+    if (pid === left) break
+    for (const c of sectOf(doc, pid)?.c ?? [])
+      if (isNode(c) && /^(header|footer)Reference$/.test(local(c.q))) {
+        const type = getAttr(c, prefixOf(c.q) + 'type') ?? 'default'
+        refs.set(`${local(c.q)} ${type}`, [local(c.q), type, c])
+      }
+  }
+  if (!refs.size) return body
+  let done = false
+  return rewriteSects(body, (sect) => {
+    if (done) return
+    done = true
+    for (const [tag, type, node] of refs.values()) addRef(sect, tag, type, clone(node))
+  })
+}
+
 function applyHF(sect: RNode, doc: DocxDocument) {
   const W = prefixOf(sect.q)
   for (const [k, rid] of doc.hfNew) {
     const tag = isFooter(k) ? 'footerReference' : 'headerReference'
     const type = hfType(k)
-    const refs = sect.c.filter((c): c is RNode => isNode(c) && local(c.q) === tag)
-    if (refs.some((r) => (getAttr(r, W + 'type') ?? 'default') === type)) continue
-    const node = el(W + tag, { [W + 'type']: type, 'r:id': rid })
-    // references come first, headers before footers
-    const at = sect.c.findIndex((c) => isNode(c) && (tag === 'headerReference' ? local(c.q) !== 'headerReference' : !['headerReference', 'footerReference'].includes(local(c.q))))
-    if (at < 0) sect.c.push(node)
-    else sect.c.splice(at, 0, node)
-    sect.self = false
+    addRef(sect, tag, type, el(W + tag, { [W + 'type']: type, 'r:id': rid }))
   }
   if (doc.titlePgSet !== undefined) setOrdered(sect, doc.titlePgSet ? el(W + 'titlePg') : undefined, 'titlePg', SECT_ORDER)
 }
@@ -5592,6 +5638,7 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
     const lost = [...comments.inBody].some((id) => !fixed.found.has(id))
     if (comments.dirty || lost) files = docxCommentFiles(comments, num, fixed.found)
   }
+  if (body !== undefined && doc.sectPids.size) body = keptHeaders(body, doc)
   // section properties are rebuilt from the file as opened on every save: the package's main part may hold a
   // previous save's, and a change undone since must not stay in it
   if (doc.sectTouched || doc.settled) body ??= doc.prefix + doc.items.join('') + doc.suffix

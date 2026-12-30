@@ -320,6 +320,11 @@
  *   show: of formulas and of what is typed, and anew when a format changes. A copy of before keeps every digit. And a
  *   `clear` by the Delete key (`checks`) unticks checkboxes, or takes them away with their format: a copy of before
  *   empties the cells and keeps the boxes.
+ * - 132: a section break of a document is deleted with what is around it. A copy of before would save the section that
+ *   is first then without the headers it had from the breaks that went. Nor would it save the same after a picture with
+ *   a size as a share of the page is resized (the share stays in its file), or a border of several lines is set.
+ *   An HTML file (or one a document holds whole) with MathML that says no TeX is read with a formula there, where a
+ *   copy of before reads text, and one that writes its formulas twice is read without the second writing.
  * - 134: a change of a table says what it found (`was` of `blocks`, see docx.ts), and is put together with what others changed
  *   of the table meanwhile: a copy of before takes the whole table as the change left it.
  * - 135: text of a slide is put together by paragraph and within it: a text edit says what it was made of (`was`), and a

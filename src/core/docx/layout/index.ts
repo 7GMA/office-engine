@@ -3,6 +3,8 @@
  * host's font files (`FontBook`), its lines and pages broken by the library itself (`para.ts`, `flow.ts`), so page
  * numbers do not depend on the browser that shows it.
  */
+import { fitBlocks, fitBody } from '../rel-size'
+import { sectionsOf } from '../sections'
 import type { FontBook } from '../../font/book'
 import { imageLoader } from '../../draw/image'
 import { IDENTITY, multiply, parseColor, rectPath, rotate, translate } from '../../draw/path'
@@ -59,7 +61,15 @@ export async function readDocx(doc: DocxDocument): Promise<FlowInput> {
   // (a field the file never ends: its text goes as written)
   doc.unfield(blocks)
   const notes = { foot: await doc.notes('foot'), end: await doc.notes('end') }
-  return { blocks, meta: meta!, hf: (id) => doc.headerFooter(id), notes }
+  // (sizes said as a share of the page are made of the page of their section)
+  const sections = sectionsOf(blocks, meta!)
+  fitBody(blocks, sections)
+  const hf = async (id: string) => {
+    const part = await doc.headerFooter(id)
+    const sec = sections.find((s) => Object.values(s.hf).includes(id))
+    return part && sec ? fitBlocks(part, sec.page) : part
+  }
+  return { blocks, meta: meta!, hf, notes }
 }
 
 /** Lays a document out as pages. */
