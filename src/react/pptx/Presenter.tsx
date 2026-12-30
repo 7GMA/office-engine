@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PresentationMeta, ShowJump } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { SlideSlot } from './PptxView'
@@ -47,6 +47,9 @@ interface Show {
   blank: 'black' | 'white' | null
 }
 
+/** a show that was closed is leaving full screen */
+let leaving: Promise<void> | undefined
+
 /**
  * Full-screen slideshow, with PowerPoint's controls: ←/→/Space/PageUp/PageDown/Home/End, a number and Enter, B / W for a
  * black / white screen, click = next or what the link clicked says, wheel, swipe and buttons, Esc = exit.
@@ -94,16 +97,28 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
 
   const fullScreen = () => {
     const el = ref.current
-    if (el && document.fullscreenElement !== el) el.requestFullscreen?.().catch(() => {})
+    if (leaving) return void leaving.then(fullScreen)
+    if (el?.isConnected && document.fullscreenElement !== el) el.requestFullscreen?.().catch(() => {})
   }
+  // (while the show is still in the page: the browser takes a moment to leave, and would take the next show along)
+  useLayoutEffect(() => () => {
+    if (!document.fullscreenElement) return
+    const out = (leaving = document.exitFullscreen().catch(() => {}).then(() => {
+      if (leaving === out) leaving = undefined
+    }))
+  }, [])
   useEffect(() => {
     ref.current?.focus()
     fullScreen()
     const resize = () => setVw({ w: window.innerWidth, h: window.innerHeight })
     // (a browser leaves full screen to open a link in a new tab: the show goes on, as PowerPoint's does)
     // (no time limit: the event may come only when the user is back from the new tab and this one is drawn again)
+    // (the event of the show before this one: it left full screen, this one was not in it yet)
+    let full = false
     const exitFs = () => {
-      if (document.fullscreenElement) return
+      if (document.fullscreenElement) full = true
+      if (document.fullscreenElement || !full) return
+      full = false
       if (left.current) left.current = false
       else closeRef.current()
     }
@@ -113,7 +128,6 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
       clearTimeout(sleep.current)
       window.removeEventListener('resize', resize)
       document.removeEventListener('fullscreenchange', exitFs)
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
