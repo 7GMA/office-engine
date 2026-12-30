@@ -134,14 +134,15 @@ const ERRORS = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/
 
 /**
  * An OpenFormula formula in Excel syntax (no leading "="); undefined when it isn't one we can read.
- * `sheetName` maps sheet names (some are renamed to fit Excel's rules).
+ * `sheetName` maps sheet names (some are renamed to fit Excel's rules); `block` says whether a name of the workbook
+ * stands for cells of several rows and columns.
  */
-export function excelFormula(src: string, sheetName?: (s: string) => string): string | undefined {
-  const f = translated(src, sheetName)
+export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false): string | undefined {
+  const f = translated(src, sheetName, block)
   return f === undefined ? undefined : foreignFormula(f)
 }
 
-function translated(src: string, sheetName?: (s: string) => string): string | undefined {
+function translated(src: string, sheetName: ((s: string) => string) | undefined, block: (name: string) => boolean): string | undefined {
   let f = src.trim()
   const ns = /^([a-z][\w-]*):(?==)/i.exec(f)
   if (ns) {
@@ -158,6 +159,8 @@ function translated(src: string, sheetName?: (s: string) => string): string | un
   let paren = 0
   // arguments being written (where each starts), for LibreOffice's infix AND / OR: "(a)AND(b)" → "AND((a),(b))"
   const args: number[] = [0]
+  // the calls being written: which function, where its arguments start, and where each ended so far
+  const calls: { name: string; from: number; ends: number[] }[] = []
   const close = () => {
     const start = args[args.length - 1]
     if (out.includes('\u0001', start)) out = out.slice(0, start) + infix(out.slice(start))
@@ -196,6 +199,7 @@ function translated(src: string, sheetName?: (s: string) => string): string | un
       i++
     } else if (c === ';') {
       if (!array) close()
+      if (!array) calls[calls.length - 1]?.ends.push(out.length)
       out += ','
       if (!array) args[args.length - 1] = out.length
       i++
@@ -210,13 +214,18 @@ function translated(src: string, sheetName?: (s: string) => string): string | un
       i++
     } else if (c === '(') {
       paren++
+      const name = /[\w.]*$/.exec(out.slice(-6))![0]
       out += c
       args.push(out.length)
+      calls.push({ name, from: out.length, ends: [] })
       i++
     } else if (c === ')') {
       paren--
       close()
       if (args.length > 1) args.pop()
+      const call = calls.pop()
+      // the whole row, which OpenFormula gives for a row number alone: Excel wants the column number said, 0 for all
+      if (call?.name === 'INDEX' && call.ends.length === 1 && indexesBlock(out.slice(call.from, call.ends[0]), block)) out += ',0'
       out += c
       i++
     } else if (c === ' ' || c === '\n' || c === '\r' || c === '\t' || c === '\u00a0') {
@@ -256,6 +265,23 @@ function translated(src: string, sheetName?: (s: string) => string): string | un
   if (paren !== 0) return undefined
   close()
   return out
+}
+
+/** whether a reference in Excel syntax is a range of several rows and several columns */
+export function isBlock(arg: string): boolean {
+  const m = /^(?:.*!)?\$?([A-Z]*)\$?(\d*):\$?([A-Z]*)\$?(\d*)$/.exec(arg)
+  return !!m && (m[1] !== m[3] || !m[1]) && (m[2] !== m[4] || !m[2])
+}
+
+const AREA = "(?:(?:'(?:[^']|'')+'|[\\w.:\\u00c0-\\uffff]+)!)?[$\\w.\\\\\\u00c0-\\uffff]+(?::[$\\w]+)?"
+const AREAS = new RegExp(`^(${AREA})(?:,${AREA})*$`)
+
+/** whether an argument of INDEX, as written, is cells of several rows and columns: a range or a name, also in brackets; of several areas the first counts */
+function indexesBlock(arg: string, block: (name: string) => boolean): boolean {
+  let s = arg
+  while (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1)
+  const first = AREAS.exec(s)?.[1]
+  return first !== undefined && (isBlock(first) || block(first))
 }
 
 /** "a\u0001AND\u0001b\u0001AND\u0001c" → "AND(a,b,c)" (mixed operators nest from the left) */

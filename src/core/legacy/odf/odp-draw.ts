@@ -96,7 +96,10 @@ export class Drawer {
   private nv(tag: string, el: ONode | undefined, kind: string, extra: string, ph?: string): string {
     const id = ++this.env.ids.n
     const name = el?.attrs['draw:name'] || `${kind} ${id}`
-    return `<p:nv${tag}Pr><p:cNvPr id="${id}" name="${escAttr(name)}"${el ? descrOf(el) : ''}/>${extra}<p:nvPr>${ph ?? ''}</p:nvPr></p:nv${tag}Pr>`
+    // LibreOffice writes the visibility of a shape as drawooo:display; keep the shape in the file, hidden
+    const display = el?.attrs['drawooo:display']
+    const hidden = display === 'none' || display === 'printer' ? ' hidden="1"' : ''
+    return `<p:nv${tag}Pr><p:cNvPr id="${id}" name="${escAttr(name)}"${el ? descrOf(el) : ''}${hidden}/>${extra}<p:nvPr>${ph ?? ''}</p:nvPr></p:nv${tag}Pr>`
   }
 
   /** the drawings of a page (or group), back to front */
@@ -139,6 +142,9 @@ export class Drawer {
       case 'draw:a': {
         // a linked drawing: the drawing itself
         const inner = children(el).find((k) => k.name.startsWith('draw:'))
+        const display = el.attrs['drawooo:display']
+        if (inner && (display === 'none' || display === 'printer'))
+          return this.drawable({ ...inner, attrs: { ...inner.attrs, 'drawooo:display': display } }, nest + 1)
         return inner ? this.drawable(inner, nest + 1) : undefined
       }
       default:
