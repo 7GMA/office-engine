@@ -943,6 +943,86 @@ describe('pie of pie and bar of pie', () => {
   })
 })
 
+describe('labels of a date axis that need more than a line (#1290)', () => {
+  const serial = (y: number, month: number, day = 1) => Date.UTC(y, month, day) / 86_400_000 + 25_569
+  const year = Array.from({ length: 12 }, (_, k) => serial(2026, k))
+  const dated = (dates: number[], format: string, o: { tag?: string; extra?: string; layout?: string; values?: number[] } = {}) =>
+    chart((o.layout ?? '') + line(ser(0, 'Alpha', dates.map((_, k) => o.values?.[k] ?? k + 1), { cats: nums(dates, format) })) + axis(o.tag ?? 'dateAx', 1, 2, 'b', `<c:numFmt formatCode="${format}" sourceLinked="0"/>${o.extra ?? ''}`) + axis('valAx', 2, 1, 'l'))
+  /** the labels under the plot, line by line */
+  const labels = (svg: string) => [...svg.matchAll(/<text x="([-\d.]+)" y="([-\d.]+)"[^>]* font-size="([\d.]+)"[^>]* text-anchor="middle"[^>]*>([^<]*)</g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), w: textWidth(m[4], Number(m[3])), text: m[4] }))
+  /** by how much two of them in one line are over each other, at the worst place */
+  const over = (svg: string) => {
+    const l = labels(svg)
+    return Math.max(-1, ...l.flatMap((a, k) => l.slice(k + 1).filter((b) => b.y === a.y).map((b) => (a.w + b.w) / 2 - Math.abs(a.x - b.x))))
+  }
+
+  test('they take two lines, as those of a text axis do', async () => {
+    for (const format of ['mmm yyyy', 'mmm yy']) {
+      const dates = labels(await draw(dated(year, format), 560, 280))
+      expect(dates.map((t) => t.text).slice(0, 4)).toEqual(['Jan', format === 'mmm yy' ? '26' : '2026', 'Feb', format === 'mmm yy' ? '26' : '2026'])
+      expect(over(await draw(dated(year, format), 560, 280))).toBeLessThan(0)
+      expect(dates).toEqual(labels(await draw(dated(year, format, { tag: 'catAx' }), 560, 280)))
+    }
+  })
+
+  test('on an axis of days, and with a major unit, only those that have room are drawn', async () => {
+    const days = await draw(dated(year, 'mmm yyyy', { extra: '<c:baseTimeUnit val="days"/>' }), 560, 280)
+    expect(over(days)).toBeLessThan(0)
+    expect(labels(days).map((t) => t.text).filter((t) => t !== '2026')).toEqual(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])
+    const weeks = await draw(dated(year, 'd mmm', { extra: '<c:baseTimeUnit val="days"/><c:majorUnit val="7"/><c:majorTimeUnit val="days"/>' }), 560, 280)
+    expect(over(weeks)).toBeLessThan(0)
+    expect(labels(weeks).length).toBeGreaterThan(5)
+  })
+
+  test('where the major unit leaves room for one line they take one, and the plot gets the other', async () => {
+    const quarters = await draw(dated(year, 'mmm yyyy', { extra: '<c:majorUnit val="3"/><c:majorTimeUnit val="months"/>' }), 560, 280)
+    expect(labels(quarters).map((t) => t.text)).toEqual(['Jan 2026', 'Apr 2026', 'Jul 2026', 'Oct 2026'])
+    expect(labels(quarters)[0].y).toBeGreaterThan(labels(await draw(dated(year, 'mmm yyyy'), 560, 280))[0].y)
+  })
+
+  test('a date between the points with a longer name than theirs has room too', async () => {
+    const svg = await draw(dated([serial(2026, 4), serial(2027, 1)], 'mmmm yyyy'), 520, 280)
+    expect(labels(svg).map((t) => t.text)).toEqual(['May 2026', 'August 2026', 'November 2026', 'February 2027'])
+    expect(over(svg)).toBeLessThanOrEqual(0)
+    // (February is shorter than May is wide, but these two are no neighbors: no label is taken away for them)
+    const months = await draw(dated([0, 3, 6, 9, 12].map((k) => serial(2020, k)), 'mmm', { extra: '<c:baseTimeUnit val="days"/>' }), 350, 200)
+    expect(labels(months).map((t) => t.text)).toEqual(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan'])
+  })
+
+  test('a major unit shorter than what the axis counts in gives one label for each', async () => {
+    const years = Array.from({ length: 8 }, (_, k) => serial(2020 + k, 10))
+    for (const format of ['yyyy', 'd mmm yyyy']) {
+      const svg = await draw(dated(years, format, { extra: '<c:majorUnit val="1"/><c:majorTimeUnit val="months"/>' }), 760, 280)
+      expect(labels(svg).filter((t) => /20/.test(t.text))).toHaveLength(8)
+      expect(over(svg)).toBeLessThan(0)
+    }
+  })
+
+  test('no two are over each other, in 200 charts of any dates, formats and sizes', async () => {
+    let state = 1290
+    // (mulberry32)
+    const random = () => {
+      state = (state + 0x6d2b79f5) | 0
+      let t = Math.imul(state ^ (state >>> 15), 1 | state)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
+    }
+    const pick = <T>(xs: T[]) => xs[Math.floor(random() * xs.length)]
+    const [formats, sizes] = [['mmm yyyy', 'mmmm yy', 'd mmm yyyy', 'd. mmmm'], [200, 480, 700]]
+    let lines = 0
+    for (let k = 0; k < 200; k++) {
+      const [from, step, n] = [Math.floor(random() * 12), pick([1, 7, 31, 365]), pick([2, 5, 12, 24])]
+      const dates = Array.from({ length: n }, (_, i) => (step === 31 ? serial(2026, from + i) : serial(2026, from, 1 + i * step)))
+      const extra = pick(['', '', '<c:baseTimeUnit val="days"/>', '<c:majorUnit val="2"/><c:majorTimeUnit val="months"/>'])
+      const layout = pick(['', '', '<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="0.1"/><c:y val="0.1"/><c:w val="0.4"/><c:h val="0.6"/></c:manualLayout></c:layout>'])
+      const svg = await draw(dated(dates, pick(formats), { extra, layout, values: dates.map(() => pick([5, 5e9])) }), pick(sizes), pick([160, 280]))
+      expect(over(svg)).toBeLessThanOrEqual(0.55)
+      if (new Set(labels(svg).map((t) => t.y)).size > 1) lines++
+    }
+    expect(lines).toBeGreaterThan(10)
+  })
+})
+
 describe('the steps of a date axis left to Excel', () => {
   const labels = async (dates: number[], extra = '') => {
     const s = ser(0, 'Alpha', dates.map((_, k) => k + 1), { cats: nums(dates, 'd-mmm-yy') })
