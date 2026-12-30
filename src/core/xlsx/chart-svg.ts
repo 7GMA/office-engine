@@ -1302,7 +1302,7 @@ function drawLines(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo
         if (m.blanks !== 'span' || s.values[k] !== null) runs.push([])
       } else runs[runs.length - 1].push({ x: catMid(k), y: valPos(p, v) })
     }
-    if (s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, s.smooth), linePaint(s.line))
+    if (s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, !!s.smooth), linePaint(s.line))
     vals.forEach((v, k) => {
       if (v === null) return
       const x = catMid(k)
@@ -1357,7 +1357,8 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
       pts.push(pt)
       runs[runs.length - 1].push(pt)
     })
-    const smooth = s.smooth || g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker'
+    // the series' own word, over the chart's style
+    const smooth = s.smooth ?? (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')
     if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, smooth), linePaint(s.line))
     pts.forEach((pt) => {
       if (s.marker && markerShown(pt.k)) marker(svg, pt.x, pt.y, s.marker)
