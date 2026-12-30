@@ -20,6 +20,7 @@ import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type 
 import { monthSeries, nameIndex, textSeries } from './series'
 import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
+import { ofDateColumn, withTime } from '../date-columns'
 import { countsOn, dateSyntax, DURATION, readDateTime, serialFrom1904, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
@@ -523,6 +524,8 @@ interface InputContext {
   year: number
   /** what a formula typed here is read with */
   book?: Book
+  /** the format is one of a column of dates of a text file: what is typed and is no such date is not shown as one */
+  column?: boolean
 }
 
 /** `SetOptions` of a shared edit: `given`, its inputs say what they were read as where they were typed */
@@ -818,6 +821,10 @@ function writes(text: string, v: number): boolean {
 /** a duration of a day or more (`want`: the format it is typed as) in a cell of format `fmt`, which would show it as a time of day or a date */
 const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFormat(fmt) && !countsOn(fmt)
 
+/** the format of a date or a time typed (as `typed`) into a column of dates of the format `fmt`, where that one does not show it */
+const besideColumn = (typed: string, fmt: string): string | undefined =>
+  !/[yd]/.test(typed) ? typed : /h/.test(typed) ? withTime(fmt, typed.includes('s')) : undefined
+
 /**
  * The cell for what was typed. `want`: the number format to give a cell that has none, so that what was typed as a
  * date or a percentage shows as one (as Excel does). `quote`: it was typed after an apostrophe (`quotePrefix`).
@@ -834,7 +841,8 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
     return f === undefined ? { e: [T_STR, input, style] } : { e: [T_STR, '=' + f, style], f }
   }
   const t = input.trim()
-  const general = !ctx.fmt || /^general$/i.test(ctx.fmt)
+  const general = !ctx.fmt || /^general$/i.test(ctx.fmt) || ctx.column
+  const plain = ctx.column ? 'General' : undefined
   // "+A1+B1", "-A1", "@SUM(A1:A3)": a formula as a numeric keypad (or Lotus) starts one. Only what reads a cell or
   // calls a function: "-5" is a number, "- item" and "+84 912 345 678" are text.
   // ("-5:00" is an offset from a time, not the rows 5 to 0)
@@ -851,22 +859,22 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style] }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style], want: plain }
   if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (n && unsure(n, ctx)) return { e: [T_STR, input, style] }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
-  if (n) return { e: [T_NUM, n.value, style], want: general ? amountFormat(n) : undefined }
+  if (n) return { e: [T_NUM, n.value, style], want: general ? (amountFormat(n) ?? plain) : undefined }
   if (ctx.year !== 0) {
     const other = cellNumber(t, ctx)
-    if (other) return { e: [T_NUM, other.value, style], want: general ? other.fmt : undefined }
+    if (other) return { e: [T_NUM, other.value, style], want: general ? (other.fmt ?? plain) : undefined }
   }
   // A date typed is a date whatever number format the cell has, and the cell then shows it as one (Excel stores the
   // date there too). A file's field is one only where the cell already takes it. Two numbers without a year are no
   // day in such a cell ("1/2" there is a half: `cellNumber`): a day is written with its year or its month's name.
-  const dated = !general && isDateFormat(ctx.fmt)
+  const dated = isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
+    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }
@@ -2490,7 +2498,7 @@ export class XlsxEditor {
         continue
       }
       const st = getEntry(d, x.r, x.c)?.[2] ?? this.lockStyleAt(d, x.r, x.c)
-      const ctx = this.inputContext(st, opts)
+      const ctx = this.inputContext(st, opts, d)
       const p = written(x, st, ctx.fmt) ?? (await this.typedInput(sheet, d, x.r, x.c, x.input, st, ctx, lists))
       const { value, ...cell } = x
       // (a format is of a formula, or of the number that came with it: not of a text that reads as one)
@@ -2501,6 +2509,8 @@ export class XlsxEditor {
         ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
         // (a formula's format is that of the cells it reads here)
         ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f, opts.locale) ?? '' } : {}),
+        // (and that of what is no date of its column takes the place of the column's)
+        ...(ctx.column && value === undefined && p.f === undefined && p.want ? { fmt: p.want } : {}),
       })
     }
     return out
@@ -2617,8 +2627,10 @@ export class XlsxEditor {
     return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
-  private inputContext(st: number, opts: SetOptions): InputContext {
-    return { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
+  /** `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`) */
+  private inputContext(st: number, opts: SetOptions, d?: SheetData): InputContext {
+    const fmt = this.wb.styles.xfs[st]?.numFmt ?? ''
+    return { fmt, ...(d && (d.form ?? this.wb.form) && ofDateColumn(fmt) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -2869,7 +2881,7 @@ export class XlsxEditor {
       }
       else if (!opts.given && written(x, st, xfs[st]?.numFmt ?? '')) p = written(x, st, xfs[st]?.numFmt ?? '')!
       else {
-        const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts)
+        const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts, opts.given ? undefined : d)
         // (a replacement and an older version's edit are read as before: no list is asked)
         p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
       }

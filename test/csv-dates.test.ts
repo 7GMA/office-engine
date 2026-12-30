@@ -7,6 +7,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { parseCsv, rowsToXlsx } from '../src/core/convert'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
+import { dateOrderOf } from '../src/core/xlsx/typed-date'
 import { book, rows } from './xlsx-builder'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -388,5 +389,90 @@ describe('rooms', () => {
     join({ rev: OPS_REV, needs: DATES_REV, init: true })
     await sleep(20)
     expect(said.at(-1).t).toBe('error')
+  })
+})
+
+describe('the order that the start of the file does not say', () => {
+  const day = (i: number, order: Order) => {
+    const [d, m] = [String(1 + Math.floor(i / 200)).padStart(2, '0'), '03']
+    return order === 'dmy' ? `${d}/${m}/2026` : `${m}/${d}/2026`
+  }
+  // (sorted by day, 200 rows a day: the first 64 KB are of its first days)
+  const log = (order: Order, days = 28) => `n,when,what\n${Array.from({ length: days * 200 }, (_, i) => `${i},${day(i, order)},"some text, of a length"\n`).join('')}`
+  test('is that of its dates further down, whatever the reader has', async () => {
+    for (const order of ['dmy', 'mdy'] as const) {
+      const src = log(order)
+      expect(src.slice(0, 1 << 16)).not.toMatch(/\b1[3-9]\/03|03\/1[3-9]/)
+      for (const reader of [undefined, 'dmy', 'mdy'] as const) {
+        const got = await every(src, reader)
+        expect(got.open.info.dateColumns).toBe('file')
+        for (const i of [0, 2399, 5599]) expect(got.values[i + 1][1]).toBe(serial(2026, 3, 1 + Math.floor(i / 200)))
+      }
+    }
+  })
+  test('in UTF-16 too, and read by pages', async () => {
+    const src = log('dmy')
+    const bytes = new Uint8Array(Buffer.from(`\ufeff${src}`, 'utf16le'))
+    const e = new Engine(() => {})
+    await e.open(bytes, { name: 'a.csv', dateOrder: 'mdy', residentCells: 3000, pageRows: 256 })
+    await loaded(e, 0)
+    expect((await shown(e, 0, 400, 402)).map((r) => r[1])).toEqual(['02/03/2026', '03/03/2026'])
+    await e.call('xlsx.set', [0, [{ r: 0, c: 4, input: '=MONTH(B402)' }], {}])
+    expect((await shown(e, 0, 0, 1))[0].at(-1)).toBe('3')
+  })
+  test('both orders further down leave it as text, and a list of few days is the reader’s', async () => {
+    const mixed = log('dmy') + '1,03/28/2026,x\n'
+    expect((await opened(mixed, { dateOrder: 'mdy' })).info.dateColumns).toBeUndefined()
+    expect((await opened(log('dmy', 11))).info.dateColumns).toBeUndefined()
+    expect((await opened(log('dmy', 11), { dateOrder: 'dmy' })).info.dateColumns).toBe('order')
+  })
+  test('a locale that writes the year first says nothing', () => {
+    expect(['en-US', 'en-GB', 'vi-VN', 'de-DE', 'ja-JP', 'sv-SE', undefined].map(dateOrderOf)).toEqual(['mdy', 'dmy', 'dmy', 'dmy', undefined, undefined, undefined])
+  })
+  test('versions between points do not say it of another column', async () => {
+    for (const os of [['10.15.24', '11.16.24'], ['2.15.2024', '2.16.2024'], ['22.04.15', '22.10.15']]) {
+      const src = `os,when\n${os[0]},05/12/2026\n${os[1]},01/02/2026\n`
+      expect((await every(src, 'mdy')).values[1][1]).toBe(serial(2026, 5, 12))
+      expect((await every(src, 'dmy')).values[1][1]).toBe(serial(2026, 12, 5))
+      expect((await every(src)).values[1][1]).toBe('05/12/2026')
+    }
+  })
+})
+
+describe('typed into a column of dates', () => {
+  const src = 'a,d\n1,28/11/2026\n2,05/12/2026\n'
+  test('what is no date of its form shows as typed, and is downloaded so', async () => {
+    for (const [typed, out] of [
+      ['1/2/2027 10:30', '01/02/2027 10:30'], ['1/2/2027 10:30:15', '01/02/2027 10:30:15'], ['1/2/2027', '01/02/2027'], ['10:30', '10:30'], ['-5', '-5'], ['3.5', '3.5'], ['50%', '50%'], ['2026', '2026'],
+      ['none', 'none'], ['=1+2', '3'], ['=B2-B2+7', '7'], ['=B2+7', '05/12/2026'],
+    ] as const) {
+      const e = await opened(src)
+      await e.call('xlsx.set', [0, [{ r: 2, c: 1, input: typed }], { locale: 'en-GB' }])
+      const cell = (await shown(e))[2][1]
+      if (!typed.startsWith('=')) expect([typed, cell]).toEqual([typed, out])
+      expect([typed, (await saved(e)).split('\n')[2]]).toEqual([typed, `2,${out}`])
+      await e.call('xlsx.undo', [])
+      expect(await saved(e)).toBe(src)
+    }
+  })
+  test('in a room, on every copy', async () => {
+    const hub = new CollabHub()
+    const join = async () => {
+      const client = await DocumentClient.open(new Blob([src]), { name: 't.csv', worker: false } as any)
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub), room: 'r', user: { name: 'A' } }) }
+    }
+    const all = [await join(), await join()]
+    for (const x of all) await x.client.call('xlsx.load', 0)
+    const settled = async () => {
+      for (let i = 0; i < 200; i++) {
+        await sleep(5)
+        if (all.every((x) => x.collab.pending === 0 && x.collab.status === 'live') && new Set(all.map((x) => x.collab.session.rev)).size === 1) return
+      }
+    }
+    await settled()
+    await all[0].client.call('xlsx.set', 0, [{ r: 1, c: 1, input: '10:30' }, { r: 2, c: 1, input: '50%' }], { locale: 'en-GB' })
+    await settled()
+    for (const x of all) expect(((await x.client.call('xlsx.block', 0, 0, 3)) as any).rows.map((r: any) => r.cells[1][1])).toEqual(['d', '10:30', '50%'])
+    for (const x of all) x.collab.close()
   })
 })

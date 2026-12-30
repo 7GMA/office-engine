@@ -498,13 +498,13 @@ Document content stays in its original language. Default new sheet names, the au
 
 ### Dates of a text file
 
-A column of dates of a CSV or TSV file opens as dates ([Features](features.md#csv-text-markdown-html-and-svg)). Where the file itself does not say whether `05/12/2026` begins with the day or the month, the `dateOrder` open parameter does (`'dmy'` or `'mdy'`; also `xlsx.import`'s, and the `date-order` attribute of `<office-viewer>`); without it the column stays text. The viewer, opening a file alone, takes the order of its `locale`.
+A column of dates of a CSV or TSV file opens as dates ([Features](features.md#csv-text-markdown-html-and-svg)). Where the file itself does not say whether `05/12/2026` begins with the day or the month, the `dateOrder` open parameter does (`'dmy'` or `'mdy'`; also `xlsx.import`'s, and the `date-order` attribute of `<office-viewer>`); without it the column stays text. The viewer, opening a file alone, takes the order of its `locale` (none, where that writes the year first).
 
 ```ts
 const doc = await DocumentClient.open(file, { dateOrder: 'dmy' })
 ```
 
-In a room every copy reads the file for itself: give all of them, and the server that [compacts](collaboration.md) it, the same `dateOrder` (or none). The viewer's `locale` is not used there. A file the viewer read in that order is opened again when it is then shared; one edited by then is not, and joining fails with a message to reopen it. A room whose history was made before operations revision 129 does not go on with a file that has columns of dates, as its operations were made on text.
+In a room every copy reads the file for itself: give all of them, and the server that [compacts](collaboration.md) it, the same `dateOrder` (or none). The viewer's `locale` is not used there. A file the viewer read in that order is opened again when it is then shared; one edited by then is not, and joining fails with a message to save a copy and open the document again. A room whose history was made before operations revision 129 does not go on with a file that has columns of dates, as its operations were made on text.
 
 ### Numbers typed in a locale
 

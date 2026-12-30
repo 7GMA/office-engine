@@ -398,6 +398,12 @@ export const fieldSigns = (sep: string, sample: string, cut = false, opts: SignO
   return { decimalComma: comma, pointGroups, dates: dateColumns(rows, pointGroups, FIELD_FORMATS.length, opts) }
 }
 
+/** the rows of a part from the middle of a text file: without the ones it begins and ends in (`end`: it ends with the file) */
+export const rowsWithin = (text: string, sep: string, end: boolean): string[][] => {
+  const at = text.search(/[\r\n]/)
+  return at < 0 ? [] : sampleRows(text.slice(at + 1), sep, !end, Infinity).map((r) => r.fields)
+}
+
 /** how much of a file says which decimal mark it has: the same part for everyone who reads it */
 export const SIGNS_SAMPLE = 1 << 16
 
@@ -662,7 +668,7 @@ export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = fal
   let r = 0
   for (; r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].map((v) => (needsQuotes(v, sep) ? inQuotes(v) : v)).join(sep) + '\n'
   const found = dates && 'formats' in dates ? dates : undefined
-  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : (dates as DateOptions | undefined))
+  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : { ...(dates as DateOptions | undefined), further: rows.slice(r) })
   if (found) signs.dates = found
   return sheetsToXlsx([{ name, rows }], signs.decimalComma, undefined, signs)
 }

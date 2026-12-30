@@ -40,6 +40,10 @@ export interface DateColumns {
 export interface DateOptions {
   /** the order where the file does not say it */
   order?: DateOrder
+  /** rows from further down the file, which say the order of a column whose first dates do not */
+  further?: string[][]
+  /** told that there is such a column: `further` is worth reading */
+  onOpen?: () => void
   /** the workbook counts its days from 1904 */
   date1904?: boolean
 }
@@ -187,6 +191,12 @@ function codesOf(col: DateColumn): string[] {
   })
 }
 
+/** whether `fmt` is written as those of a column of dates are (`codesOf`) */
+export const ofDateColumn = (fmt: string): boolean => /^(?:dd?|mm?|yy(?:yy)?)(\\[-./])(?:dd?|mm?)\1(?:dd?|mm?|yy(?:yy)?)(?: hh?:mm(?::ss)?)?$/.test(fmt)
+
+/** the format `fmt` of a column of dates, with a time of day after it, to the second where `seconds` */
+export const withTime = (fmt: string, seconds: boolean): string => (!fmt.includes(':') ? `${fmt} hh:mm${seconds ? ':ss' : ''}` : seconds && !fmt.includes('ss') ? `${fmt}:ss` : fmt)
+
 /** what people write in a column for "none" */
 const NONE = new Set(['', '-', 'n/a', 'N/A', '#N/A', 'NULL', 'null'])
 
@@ -256,6 +266,17 @@ export function dateColumns(rows: string[][], pointGroups: boolean, after: numbe
   })
 
   const epoch = opts.date1904 ? 24107 : 25569
+  // The first dates of a list sorted by day may all be of the first twelve days of a month: rows further down tell then.
+  for (const [c, s] of seen.entries()) {
+    if (!s?.col || s.no || s.day1 || s.day2 || s.col.yearFirst || s.col.sep === POINT) continue
+    opts.onOpen?.()
+    for (const row of opts.further ?? []) {
+      if (row.length !== full[head].length || !parse(row[c]) || formOf() !== s.form) continue
+      const y = fullYear(P.y, P.short)
+      if (P.a > 12 && !Number.isNaN(serialOf(y, P.b, P.a, epoch))) s.day1 = true
+      if (P.b > 12 && !Number.isNaN(serialOf(y, P.a, P.b, epoch))) s.day2 = true
+    }
+  }
   /** every date of the column is a day of the calendar, read in this order */
   const valid = (s: Seen, dayFirst: boolean) => s.dates.every(([y, a, b]) => !Number.isNaN(serialOf(y, dayFirst ? b : a, dayFirst ? a : b, epoch)))
   const columns: [number, Seen][] = []
@@ -264,7 +285,8 @@ export function dateColumns(rows: string[][], pointGroups: boolean, after: numbe
   })
   /** the orders that columns of this file say themselves */
   const said = new Set<boolean>()
-  for (const [, s] of columns) if ((s.day1 || s.day2) && valid(s, !!s.day1)) said.add(!!s.day1)
+  // (numbers between points say nothing of those between slashes: they may be versions)
+  for (const [, s] of columns) if ((s.day1 || s.day2) && (s.col!.sep !== POINT || s.col!.yearFirst) && valid(s, !!s.day1)) said.add(!!s.day1)
   const out: DateColumns = { cols: [], formats: [], byOrder: false }
   const ids = new Map<string, number>()
   for (const [c, s] of columns) {

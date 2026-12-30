@@ -9,6 +9,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
+import { ofDateColumn, withTime } from '../date-columns'
 import { everyDigit, plainDialect, separated, separatorCheck, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
@@ -2501,6 +2502,13 @@ export class XlsxWorkbook {
     const blobs: Blob[] = []
     let parts: BlobPart[] = []
     let held = 0
+    /** the formats of columns of dates by the cells' styles ('': another) */
+    const dates = new Map<number, string>()
+    const dateColumn = (st: number) => {
+      let code = dates.get(st)
+      if (code === undefined) dates.set(st, (code = ofDateColumn((code = this.styles.xfs[st]?.numFmt ?? '')) ? code : ''))
+      return code
+    }
     /** a letter that is not ASCII was written */
     let letters = false
     const step = d.pages?.size ?? 4096
@@ -2530,6 +2538,14 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
+          // (what the format of a column of dates does not show would be lost: a formula's number that is no date, a
+          // number filled or pasted there)
+          const code = own && number !== undefined ? dateColumn(c[2]) : ''
+          if (code) {
+            const seconds = Math.round(number! * 86400)
+            if (number! < (this.date1904 ? 0 : 61)) out = csvField(c, number, undefined, true, mark)
+            else if (exact && seconds % 86400) out = formatValue(number!, withTime(code, seconds % 60 !== 0), this.date1904, false, signs).text
+          }
           const date = !!form.quotedDates && number !== undefined && this.kindOf(this.styles.xfs[c[2]]?.numFmt ?? '').date
           line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect, date)
         })

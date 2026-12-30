@@ -8,7 +8,7 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { SIGNS_SAMPLE, detectSeparator, fieldForm, fieldFormat, fieldSigns, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
+import { SIGNS_SAMPLE, detectSeparator, fieldForm, fieldFormat, fieldSigns, rowsWithin, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
 import { dateFormat, readDate, type DateColumn, type DateColumns, type DateOrder } from '../date-columns'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import { fileBase } from '../names'
@@ -139,8 +139,35 @@ function separatorOf(imp: DelimitedImport, sample: string, cut: boolean): { sep:
   return directive && sep === directive.sep ? { sep, skipped: directive.next, eol: directive.eol } : { sep, skipped: 0 }
 }
 
+/** how many parts of a file are asked for the order of day and month its start does not say, and how long one is */
+const PARTS = 16
+const PART = 1 << 14
+
+/** the signs of the file whose start reads `sample`, and its columns of dates: the same for everyone who reads it, whole or by pages */
+async function signsOfFile(imp: DelimitedImport, enc: Encoding, total: number, sep: string, sample: string, skip: number): Promise<FieldSigns> {
+  const cut = total - enc.skip > SIGNS_SAMPLE
+  let open = false
+  const opts = { skip, order: imp.dateOrder, date1904: imp.date1904, onOpen: () => (open = true) }
+  const signs = fieldSigns(sep, sample, cut, opts)
+  if (!open || !cut) return signs
+  // (spread over the rest of the file, the last one at its end)
+  const from = enc.skip + SIGNS_SAMPLE
+  const parts = Math.min(PARTS, Math.ceil((total - from) / PART))
+  const decoder = new TextDecoder(enc.label)
+  const further: string[][] = []
+  for (const [start, bytes] of await Promise.all(
+    Array.from({ length: parts }, async (_, i) => {
+      const at = Math.max(from, total - PART - Math.floor(((total - PART - from) * i) / parts))
+      const start = at - ((at - enc.skip) % enc.unit)
+      return [start, await imp.source.read(start, Math.min(PART, total - start))] as const
+    }),
+  ))
+    for (const row of rowsWithin(decoder.decode(bytes), sep, start + bytes.length >= total)) further.push(row)
+  return fieldSigns(sep, sample, cut, { ...opts, further })
+}
+
 /**
- * What is to be told of a file before its rows are read, from its start alone. `anew`: it opens as another table than
+ * What is to be told of a file before its rows are read. `anew`: it opens as another table than
  * before revision 107, with another separator or without its `sep=` line: the history of a room made on the table of
  * before does not fit it (see `CSV_REV`). `dates`: its columns of dates.
  */
@@ -158,7 +185,7 @@ export async function startOf(imp: DelimitedImport): Promise<{ anew: boolean; da
   }
   const cut = total - enc.skip > SIGNS_SAMPLE
   const { sep, skipped } = separatorOf(imp, sample, cut)
-  const { dates } = fieldSigns(sep, sample, cut, { skip: skipped, order: imp.dateOrder, date1904: imp.date1904 })
+  const { dates } = await signsOfFile(imp, enc, total, sep, sample, skipped)
   return { anew: skipped > 0 || sep !== (imp.sep ?? separatorBefore107(sample)), dates }
 }
 
@@ -314,7 +341,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const tell = () => imp.onWarning?.(notes.join(' '))
   const { sep, skipped, eol } = separatorOf(imp, sample, total - enc.skip > SIGNS_SAMPLE)
   const start = enc.skip + skipped * enc.unit
-  d.read = { ...fieldSigns(sep, sample, total - enc.skip > SIGNS_SAMPLE, { skip: skipped, order: imp.dateOrder, date1904: imp.date1904 }), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
+  d.read = { ...(await signsOfFile(imp, enc, total, sep, sample, skipped)), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
   const form = (d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra, d.read.pointGroups ? ',' : '.', !!skipped))
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
   const queue = new ByteQueue(start)
