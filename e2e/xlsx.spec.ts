@@ -2922,6 +2922,9 @@ describe('xlsx pointer positions', () => {
     // a centred dialog (translate(-50%, -50%)): a menu opened at the pointer stays at the pointer, inside the window
     // (a window tall enough for the menu below a cell: it would open upwards otherwise)
     await v.page.setViewportSize({ width: 1280, height: 1900 })
+    // (the window hears of its new size a frame later, and that closes a menu that is open by then)
+    await v.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    await v.page.waitForFunction(() => innerHeight === 1900)
     await setRoot({ position: 'fixed', left: '50%', top: '50%', width: '900px', height: '600px', transform: 'translate(-50%, -50%)', transformOrigin: '' })
     await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-root')!.getBoundingClientRect().width === 900)
     const box = (await v.page.locator('.de-root').boundingBox())!
