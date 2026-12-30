@@ -860,10 +860,6 @@ export class PptxPresentation {
     }
   }
 
-  /**
-   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
-   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
-   */
   private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
   /**
    * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
@@ -886,6 +882,10 @@ export class PptxPresentation {
     return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
   }
 
+  /**
+   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
+   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   */
   async dropFallback(path: string, nodes: RChild[], shape: RNode): Promise<void> {
     const gone = takeFallbacks(rootEl(nodes)!, shape)
     if (!gone.length) return
