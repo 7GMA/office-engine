@@ -24,7 +24,7 @@ test('a paste of 210 formats is taken whole, and said; so is the file saved with
     document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
   }, table(210))
   await v.waitShown('B2', '1 u1')
-  await v.page.getByText('The cells have 210 number formats of their own: Excel opens a file with at most 206').waitFor()
+  await v.page.getByText('The cells have 210 number formats of their own now: Excel opens a file with at most 206').waitFor()
   await v.save()
   await v.page.getByText('The saved file has 210 number formats of its own').waitFor()
   expect(v.errors).toEqual([])

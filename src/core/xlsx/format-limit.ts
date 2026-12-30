@@ -7,13 +7,13 @@ import type { OpcPackage, Rels } from '../opc'
 import { getAttr, kidOf, kidsOf, parseRaw, rootEl, serialize, setAttr, type RNode } from '../raw'
 import { MAX_NUMBER_FORMATS } from './limits'
 
-/** the formats with a number from here on are a workbook's own; the ones below are Excel's */
+/** the formats with a number from here on are a workbook's own; the ones below are Excel's, which a file can say anew: they count, and stay */
 export const FIRST_OWN_FORMAT = 164
 
 const LIMIT = `Excel opens a file with at most ${MAX_NUMBER_FORMATS}, and reports one with more as damaged`
 
 /** told when an edit takes the cells past the limit, and by a save that has to write more */
-export const tooManyFormats = (n: number) => `The cells have ${n.toLocaleString('en-US')} number formats of their own: ${LIMIT}. Undo this, or give more of the cells the same number format.`
+export const tooManyFormats = (n: number) => `The cells have ${n.toLocaleString('en-US')} number formats of their own now: ${LIMIT}. Undo this, or give more of the cells the same number format.`
 export const savedTooMany = (n: number) => `The saved file has ${n.toLocaleString('en-US')} number formats of its own: ${LIMIT}. Give more of the cells the same number format, and save again.`
 
 /** what the parts of a workbook name: styles of cells, rows and columns (`xfs`), number formats by their number (`ids`) */
@@ -57,23 +57,26 @@ export async function fitNumberFormats(pkg: OpcPackage, styles: string | undefin
   const list = root && kidOf(root, 'numFmts')
   if (!root || !list) return undefined
   const idOf = (n: RNode) => Number(getAttr(n, 'numFmtId') ?? 0) || 0
-  const own = kidsOf(list, 'numFmt').filter((f) => idOf(f) >= FIRST_OWN_FORMAT)
-  const over = own.length - MAX_NUMBER_FORMATS
+  const all = kidsOf(list, 'numFmt')
+  const over = all.length - MAX_NUMBER_FORMATS
   if (over <= 0) return undefined
 
   const named: Named = { xfs: new Set([0]), ids: new Set() }
-  const skip = new Set([styles, ...[...main.values()].filter((r) => r.type.endsWith('/sharedStrings')).map((r) => r.target)].map((p) => p.toLowerCase()))
+  const targets = (kind: RegExp) => [...main.values()].filter((r) => !r.external && kind.test(r.type)).map((r) => r.target)
+  const skip = new Set([styles, ...targets(/\/sharedStrings$/)].map((p) => p.toLowerCase()))
+  // (a sheet's part can have another name)
+  const read = new Set([...pkg.paths().filter((p) => /\.xml$/i.test(p)), ...targets(/sheet$/).filter((p) => pkg.has(p))])
   try {
-    for (const path of pkg.paths()) if (/\.xml$/i.test(path) && !skip.has(path.toLowerCase())) await namedBy(pkg, path, named)
+    for (const path of read) if (!skip.has(path.toLowerCase())) await namedBy(pkg, path, named)
   } catch {
     // (a part that cannot be read may name any of them)
-    return own.length
+    return all.length
   }
   for (const xf of kidsOf(kidOf(root, 'cellStyleXfs'), 'xf')) named.ids.add(idOf(xf))
   const xfs = kidsOf(kidOf(root, 'cellXfs'), 'xf')
   for (const i of named.xfs) if (xfs[i]) named.ids.add(idOf(xfs[i]))
 
-  const unused = own.filter((f) => !named.ids.has(idOf(f)))
+  const unused = all.filter((f) => idOf(f) >= FIRST_OWN_FORMAT && !named.ids.has(idOf(f)))
   const gone = new Set(unused.slice(Math.max(0, unused.length - over)))
   if (gone.size) {
     const ids = new Set([...gone].map(idOf))
@@ -82,5 +85,5 @@ export async function fitNumberFormats(pkg: OpcPackage, styles: string | undefin
     for (const xf of xfs) if (ids.has(idOf(xf))) setAttr(xf, 'numFmtId', '0')
     pkg.setPart(styles, serialize(nodes))
   }
-  return own.length - gone.size > MAX_NUMBER_FORMATS ? own.length - gone.size : undefined
+  return over > gone.size ? all.length - gone.size : undefined
 }

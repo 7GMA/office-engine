@@ -78,6 +78,8 @@ export class XlsxCollabWorker {
   /** how many structural operations were applied (also those that move nothing: a sheet added) */
   private epoch = 0
   private paths?: readonly string[]
+  /** the operations of this copy that said they took the cells past the number formats Excel reads */
+  private toldFormats = new Set<string>()
 
   constructor(
     private ed: XlsxEditor,
@@ -239,6 +241,7 @@ export class XlsxCollabWorker {
     } catch (e) {
       keep()
       nowWhole()
+      this.ed.tellFormats(true)
       if (e instanceof SkipOp) return { res: null, rec: null }
       throw e
     } finally {
@@ -252,7 +255,8 @@ export class XlsxCollabWorker {
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
     this.ed.tellCircles(res)
-    if (kind !== 'remote') this.ed.tellFormats(op.t === 'revert')
+    // (once for each operation of this copy: it is made again after those of the others that came before it)
+    if (this.ed.tellFormats(kind === 'remote' || this.toldFormats.has(op.id))) this.toldFormats.add(op.id)
     const ch = this.ed.takeRecord()
     if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()

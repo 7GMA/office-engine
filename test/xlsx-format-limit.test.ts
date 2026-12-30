@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { CollabHub, MemoryTransport, compact, startCollab } from '../src/collab'
 import { DocumentClient } from '../src/core/worker/client'
 import type { Engine } from '../src/core/worker/engine'
+import { XlsxEditor } from '../src/core/xlsx/editor'
 import type { BlockOut, FmtPatch } from '../src/core/xlsx/types'
 import { book, openBook, unzip, type BookSpec } from './xlsx-builder'
 
@@ -43,7 +44,7 @@ const open = async (spec: BookSpec | Blob) => {
   return x
 }
 const plain = { sheets: [{ name: 'S', rows: list(250, (i) => `<row r="${i + 1}"><c r="F${i + 1}"><v>${i}</v></c></row>`) }] }
-const PAST = /^The cells have 207 number formats of their own: Excel opens a file with at most 206, and reports one with more as damaged\. Undo this/
+const PAST = /^The cells have 207 number formats of their own now: Excel opens a file with at most 206, and reports one with more as damaged\. Undo this/
 const SAVED = (n: number) => `The saved file has ${n} number formats of its own: Excel opens a file with at most 206, and reports one with more as damaged. Give more of the cells the same number format, and save again.`
 
 /** a seeded stream of whole numbers under n */
@@ -95,6 +96,54 @@ describe('more number formats than Excel reads', () => {
     const { engine, events } = await open({ sheets: [{ name: 'S', rows: cells(upTo(300)) }], styles: styles(300) })
     const file = await saved((await engine.call('save', [])) as Blob)
     expect([file.count, told(events)]).toEqual([300, [SAVED(300)]])
+  })
+
+  test('of the file itself are not told as the work of an edit', async () => {
+    const { engine, events } = await open({ sheets: [{ name: 'S', rows: cells(upTo(230)) }], styles: styles(230) })
+    await engine.call('xlsx.format', [0, one(0, 0), { b: true } as FmtPatch])
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 1, input: '3/4/2026' }]])
+    await paint(engine, 1)
+    await engine.call('xlsx.undo', [])
+    await engine.call('xlsx.redo', [])
+    expect(told(events)).toEqual([])
+  })
+
+  test('are told each time an edit takes the cells past the limit, also when it was put right by hand before', async () => {
+    const { engine, events } = await open(plain)
+    await paint(engine, MAX)
+    const at = (r: number, patch: FmtPatch) => engine.call('xlsx.format', [0, one(r), patch])
+    for (let k = 1; k <= 3; k++) {
+      // (the same format each time: that of the cell is known already)
+      await at(220, { numFmt: '0" again"' } as FmtPatch)
+      expect(told(events)).toHaveLength(k)
+      await at(221, { numFmt: `0" more${k}"` } as FmtPatch)
+      expect(told(events)).toHaveLength(k)
+      await at(220, { numFmt: '0' } as FmtPatch)
+      if (k < 3) await engine.call('xlsx.set', [0, [{ r: 221, c: 5, input: '' }]])
+      if (k === 1) await engine.call('xlsx.format', [0, one(221), { numFmt: 'General' } as FmtPatch])
+      else await engine.call('xlsx.sheetOp', [0, { op: 'deleteRows', at: 221, n: 1 }])
+    }
+  })
+
+  test('cost nothing where no number format is given: the cells are read for those edits only', async () => {
+    const { engine } = await open({ sheets: [{ name: 'S', rows: cells(upTo(230)) }], styles: styles(230) })
+    const proto = XlsxEditor.prototype as unknown as { usedFormats(): number }
+    const real = proto.usedFormats
+    let read = 0
+    proto.usedFormats = function () {
+      read++
+      return real.call(this)
+    }
+    try {
+      for (let i = 0; i < 20; i++) await engine.call('xlsx.set', [0, [{ r: i, c: 1, input: `t${i}` }]])
+      await engine.call('xlsx.format', [0, one(3), { b: true } as FmtPatch])
+      await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 2, n: 1 }])
+      expect(read).toBe(0)
+      await paint(engine, 1)
+      expect(read).toBeGreaterThan(0)
+    } finally {
+      proto.usedFormats = real
+    }
   })
 })
 
@@ -151,12 +200,17 @@ describe('number formats no cell uses any more', () => {
     expect(told(events)).toEqual([])
   })
 
-  test('with a number of Excel’s own do not count', async () => {
+  test('are not the ones with a number of Excel’s own: they count, and stay', async () => {
     const more = [5, 6, 7, 8, 41, 42, 43, 44].map((id) => `<numFmt numFmtId="${id}" formatCode="0&quot; €${id}&quot;"/>`).join('')
-    const { engine, events } = await open({ sheets: [{ name: 'S', rows: cells(upTo(MAX)) }], styles: styles(MAX, { more }) })
-    await engine.call('xlsx.set', [0, [{ r: 0, c: 1, input: '5' }]])
+    const { engine, events } = await open({ sheets: [{ name: 'S', rows: cells([1, 2]) }], styles: styles(230, { more }) })
     const file = await saved((await engine.call('save', [])) as Blob)
-    expect([file.xml, told(events)]).toEqual([styles(MAX, { more }), []])
+    expect([file.count, file.codes.length, file.codes.slice(0, 9), told(events)]).toEqual([MAX, MAX, ['0 €5', '0 €6', '0 €7', '0 €8', '0 €41', '0 €42', '0 €43', '0 €44', '0 f0'], []])
+    // (of 198 formats and these eight one more is too many)
+    const full = await open({ sheets: [{ name: 'S', rows: cells(upTo(198)) }], styles: styles(198, { more }) })
+    await paint(full.engine, 1)
+    expect(told(full.events)).toEqual([expect.stringMatching(PAST)])
+    expect((await saved((await full.engine.call('save', [])) as Blob)).count).toBe(207)
+    expect(told(full.events).slice(1)).toEqual([SAVED(207)])
   })
 })
 
