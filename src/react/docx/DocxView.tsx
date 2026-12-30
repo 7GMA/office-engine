@@ -107,17 +107,37 @@ function findObj(root: HTMLElement, pa: string, o: number): HTMLElement | null {
   return null
 }
 
-/** the floating object a press is on: the one pressed, or one behind the text where no paragraph lies over it */
-function floatPressed(t: HTMLElement, x: number, y: number): HTMLElement | null {
-  const on = t.closest<HTMLElement>('.de-float')
-  if (on) return on.closest('.de-hf') ? null : on
-  const page = t.closest('.de-page')
-  if (!page || t.closest('[data-pa], .de-hf, .de-page-notes, .de-endnote')) return null
-  const behind = [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((el) => {
-    const r = el.getBoundingClientRect()
-    return x >= r.left && x < r.right && y >= r.top && y < r.bottom
-  })
-  return behind.at(-1) ?? null
+/** (x, y) is on a letter of a floating text box: a press there is for its text, which the browser selects */
+function onText(float: Element, x: number, y: number): boolean {
+  const range = document.createRange()
+  for (const box of float.querySelectorAll('.de-tbox')) {
+    const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (!n.textContent!.trim()) continue
+      range.selectNodeContents(n)
+      if ([...range.getClientRects()].some((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * The floating object of the body a press is on: the one pressed, or one behind the text where no paragraph lies over it.
+ * `behind`: that one is selected by a click only, a press that moves is for the text
+ */
+function floatPressed(t: HTMLElement, x: number, y: number): { el: HTMLElement; behind: boolean } | null {
+  let el = t.closest<HTMLElement>('.de-float')
+  if (el?.closest('.de-hf')) return null
+  if (!el) {
+    const page = t.closest('.de-page')
+    if (!page || t.closest('[data-pa], .de-hf, .de-page-notes, .de-endnote')) return null
+    el =
+      [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((f) => {
+        const r = f.getBoundingClientRect()
+        return x >= r.left && x < r.right && y >= r.top && y < r.bottom
+      }).at(-1) ?? null
+  }
+  return el && !onText(el, x, y) ? { el, behind: el.hasAttribute('data-behind') } : null
 }
 
 interface Box {
@@ -1306,6 +1326,17 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       if (isEditing && !editor.input.repair() && cutsMoved) editor.input.reflow()
       return
     }
+    // (a selected float is seen where it is drawn: its character may be pages away, and nothing scrolls to that)
+    const float = editor.floatIn(sel)
+    const drawn = float && findObj(pagesRef.current, float.pa, float.o)
+    if (drawn) {
+      editor.pendingNoRefocus = false
+      editor.pendingSel = null
+      editor.input.restore(sel, 'preserve')
+      const [r, view] = [drawn.getBoundingClientRect(), scrollRef.current!.getBoundingClientRect()]
+      if (r.bottom <= view.top || r.top >= view.bottom) drawn.scrollIntoView({ block: 'nearest' })
+      return
+    }
     const pi = pageOfPos(sel.f.pa, sel.f.o)
     if (pi >= 0 && (pi < first || pi > last)) {
       scrollToY(tops[pi] - 16)
@@ -1781,6 +1812,22 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     root?.addEventListener(PLACED, placed)
     return () => root?.removeEventListener(PLACED, placed)
   })
+
+  // floats in a range that is selected are tinted, as a picture in the line is: what Delete takes is seen
+  const tintHeld = useRef(() => {})
+  tintHeld.current = () => {
+    for (const el of pagesRef.current?.querySelectorAll<HTMLElement>('.de-page-body .de-float:not(.de-float-mark)') ?? []) {
+      const pa = el.closest<HTMLElement>('[data-pa]')?.dataset.pa
+      const o = el.closest<HTMLElement>('.de-float-of')?.dataset.float ?? el.dataset.o
+      el.toggleAttribute('data-held', isEditing && pa !== undefined && editor.inRange(pa, Number(o)))
+    }
+  }
+  useEffect(() => tintHeld.current())
+  useEffect(() => {
+    const tint = () => tintHeld.current()
+    document.addEventListener('selectionchange', tint)
+    return () => document.removeEventListener('selectionchange', tint)
+  }, [])
 
   // a float selected by a key may be far from the caret: it is brought into view
   useEffect(() => {
@@ -2352,16 +2399,25 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
             const on = isEditing && root && floatPressed(e.target as HTMLElement, e.clientX, e.clientY)
             if (!on) return
             // (of a paragraph a page cuts, the float may be in another part than its character)
-            const of = on.closest<HTMLElement>('.de-float-of')
-            const at = of ? { pa: of.closest<HTMLElement>('[data-pa]')!.dataset.pa!, o: Number(of.dataset.float) } : posFromDom(root, on, 0)
+            const of = on.el.closest<HTMLElement>('.de-float-of')
+            const at = of ? { pa: of.closest<HTMLElement>('[data-pa]')!.dataset.pa!, o: Number(of.dataset.float) } : posFromDom(root, on.el, 0)
             if (!at) return
+            const select = () => editor.selectObject(at.pa, at.o)
+            // (at the release Chromium may put a caret where the pointer is, beside a picture behind the text, whatever was
+            // made of the press: the float is selected then)
+            const released = (then: (u: MouseEvent) => void) => window.addEventListener('mouseup', then, { capture: true, once: true })
+            const { clientX: x, clientY: y, detail } = e
+            // behind the text: the press is one on the page, and a drag from it selects text. A click selects the object
+            if (on.behind && e.button === 0 && !e.shiftKey) {
+              if (detail === 1) released((u) => Math.abs(u.clientX - x) + Math.abs(u.clientY - y) < 4 && select())
+              return
+            }
             e.preventDefault()
             e.stopPropagation()
             root.focus({ preventScroll: true })
-            editor.selectObject(at.pa, at.o)
-            // (and at the release Chromium may put a caret where the pointer is, beside a picture behind the text, whatever
-            // was made of the press: the float is selected again)
-            if (e.button === 0) window.addEventListener('mouseup', () => editor.selectObject(at.pa, at.o), { capture: true, once: true })
+            if (e.shiftKey) return editor.extendTo(x, y)
+            select()
+            if (e.button === 0) released(select)
           }}
           onMouseDown={(e) => {
             const t = e.target as HTMLElement

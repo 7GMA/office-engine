@@ -664,8 +664,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-float-mark { width: 0; height: 0; }
 /* (a float is not cut by the row of exact height its paragraph is in) */
 .de-tbl .de-cut:has(.de-float) { clip-path: none; }
-/* text boxes and links in front of the text take the pointer; where the text is edited, every float does */
-.de-page-body .de-float > .de-tbox, .de-page-body .de-float a, .de-editing .de-page-body .de-float { pointer-events: auto; }
+/* text boxes and links take the pointer (a box's text is selected, a link followed); where the text is edited, every float
+   over the text does. One behind it takes no press there: the press is the text's (see `floatPressed`) */
+.de-float > .de-tbox, .de-float a, .de-editing .de-page-body .de-float:not([data-behind]) { pointer-events: auto; }
+/* one in a selected range */
+.de-float[data-held]::after { content: ''; position: absolute; inset: 0; background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 28%, transparent); }
 .de-draw { left: 0; top: 0; }
 /* WordArt: its text is drawn from here, so that it is no text of the paragraph (not selected, not copied) */
 .de-art { position: absolute; inset: 0; pointer-events: none; -webkit-user-select: none; user-select: none; direction: ltr; }

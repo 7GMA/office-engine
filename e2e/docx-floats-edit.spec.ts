@@ -3,9 +3,9 @@
  * pass over it, Backspace and Delete select it before they delete it, and a click selects it where it is drawn.
  */
 import { describe, expect, test } from 'bun:test'
-import { bareDocx, type DocxParts } from '../test/docx-builder'
-import { floatBox, floatParts, floatPicture, type Anchor } from '../test/floats-fixtures'
-import { documentXml } from '../test/shapes-fixtures'
+import { bareDocx, wordPart, type DocxParts } from '../test/docx-builder'
+import { anchor, floatBox, floatParts, floatPicture, type Anchor } from '../test/floats-fixtures'
+import { documentXml, geom, ln, picture, solid, wsp } from '../test/shapes-fixtures'
 import { useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -95,6 +95,14 @@ async function press(v: Viewer, key: string) {
 
 const undo = (v: Viewer) => press(v, process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
 
+/** selects the float by a click on it */
+async function choose(v: Viewer, i: number) {
+  const r = (await v.page.locator(FLOATS).nth(i).boundingBox())!
+  await v.page.mouse.click(r.x + r.width / 2, r.y + r.height / 2)
+  await v.page.waitForTimeout(200)
+  expect(await selected(v)).toBe(1)
+}
+
 describe('the character of a float in the text', () => {
   test('the arrows pass over it: every press moves the caret', async () => {
     // (float in the middle of a text, at its start, at its end, and alone in a paragraph)
@@ -150,52 +158,91 @@ describe('the character of a float in the text', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('Backspace after it selects it, a second one deletes it, and each undo is one step', async () => {
+  test('Backspace and Delete act on the text beside it: the float stays', async () => {
     const v = await open(p(run('abcd ef'), pic(), run('gh')) + p(run('end')))
     await at(v, 0, 7)
-    // Delete before it selects it
     await press(v, 'Delete')
-    expect(await selected(v)).toBe(1)
-    expect(await floats(v)).toBe(1)
-    expect(await texts(v)).toEqual(['abcd efgh', 'end'])
-    await press(v, 'Delete')
-    expect(await floats(v)).toBe(0)
-    expect(await texts(v)).toEqual(['abcd efgh', 'end'])
+    expect(await texts(v)).toEqual(['abcd efh', 'end'])
+    await press(v, 'Backspace')
+    expect(await texts(v)).toEqual(['abcd eh', 'end'])
+    // (from behind it too)
+    await at(v, 0, 7)
+    await press(v, 'Backspace')
+    expect(await texts(v)).toEqual(['abcd e', 'end'])
+    expect([await floats(v), await selected(v)]).toEqual([1, 0])
     await undo(v)
-    expect(await floats(v)).toBe(1)
-    expect(await texts(v)).toEqual(['abcd efgh', 'end'])
+    expect(await texts(v)).toEqual(['abcd eh', 'end'])
     expect(v.errors).toEqual([])
   })
 
-  test('Backspace against it selects it before it deletes it', async () => {
-    const v = await open(p(run('ab'), pic()) + p(run('end')))
-    // the caret after the float: at the end of the paragraph
-    await atEnd(v, 0)
-    await press(v, 'Backspace')
-    expect(await selected(v)).toBe(1)
-    expect(await floats(v)).toBe(1)
-    expect(await texts(v)).toEqual(['ab', 'end'])
-    await press(v, 'Backspace')
-    expect(await floats(v)).toBe(0)
-    await undo(v)
-    expect(await floats(v)).toBe(1)
-    await press(v, 'Backspace')
-    expect(v.errors).toEqual([])
+  test('the same beside two floats, and beside one behind a field or a picture in the line', async () => {
+    const field = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+    for (const [before, gone] of [[pic({ y: 2.5 }), 'b'], [picture(), ''], [field, '']] as const) {
+      const v = await open(p(run('ab'), before, pic({ x: 8 }), run('cd')) + p(run('end')))
+      const all = await floats(v)
+      const images = () => v.page.locator('.de-pages [data-pa="0"] img').count()
+      const drawn = await images()
+      // the caret before "cd", behind the floats
+      await v.page.evaluate(() => {
+        const walk = document.createTreeWalker(document.querySelector('.de-pages [data-pa="0"]')!, NodeFilter.SHOW_TEXT)
+        for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) if (n.data === 'cd') (document.querySelector<HTMLElement>('.de-pages')!.focus(), getSelection()!.collapse(n, 0))
+      })
+      await press(v, 'Backspace')
+      expect(await floats(v)).toBe(all)
+      // (what stands before the floats goes: the letter, the picture in the line, the field)
+      if (gone) expect((await texts(v))[0]).toBe('acd')
+      else expect(await images()).toBeLessThanOrEqual(drawn)
+      await press(v, 'Delete')
+      expect((await texts(v))[0]).toBe(gone ? 'ad' : 'abd')
+      expect(await floats(v)).toBe(all)
+      expect(v.errors).toEqual([])
+      await v.ctx.close()
+    }
   })
 
-  test('a word deleted ends at it, typing does not replace a float Backspace selected', async () => {
-    const v = await open(p(run('one two'), pic(), run('three')) + p(run('end')))
-    await at(v, 0, 12)
-    await press(v, process.platform === 'darwin' ? 'Alt+Backspace' : 'Control+Backspace')
-    expect(await texts(v)).toEqual(['one two', 'end'])
-    expect(await floats(v)).toBe(1)
-    // (the caret is after the float now)
+  test('a float between the caret and the end of a paragraph counts as nothing', async () => {
+    const v = await open(p(run('ab'), pic()) + p(pic({ y: 3 })) + p(pic({ y: 4 }), run('cd')))
+    // the start of the third, behind its float: the paragraphs are joined, the float goes along
+    await at(v, 2, 0)
     await press(v, 'Backspace')
-    expect(await selected(v)).toBe(1)
+    expect(await texts(v)).toEqual(['ab', 'cd'])
+    // a paragraph that holds only a float joins the one before
+    await press(v, 'Backspace')
+    expect(await texts(v)).toEqual(['abcd'])
+    expect(await floats(v)).toBe(3)
     await v.page.keyboard.type('!')
     await v.page.waitForTimeout(200)
+    expect(await texts(v)).toEqual(['ab!cd'])
+    await undo(v)
+    await undo(v)
+    await undo(v)
+    // and Delete from before one joins what is behind it
+    await atEnd(v, 0)
+    await press(v, 'Delete')
+    expect(await texts(v)).toEqual(['ab', 'cd'])
+    expect(await floats(v)).toBe(3)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a word and a line are deleted round it', async () => {
+    const v = await open(p(run('one two'), pic(), run('three')) + p(run('end')))
+    await at(v, 0, 12)
+    const mac = process.platform === 'darwin'
+    await press(v, mac ? 'Alt+Backspace' : 'Control+Backspace')
+    expect(await texts(v)).toEqual(['one ', 'end'])
     expect(await floats(v)).toBe(1)
-    expect(await texts(v)).toEqual(['one two!', 'end'])
+    await undo(v)
+    await at(v, 0, 4)
+    await press(v, mac ? 'Alt+Delete' : 'Control+Delete')
+    expect(await texts(v)).toEqual(['one ', 'end'])
+    expect(await floats(v)).toBe(1)
+    if (mac) {
+      await undo(v)
+      await at(v, 0, 12)
+      await press(v, 'Meta+Backspace')
+      expect(await texts(v)).toEqual(['', 'end'])
+      expect(await floats(v)).toBe(1)
+    }
     expect(v.errors).toEqual([])
   })
 
@@ -222,14 +269,16 @@ describe('the character of a float in the text', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('with Suggesting on it is selected, then deleted as a picture in the line is: pictures are not tracked', async () => {
+  test('with Suggesting on the keys mark the text beside it, and it stays', async () => {
     const v = await open(p(run('ab'), pic()) + p(run('end')))
     await v.btn('Track changes').click()
     await atEnd(v, 0)
     await press(v, 'Backspace')
-    expect(await selected(v)).toBe(1)
-    expect(await floats(v)).toBe(1)
-    await press(v, 'Backspace')
+    expect(await v.page.locator('.de-pages [data-pa="0"] [data-tc]').count()).toBeGreaterThan(0)
+    expect([await floats(v), await selected(v)]).toEqual([1, 0])
+    // selected, it goes as a picture in the line does: pictures are not tracked
+    await choose(v, 0)
+    await press(v, 'Delete')
     expect(await floats(v)).toBe(0)
     await undo(v)
     expect(await floats(v)).toBe(1)
@@ -381,3 +430,169 @@ describe('a saved file', () => {
 })
 
 
+
+describe('a selected float is an object', () => {
+  const inline = () => picture()
+  const field = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+  const keys = ['Delete', 'Backspace', 'Enter', 'Shift+Enter', ...(process.platform === 'darwin' ? ['Meta+Backspace', 'Alt+Delete', 'Control+d'] : ['Control+Backspace', 'Control+Delete'])]
+  for (const [name, before, others] of [
+    ['another float', pic({ y: 2.5 }), 1],
+    ['a picture in the line', inline(), 0],
+    ['a field', field, 0],
+  ] as const)
+    test(`every key acts on it, ${name} before it`, async () => {
+      const v = await open(p(run('ab'), before, pic({ x: 8 }), run('cd')) + p(run('end')))
+      const all = await floats(v)
+      expect(all).toBe(1 + others)
+      const paragraphs = () => v.page.locator('.de-pages .de-page-body [data-pa]').count()
+      for (const key of keys) {
+        await choose(v, others)
+        await press(v, key)
+        if (key.endsWith('Enter')) {
+          expect([key, await floats(v)]).toEqual([key, all])
+          if (key === 'Enter') expect(await paragraphs()).toBe(3)
+          else expect(await v.page.locator('.de-pages [data-pa="0"]').textContent()).toContain('\n')
+        } else expect([key, await floats(v)]).toEqual([key, all - 1])
+        await undo(v)
+        expect([key, await floats(v), await paragraphs()]).toEqual([key, all, 2])
+      }
+      await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+      await choose(v, others)
+      await press(v, process.platform === 'darwin' ? 'Meta+x' : 'Control+x')
+      expect(await floats(v)).toBe(all - 1)
+      expect(v.errors).toEqual([])
+    })
+
+  test('a range that holds a float shows it, and Shift+click on one extends the selection', async () => {
+    const v = await open(p(run('words before the picture'), pic({ x: 2, y: 1 }), run(' and words after it')) + p(run('end')))
+    const held = () => v.page.locator('.de-float[data-held]').count()
+    await at(v, 0, 22)
+    expect(await held()).toBe(0)
+    await press(v, 'Shift+ArrowRight')
+    await press(v, 'Shift+ArrowRight')
+    await press(v, 'Shift+ArrowRight')
+    expect(await held()).toBe(1)
+    await at(v, 0, 2)
+    expect(await held()).toBe(0)
+    const r = (await v.page.locator(FLOATS).boundingBox())!
+    await v.page.keyboard.down('Shift')
+    await v.page.mouse.click(r.x + r.width / 2, r.y + r.height / 2)
+    await v.page.keyboard.up('Shift')
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(0)
+    expect(await v.page.evaluate(() => getSelection()!.toString().length)).toBeGreaterThan(10)
+    expect(v.errors).toEqual([])
+  })
+
+  test('in a cell of turned text it stands in the line, and is a picture in the line to the keys', async () => {
+    const cell = (body: string, tcPr = '') => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${tcPr}</w:tcPr>${body}</w:tc>`
+    const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="3000"/></w:trPr>${cell(p(run('ab'), floatPicture({ w: 1, h: 1 }), run('cd')), '<w:textDirection w:val="btLr"/>')}${cell(p(run('x')))}</w:tr></w:tbl>`
+    const v = await open(table + p(run('end'), pic()))
+    await at(v, 0, 0).catch(() => {})
+    const turned = v.page.locator('.de-pages [data-pa="0.0.0.0"]')
+    await turned.click()
+    const press2 = async () => press(v, process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home')
+    await press2()
+    for (let i = 0; i < 2; i++) await press(v, 'ArrowRight')
+    // (Delete takes what stands after the caret, the picture, at once)
+    await press(v, 'Delete')
+    expect(await turned.locator('img').count()).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('text and links in floats', () => {
+  const box = (content: string, a: Partial<Anchor> = {}) =>
+    anchor(`<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${wsp(geom('rect') + solid('FFFFCC') + ln('000000'), `<wps:txbx><w:txbxContent>${content}</w:txbxContent></wps:txbx>`)}</a:graphicData>`, { w: 6, h: 3, hRel: 'page', x: 10, ...a })
+
+  test('a press on the text of a box is for the text, one beside it selects the box', async () => {
+    const v = await open(p(box(p(run('Box words here')))) + p(run('end')))
+    const r = (await v.page.locator(FLOATS).boundingBox())!
+    const word = await v.page.evaluate(() => {
+      const t = document.createTreeWalker(document.querySelector('.de-float .de-tbox')!, NodeFilter.SHOW_TEXT).nextNode()!
+      const range = document.createRange()
+      range.setStart(t, 0)
+      range.setEnd(t, 3)
+      const b = range.getBoundingClientRect()
+      return { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+    })
+    await v.page.mouse.dblclick(word.x, word.y)
+    await v.page.waitForTimeout(200)
+    expect((await v.page.evaluate(() => getSelection()!.toString())).trim()).toBe('Box')
+    expect(await selected(v)).toBe(0)
+    for (const key of ['Backspace', 'Delete']) await press(v, key)
+    await v.page.keyboard.type('q')
+    await v.page.waitForTimeout(200)
+    expect(await floats(v)).toBe(1)
+    expect(await v.page.locator('.de-float .de-tbox').innerText()).toBe('Box words here')
+    // the empty part of the box
+    await v.page.mouse.click(r.x + r.width / 2, r.y + r.height - 8)
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(1)
+    await press(v, 'Delete')
+    expect(await floats(v)).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a link in a float of a header is clicked', async () => {
+    const code = (c: string) => `<w:r><w:fldChar w:fldCharType="${c}"/></w:r>`
+    const link = p(code('begin'), '<w:r><w:instrText> HYPERLINK "https://example.com/" </w:instrText></w:r>', code('separate'), run('link in the head'), code('end'))
+    const head = p(box(link, { vRel: 'page', y: 0.5, h: 1.5 }))
+    const blob = await bareDocx(p(run('body')), {
+      files: { 'word/h1.xml': wordPart('hdr', head) },
+      rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
+      sectPr: '<w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567"/>',
+    })
+    const v = await viewer({}, { wait: false })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'f.docx' }), b64)
+    await v.ready('docx')
+    const a = v.page.locator('.de-hf .de-float a')
+    await a.waitFor()
+    await v.page.waitForTimeout(300)
+    const r = (await a.boundingBox())!
+    expect(await v.page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('a'), [r.x + 5, r.y + r.height / 2])).toBe(true)
+  })
+})
+
+describe('a picture behind the whole page', () => {
+  const page = () => floatPicture({ w: 21, h: 29.7, hRel: 'page', x: 0, vRel: 'page', y: 0, behind: true })
+
+  test('a click where no text stands selects it, a drag from there selects text', async () => {
+    const v = await open(p(page(), run('This certifies that the text is here')) + p(run('and a second line of it')))
+    const line = (await v.page.locator('.de-pages [data-pa="0"]').boundingBox())!
+    // in the left margin, beside the first line, to the middle of the second
+    const second = (await v.page.locator('.de-pages [data-pa="1"]').boundingBox())!
+    await v.page.mouse.move(line.x - 40, line.y + 8)
+    await v.page.mouse.down()
+    await v.page.mouse.move(second.x + 80, second.y + second.height / 2, { steps: 5 })
+    await v.page.mouse.up()
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(0)
+    expect(await v.page.evaluate(() => getSelection()!.toString())).toContain('certifies')
+    await v.page.mouse.click(line.x - 40, second.y + 200)
+    await v.page.waitForTimeout(200)
+    expect(await selected(v)).toBe(1)
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('a float drawn pages from its character', () => {
+  test('a click on it scrolls nothing and its frame is drawn', async () => {
+    for (const lines of [60, 400]) {
+      // one paragraph over several pages, the anchor at its end: the float is on the first of them
+      const v = await open(p(run('word '.repeat(lines * 14)), pic({ vRel: 'page', y: 3 })) + p(run('end')))
+      const top = () => v.page.evaluate(() => document.querySelector('.de-scroll')!.scrollTop)
+      expect(await top()).toBe(0)
+      await choose(v, 0)
+      await v.page.waitForTimeout(500)
+      expect(await top()).toBe(0)
+      expect(await selected(v)).toBe(1)
+      const [a, b] = [(await v.page.locator('.de-img-sel').boundingBox())!, (await v.page.locator(FLOATS).boundingBox())!]
+      expect(Math.abs(a.x - b.x) + Math.abs(a.y - b.y)).toBeLessThan(4)
+      await press(v, 'Delete')
+      expect(await floats(v)).toBe(0)
+      await v.ctx.close()
+    }
+  }, 120_000)
+})

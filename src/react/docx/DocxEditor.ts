@@ -6183,10 +6183,35 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- images
 
-  floating(p: Paragraph, o: number): boolean {
+  floating(p: Paragraph, o: number, pa: string): boolean {
+    // (in a cell of turned text every object stands in its line)
+    const [bi, ri, ci] = pa.split('.').map(Number)
+    const t = ri === undefined ? undefined : this.st.blocks[bi]
+    if (t?.t === 'tbl' && t.rows[ri]?.cells[ci!]?.turn) return false
     const x = o < 0 ? undefined : (splitRuns(p.runs as RRun[], o)[1][0] as Inline | undefined)
     // (one marked as deleted is gone past, as deleted text is)
     return !!x && takesNoRoom(x) && x.tc?.k !== 'del'
+  }
+
+  /** the object at (pa, o) is in a range that is selected, with more than itself: it is shown so */
+  inRange(pa: string, o: number): boolean {
+    const sel = this.input.sel()
+    if (!sel) return false
+    const [s, e] = ordered(this, sel)
+    const before = (a: string, x: number, b: string, y: number) => (this.cmp(a, b) || x - y) <= 0
+    return (s.pa !== e.pa || e.o - s.o > 1) && before(s.pa, s.o, pa, o) && before(pa, o + 1, e.pa, e.o)
+  }
+
+  /** the floating object that `sel` is, and nothing else */
+  floatIn(sel: Sel): { pa: string; o: number } | null {
+    const [s, e] = ordered(this, sel)
+    const p = s.pa === e.pa && e.o === s.o + 1 ? this.para(s.pa) : undefined
+    return p && this.floating(p, s.o, s.pa) ? { pa: s.pa, o: s.o } : null
+  }
+
+  /** Shift+click on an object that is out of the text: the selection goes to the text there */
+  extendTo(x: number, y: number) {
+    this.input.extendTo(x, y)
   }
 
   /** selects the inline object at (pa, o) */
@@ -6488,7 +6513,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return this.rowsChosen(false, sel).rows.size > 0 || changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
-      ...(s.pa === e.pa && e.o === s.o + 1 && this.floating(p, s.o) ? { float: { pa: s.pa, o: s.o } } : {}),
+      ...(s.pa === e.pa && e.o === s.o + 1 && this.floating(p, s.o, s.pa) ? { float: { pa: s.pa, o: s.o } } : {}),
       ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),
       color: rs.color,
       hl: rs.hl ?? rs.shd,
