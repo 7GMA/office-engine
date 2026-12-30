@@ -41,6 +41,8 @@ export interface Drawn {
 }
 
 const MAX_NEST = 16
+/** an `svg:d` of one straight piece */
+const STRAIGHT = /^\s*M[\s,]*-?[\d.]+[\s,]+-?[\d.]+\s*(?:[HV]\s*-?[\d.]+|L?[\s,]*-?[\d.]+[\s,]+-?[\d.]+)\s*$/i
 const WEB = new Set(['png', 'jpeg', 'gif', 'bmp', 'svg', 'webp'])
 const OFFICE = new Set(['emf', 'wmf', 'tiff'])
 
@@ -382,15 +384,16 @@ export class Drawer {
     const { env } = this
     const [family, name] = styleOf(el, env.masterName)
     const props = env.styles.full(family, name, env.master)
-    // a routed connector with its path (in 1/100 mm on the page)
-    if (el.name === 'draw:connector' && el.attrs['svg:d']) {
+    // a routed connector with its path (in 1/100 mm on the page); one that is a single straight piece is a line
+    if (el.name === 'draw:connector' && el.attrs['svg:d'] && !STRAIGHT.test(el.attrs['svg:d'])) {
       const b = svgPathBounds(el.attrs['svg:d'])
       if (b) {
         const k = 72 / 2540
         const box: Box = { x: b[0] * k, y: b[1] * k, w: (b[2] - b[0]) * k, h: (b[3] - b[1]) * k, rot: 0, flipH: false, flipV: false }
         const geom = svgPathGeom(el, box.w, box.h, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
         if (geom) {
-          const xml = `<p:cxnSp>${this.nv('CxnSp', el, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:cxnSp>`
+          // (PowerPoint takes a connector with a preset shape only: a route of its own is a shape, not filled)
+          const xml = `<p:sp>${this.nv('Sp', el, 'Connector', '<p:cNvSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:sp>`
           return { xml, box }
         }
       }
