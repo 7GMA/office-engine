@@ -20,8 +20,6 @@ const PARTS = /\/(?:header|footer|footnotes|endnotes)$/
 /** what is read for values at most, in characters: of one part and of all */
 const PART_MAX = 4_000_000
 const ALL_MAX = 16_000_000
-/** the largest picture written as a value, in bytes: a larger one would not be read again */
-const PICTURE_MAX = 2_900_000
 /**
  * What is put in controls at most, in characters, in the body and in the other parts: a small file can name one large
  * value any number of times. The controls after that keep the text the file has.
@@ -302,6 +300,11 @@ function base64(bytes: Uint8Array): string {
 }
 
 type Texts = Map<string, Set<string>>
+/** a place as controls of one form show it: a list and a text bound to one place show it each in its own way */
+const shownAt = (place: Place, control: RNode) => {
+  const kind = kindOf(kidOf(control, 'sdtPr'))!
+  return `${place.key}\n${kind.kind} ${getAttr(kidOf(kind.node, 'dateFormat') ?? kind.node, 'val', true) ?? ''}`
+}
 const put = (texts: Texts, key: string, text: string) => {
   const has = texts.get(key)
   if (has) has.add(text)
@@ -321,6 +324,8 @@ export class BoundText {
   private parts = new Room()
 
   private constructor(private stores: Store[]) {}
+
+  private seen = (texts: Texts, place: Place) => [...texts.keys()].some((k) => k.startsWith(`${place.key}\n`))
 
   /** the parts of a document that hold such values */
   static async read(pkg: OpcPackage, rels: Rels): Promise<BoundText | undefined> {
@@ -386,7 +391,7 @@ export class BoundText {
     if (kind === 'picture' || !value) return kept
     // (a text that already stands for the value stays as it was typed)
     const stands = form.stored(was, value)
-    if (stands !== undefined && same(control, stands, value)) return { changed: was !== '' && form.mark(value), text: was }
+    if ((stands !== undefined && same(control, stands, value)) || form.says?.(was, value)) return { changed: was !== '' && form.mark(value), text: was }
     const shown = form.shown(value.replace(/\r\n?/g, '\n'))
     const text = shown === undefined ? '' : asShown(control, shown)
     if (!text || same(control, text, was) || !room.take(key, text) || !show(control, text)) return kept
@@ -400,7 +405,7 @@ export class BoundText {
     return this.each(xml, (control, place, was, bound) => {
       if (was === undefined) return false
       const now = this.set(control, bound, place.value, was, this.body, index)
-      put(this.opened, place.key, now.text)
+      put(this.opened, shownAt(place, control), now.text)
       // (the marks alone are not worth writing an item again for)
       return now.text !== was
     })
@@ -415,7 +420,7 @@ export class BoundText {
     const xml = await pkg.text(path)
     const had = await this.textsOf(pkg, path)
     this.parts.begin(path)
-    const now = this.each(xml, (control, place, was, bound) => was !== undefined && (!had || !!had.get(place.key)?.has(was)) && this.set(control, bound, place.value, was, this.parts, path).text !== was)
+    const now = this.each(xml, (control, place, was, bound) => was !== undefined && (!had || !!had.get(shownAt(place, control))?.has(was)) && this.set(control, bound, place.value, was, this.parts, path).text !== was)
     return now === xml ? undefined : now
   }
 
@@ -425,7 +430,7 @@ export class BoundText {
     let had = this.had.get(path)
     if (!had) {
       const texts: Texts = (had = new Map())
-      this.each(plainXml(await pkg.zip.text(path)), (_, place, was) => (was !== undefined && put(texts, place.key, was), false))
+      this.each(plainXml(await pkg.zip.text(path)), (_, place, was) => (was !== undefined && put(texts, shownAt(place, _), was), false))
       this.had.set(path, had)
     }
     return had
@@ -442,12 +447,13 @@ export class BoundText {
     const marked = await pkg.text(mainPath)
     const body = marked.replace(MARK, '$1')
     if (body !== marked) pkg.setPart(mainPath, body)
-    const typed = new Map<string, Place>()
+    /** by place, what was typed; `was`: what the place holds, which it takes the place of */
+    const typed = new Map<string, Place & { was?: string }>()
     /** the places of pictures that were put in: the relationship that names each, and the part its control is in */
     const pictures = new Map<string, { place: Place; rid: string; path: string; i: number }>()
     /** by part, the controls to be bound no more: the how manieth they are */
     const loose = new Map<string, Set<number>>()
-    const look = (path: string, xml: string, own: (place: Place, text: string) => boolean) => {
+    const look = (path: string, xml: string, own: (place: Place, text: string, control: RNode) => boolean) => {
       const firsts = new Map<string, string | undefined>()
       const split = new Set(tracked ? [...xml.matchAll(/ oe-of="([\d.]+)"/g)].map((m) => m[1]).filter((m, i, all) => all.indexOf(m) !== i) : [])
       let i = -1
@@ -456,7 +462,7 @@ export class BoundText {
         const of = getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')
         const again = of !== undefined && firsts.has(of)
         if (of !== undefined && !again) firsts.set(of, text)
-        if ((of !== undefined && split.has(of)) || (tracked && text !== undefined && place.value && own(place, text) && inserted(control))) {
+        if ((of !== undefined && split.has(of)) || (tracked && text !== undefined && place.value && own(place, text, control) && inserted(control))) {
           if (!loose.has(path)) loose.set(path, new Set())
           loose.get(path)!.add(i)
           return false
@@ -464,7 +470,7 @@ export class BoundText {
         if (text === undefined) return false
         const first = again ? firsts.get(of) : undefined
         const known = typed.get(place.key)
-        const mine = own(place, text)
+        const mine = own(place, text, control)
         // (the value the text stands for; none: the control is bound no more, and the text counts)
         const value = mine && kind !== 'picture' ? form.stored(asShown(control, text), known?.value ?? place.value) : undefined
         const unread = mine && (kind === 'picture' ? !text : value === undefined)
@@ -472,24 +478,38 @@ export class BoundText {
           if (!loose.has(path)) loose.set(path, new Set())
           loose.get(path)!.add(i)
         } else if (mine && kind === 'picture') pictures.set(place.key, { place, rid: text, path, i })
-        else if (value !== undefined && !known) typed.set(place.key, { ...place, value })
+        else if (value !== undefined && !known) typed.set(place.key, { ...place, value, was: place.add ? '' : place.value })
         return false
       })
     }
-    look(mainPath, marked, (place, text) => !(this.opened.get(place.key)?.has(text) ?? true))
+    look(mainPath, marked, (place, text, control) => !(this.opened.get(shownAt(place, control))?.has(text) ?? !this.seen(this.opened, place)))
     const others = [...new Set([...(await pkg.rels(mainPath)).values()].flatMap((r) => (!r.external && PARTS.test(r.type) && pkg.has(r.target) ? [r.target] : [])))]
     for (const path of others) {
       const had = await this.textsOf(pkg, path)
-      if (had) look(path, await pkg.text(path), (place, text) => text !== place.value && !(had.get(place.key)?.has(text) ?? true))
+      if (had) look(path, await pkg.text(path), (place, text, control) => text !== place.value && !(had.get(shownAt(place, control))?.has(text) ?? !this.seen(had, place)))
     }
+    // a part that grows past what is read of one, or all of them past what is read in all, would not be read again:
+    // a picture that does not fit is not written, and its control stays bound as before
+    const sizes = new Map<Store, number>(this.stores.map((s) => [s, s.text.length]))
+    // (as long as the value is at most once written: every `&`, `<`, `>` or `"` of it takes up to six characters)
+    const written = (value: string) => value.length + 5 * (value.match(/[&<>"\r]/g)?.length ?? 0)
+    for (const p of typed.values()) sizes.set(p.store, sizes.get(p.store)! + written(p.value) - p.was!.length)
+    let all = [...sizes.values()].reduce((a, b) => a + b, 0)
     for (const [key, { place, rid, path, i }] of pictures) {
       const rel = (await pkg.rels(path)).get(rid)
-      const bytes = rel && !rel.external && pkg.has(rel.target) ? new Uint8Array(await new Response(await pkg.stream(rel.target)).arrayBuffer()) : undefined
-      if (bytes && bytes.length <= PICTURE_MAX) typed.set(key, { ...place, value: base64(bytes) })
-      else {
+      // (a picture that is not in the file has no bytes to write: the control takes its binding off)
+      if (!rel || rel.external || !pkg.has(rel.target)) {
         if (!loose.has(path)) loose.set(path, new Set())
         loose.get(path)!.add(i)
+        continue
       }
+      const bytes = new Uint8Array(await new Response(await pkg.stream(rel.target)).arrayBuffer())
+      // (base64 takes four characters for three bytes)
+      const grown = Math.ceil(bytes.length / 3) * 4 - place.value.length
+      if (sizes.get(place.store)! + grown > PART_MAX || all + grown > ALL_MAX) continue
+      sizes.set(place.store, sizes.get(place.store)! + grown)
+      all += grown
+      typed.set(key, { ...place, value: base64(bytes) })
     }
     if (!typed.size && !loose.size) return
     const roots = new Map<Store, { nodes: ReturnType<typeof parseRaw>; root: RNode }>()

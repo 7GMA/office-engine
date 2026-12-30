@@ -6,6 +6,8 @@ import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { BoundText } from '../src/core/docx/bound'
+import { formOf } from '../src/core/docx/bound-values'
+import { parseRaw, rootEl } from '../src/core/raw'
 import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
@@ -131,6 +133,91 @@ describe('a bound date, list and check box (#1254)', () => {
     pkg.setPart(main, (await pkg.text(main)).replace('r:embed="rIdP"', `r:embed="${rid}"`))
     await bound.save(pkg, main)
     expect(value(await pkg.text('customXml/item1.xml'), 'logo')).toBe(btoa(png(2)))
+  })
+})
+
+const form = (format: string, lid = 'en-US') => formOf('date', rootEl(parseRaw(`<w:date><w:dateFormat w:val="${format}"/><w:lid w:val="${lid}"/></w:date>`))!)
+
+describe('date pictures (#1254)', () => {
+  test('capital D and Y are day and year', () => {
+    expect(form('DD/MM/YYYY', 'en-GB').shown('2026-09-04')).toBe('04/09/2026')
+  })
+
+  test('a letter that is not known leaves the text of the file', () => {
+    expect(form('yyyy年M月d日(aaa)', 'ja-JP').shown('2026-09-04')).toBeUndefined()
+  })
+
+  test('a Chinese month beside its 月 does not say it twice', () => {
+    expect(form('yyyy年MMMMd日', 'zh-CN').shown('2026-09-04')).toBe('2026年九月4日')
+  })
+
+  test('a format of many spaces does not take for ever over a text that fails it', () => {
+    // (each space of the format once tried every share of the spaces of the text: seconds with seven, hours with ten)
+    const start = performance.now()
+    expect(form(`d${' '.repeat(7)}yyyy`).stored(`1${' '.repeat(80)}x`, '2026-01-01')).toBeUndefined()
+    expect(performance.now() - start).toBeLessThan(1000)
+  }, 60_000)
+
+  test('a year of two digits keeps its century when the day or the month is changed', () => {
+    expect(form('d/M/yy').stored('5/9/26', '1926-09-04')).toBe('1926-09-05')
+    expect(form('d/M/yy').stored('5/9/55', '2055-09-04')).toBe('2055-09-05')
+    // (another year: as Word takes two digits)
+    expect(form('d/M/yy').stored('4/9/27', '1926-09-04')).toBe('2027-09-04')
+  })
+
+  test.each([
+    ['d MMMM yyyy', 'vi-VN', '4 Tháng Chín 2026', true],
+    ['d MMMM yyyy', 'vi-VN', '4 Tháng Mười Hai 2026', false],
+    ['d MMMM yyyy', 'es-ES', '4 sep 2026', true],
+    ['d MMMM yyyy', 'es-ES', 'viernes, 4 de sep. de 2026', true],
+    ['d MMMM yyyy', 'es-ES', 'lunes, 4 de sep. de 2026', false],
+    ['d MMMM yyyy', 'es-ES', '4 March 2026', false],
+    ['d MMMM yyyy', 'es-ES', '5 sep 2026', false],
+    ['d MMMM yyyy', 'es-ES', '4 sep 2025', false],
+    ['d MMMM yyyy', 'es-ES', '4 sep 2026 12:00', false],
+    ['dd/MM/yyyy', 'en-GB', '09/04/2026', false],
+    ['d MMMM yyyy', 'en-US', 'next week', false],
+  ])('%s in %s: whether "%s" says 4 September 2026', (format, lid, text, says) => {
+    expect(form(format, lid).says!(text, '2026-09-04')).toBe(says)
+  })
+
+  test('a text of the file that says the day in other words stays; one that says another day does not', async () => {
+    const data = '<d><until>2026-09-04</until><day>2026-09-04</day></d>'
+    const x = await open(p(date('until', '4 Tháng Chín 2026', 'd MMMM yyyy', 'vi-VN')) + p(date('day', '5 Tháng Chín 2026', 'd MMMM yyyy', 'vi-VN')), data)
+    const [kept, replaced] = x.shown().split('\n')
+    expect(kept).toBe('4 Tháng Chín 2026')
+    expect(replaced).not.toBe('5 Tháng Chín 2026')
+    const s = await x.saved()
+    expect(s.item).toBe(data)
+    expect(s.body).toContain('>4 Tháng Chín 2026</w:t>')
+    expect(s.body.match(/dataBinding/g)).toHaveLength(2)
+  })
+
+  test('what is typed counts though a control of another kind shows that text for the value', async () => {
+    const x = await open(p(control('until', '<w:text/>', run('x'))) + p(date('until', 'y')), '<d><until>2026-09-04</until></d>')
+    expect(x.shown().split('\n')).toEqual(['2026-09-04', '4 September 2026'])
+    await x.over('2026-09-04', '4 September 2026', 0)
+    expect(value((await x.saved()).item, 'until')).toBe('4 September 2026')
+  })
+})
+
+describe('a picture that the item part has no room for (#1254)', () => {
+  test('is not written: the control stays bound, and the part is read again', async () => {
+    const png = (n: number) => String.fromCharCode(137, 80, 78, 71, n)
+    const drawing = `<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="P"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rIdP"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+    // (room for the four characters that are there, not for the eight of the new picture)
+    const data = `<d><logo>AAAA</logo><more>${'x'.repeat(4_000_000 - 40)}</more></d>`
+    const x = await open(p(control('logo', '<w:picture/>', drawing)) + p(run('end')), data, { 'word/media/image1.png': png(1) }, `<Relationship Id="rIdP" Type="${R}/image" Target="media/image1.png"/>`)
+    const pkg = new OpcPackage(await ZipArchive.open(new BlobSource((await x.client.call('save')) as Blob)))
+    const main = 'word/document.xml'
+    const bound = (await BoundText.read(pkg, await pkg.rels(main)))!
+    bound.item(await pkg.text(main), 0)
+    pkg.setPart('word/media/image2.png', new Uint8Array(30))
+    const rid = await pkg.addRel(main, `${R}/image`, 'word/media/image2.png')
+    pkg.setPart(main, (await pkg.text(main)).replace('r:embed="rIdP"', `r:embed="${rid}"`))
+    await bound.save(pkg, main)
+    expect(value(await pkg.text('customXml/item1.xml'), 'logo')).toBe('AAAA')
+    expect(await pkg.text(main)).toContain('dataBinding')
   })
 })
 
