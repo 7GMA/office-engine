@@ -710,7 +710,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
 }
 .de-fx-ref > input { position: absolute; inset: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0 10px; border: 0; outline: none; background: var(--de-input-bg); color: var(--de-text); font: inherit; opacity: 0; cursor: text; }
-.de-fx-ref > input:focus { opacity: 1; box-shadow: inset 0 -2px 0 var(--de-accent); }
+.de-fx-ref > input:is(:focus, [data-typed]) { opacity: 1; }
+.de-fx-ref > input:focus { box-shadow: inset 0 -2px 0 var(--de-accent); }
 .de-fx-ref:hover { color: var(--de-text); }
 /* the formula of another cell, which fills this one */
 .de-fx-val.de-fx-ghost { color: var(--de-muted); }

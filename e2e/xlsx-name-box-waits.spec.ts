@@ -62,6 +62,14 @@ const go = async (v: Viewer, text: string) => {
   await v.page.keyboard.press('Enter')
 }
 const button = (v: Viewer, title: string) => v.page.locator(`button[title^="${title}"]`).first()
+const setSize = async (v: Viewer, pt: string) => {
+  await v.page.locator('input[aria-label="Font size"]').click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.type(pt)
+  await v.page.keyboard.press('Enter')
+}
+/** the font size of a cell, in points */
+const points = (v: Viewer, ref: string) => v.page.locator(`.de-cell[id$="-${Number(ref.slice(1)) - 1}-${ref.charCodeAt(0) - 65}"]`).evaluate((el) => Math.round((parseFloat(getComputedStyle(el).fontSize) * 72) / 96))
 const tab = (v: Viewer) => v.page.locator('.de-tab[role=tab][aria-selected=true]').innerText()
 /** the cells whose text is bold, and those that do not hold what the file has, on the sheet shown */
 const state = (v: Viewer) =>
@@ -123,7 +131,7 @@ test('a name the worker looks up later: a button, keys, text and a size wait for
   await v.page.keyboard.type('new')
   await v.page.keyboard.press('Enter')
   // (the text gone to is still to be read)
-  expect(await box(v).inputValue()).toBe('Rates')
+  expect([await box(v).inputValue(), await box(v).evaluate((el) => getComputedStyle(el).opacity)]).toEqual(['Rates', '1'])
   await go(v, 'E8')
   await button(v, 'Bold').click()
   await v.clickCell('D9')
@@ -136,19 +144,14 @@ test('a name the worker looks up later: a button, keys, text and a size wait for
   // each is a step of its own, on the cells it was for
   for (let i = 0; i < 5; i++) await v.page.keyboard.press('ControlOrMeta+z')
   await becomes(v, [])
-  const size = v.page.locator('input[aria-label="Font size"]')
   await v.clickCell('A5')
   await go(v, 'Rates')
-  await size.click()
-  await v.page.keyboard.press('ControlOrMeta+a')
-  await v.page.keyboard.type('20')
-  await v.page.keyboard.press('Enter')
+  await setSize(v, '20')
   await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: object): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
   await answer(v)
   await says(v, 'Rates')
   await becomes(v, ['B2', 'B3', 'B4'])
-  const px = (ref: string) => v.page.locator(`.de-cell[id$="-${Number(ref.slice(1)) - 1}-${ref.charCodeAt(0) - 65}"]`).evaluate((el) => Math.round((parseFloat(getComputedStyle(el).fontSize) * 72) / 96))
-  expect([await px('B3'), await px('A5')]).toEqual([20, 11])
+  expect([await points(v, 'B3'), await points(v, 'A5')]).toEqual([20, 11])
   expect(v.errors).toEqual([])
 })
 
@@ -166,6 +169,21 @@ test('a name of cells on another sheet: what waited is done there', async () => 
   await becomes(v, ['C3'], ['C4=x'])
   await v.page.locator('.de-tab[role=tab]').first().click()
   await becomes(v, [])
+  // a command of the host and a font size, which are no buttons, then a place on the first sheet again
+  await v.clickCell('A5')
+  await go(v, 'Away')
+  await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: object): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
+  await setSize(v, '20')
+  await go(v, 'Data!B7')
+  await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: object): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
+  await answer(v)
+  await says(v, 'B7')
+  expect(await tab(v)).toBe('Data')
+  await becomes(v, ['B7'])
+  expect([await points(v, 'C3'), await points(v, 'A5'), await points(v, 'B7')]).toEqual([11, 11, 11])
+  await v.page.locator('.de-tab[role=tab]').nth(1).click()
+  await becomes(v, [], ['C4=x'])
+  expect(await points(v, 'C3')).toBe(20)
   expect(v.errors).toEqual([])
 })
 

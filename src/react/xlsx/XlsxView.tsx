@@ -76,7 +76,7 @@ import { PeersAt } from '../PeersAt'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
-import { enterGathered, Held, type Gathered, type Pick, type RowOutcome } from './held'
+import { enterGathered, Held, type Gathered, type GridNow, type Pick, type RowOutcome, type Turn } from './held'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
@@ -1706,6 +1706,7 @@ function NameBox({ text, field, onGo, onLeave }: { text: string; field: RefObjec
           ref={field}
           aria-labelledby={label}
           value={typed ?? text}
+          data-typed={typed !== null || undefined}
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
@@ -3465,7 +3466,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * be put right. A name is looked up by the worker, which may be busy for seconds: what is typed, pressed or clicked
    * meanwhile is for the place named, not for the cell selected until then, and waits for it (`Walk`).
    */
-  const gotoText = (text: string) => new Promise<boolean | null>((told) => inTurn(() => void api.current.goTo(text).then(told), true))
+  const gotoText = (text: string) => new Promise<boolean | null>((told) => inTurn((grid) => grid.goTo(text).then(told), true))
   const goTo = async (text: string): Promise<boolean | null> => {
     const grid = scrollRef.current?.closest('.de-xlsx')
     const w = startWalk()
@@ -4086,7 +4087,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
-    if ('run' in g) return g.run()
+    if ('run' in g) return void g.run(api.current)
     if ('press' in g) {
       // (a button of the bar of another sheet is gone with it: the same one of this sheet's)
       const { isConnected, title } = g.press
@@ -5032,7 +5033,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       pendingFmt.current = null
       if (editable) redo()
     },
-    format: (c) => inTurn(() => api.current.formatNow(c)),
+    format: (c) => inTurn((grid) => grid.formatNow(c)),
   })
   const formatNow = (c: FormatCommand) => {
     const p = pendingFmt.current && pendingFmt.current.sel === selKey ? pendingFmt.current : null
@@ -5208,8 +5209,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** whether what is done to the cells selected, or chooses others, waits behind something under way */
   const waits = () => !draining.current && !!store.walk && !store.held
-  /** `run`, in its turn (`Turn`). It is called later than it was made: what it calls is that of the grid as it is by then */
-  const inTurn = (run: () => void, own = false) => (waits() ? gather({ run, own }) : run())
+  const inTurn = (run: Turn['run'], own = false) => void (waits() ? gather({ run, own }) : run(api.current))
   const keepPress = (e: React.MouseEvent) => {
     const press = (e.target as Element).closest('button')
     if (!press || !waits()) return
@@ -6729,9 +6729,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** the menu of the cells: at a press on one, else (the Menu key, Shift+F10) at the active cell */
-  const openMenu = (el: HTMLElement, at?: { r: number; c: number; x: number; y: number }) => {
+  const openMenu: GridNow['openMenu'] = (at) => {
     if (!at) {
-      const view = el.getBoundingClientRect()
+      const view = viewRef.current!.getBoundingClientRect()
       const b = cellBox(act.r, act.c)
       const within = (v: number, most: number) => Math.max(0, Math.min(v, most - 8))
       setCtx({ x: (s.rtl ? view.right : view.left) + way * within(b.x, size.w) * zoom, y: view.top + within(b.y + b.h, size.h) * zoom })
@@ -6747,6 +6747,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     setCtx({ x: at.x, y: at.y })
   }
 
+  const viewRef = useRef<HTMLDivElement>(null)
   /** what outlives the render it was made in calls the grid as it is now */
   const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd, goTo, openMenu, formatNow }
   const api = useRef(latest)
@@ -7173,6 +7174,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       >
         <div style={{ position: 'relative', width: Math.max(spacerW, size.w), height: Math.max(spacerH, size.h) }}>
           <div
+            ref={viewRef}
             className="de-grid-view"
             style={{ width: size.w, height: size.h, ...(meta.baseFont as CSSProperties) }}
             onMouseDown={onMouseDown}
@@ -7182,9 +7184,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               if (!editable) return
               e.preventDefault()
               // the Menu key, Shift+F10: the field that has the keyboard is parked in a corner. The menu is the active cell's
-              const el = e.currentTarget as HTMLElement
-              const at = byKeyboard() ? undefined : { ...cellAt(e.clientX, e.clientY, el), x: e.clientX, y: e.clientY }
-              inTurn(() => api.current.openMenu(el, at), !!at)
+              const at = byKeyboard() ? undefined : { ...cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement), x: e.clientX, y: e.clientY }
+              inTurn((grid) => grid.openMenu(at), !!at)
             }}
             onDoubleClick={(e) => {
               if (edit) return
@@ -7323,7 +7324,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           gridlines={s.gridLines}
           painter={!!painter}
           onToggle={toggle}
-          onFormat={(p) => inTurn(() => void api.current.fmt(p))}
+          onFormat={(p) => inTurn((grid) => grid.fmt(p))}
           canUndo={store.history.undo > 0}
           canRedo={store.history.redo > 0}
           onUndo={undo}

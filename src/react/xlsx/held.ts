@@ -3,7 +3,8 @@
  * moment or, in a room or a large workbook, seconds. All of it belongs to that row, so it is gathered in order and then
  * played into the grid; where the user has gone elsewhere meanwhile, what was typed is entered into the row from here.
  */
-import type { CellInput, SetOptions } from '../../core/xlsx/types'
+import type { CellInput, FmtPatch, SetOptions } from '../../core/xlsx/types'
+import type { FormatCommand } from '../controller'
 import { keyOf } from '../common/keys'
 import type { LaterCopy } from './html'
 
@@ -30,8 +31,16 @@ export type Gathered = { text: string } | { paste: string; html?: string } | { k
 
 /** anything else that goes by what is selected, done when its turn comes. `own`: it chooses by itself what it is for */
 export interface Turn {
-  run: () => void
+  run: (grid: GridNow) => unknown
   own?: boolean
+}
+
+/** the grid as it is when a turn comes: it may be that of another sheet than the one it was asked on */
+export interface GridNow {
+  fmt(patch: FmtPatch): unknown
+  formatNow(c: FormatCommand): void
+  goTo(text: string): Promise<boolean | null>
+  openMenu(at?: { r: number; c: number; x: number; y: number }): void
 }
 
 /** what became of the row: there; none (`Tab` goes on as in any cell); or refused or lost on the way */
