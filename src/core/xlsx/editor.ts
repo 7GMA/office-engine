@@ -61,6 +61,7 @@ import { rowSays,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
+  withZeros,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
@@ -5249,7 +5250,7 @@ export class XlsxEditor {
       })
     const values = sorted.map((v) => v.text)
     const labels = sorted.some((v) => v.label !== v.text) ? sorted.map((v) => v.label) : undefined
-    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? crit.shown.slice() : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
+    return { values, ...(labels ? { labels } : {}), shown: crit && 'shown' in crit ? withZeros(crit.shown, text) : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */

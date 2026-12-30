@@ -629,7 +629,8 @@ function scientific(val: number, intPlaces: number, decs: number): { fixed: stri
   }
 }
 
-function formatNumber(v: number, sec: Section, signs: ShownSigns): string {
+/** Formats |v| by the digit places of a section, and whether it is a decimal of zeros only; the sign is added by formatValue. */
+function formatNumber(v: number, sec: Section, signs: ShownSigns): [text: string, zero: boolean] {
   const toks = sec.toks
   let val = Math.abs(v)
   const pctCount = toks.filter((t) => t.k === 'pct').length
@@ -647,7 +648,7 @@ function formatNumber(v: number, sec: Section, signs: ShownSigns): string {
   val /= Math.pow(1000, scale)
   const grouping = toks.some((t, i) => t.k === 'comma' && i > firstDigit && i < lastDigit)
 
-  if (slashIdx >= 0) return formatFraction(val, sec)
+  if (slashIdx >= 0) return [formatFraction(val, sec), false]
 
   const intEnd = dotIdx >= 0 ? dotIdx : expIdx >= 0 ? expIdx : lastDigit + 1
   const decToks = dotIdx >= 0 ? toks.slice(dotIdx + 1, expIdx >= 0 ? expIdx : undefined).filter((t) => t.k === 'digit') : []
@@ -662,6 +663,7 @@ function formatNumber(v: number, sec: Section, signs: ShownSigns): string {
     fixed = sci.fixed
     exp = sci.exp
   } else fixed = fixedDecimal(val, decCount)
+  const zero = /^[0.]*$/.test(fixed)
   let [intPart, decPart = ''] = fixed.split('.')
   // decimals: # trims trailing zeros, ? pads with spaces
   if (decCount) {
@@ -737,7 +739,7 @@ function formatNumber(v: number, sec: Section, signs: ShownSigns): string {
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
   }
-  return out
+  return [out, zero]
 }
 
 /**
@@ -1127,11 +1129,11 @@ export interface Formatted {
 }
 
 /**
- * A number as a cell with the format `fmt` shows it. `forText`: as TEXT() has it, which does not put a minus sign
- * on what shows as zero (-0.004 as 0.00), and tells a date out of range.
+ * A number as a cell with the format `fmt` shows it, and TEXT() gives it: they agree in Excel. (`_forText` told them
+ * apart; it changes nothing any more and is there for the hosts that give what follows it.)
  */
-export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false, signs = POINT): Formatted {
-  const f = formatted(v, fmt, date1904, forText, signs)
+export function formatValue(v: number, fmt: string | undefined, date1904 = false, _forText = false, signs = POINT): Formatted {
+  const f = formatted(v, fmt, date1904, signs)
   const at = f.text.indexOf(FILL)
   if (at < 0) return f
   // (Excel fills at the first one of a section)
@@ -1151,7 +1153,7 @@ function negativeAlone(sec: Section, [first, second]: Section[]): boolean {
 }
 
 /** `formatValue`, the fills still in the text */
-function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean, signs: ShownSigns): Formatted {
+function formatted(v: number, fmt: string | undefined, date1904: boolean, signs: ShownSigns): Formatted {
   const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
   if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: plain(v) }
   const secs = compile(fmt)
@@ -1185,13 +1187,12 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     // minus before it unless the section is the one for negative numbers)
     if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0)) return { text: '#'.repeat(8), invalid: true }
     const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
-    return { text: (val < 0 && (!forText || /[1-9]/.test(shown)) ? '-' : '') + shown, color: sec.color }
+    return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }
-  const neg = val < 0
-  // no minus before what shows as zero: in TEXT(), and in a cell where no condition took the number (-0.25 is 0 in
-  // `[>100]0.0;[<-100]0.0;0`)
-  const bareZero = forText || (hasCond && !sec.cond)
-  const signed = (text: string): Formatted => ({ text: neg && (!bareZero || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
+  // No minus before a decimal whose digits are all zero: -0.25 is 0 in `0`, a 2 among the format's own words or not.
+  // A fraction and a time keep it: -0.01 in `# ?/?` is `-0    ` (recorded in Excel 16:
+  // https://github.com/XLibur/ExcelNumberFormat/pull/33). And a section for negative numbers writes it itself: `0;-0`.
+  const signed = (text: string, zero = false): Formatted => ({ text: val < 0 && !zero ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
     const x = Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length)
@@ -1206,7 +1207,7 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     if (sec.quoted || sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: plain(v), color: sec.color }
   }
-  return signed(formatNumber(val, sec, signs))
+  return signed(...formatNumber(val, sec, signs))
 }
 
 /**
