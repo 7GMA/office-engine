@@ -401,16 +401,21 @@ export function isDateFormat(fmt: string): boolean {
   return compile(fmt)[0].isDate
 }
 
+/** how many of the sections of a format are for numbers: in a date's, a last one with `@` is for text (`h:mm;@`, as Excel writes them) */
+const forNumbers = (secs: Section[]): number => (secs.length > 1 && secs.length < 4 && secs[0].isDate && secs[secs.length - 1].toks.some((t) => t.k === 'text') ? secs.length - 1 : secs.length)
+
 /**
  * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
  * hours (31:12 reads 7:12), which is wrong of a duration, so the largest unit the format writes goes on counting: the
  * hours from a day on (`[h]`); where it writes none, the minutes from an hour on (`[mm]`), the seconds from a minute on.
  * A format of a date, one that counts on already and one with AM / PM (a time of the clock: an average of them is one,
- * a sum runs round as it does in a cell) stay as they are.
+ * a sum runs round as it does in a cell) stay as they are. A negative sum has the section for negative numbers.
  */
 export function elapsedFormat(fmt: string, v: number): string {
   if (!fmt || fmt === 'General') return fmt
-  const { isDate, toks } = compile(fmt)[0]
+  const secs = compile(fmt)
+  const used = v < 0 && forNumbers(secs) > 1 && !secs.some((s) => s.cond) ? 1 : 0
+  const { isDate, toks } = secs[used]
   if (!isDate) return fmt
   const fields = toks.flatMap((t) => (t.k === 'date' ? [t] : []))
   if (toks.some((t) => t.k === 'elapsed') || fields.some((t) => !/^[hms.]/.test(t.v))) return fmt
@@ -418,9 +423,11 @@ export function elapsedFormat(fmt: string, v: number): string {
   const seconds = of('s')
   // (an `m` with neither hours nor seconds is the month)
   const [code, from] = of('h') ? [of('h'), 1] : seconds && of('m') ? [of('m'), 1 / 24] : [seconds, 1 / 1440]
-  if (!code || v < from) return fmt
-  const [first, ...rest] = splitSections(fmt)
-  return [`${first.slice(0, code.at)}[${first.slice(code.at, code.at! + code.v.length)}]${first.slice(code.at! + code.v.length)}`, ...rest].join(';')
+  if (!code || Math.abs(v) < from) return fmt
+  const parts = splitSections(fmt)
+  const own = parts[used]
+  parts[used] = `${own.slice(0, code.at)}[${own.slice(code.at, code.at! + code.v.length)}]${own.slice(code.at! + code.v.length)}`
+  return parts.join(';')
 }
 
 /** whether `fmt` shows a number as a percentage: a `%` that is not quoted, nor the width of one (`0_%`) */
@@ -1040,7 +1047,7 @@ export interface Formatted {
   color?: string
   /** where in `text` the format fills the width of the cell (`*`), and with which character */
   fill?: Fill
-  /** a date outside the serials Excel has (TEXT() gives #VALUE!; a cell shows ########) */
+  /** a date outside the serials Excel has, or below 0 where days are counted from 1900 (TEXT() gives #VALUE!; a cell shows ########) */
   invalid?: boolean
 }
 
@@ -1073,7 +1080,7 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
     if (secs.length > 1 && !sec.toks.length) return { text: '' }
   } else {
-    const idx = pickSection(v, secs.length, (i) => !secs[i].toks.length)
+    const idx = pickSection(v, forNumbers(secs), (i) => !secs[i].toks.length)
     if (idx === null) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
@@ -1085,8 +1092,11 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
   const finite = Number.isFinite(scaled)
   if (!finite && sec.toks.some((t) => t.k === 'slash' || t.k === 'exp')) return { text: String(scaled), color: sec.color }
   if (sec.isDate) {
-    if (!finite || v < 0 || v > 2958465) return { text: '#'.repeat(8), invalid: true }
-    return { text: formatDate(v, sec, date1904, signs.decimal), color: sec.color }
+    // (where days are counted from 1904 a time may be negative, and a date: that of the number without its sign, with a
+    // minus before it unless the section is the one for negative numbers)
+    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0)) return { text: '#'.repeat(8), invalid: true }
+    const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
+    return { text: (val < 0 && (!forText || /[1-9]/.test(shown)) ? '-' : '') + shown, color: sec.color }
   }
   const neg = val < 0
   const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
