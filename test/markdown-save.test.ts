@@ -1720,3 +1720,13 @@ describe('HTML edited that reads as the page shows it is no loss (#1411)', () =>
       expect(out).toEqual({ text: md.replace(from, to), lost: [] })
     })
 })
+
+describe('beside what was changed', () => {
+  test('a nested empty item right under an item does not make a heading of it', async () => {
+    const out = await after('- one\n  - two\n', async (d) => {
+      const [pa] = find(d, 'two')
+      opDelete(d.ed, { a: { pa, o: 0 }, f: { pa, o: 3 } })
+    })
+    expect(out).toEqual({ text: '- one\n\n  - \n', lost: [] })
+  })
+})

@@ -705,7 +705,7 @@ interface Break {
  * either side of each. `unsure`: one has no word left on either side to say where it was. A break whose space the edit
  * took out is gone by the user's hand, and is not listed.
  */
-function breaksOf(file: File, o: SourceUnit, u: DocUnit): { breaks: Break[]; unsure: boolean } {
+function breaksOf(file: File, o: SourceUnit, u: DocUnit): { breaks: Break[]; unsure: boolean; other: boolean } {
   const ids = new Map<string, string>()
   const id = (w: string) => ids.get(w) ?? (ids.set(w, String.fromCharCode(0xe000 + ids.size)), ids.get(w)!)
   const words: string[] = []
@@ -747,7 +747,9 @@ function breaksOf(file: File, o: SourceUnit, u: DocUnit): { breaks: Break[]; uns
     else if (/^\s$/.test(text.charAt(space))) breaks.push({ at: space, prefix: s.prefix, word: s.first, end: text[space] === '\n' ? s.end || '  ' : '' })
   }
   // (lines taken out between two that stay leave one break: the later line's)
-  return { breaks: breaks.filter((b, k) => b.at !== breaks[k + 1]?.at), unsure }
+  // (not one word of the source: it is other text, as what is pasted into a block that was split off one of HTML)
+  const other = !match.some((m) => m !== undefined && m >= 0)
+  return { breaks: breaks.filter((b, k) => b.at !== breaks[k + 1]?.at), unsure, other }
 }
 
 /** the unit with `SOFT` in the place of the spaces that were line breaks */
@@ -770,7 +772,8 @@ function broken(u: DocUnit & { k: 'text' }, breaks: Break[]): DocUnit {
 
 /** whether a line break of a block of HTML that the unit still has is not in the lines written of it */
 function unbroken(file: File, o: SourceUnit, u: DocUnit, written: string[]): boolean {
-  const { breaks, unsure } = breaksOf(file, o, u)
+  const { breaks, unsure, other } = breaksOf(file, o, u)
+  if (other) return false
   const text = flat(u)
   /** the first word of a text, as it is compared */
   const first = (t: string) => bared(/\S*/.exec(t.trimStart())![0])
@@ -1092,6 +1095,9 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     }
     // (the first block of an item that has a line of its own now follows right after it)
     const inItem = i > 0 && tie[i - 1] !== undefined && k === tie[i - 1]! + 1 && !!unit(i - 1)!.shares
+    // right under the text of the item above, a nested item that is empty would make a heading of that text, and one
+    // numbered other than 1 would be more of it: a line between
+    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && u.depth > prev.depth && (!u.runs.length || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
     // the lines between it and the one before: as the file has them when they were neighbours there
     if (joins || inItem) {
       // nothing: it is on the line the item above would have had
@@ -1105,6 +1111,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       const items = prev.k === 'text' && prev.list && u.k === 'text' && u.list && prev.q === u.q
       if (!items) out.push({ text: '>'.repeat(Math.min(prev.q, u.q)) })
     } else if (file.front) out.push({ text: '' })
+    if (apartNeeded && !silent && out.length && !blank(out[out.length - 1].text)) out.push({ text: quotes(u.q).trimEnd() })
     const start = out.length
     if (!silent && !again) lines.forEach((text, y) => out.push({ text, eol: anew || !o ? undefined : file.eols[o.from + y] }))
     ranges.push(again ? ranges[i - 1] : [start, out.length])
