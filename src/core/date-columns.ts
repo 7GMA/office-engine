@@ -37,13 +37,21 @@ export interface DateColumns {
   byOrder: boolean
 }
 
+/** a column of dates whose order of day and month the rows read so far leave open */
+export interface OpenColumn {
+  c: number
+  form: string
+  /** how many fields a row of the table has */
+  width: number
+}
+
 export interface DateOptions {
   /** the order where the file does not say it */
   order?: DateOrder
-  /** rows from further down the file, which say the order of a column whose first dates do not */
+  /** rows from further down the file: the first that says the order of a column whose first dates do not (`orderIn`) decides it */
   further?: string[][]
-  /** told that there is such a column: `further` is worth reading */
-  onOpen?: () => void
+  /** told of every such column: `further` is worth reading */
+  onOpen?: (col: OpenColumn) => void
   /** the workbook counts its days from 1904 */
   date1904?: boolean
 }
@@ -148,6 +156,9 @@ function serialOf(y: number, m: number, d: number, epoch: number): number {
   return epoch === 25569 && serial < 61 ? NaN : serial
 }
 
+/** what a workbook counts its days from */
+const epochOf = (date1904?: boolean) => (date1904 ? 24107 : 25569)
+
 const fullYear = (y: number, short: boolean) => (short ? y + (y < 30 ? 2000 : 1900) : y)
 
 /** which of a column's formats writes the parts in `P` */
@@ -216,6 +227,15 @@ interface Seen {
 
 const formOf = () => `${P.yearFirst}${P.sep}${P.short}${P.time}`
 
+/** what a row further down says of the order in such a column: the day first, the month first, or (undefined) nothing */
+export function orderIn(row: string[], col: OpenColumn, date1904?: boolean): boolean | undefined {
+  if (row.length !== col.width || !parse(row[col.c]) || formOf() !== col.form || (P.a < 13 && P.b < 13)) return undefined
+  const y = fullYear(P.y, P.short)
+  const epoch = epochOf(date1904)
+  if (!Number.isNaN(serialOf(y, P.b, P.a, epoch))) return true
+  return Number.isNaN(serialOf(y, P.a, P.b, epoch)) ? undefined : false
+}
+
 function note(s: Seen) {
   const { y, a, b } = P
   s.dates.push([fullYear(y, P.short), a, b])
@@ -265,16 +285,18 @@ export function dateColumns(rows: string[][], pointGroups: boolean, after: numbe
     note(s)
   })
 
-  const epoch = opts.date1904 ? 24107 : 25569
+  const epoch = epochOf(opts.date1904)
   // The first dates of a list sorted by day may all be of the first twelve days of a month: rows further down tell then.
   for (const [c, s] of seen.entries()) {
     if (!s?.col || s.no || s.day1 || s.day2 || s.col.yearFirst || s.col.sep === POINT) continue
-    opts.onOpen?.()
+    const open = { c, form: s.form!, width: full[head].length }
+    opts.onOpen?.(open)
     for (const row of opts.further ?? []) {
-      if (row.length !== full[head].length || !parse(row[c]) || formOf() !== s.form) continue
-      const y = fullYear(P.y, P.short)
-      if (P.a > 12 && !Number.isNaN(serialOf(y, P.b, P.a, epoch))) s.day1 = true
-      if (P.b > 12 && !Number.isNaN(serialOf(y, P.a, P.b, epoch))) s.day2 = true
+      const dayFirst = orderIn(row, open, opts.date1904)
+      if (dayFirst === undefined) continue
+      if (dayFirst) s.day1 = true
+      else s.day2 = true
+      break
     }
   }
   /** every date of the column is a day of the calendar, read in this order */
@@ -323,5 +345,5 @@ export function dateColumns(rows: string[][], pointGroups: boolean, after: numbe
 
 /** a column of the form of the date in `P` */
 function newColumn(opts: DateOptions): DateColumn {
-  return { yearFirst: P.yearFirst, sep: P.sep, short: P.short, time: P.time, dayFirst: false, pad: [true, true, true], fmt: [], epoch: opts.date1904 ? 24107 : 25569 }
+  return { yearFirst: P.yearFirst, sep: P.sep, short: P.short, time: P.time, dayFirst: false, pad: [true, true, true], fmt: [], epoch: epochOf(opts.date1904) }
 }

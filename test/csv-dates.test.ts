@@ -7,6 +7,8 @@ import { MemoryTransport } from '../src/collab/transport'
 import { parseCsv, rowsToXlsx } from '../src/core/convert'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
+import { BufferSource } from '../src/core/source'
+import { startOf } from '../src/core/xlsx/import'
 import { dateOrderOf } from '../src/core/xlsx/typed-date'
 import { book, rows } from './xlsx-builder'
 
@@ -19,9 +21,9 @@ const serial = (y: number, m: number, d: number, h = 0, mi = 0, s = 0) => (Date.
 
 type Order = 'dmy' | 'mdy'
 
-async function opened(src: string, params: Record<string, unknown> = {}, name = 't.csv') {
+async function opened(src: string | Blob, params: Record<string, unknown> = {}, name = 't.csv') {
   const e = new Engine(() => {})
-  const info = await e.open(enc(src), { name, ...params })
+  const info = await e.open(typeof src === 'string' ? enc(src) : src, { name, ...params })
   await loaded(e, 0)
   return Object.assign(e, { info })
 }
@@ -420,11 +422,45 @@ describe('the order that the start of the file does not say', () => {
     await e.call('xlsx.set', [0, [{ r: 0, c: 4, input: '=MONTH(B402)' }], {}])
     expect((await shown(e, 0, 0, 1))[0].at(-1)).toBe('3')
   })
-  test('both orders further down leave it as text, and a list of few days is the reader’s', async () => {
-    const mixed = log('dmy') + '1,03/28/2026,x\n'
-    expect((await opened(mixed, { dateOrder: 'mdy' })).info.dateColumns).toBeUndefined()
+  test('the first date that says it decides, and a list of few days is the reader’s', async () => {
+    const mixed = await opened(log('dmy') + '1,03/28/2026,x\n', { dateOrder: 'mdy' })
+    expect([values(mixed, 0)[1][1], values(mixed, 0).at(-1)![1]]).toEqual([serial(2026, 3, 1), '03/28/2026'])
     expect((await opened(log('dmy', 11))).info.dateColumns).toBeUndefined()
     expect((await opened(log('dmy', 11), { dateOrder: 'dmy' })).info.dateColumns).toBe('order')
+  })
+  test('wherever the one row stands that says it: for every reader, and in pieces of any size', async () => {
+    // (37 bytes a row: right behind the start, over its end, far down, and the last one)
+    for (const [n, at] of [[2900, 1830], [2900, 1772], [60_000, 31_000], [60_000, 59_999]] as const)
+      for (const quote of ['', '"']) {
+        const src = 'n,when,pad\n' + Array.from({ length: n }, (_, i) => `r${String(i).padStart(6, '0')},${i === at ? '25' : '05'}/12/2026,${quote}xxxxxxxxxxxxxxx${quote ? '\n,x"' : 'xxx'}\n`).join('')
+        const got = [await opened(src, { dateOrder: 'mdy' }), await opened(await rowsToXlsx(parseCsv(src, ','), 'S', false, { order: 'mdy' }), {}, 'c.xlsx')]
+        expect(got.map((e) => values(e, 0)[1][1])).toEqual([serial(2026, 12, 5), serial(2026, 12, 5)])
+      }
+  }, 60_000)
+  test('the file is read no further than to that row, and once', async () => {
+    const src = log('dmy', 28)
+    const bytes = new TextEncoder().encode(src + `1,01/03/2026,${'x'.repeat(5_000_000)}\n`)
+    let read = 0
+    let begun = 0
+    const source = {
+      size: bytes.length,
+      read: async (at: number, n: number) => bytes.subarray(at, at + n),
+      stream: (at: number, n: number) => {
+        begun++
+        return new ReadableStream<Uint8Array>({ pull: (c) => (at >= n ? c.close() : ((read += 999), c.enqueue(bytes.slice(at, (at += 999))))) }, { highWaterMark: 0 })
+      },
+    }
+    const { dates } = await startOf({ source })
+    expect([dates!.cols[1]!.dayFirst, begun, read < 1 << 19]).toEqual([true, 1, true])
+    await startOf({ source })
+    expect(begun).toBe(1)
+  })
+  test('a quote that is never closed ends the search in good time', async () => {
+    const src = log('dmy', 11) + '1,"05/03/2026,x\n' + '1,28/03/2026,x\n'.repeat(1_400_000)
+    const t = performance.now()
+    const { dates } = await startOf({ source: new BufferSource(new TextEncoder().encode(src)), dateOrder: 'mdy' })
+    expect(dates!.cols[1]!.dayFirst).toBe(false)
+    expect(performance.now() - t).toBeLessThan(5000)
   })
   test('a locale that writes the year first says nothing', () => {
     expect(['en-US', 'en-GB', 'vi-VN', 'de-DE', 'ja-JP', 'sv-SE', undefined].map(dateOrderOf)).toEqual(['mdy', 'dmy', 'dmy', 'dmy', undefined, undefined, undefined])
@@ -453,6 +489,22 @@ describe('typed into a column of dates', () => {
       expect([typed, (await saved(e)).split('\n')[2]]).toEqual([typed, `2,${out}`])
       await e.call('xlsx.undo', [])
       expect(await saved(e)).toBe(src)
+    }
+  })
+  test('over what was typed before it', async () => {
+    for (const [first, second, out] of [
+      ['10:30', '06/12/2026', '06/12/2026'], ['10:30', '100', '100'], ['50%', '06/12/2026', '06/12/2026'], ['-5', '06/12/2026', '06/12/2026'], ['none', '06/12/2026', '06/12/2026'], ['10:30', '6/12/2026 11:45', '6/12/2026 11:45'], ['10:30', '11:45', '11:45'],
+    ] as const) {
+      const e = await opened(src)
+      for (const input of [first, second]) await e.call('xlsx.set', [0, [{ r: 2, c: 1, input }], { locale: 'en-GB' }])
+      expect([first, second, (await saved(e)).split('\n')[2].replace(/^2,0?/, '')]).toEqual([first, second, out.replace(/^0/, '')])
+    }
+  })
+  test('by Replace, for the whole of a date', async () => {
+    for (const to of ['10:30', '50%', '-5', '100', 'none', '07/12/2026', '07/12/2026 10:00']) {
+      const e = await opened(src)
+      await e.call('xlsx.replace', [0, '05/12/2026', to, {}])
+      expect((await saved(e)).split('\n')[2]).toBe(`2,${to}`)
     }
   })
   test('in a room, on every copy', async () => {

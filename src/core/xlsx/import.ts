@@ -8,8 +8,8 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { SIGNS_SAMPLE, detectSeparator, fieldForm, fieldFormat, fieldSigns, rowsWithin, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
-import { dateFormat, readDate, type DateColumn, type DateColumns, type DateOrder } from '../date-columns'
+import { SIGNS_SAMPLE, detectSeparator, fieldForm, fieldFormat, datedRows, fieldSigns, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
+import { dateFormat, orderIn, readDate, type DateColumn, type DateColumns, type DateOrder, type OpenColumn } from '../date-columns'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import { fileBase } from '../names'
 import type { ByteSource } from '../source'
@@ -139,31 +139,59 @@ function separatorOf(imp: DelimitedImport, sample: string, cut: boolean): { sep:
   return directive && sep === directive.sep ? { sep, skipped: directive.next, eol: directive.eol } : { sep, skipped: 0 }
 }
 
-/** how many parts of a file are asked for the order of day and month its start does not say, and how long one is */
-const PARTS = 16
-const PART = 1 << 14
+/** how much of a file is looked through at once for the order of day and month its start does not say */
+const PART = 1 << 18
+/** a row longer than this ends the search: a quote that is never closed makes one of all that follows */
+const LONGEST = 1 << 24
+
+/** the rows that say the order of day and month in the columns `open`, each the first that does: as far down the file as they are */
+async function rowsOfOrder(imp: DelimitedImport, enc: Encoding, total: number, sep: string, open: OpenColumn[]): Promise<string[][]> {
+  const found: string[][] = []
+  const decoder = new TextDecoder(enc.label)
+  const rows = datedRows(sep)
+  const reader = imp.source.stream(enc.skip, total - enc.skip).getReader()
+  try {
+    for (let text = '', done = false; !done && open.length; ) {
+      const next = await reader.read()
+      done = next.done
+      text += decoder.decode(next.value, { stream: !done })
+      // (a row longer than a part is read again with the next one: not until there is twice as much of it)
+      if (!done && text.length < Math.max(PART, rows.left())) continue
+      const said = rows.push(text, done)
+      text = ''
+      for (const { fields, length } of said) {
+        if (length > LONGEST) return found
+        const still = open.filter((col) => orderIn(fields, col, imp.date1904) === undefined)
+        if (still.length < open.length) found.push(fields)
+        open = still
+        if (!open.length) break
+      }
+      if (rows.left() > LONGEST) return found
+    }
+    return found
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
+/** what `rowsOfOrder` found in a file, which is asked for before it is read and when it is */
+const orders = new WeakMap<ByteSource, { of: string; rows: Promise<string[][]> }>()
 
 /** the signs of the file whose start reads `sample`, and its columns of dates: the same for everyone who reads it, whole or by pages */
 async function signsOfFile(imp: DelimitedImport, enc: Encoding, total: number, sep: string, sample: string, skip: number): Promise<FieldSigns> {
   const cut = total - enc.skip > SIGNS_SAMPLE
-  let open = false
-  const opts = { skip, order: imp.dateOrder, date1904: imp.date1904, onOpen: () => (open = true) }
+  const open: OpenColumn[] = []
+  const opts = { skip, order: imp.dateOrder, date1904: imp.date1904, onOpen: (col: OpenColumn) => void open.push(col) }
   const signs = fieldSigns(sep, sample, cut, opts)
-  if (!open || !cut) return signs
-  // (spread over the rest of the file, the last one at its end)
-  const from = enc.skip + SIGNS_SAMPLE
-  const parts = Math.min(PARTS, Math.ceil((total - from) / PART))
-  const decoder = new TextDecoder(enc.label)
-  const further: string[][] = []
-  for (const [start, bytes] of await Promise.all(
-    Array.from({ length: parts }, async (_, i) => {
-      const at = Math.max(from, total - PART - Math.floor(((total - PART - from) * i) / parts))
-      const start = at - ((at - enc.skip) % enc.unit)
-      return [start, await imp.source.read(start, Math.min(PART, total - start))] as const
-    }),
-  ))
-    for (const row of rowsWithin(decoder.decode(bytes), sep, start + bytes.length >= total)) further.push(row)
-  return fieldSigns(sep, sample, cut, { ...opts, further })
+  if (!open.length || !cut) return signs
+  const of = JSON.stringify([enc.label, enc.skip, sep, skip, !!imp.date1904])
+  let known = orders.get(imp.source)
+  if (known?.of !== of) {
+    orders.set(imp.source, (known = { of, rows: rowsOfOrder(imp, enc, total, sep, open.slice()) }))
+    // (a part that did not come: asked for again the next time)
+    known.rows.catch(() => orders.delete(imp.source))
+  }
+  return fieldSigns(sep, sample, cut, { ...opts, onOpen: undefined, further: await known.rows })
 }
 
 /**

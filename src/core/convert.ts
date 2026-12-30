@@ -59,7 +59,7 @@ interface SampleRow {
  * The first rows of `text` with `sep` between their fields, quotes read as `parseCsv` reads them; empty lines are left
  * out. `cut`: the text goes on, so what it ends in the middle of is no row. `most`: how many rows at most.
  */
-function sampleRows(text: string, sep: string, cut: boolean, most = SEPARATOR_ROWS): SampleRow[] {
+function sampleRows(text: string, sep: string, cut: boolean, most = SEPARATOR_ROWS, rest?: (from: number) => void): SampleRow[] {
   const rows: SampleRow[] = []
   let fields: string[] = []
   let field = ''
@@ -92,7 +92,32 @@ function sampleRows(text: string, sep: string, cut: boolean, most = SEPARATOR_RO
     } else field += ch
   }
   if (!cut && rows.length < most && from < text.length) end(text.length)
+  rest?.(from)
   return rows
+}
+
+/** where the last row that `text` has whole ends, read as `sampleRows` reads them; it begins with a row */
+function rowsEnd(text: string, sep: string): number {
+  if (!text.includes('"')) return Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
+  const sign = sep.charCodeAt(0)
+  let from = 0
+  let quoted = false
+  let start = true
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (quoted) {
+      if (ch !== 34) continue
+      if (text.charCodeAt(i + 1) === 34) i++
+      else quoted = false
+    } else if (ch === 34 && start) {
+      quoted = true
+      start = false
+    } else if (ch === 10 || ch === 13) {
+      from = i + 1
+      start = true
+    } else start = ch === sign
+  }
+  return from
 }
 
 /** tab, semicolon or comma, by which the first row has most of. A line break in a quoted field does not end that row. */
@@ -398,10 +423,29 @@ export const fieldSigns = (sep: string, sample: string, cut = false, opts: SignO
   return { decimalComma: comma, pointGroups, dates: dateColumns(rows, pointGroups, FIELD_FORMATS.length, opts) }
 }
 
-/** the rows of a part from the middle of a text file: without the ones it begins and ends in (`end`: it ends with the file) */
-export const rowsWithin = (text: string, sep: string, end: boolean): string[][] => {
-  const at = text.search(/[\r\n]/)
-  return at < 0 ? [] : sampleRows(text.slice(at + 1), sep, !end, Infinity).map((r) => r.fields)
+/** a date between slashes, dashes or points with a number above 12 before its year */
+const SAYS_ORDER = /(?<!\d)(?:(?:1[3-9]|[23]\d)([-./])\d\d?\1|\d\d?([-./])(?:1[3-9]|[23]\d)\2)\d\d/
+
+/**
+ * The rows of a text file of which one may say the order of day and month (`orderIn`), a piece of it at a time. `push`
+ * takes the next piece (`end`: the last one) and gives those of the rows it ends, with what each is long in the file;
+ * `left`: how much is held of a row not ended.
+ */
+export function datedRows(sep: string): { push: (text: string, end: boolean) => { fields: string[]; length: number }[]; left: () => number } {
+  let left = ''
+  return {
+    left: () => left.length,
+    push: (piece, end) => {
+      const text = left + piece
+      // (few rows of a file say it: the others are not taken apart)
+      let from = end ? text.length : 0
+      const says = SAYS_ORDER.test(text)
+      if (!says && !end) from = rowsEnd(text, sep)
+      const rows = says ? sampleRows(text, sep, !end, Infinity, (at) => (from = end ? text.length : at)) : []
+      left = text.slice(from)
+      return rows.map((r) => ({ fields: r.fields, length: r.raw.length }))
+    },
+  }
 }
 
 /** how much of a file says which decimal mark it has: the same part for everyone who reads it */
@@ -668,7 +712,7 @@ export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = fal
   let r = 0
   for (; r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].map((v) => (needsQuotes(v, sep) ? inQuotes(v) : v)).join(sep) + '\n'
   const found = dates && 'formats' in dates ? dates : undefined
-  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : { ...(dates as DateOptions | undefined), further: rows.slice(r) })
+  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : { ...(dates as DateOptions | undefined), further: rows })
   if (found) signs.dates = found
   return sheetsToXlsx([{ name, rows }], signs.decimalComma, undefined, signs)
 }

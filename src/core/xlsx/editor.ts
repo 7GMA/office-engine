@@ -524,7 +524,7 @@ interface InputContext {
   year: number
   /** what a formula typed here is read with */
   book?: Book
-  /** the format is one of a column of dates of a text file: what is typed and is no such date is not shown as one */
+  /** the format is one of a column of dates of a text file, or a time typed there gave it: what is typed and is no such date is not shown as one */
   column?: boolean
 }
 
@@ -823,7 +823,7 @@ const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFor
 
 /** the format of a date or a time typed (as `typed`) into a column of dates of the format `fmt`, where that one does not show it */
 const besideColumn = (typed: string, fmt: string): string | undefined =>
-  !/[yd]/.test(typed) ? typed : /h/.test(typed) ? withTime(fmt, typed.includes('s')) : undefined
+  !/[yd]/.test(typed) || !/[yd]/.test(fmt) ? typed : /h/.test(typed) ? withTime(fmt, typed.includes('s')) : undefined
 
 /**
  * The cell for what was typed. `want`: the number format to give a cell that has none, so that what was typed as a
@@ -2630,7 +2630,7 @@ export class XlsxEditor {
   /** `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`) */
   private inputContext(st: number, opts: SetOptions, d?: SheetData): InputContext {
     const fmt = this.wb.styles.xfs[st]?.numFmt ?? ''
-    return { fmt, ...(d && (d.form ?? this.wb.form) && ofDateColumn(fmt) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
+    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -6194,8 +6194,9 @@ export class XlsxEditor {
         const now = read(next) ?? (all ? [...(await this.wb.cellTexts(sheet, r, c, signs))].map((x) => x.read(next)).find((x) => x) : null)
         if (now && 'value' in now) inputs.push({ r, c, input: next, value: now.value })
         // (a date replaced as a whole gives what is typed for it, unless that is digits its format does not read: they
-        // would be another date, or a text no sum counts; one of which a part is no date any more stays)
-        else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
+        // would be another date, or a text no sum counts, but for a text file, where they get the format they need; one
+        // of which a part is no date any more stays)
+        else if (now || (all && (!digitsOnly(next) || this.inputContext(getEntry(d, r, c)?.[2] ?? 0, {}, d).column))) inputs.push({ r, c, input: now?.input ?? next })
         if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
         if (!f) changedAt.set(r * MAX_COL + c, { text, places, by, next })
         break
