@@ -75,14 +75,26 @@ describe('totals over totals', () => {
     expect(await shown(o, 'C1')).toEqual(['7'])
   })
 
-  test('the cells an array formula of totals fills are totals, all of them', async () => {
-    const o = await open([[5], [7], [9]])
-    await type(o, { C1: '=AGGREGATE(9,2,OFFSET(A1,ROW(A1:A3)-1,0))', E1: '=SUBTOTAL(9,C1:C3)', E2: '=SUM(C1:C3)', F1: '=A1:A3*2', G1: '=SUBTOTAL(9,F1:F3)' })
-    expect(await shown(o, 'C1', 'C2', 'C3', 'E1', 'E2', 'G1')).toEqual(['5', '7', '9', '0', '21', '42'])
-    // (an array formula of a file, entered over its cells)
-    const file = await openBook(await book({ sheets: [{ name: 'S', rows: '<row r="1"><c r="A1"><v>5</v></c><c r="C1"><f t="array" ref="C1:C2">SUBTOTAL(9,OFFSET(A1,ROW(A1:A2)-1,0))</f><v>5</v></c></row><row r="2"><c r="A2"><v>7</v></c><c r="C2"><v>7</v></c></row>' }] }))
-    await type(file, { E1: '=SUBTOTAL(9,C1:C2)', E2: '=SUM(C1:C2)' })
-    expect(await shown(file, 'E1', 'E2')).toEqual(['0', '12'])
+  test('a list made with SUBTOTAL or AGGREGATE is no total: what it fills is added as before', async () => {
+    const five = [[1], [2], [3], [4], [5]]
+    // (the total over what C1 fills; one that calls SUBTOTAL has its first cell left out, as it had)
+    for (const [list, sum, total] of [
+      ['=FILTER(A1:A5,SUBTOTAL(103,OFFSET(A1,ROW(A1:A5)-1,0)))', '15', '14'], ['=A1:A5*SUBTOTAL(9,A1:A5)', '225', '210'], ['=FILTER(A1:A5,A1:A5>SUBTOTAL(1,A1:A5))', '9', '5'], ['=VSTACK(SUBTOTAL(9,A1:A5),A1:A3)', '21', '6'],
+      ['=FILTER(A1:A5,AGGREGATE(3,1,OFFSET(A1,ROW(A1:A5)-1,0)))', '15', '15'], ['=A1:A5*AGGREGATE(9,0,A1:A5)', '225', '225'], ['=FILTER(A1:A5,A1:A5>AGGREGATE(1,3,A1:A5))', '9', '9'], ['=VSTACK(AGGREGATE(9,2,A1:A5),A1:A3)', '21', '21'],
+      // (one value found is a list still)
+      ['=FILTER(A1:A5,A1:A5>AGGREGATE(1,0,A1:A5)+1)', '5', '5'],
+    ]) {
+      const o = await open(five)
+      await type(o, { C1: list, E1: '=SUM(C1:C6)', E2: '=SUBTOTAL(9,C1:C6)', E3: '=AGGREGATE(9,3,C1:C6)', E4: '=SUBTOTAL(9,C1#)' })
+      expect([list, ...(await shown(o, 'E1', 'E2', 'E3', 'E4'))]).toEqual([list, sum, total, total, total])
+    }
+    // (an array formula of a file, entered over its cells; one of a single cell is a total)
+    const file = (f: string, ref: string) => book({ sheets: [{ name: 'S', rows: `<row r="1"><c r="A1"><v>5</v></c><c r="C1"><f t="array" ref="${ref}">${f}</f><v>5</v></c></row><row r="2"><c r="A2"><v>7</v></c>${ref === 'C1' ? '' : '<c r="C2"><v>7</v></c>'}</row>` }] })
+    for (const [f, ref, total] of [['SUBTOTAL(9,OFFSET(A1,ROW(A1:A2)-1,0))', 'C1:C2', '7'], ['_xlfn.AGGREGATE(9,2,OFFSET(A1,ROW(A1:A2)-1,0))', 'C1:C2', '12'], ['_xlfn.AGGREGATE(14,6,A1:A2/(A1:A2&gt;5),1)', 'C1', '0']]) {
+      const o = await openBook(await file(f, ref))
+      await type(o, { E1: '=SUBTOTAL(9,C1:C2)' })
+      expect([f, ...(await shown(o, 'E1'))]).toEqual([f, total])
+    }
   })
 })
 
