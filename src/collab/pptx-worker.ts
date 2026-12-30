@@ -226,8 +226,9 @@ function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 
     if (!s) continue
     const sid = Number(key.split('~')[0])
     if (s[from] === null) came.add(sid)
-    // (only what the operation brought: what one deleted keeps what is said of it, for it to come back to)
-    else if (s[to] === null && s.before === null) went.add(sid)
+    // (only what the operation brought with animations: a shape that goes keeps what was said of it before, for it to
+    // come back to)
+    else if (s[to] === null && rec.timing && !aims(recorded(to)).has(sid)) went.add(sid)
     const was = paras(s[from])
     const now = paras(s[to])
     if (!was || !now) continue
@@ -295,6 +296,13 @@ function frameOf(xml: string, layout: string | null): Frame {
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
 /** `Rec` of what changed from `a` to `b` (the slide) */
+/** whether a change gave a shape's text other paragraphs */
+function relined({ before, after }: { before: string | null; after: string | null }): boolean {
+  if (before === null || after === null) return false
+  const said = (xml: string) => JSON.stringify(paragraphsOf(parseRaw(xml).find(isNode)!))
+  return said(before) !== said(after)
+}
+
 function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): Rec {
   const rec: Rec = { ...base, shapes: new Map() }
   const cells: CellDiff[] = []
@@ -310,7 +318,9 @@ function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): 
   if (!sameList(a.order, b.order)) rec.order = { before: a.order, after: b.order }
   if (a.bg !== b.bg) rec.bg = { before: a.bg, after: b.bg }
   if (a.layout !== b.layout) rec.layout = { before: a.layout, after: b.layout }
-  if (a.timing !== b.timing) rec.timing = { before: a.timing, after: b.timing }
+  // (also as they were when the lines of a text they name are changed: a rollback takes exactly those back, which the
+  // words would not always say)
+  if (a.timing !== b.timing || (a.timing?.includes('pRg') && [...rec.shapes.values()].some(relined))) rec.timing = { before: a.timing, after: b.timing }
   return rec
 }
 

@@ -16,7 +16,7 @@ import { ZipArchive } from '../src/core/zip'
 import { after, bld, buildDeck, click, effect, group, mainSeq, onClickOf, para, root, sp, type Deck } from './pptx-delete-deck'
 import { assertPresentationValid } from './pptx-valid'
 
-const SEEDS = Number(process.env.SEEDS) || 4
+const SEEDS = Number(process.env.SEEDS) || 3
 
 /** a list that comes line by line, a button that starts things, two more shapes and a group */
 function deck(): Deck {
@@ -45,6 +45,9 @@ const random = (seed: number): Random => {
 }
 
 type Call = (method: string, ...args: unknown[]) => Promise<unknown>
+
+/** slide 0 as a copy holds it, before a save leaves anything out */
+const live = (client: DocumentClient) => (client as unknown as { engine: { pptx: { pkg: { text(p: string): Promise<string> } } } }).engine.pptx.pkg.text('ppt/slides/slide1.xml')
 
 /** one thing someone does to slide 0; what was done, in words */
 async function act(call: Call, r: Random, held: { clip?: ShapeClip }): Promise<string> {
@@ -130,7 +133,9 @@ describe('whatever is done with shapes and lines, the file is sound', () => {
       throw new Error('did not settle')
     }
     const file = await buildDeck(deck())
-    for (let seed = 1; seed <= SEEDS; seed++) {
+    // (261: two type at once, one giving lines of the list other words: what is taken back to make the other's edit
+    // first has to be taken back exactly)
+    for (const seed of [...Array.from({ length: SEEDS }, (_, i) => i + 1), 261]) {
       const r = random(seed + 100_000)
       const hub = new CollabHub()
       const join = async (name: string) => {
@@ -148,6 +153,7 @@ describe('whatever is done with shapes and lines, the file is sound', () => {
         const said = await Promise.all(turn.map((x) => act((m, ...a) => x.client.call(m as 'pptx.undo', ...(a as [boolean])), r, x.held)))
         done.push(said.map((s, k) => `${who === 2 ? ['Ann', 'Bob'][k] : ['Ann', 'Bob'][who]}: ${s}`).join(' + '))
         await settle(all.map((x) => x.collab))
+        expect({ done, xml: await live(all[1].client) }).toEqual({ done, xml: await live(all[0].client) })
         const xml = await valid(all[0].client, file, done)
         expect({ done, xml: await valid(all[1].client, file, done) }).toEqual({ done, xml })
       }
