@@ -2470,7 +2470,8 @@ export class RichInput {
     if (this.stepKey(e, at)) return e.preventDefault()
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey) {
       this.pastEmpty(e.key === 'ArrowRight', e.shiftKey)
-      if (this.pastFloats(e.key === 'ArrowRight' ? 'right' : 'left', e.shiftKey, due)) return e.preventDefault()
+      const dir = e.key === 'ArrowRight' ? 'right' : 'left'
+      if (this.pastFloats(dir, e.shiftKey, due) || this.pastStrips(dir, e.shiftKey, due)) return e.preventDefault()
     }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey, due)) {
       e.preventDefault()
@@ -2570,6 +2571,38 @@ export class RichInput {
     } else o = step > 0 ? nextBoundary(runsText(p.runs), o) : prevBoundary(runsText(p.runs), o)
     const next = extend ? { a: sel.a, f: { pa, o } } : caret({ pa, o })
     // (the key is taken: there is no step of the browser's to look after, see `keepIn`)
+    this.step = null
+    if (this.restore(next)) {
+      this.host.moved?.(next)
+      this.reveal()
+    }
+    return true
+  }
+
+  /**
+   * The same over the edge of a paragraph whose lines go round something: what keeps that room free is the first thing in
+   * it (`stripsOf`), and the browser's caret stops before that, at a place that is the start of the text all the same, and
+   * goes neither back nor on from there. The caret goes to the end of the text before, or to the start of the text after.
+   */
+  private pastStrips(dir: 'left' | 'right', extend: boolean, due: Sel | null): boolean {
+    const root = this.root
+    const sel = root && this.readSel()
+    const p = sel && this.host.para(sel.f.pa)
+    if (!root || !sel || !p || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
+    const el = paraEl(root, sel.f.pa, sel.f.o)
+    if (!el) return false
+    const step = (dir === 'right') !== (getComputedStyle(el).direction === 'rtl') ? 1 : -1
+    if (sel.f.o !== (step > 0 ? plen(p.runs) : 0)) return false
+    const strips = (x: Element) => !!x.querySelector(':scope > .de-wrap')
+    if (step < 0 && !strips(el)) return false
+    // (in the order of the page, so into the last cell of a table before; not into what takes no place)
+    const all = [...root.querySelectorAll<HTMLElement>('[data-pa]')].filter((x) => x === el || (!x.classList.contains('de-gone') && !(x.closest('tr') as HTMLTableRowElement | null)?.hidden))
+    const to = all[all.indexOf(el) + step]
+    const other = to && this.host.para(to.dataset.pa!)
+    if (!other || (step > 0 && !strips(to))) return false
+    const f = { pa: to.dataset.pa!, o: step > 0 ? 0 : plen(other.runs) }
+    const next = extend ? { a: sel.a, f } : caret(f)
+    // (as in `pastFloats`)
     this.step = null
     if (this.restore(next)) {
       this.host.moved?.(next)

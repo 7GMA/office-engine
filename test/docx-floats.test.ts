@@ -335,6 +335,22 @@ describe('a floating table (w:tblpPr)', () => {
   })
 })
 
+describe('a paragraph kept with one below its own picture', () => {
+  test('goes to the next page with it, where picture and first line do not fit', async () => {
+    const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const caption = '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>'
+    const where = async (before: number, h: number) => {
+      const pages = await layout(fill(before) + caption + `<w:p>${anchor({ w: 75, h, wrap: 'wrapTopAndBottom' })}${run('under')}</w:p>`)
+      return [pages.findIndex((p) => !!word(p, 'Caption')), pages.findIndex((p) => images(p).length > 0), pages.findIndex((p) => !!word(p, 'under'))]
+    }
+    // (54 lines of 16 px on a page; the picture is 200 px, and higher than a page)
+    expect(await where(39, 150)).toEqual([0, 0, 0])
+    expect(await where(40, 150)).toEqual([1, 1, 1])
+    expect(await where(50, 150)).toEqual([1, 1, 1])
+    expect((await where(40, 900))[0]).toBe(0)
+  })
+})
+
 describe('a drop cap goes with its paragraph', () => {
   const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
   const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')

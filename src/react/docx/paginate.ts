@@ -1,5 +1,5 @@
 import { gone } from '../../core/docx/hidden'
-import { floatSize, floatsTable, placeObject, placeTableFloat, wrapsText } from '../../core/docx/layout/place'
+import { BY_PARAGRAPH, floatSize, floatsTable, placeObject, placeTableFloat, takenDown, wrapsText } from '../../core/docx/layout/place'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { anchorComes, bandsOf, belowSolid, rides, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -302,9 +302,6 @@ interface Early {
   changed: boolean
 }
 
-/** what a float's height on the page is counted from when it goes with its paragraph */
-const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
-
 /** the floats of each paragraph that text goes round, with the offsets of their characters */
 const wrapping = new WeakMap<Block, { x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }; o: number }[]>()
 
@@ -325,6 +322,8 @@ export function floatsOf(b: Block): { x: Extract<Inline, { t: 'img' | 'box' | 's
 
 const EPS = 0.01
 const PX = 96 / 72
+/** px: a line, where only that one is there at all counts */
+const LINE = 16
 
 /** the rest of a paragraph from offset `o` on, as its lines are where it was set in that width from its start */
 function guess(all: Sized | undefined, o: number): Sized {
@@ -778,6 +777,10 @@ function cutPages(
       // a page break comes before the next block anyway
       if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
       const s = shape(b)
+      if (m > i && wraps && setup && b.t === 'p' && !(uneven && setup.widths)) {
+        const { box, left, width } = column()
+        need += takenDown(b, LINE, left, width, box)
+      }
       /** nothing after this block is kept with it */
       let last = false
       if (b.t === 'tbl') {

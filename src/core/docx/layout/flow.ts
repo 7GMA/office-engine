@@ -15,7 +15,7 @@ import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
-import { floatsTable, holdOnPage, placeObject, placeTableFloat } from './place'
+import { BY_PARAGRAPH, floatsTable, holdOnPage, placeObject, placeTableFloat, takenDown } from './place'
 import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
@@ -59,8 +59,8 @@ interface Stood {
   draw(): void
 }
 
-/** what a float's height on the page is counted from when it goes with its paragraph */
-const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+/** px: a line, where only that one is there at all counts */
+const LINE = 16
 
 interface Frame {
   x: number
@@ -815,6 +815,7 @@ class Flow {
         const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
         h = partH(bb, 0, bb.lines.length)
       }
+      if (b.t === 'p' && !(end === from && own)) h += takenDown(b, LINE, frame.x, frame.w, page.setup)
       h = Math.max(h, low)
       low = 0
       need += h

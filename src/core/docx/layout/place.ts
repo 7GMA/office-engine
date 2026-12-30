@@ -4,8 +4,8 @@
  * one of facing pages, whose inside is on its right.
  */
 import { turnedSize } from '../shapes'
-import type { Float, Inline, PageSetup } from '../types'
-import { belowSolid, type Placed } from '../wrap'
+import type { Float, Inline, PageSetup, Paragraph } from '../types'
+import { belowSolid, lineRoom, type Placed } from '../wrap'
 
 const PX = 96 / 72
 
@@ -116,4 +116,21 @@ export function floatSize(x: Floating, cell?: number): { w: number; h: number; l
   if (!x.beside) return { ...room, lean }
   const all = [x.beside.before?.box, x.hidden ? undefined : room, x.beside.after?.box].filter((b) => !!b)
   return { w: all.reduce((n, b) => n + b.w, 0), h: Math.max(0, ...all.map((b) => b.h)), lean }
+}
+
+/** what a float's height on the page is counted from when it goes with its paragraph */
+export const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+
+/**
+ * How far (px) the first line of a paragraph, `lh` high, is taken down by the paragraph's own floats that no text stands
+ * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit.
+ */
+export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6]): number {
+  const floats: Placed[] = []
+  for (const x of p.runs) {
+    if (!wrapsText(x) || !BY_PARAGRAPH.has(x.fl.vRel)) continue
+    const { w, h, lean } = floatSize(x)
+    floats.push({ ...placeObject(x.fl, w, h, colX, colW, 0, s, false, lean), w, h, fl: x.fl })
+  }
+  return floats.length ? lineRoom(floats, colX, colW, 0, lh).top : 0
 }

@@ -322,6 +322,21 @@ describe('text goes round what floats as in the PDF', () => {
       await same({ body: text(3) + holding(wrapped(a)) + text(9) }, 1)
     })
 
+  test('a heading kept with a paragraph below its own picture goes on with it', async () => {
+    const caption = para(run('Caption'), '<w:keepNext/>')
+    const pagesOf = new Set<number>()
+    for (const fill of [14, 15, 16, 17, 18, 19]) {
+      seed = 12
+      const { v, pages } = await open({ body: text(fill) + caption + holding(wrapped({ w: 6, h: 6, hRel: 'column', x: 1, y: 0, wrap: TOP_BOTTOM })) + text(2) })
+      expect(await shown(v)).toEqual(printed(pages))
+      const at = (one: (i: DrawItem) => boolean) => pages.findIndex((p) => p.items.some(one))
+      const heading = at((i) => i.t === 'text' && i.text.startsWith('Caption'))
+      expect(heading).toBe(at((i) => i.t === 'image'))
+      pagesOf.add(heading)
+    }
+    expect([...pagesOf].sort()).toEqual([0, 1])
+  })
+
   test('two floats side by side, a justified text and a list beside them', async () => {
     const justified = (n: number) => Array.from({ length: n }, () => para(run(sentence(30)), '<w:jc w:val="both"/>')).join('')
     const indented = Array.from({ length: 3 }, () => para(run(sentence(30)), '<w:ind w:left="720" w:firstLine="360"/>')).join('') + Array.from({ length: 3 }, () => para(run(sentence(24)), '<w:ind w:left="1440" w:hanging="360"/>')).join('')
