@@ -35,7 +35,7 @@ import type {
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
-import { spoken } from './structure'
+import { headerRows, spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
 import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
@@ -1761,6 +1761,7 @@ export class Converter {
     /** the columns the rows leave out before and after their cells */
     const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
     const hasGrid = !noGrid(cols, this.room)
+    const heads = headerRows(rowEls.map((tr) => ({ header: onOff(kid(kid(tr, 'trPr'), 'tblHeader')) })))
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
       const th = kid(trPr, 'trHeight')
@@ -1785,7 +1786,7 @@ export class Converter {
         const span = Math.max(1, num(kid(tcPr, 'gridSpan')?.a.val, 1)!)
         const vmEl = kid(tcPr, 'vMerge')
         const prev = this.tableLayer
-        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide).map((p) => p[0]))
+        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide, heads).map((p) => p[0]))
         const blocks: Block[] = []
         const { room } = this
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room

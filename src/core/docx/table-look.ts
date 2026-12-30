@@ -4,6 +4,7 @@
  * a command that moves cells, and the writer's reading back of paragraphs all go by the functions here, so that the
  * page shows what the saved file shows when it is opened again. ECMA-376 17.7.6.
  */
+import { headerRows } from './structure'
 import type { CellBorders, CellOwn, Table, TableCell, TableLook, TableRegion, TableRow, TableSide } from './types'
 
 /** the columns at most a table is worked out for: Word has 63, a crafted span more than this counts as this */
@@ -38,36 +39,39 @@ type Part = [type: string, r0: number, r1: number, g0: number, g1: number]
 /**
  * The parts of the table the cell at (ri, g) is in, each over those before it: bands, first and last column, first and
  * last row, corners. Bands count from the first row and column after the first one, where that is set apart.
+ * `heads`: the header rows at the top (`headerRows`). Word gives all of them the look of the first row, and begins the
+ * bands below them (#1335; LibreOffice, DomainMapperTableHandler: "table header implies first row style must be applied").
  */
-export function partsAt(look: TableLook, ri: number, g: number, span: number, rows: number, cols: number): Part[] {
+export function partsAt(look: TableLook, ri: number, g: number, span: number, rows: number, cols: number, heads: number): Part[] {
   const { on } = look
   const out: Part[] = []
-  const band = (i: number, first: boolean, size: number, names: [string, string], put: (name: string, from: number, to: number) => Part) => {
-    const k = i - (first ? 1 : 0)
+  const band = (i: number, first: number, size: number, names: [string, string], put: (name: string, from: number, to: number) => Part) => {
+    const k = i - first
     if (k < 0) return
     const n = Math.floor(k / size)
-    const from = n * size + (first ? 1 : 0)
+    const from = n * size + first
     out.push(put(names[n % 2], from, from + size - 1))
   }
+  const top = on.firstRow ? Math.max(1, heads) : 0
   const right = cols - 1
   const bottom = rows - 1
-  if (on.vBand) band(g, on.firstCol, look.band[1], ['band1Vert', 'band2Vert'], (name, a, b) => [name, 0, bottom, a, Math.min(b, right)])
-  if (on.hBand) band(ri, on.firstRow, look.band[0], ['band1Horz', 'band2Horz'], (name, a, b) => [name, a, Math.min(b, bottom), 0, right])
+  if (on.vBand) band(g, on.firstCol ? 1 : 0, look.band[1], ['band1Vert', 'band2Vert'], (name, a, b) => [name, 0, bottom, a, Math.min(b, right)])
+  if (on.hBand) band(ri, top, look.band[0], ['band1Horz', 'band2Horz'], (name, a, b) => [name, a, Math.min(b, bottom), 0, right])
   const firstCol = on.firstCol && g === 0
   const lastCol = on.lastCol && cols > 0 && g + span >= cols
-  const firstRow = on.firstRow && ri === 0
+  const firstRow = ri < top
   const lastRow = on.lastRow && ri === bottom
   if (firstCol) out.push(['firstCol', 0, bottom, 0, 0])
   if (lastCol) out.push(['lastCol', 0, bottom, right, right])
-  if (firstRow) out.push(['firstRow', 0, 0, 0, right])
+  if (firstRow) out.push(['firstRow', 0, top - 1, 0, right])
   if (lastRow) out.push(['lastRow', bottom, bottom, 0, right])
-  const corner = (name: string, row: boolean, col: boolean) => {
-    if (row && col) out.push([name, ri, ri, g, g + span - 1])
+  const corner = (name: string, row: boolean, col: boolean, r0: number, r1: number) => {
+    if (row && col) out.push([name, r0, r1, g, g + span - 1])
   }
-  corner('nwCell', firstRow, firstCol)
-  corner('neCell', firstRow, lastCol)
-  corner('swCell', lastRow, firstCol)
-  corner('seCell', lastRow, lastCol)
+  corner('nwCell', firstRow, firstCol, 0, top - 1)
+  corner('neCell', firstRow, lastCol, 0, top - 1)
+  corner('swCell', lastRow, firstCol, ri, ri)
+  corner('seCell', lastRow, lastCol, ri, ri)
   return out
 }
 
@@ -137,6 +141,7 @@ export function dressTable(t: Table): Table {
   if (!look) return t
   const rows = t.rows.length
   const cols = columnsOf(t.cols.length, t.rows)
+  const heads = headerRows(t.rows)
   const all: Worked[] = []
   /** whether any part of the style draws lines: only then can two cells say different things of the line between them */
   let lined = false
@@ -150,7 +155,7 @@ export function dressTable(t: Table): Table {
     let shd: string | null | undefined
     let vAlign: CellOwn['vAlign']
     let pad: TableRegion['mar'] = { top: 0, right: 5.4, bottom: 0, left: 5.4 }
-    const parts: Part[] = [['wholeTable', 0, rows - 1, 0, cols - 1], ...partsAt(look, ri, g, span, rows, cols)]
+    const parts: Part[] = [['wholeTable', 0, rows - 1, 0, cols - 1], ...partsAt(look, ri, g, span, rows, cols, heads)]
     parts.forEach(([type, r0, r1, g0, g1], rank) => {
       const region = look.style[type]
       if (!region) return
