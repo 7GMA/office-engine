@@ -2684,6 +2684,28 @@ export class DocxDocument {
    * Those of the file that no edit reached included. (What a save writes them in: the order the editor's model must have.)
    */
   order(): number[] {
+    const { out, block, paras } = this.standing()
+    for (let i = 0; i < this.items.length; i++) {
+      let ord = 0
+      this.tables.get(i)?.forEach((t, nth) => {
+        paras(i, ord, t.from)
+        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
+        ord = t.to
+      })
+      paras(i, ord)
+    }
+    return out
+  }
+
+  /** the paragraphs in the table of the file that `item` names, as they stand: those put in since and what is in its new tables included */
+  tableHolds(item: number): number[] {
+    const { out, block } = this.standing()
+    block(fileTable(item))
+    return out
+  }
+
+  /** for `order`: puts the paragraphs of a block, and those that stand where `from` up to `to` of item `item` stood, in `out` */
+  private standing() {
     const out: number[] = []
     /** the tables of the file named so far: each stands in one place */
     const named = new Set<number>()
@@ -2704,16 +2726,7 @@ export class DocxDocument {
         for (const id of this.groups.get(`${item}:${ord}`) ?? (own !== undefined ? [own] : [])) block(id)
       }
     }
-    for (let i = 0; i < this.items.length; i++) {
-      let ord = 0
-      this.tables.get(i)?.forEach((t, nth) => {
-        paras(i, ord, t.from)
-        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
-        ord = t.to
-      })
-      paras(i, ord)
-    }
-    return out
+    return { out, block, paras }
   }
 
   /** Recomputes list markers in document order; returns changed ones. */
