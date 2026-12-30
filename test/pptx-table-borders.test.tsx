@@ -114,3 +114,17 @@ test('the PDF draws the one line of each edge (#1164)', async () => {
   expect(under.length).toBe(6)
   expect(new Set(under)).toEqual(new Set([4]))
 })
+
+test("a cell's line with a width and no paint leaves the table style's line (#1164)", async () => {
+  const cells0 = grid()
+  cells0[0][1].own = `<a:lnB w="${e(3)}"/>`
+  const { cells } = await open(THIN, '', cells0)
+  expect(across(cells, 1)).toEqual([1, 1, 1, 1])
+})
+
+test('a span that claims more than the covered cells costs no more (#1164)', async () => {
+  const cells0 = grid(400, 20).map((r) => r.map(() => ({ attrs: 'rowSpan="100000" gridSpan="100000"' })))
+  const at = performance.now()
+  await open(THIN, '', cells0)
+  expect(performance.now() - at).toBeLessThan(1500)
+})

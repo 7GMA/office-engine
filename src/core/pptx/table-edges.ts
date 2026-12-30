@@ -57,11 +57,21 @@ export function tableEdges(grid: EdgeCell[][]): Record<Side, Stroke | undefined>
   const nRows = grid.length
   // the cell each place of the grid is shown by
   const origin: EdgeCell[][] = grid.map((r) => [...r])
+  // a span goes no further than the cells that say they are covered: a file may claim any number
+  const spans = grid.map((row, ri) =>
+    row.map((c, ci) => {
+      let [rows, cols] = [1, 1]
+      while (rows < c.rowSpan && grid[ri + rows]?.[ci]?.hidden) rows++
+      while (cols < c.colSpan && row[ci + cols]?.hidden) cols++
+      return [rows, cols]
+    }),
+  )
   for (let ri = 0; ri < nRows; ri++) {
     for (let ci = 0; ci < grid[ri].length; ci++) {
       const c = grid[ri][ci]
       if (c.hidden) continue
-      for (let y = ri; y < Math.min(nRows, ri + c.rowSpan); y++) for (let x = ci; x < Math.min(grid[y].length, ci + c.colSpan); x++) origin[y][x] = c
+      const [rows, cols] = spans[ri][ci]
+      for (let y = ri; y < ri + rows; y++) for (let x = ci; x < Math.min(grid[y].length, ci + cols); x++) origin[y][x] = c
     }
   }
   const at = (ri: number, ci: number, side: Side) => (grid[ri]?.[ci] ? say(grid[ri][ci], origin[ri][ci], ri, ci, side) : undefined)
@@ -70,8 +80,8 @@ export function tableEdges(grid: EdgeCell[][]): Record<Side, Stroke | undefined>
   /** the line between columns `x - 1` and `x`, in row `y` */
   const down = (y: number, x: number) => one(at(y, x - 1, 'right'), at(y, x, 'left'))
   return grid.map((row, ri) =>
-    row.map((c, ci) => {
-      const [rows, cols] = [Math.max(1, Math.min(c.rowSpan, nRows - ri)), Math.max(1, Math.min(c.colSpan, row.length - ci))]
+    row.map((_, ci) => {
+      const [rows, cols] = spans[ri][ci]
       // A merged cell has one line a side. Where the places along it differ and each cell beyond draws its own, it has
       // none of its own to hide them with.
       const side = (n: number, line: (i: number) => Stroke | undefined, beyond: (i: number) => EdgeCell | undefined, span: 'colSpan' | 'rowSpan') => {

@@ -80,3 +80,20 @@ test('the PDF casts one shadow of the whole group (#1164)', async () => {
   // both shapes of the shadow lie under both shapes: none falls on its neighbour
   expect(fills.filter((c) => c !== '255,255')).toEqual(['255,0', '255,0', '0,255', '0,255'])
 })
+
+test('nested groups with shadows are written in proportion to their number, and no deeper than eight (#1164)', async () => {
+  const slant = SHADOW.replace('<a:outerShdw', '<a:outerShdw sy="50000"')
+  const sizes = async (depth: number) => {
+    let tree = rect(4, 0)
+    for (let i = 0; i < depth; i++) tree = group(10 + i, '', slant, tree)
+    const { z, model } = await open(tree)
+    const page = await slidePage(model, { fonts: new FontBook([]), part: async (n) => z[n] ?? null, onWarning: () => undefined })
+    const count = (items: DrawItem[]): number => items.reduce((n, it) => n + 1 + (it.t === 'group' ? count(it.items) : 0), 0)
+    const html = renderToStaticMarkup(<SlideView model={model} client={{} as DocumentClient} scale={1} live={false} />)
+    return { levels: model.els[0].grpFx!.length, pdf: count(page.items), html: html.length }
+  }
+  const [four, eight, deep] = [await sizes(4), await sizes(8), await sizes(12)]
+  expect(eight.pdf).toBeLessThan(4 * four.pdf)
+  expect(eight.html).toBeLessThan(4 * four.html)
+  expect([four.levels, eight.levels, deep.levels]).toEqual([4, 8, 8])
+})

@@ -116,3 +116,14 @@ test("a comment is at its shape, not at a Fallback that says the shape's id (#11
   const [c] = (await engine.call('comments.list', [])) as DocComment[]
   expect(c.at).toMatchObject({ x: 0, y: 100 })
 })
+
+test('an empty Fallback before a shape does not hide it from its comment (#1164)', async () => {
+  const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"'
+  const comment = `<p188:cmLst ${ns}><p188:cm id="{CCCCCCCC-0000-4000-8000-000000000001}" authorId="{AAAAAAAA-0000-4000-8000-000000000001}" created="2026-01-02T03:04:05.000"><ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command" xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"><pc:docMk/><pc:sldMk cId="1" sldId="256"/><ac:spMk id="2" creationId="{DDDDDDDD-0000-4000-8000-000000000001}"/></ac:deMkLst><p188:pos x="0" y="0"/><p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>here</a:t></a:r></a:p></p188:txBody></p188:cm></p188:cmLst>`
+  const rels = strFromU8(SAMPLE['ppt/slides/_rels/slide1.xml.rels']).replace('</Relationships>', '<Relationship Id="rIdCm" Type="http://schemas.microsoft.com/office/2018/10/relationships/comments" Target="../comments/modernComment_1_1.xml"/></Relationships>')
+  const empty = wrapped(FALLBACKS['its own id']).replace(/<mc:Fallback>.*<\/mc:Fallback>/, '<mc:Fallback/>')
+  const engine = new Engine(() => undefined)
+  await engine.open(deck(empty + sp('<p:cNvPr id="2" name="S"/>', 200) + wrapped(FALLBACKS['its own id']), { 'ppt/slides/_rels/slide1.xml.rels': rels, 'ppt/comments/modernComment_1_1.xml': comment }), { name: 'a.pptx' })
+  const [c] = (await engine.call('comments.list', [])) as DocComment[]
+  expect(c.at).toMatchObject({ x: 200, y: 100 })
+})

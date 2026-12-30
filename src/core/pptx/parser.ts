@@ -1563,6 +1563,9 @@ export function bodyPlace(a: Record<string, string>): { ins: [number, number, nu
   }
 }
 
+/** groups with effects one inside another that are drawn */
+const MAX_EFFECT_GROUPS = 8
+
 class SlideRenderer {
   /** the text of the slide's title placeholder, once walked */
   title: string | undefined
@@ -2459,7 +2462,8 @@ class SlideRenderer {
     if (effects?.inner) effects = { ...effects, inner: turned(effects.inner) }
     if (!shadow && !effects) return
     const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}) }
-    for (let k = start; k < out.length; k++) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
+    // (each level is a filter of all inside it: a file may nest hundreds)
+    for (let k = start; k < out.length; k++) if ((out[k].grpFx?.length ?? 0) < MAX_EFFECT_GROUPS) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
   }
 
   private frame(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
@@ -2554,7 +2558,8 @@ class SlideRenderer {
           const own: Record<string, Stroke | undefined> = {}
           for (const [tag, side] of [['lnL', 'left'], ['lnR', 'right'], ['lnT', 'top'], ['lnB', 'bottom']]) {
             const el = kid(kid(tc, 'tcPr'), tag)
-            if (el) own[side] = this.stroke(el, undefined)
+            // (one that says no paint, a width alone, leaves it to the table style)
+            if (el?.c.some((c) => c.n.endsWith('Fill'))) own[side] = this.stroke(el, undefined)
           }
           return {
             parts: parts(ri, ci).map(({ el, ...p }) => ({ ...p, sides: new Map((kid(kid(el, 'tcStyle'), 'tcBdr')?.c ?? []).map((s) => [s.n, this.stroke(kid(s, 'ln'), kid(s, 'lnRef'))])) })),

@@ -660,9 +660,11 @@ describe('freeforms without segment information (#1164)', () => {
   const drawn = async (props: Record<string, string | number>) => (await rtf(`\\pard{\\shp{\\*\\shpinst${place}${sp({ shapeType: 0, geoRight: 100, geoBottom: 100, ...props })}}}\\par`)).drawn[0]
   const at = (tag: string, x: number, y: number) => `<a:${tag}><a:pt x="${x}" y="${y}"/></a:${tag}>`
 
-  test('are straight lines through the points, closed where the last is the first', async () => {
-    const open = await drawn({ pVertices: points([0, 100], [50, 0], [100, 100]) })
+  test('are straight lines through the points, closed unless the shape says its path is open', async () => {
+    const open = await drawn({ shapePath: 0, pVertices: points([0, 100], [50, 0], [100, 100]) })
     expect(open).toContain(at('moveTo', 0, 100) + at('lnTo', 50, 0) + at('lnTo', 100, 100) + '</a:path>')
+    const unsaid = await drawn({ pVertices: points([0, 100], [50, 0], [100, 100]) })
+    expect(unsaid).toContain(at('lnTo', 100, 100) + '<a:close/></a:path>')
     const five = await drawn({ pVertices: points([0, 0], [100, 0], [100, 100], [0, 100], [0, 0]) })
     expect(five).toContain(at('moveTo', 0, 0) + at('lnTo', 100, 0) + at('lnTo', 100, 100) + at('lnTo', 0, 100) + at('lnTo', 0, 0) + '<a:close/></a:path>')
     expect(five).not.toContain('cubicBezTo')

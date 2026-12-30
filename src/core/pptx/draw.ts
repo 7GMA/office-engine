@@ -96,22 +96,32 @@ class SlideDrawer {
     this.opts.onWarning?.(text)
   }
 
-  /** elements one over the other, those of a group with effects drawn as one */
-  async elements(els: SlideEl[], depth = 0): Promise<DrawItem[]> {
+  /**
+   * Elements one over the other, those of a group with effects drawn as one. `bare` gets them without the groups'
+   * effects, which is what a group around them casts its own of: a shadow of the shadows too would double what is
+   * written at every level.
+   */
+  async elements(els: SlideEl[], depth = 0, bare?: DrawItem[]): Promise<DrawItem[]> {
     const out: DrawItem[] = []
     for (const { fx, from, to } of groupRuns(els, depth)) {
       if (!fx) {
         const el = els[from]
-        if (!(el.t === 'shape' && el.unseen)) for (const item of await this.element(el)) out.push(item)
+        if (!(el.t === 'shape' && el.unseen))
+          for (const item of await this.element(el)) {
+            out.push(item)
+            bare?.push(item)
+          }
         continue
       }
       const members = els.slice(from, to)
-      const items = await this.elements(members, depth + 1)
+      const held: DrawItem[] = []
+      const items = await this.elements(members, depth + 1, held)
       const box = boundsOf(members)
-      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items }]
+      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items: held }]
       const under = [fx.shadow ? shadowItem(fx.shadow, own, box) : null, this.effects(fx.effects, own, box)].filter((i) => !!i)
       if (under.length) out.push({ t: 'group', transform: translate(box.x, box.y), items: under })
       for (const item of items) out.push(item)
+      for (const item of held) bare?.push(item)
     }
     return out
   }

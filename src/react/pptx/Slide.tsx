@@ -1031,7 +1031,7 @@ function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: Docu
     groupRuns(els.slice(from, to), depth).map((r) => {
       const [a, b] = [from + r.from, from + r.to]
       return r.fx ? (
-        <GroupView key={r.fx.key} fx={r.fx} els={els.slice(a, b)} depth={depth} client={client} live={live}>
+        <GroupView key={r.fx.key} fx={r.fx} els={els.slice(a, b)} client={client} live={live}>
           {run(a, b, depth + 1)}
         </GroupView>
       ) : (
@@ -1045,7 +1045,7 @@ function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: Docu
  * What a group with effects holds. The element has no size of its own: what it holds stands in the slide as before, and
  * takes the pointer as before; its filters are of all that is painted in it.
  */
-function GroupView({ fx, els, depth, client, live, children }: { fx: GroupFx; els: SlideEl[]; depth: number; client: DocumentClient; live: boolean; children: ReactNode }) {
+function GroupView({ fx, els, client, live, children }: { fx: GroupFx; els: SlideEl[]; client: DocumentClient; live: boolean; children: ReactNode }) {
   const id = `gfx${useId().replace(/:/g, '')}`
   const box = boundsOf(els)
   const { shadow: sh, effects } = fx
@@ -1057,7 +1057,7 @@ function GroupView({ fx, els, depth, client, live, children }: { fx: GroupFx; el
           <CastShadow shadow={sh} box={box} pad={0}>
             {/* (the copy says nothing of which elements it is of: nothing is found, selected or described by it) */}
             <div style={{ position: 'absolute', left: -box.x, top: -box.y }}>
-              <Els els={els.map((e): SlideEl => ({ ...e, top: undefined, action: undefined, alt: undefined, grpFx: e.grpFx?.slice(depth + 1), ...('sid' in e ? { sid: undefined } : {}) }))} client={client} live={live} />
+              <Els els={els.map((e): SlideEl => ({ ...e, top: undefined, action: undefined, alt: undefined, grpFx: undefined, ...('sid' in e ? { sid: undefined } : {}) }))} client={client} live={live} />
             </div>
           </CastShadow>
         </div>
