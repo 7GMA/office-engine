@@ -1,4 +1,5 @@
 import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
+import { NO_PLACE } from './holders'
 import { linkedFrame } from './linked'
 import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
@@ -2136,7 +2137,8 @@ class SlideRenderer {
     const chain: XEl[] = []
     const t = masterType(ph.type)
     if (part === this.slide) {
-      const lph = this.layout ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
+      // (one the layout has no place for takes its look from the master alone)
+      const lph = this.layout && ph.idx !== NO_PLACE ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
       const lt = lph ? phOf(lph)?.type ?? t : t
       const mph = this.master?.byType.get(masterType(lt)) ?? this.master?.byType.get(t)
       if (mph) chain.push(mph)
