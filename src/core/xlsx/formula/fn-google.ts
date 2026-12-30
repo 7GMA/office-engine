@@ -350,8 +350,8 @@ function evalExpr(e: Expr, row: Value[], rows: Value[][] | undefined, ev: Ev): V
         case 'like':
           return typeof l === 'string' && likeRe(str(r)).test(l)
       }
-      // a comparison with nothing holds for <> only; text is compared as written (case matters)
-      if (l === null || r === null) return e.op === '<>' ? l !== r : e.op === '=' ? l === r : false
+      // a comparison with nothing never holds, `<>` neither: only `is null` finds it; text is compared as written (case matters)
+      if (l === null || r === null) return false
       if (typeof l !== typeof r) return e.op === '<>'
       const c = typeof l === 'string' ? (l < (r as string) ? -1 : l > (r as string) ? 1 : 0) : compare(l, r)
       return e.op === '=' ? c === 0 : e.op === '<>' ? c !== 0 : e.op === '<' ? c < 0 : e.op === '<=' ? c <= 0 : e.op === '>' ? c > 0 : c >= 0
@@ -434,7 +434,7 @@ function query(a: Val[], ev: Ev): Val {
   const out: Value[][] = result.map((r) => r.out)
   if (head.some(Boolean)) out.unshift(head)
   if (!out.length) throw ERR.NA
-  return new ArrayV(out)
+  return new ArrayV(out, true)
 }
 
 /** order of two values in a query: nothing first, then by kind and value */

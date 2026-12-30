@@ -666,9 +666,9 @@ function failed(v: Val): boolean {
   return v instanceof FormulaError || (v instanceof ArrayV && v.data.some((row) => row.some((x) => x instanceof FormulaError)))
 }
 
-/** a value as a cell holds it: an empty one is 0, a number that is not one is #NUM! */
-function settle(x: Value): Value {
-  if (x === null) return 0
+/** a value as a cell holds it: an empty one is 0 (or stays empty, see `ArrayV.blanks`), a number that is not one is #NUM! */
+function settle(x: Value, blanks = false): Value {
+  if (x === null) return blanks ? null : 0
   if (typeof x === 'number') return Number.isFinite(x) ? x + 0 : ERR.NUM
   return x
 }
@@ -873,7 +873,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
     leave = datesBefore()
     const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, true)
-    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v))
+    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v), v instanceof ArrayV && v.blanks)
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
@@ -894,7 +894,8 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
     const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, false)
     const data = v instanceof UnionV || v instanceof RefsV ? [[ERR.VALUE as Value]] : ev.toArray(v)
-    return fill((i, j) => settle(pick(data, i, j)))
+    const blanks = v instanceof ArrayV && v.blanks
+    return fill((i, j) => settle(pick(data, i, j), blanks))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     const err = e instanceof FormulaError ? e : ERR.VALUE
@@ -917,7 +918,8 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
     if (v instanceof UnionV || v instanceof RefsV) return [[ERR.VALUE]]
     const data = ev.toArray(v)
     if (!data.length || !data[0].length) return [[ERR.CALC]]
-    return data.map((row) => row.map(settle))
+    const blanks = v instanceof ArrayV && v.blanks
+    return data.map((row) => row.map((x) => settle(x, blanks)))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return [[e instanceof FormulaError ? e : ERR.VALUE]]
