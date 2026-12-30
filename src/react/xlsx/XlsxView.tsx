@@ -45,7 +45,7 @@ import { outlineAlong, outlineLevels, outlineSides, type FoldAsked } from './out
 import type { SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
 import { CELL_TOO_LONG } from '../../core/xlsx/limits'
-import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
+import { drawingBox, drawingEl, drawingExtent, useSheetDrawings, type ShownDrawing } from './drawings'
 import { hidesCells } from './over-cells'
 import { sparklineEl, useSheetSparklines } from './sparklines'
 import { photoTurn } from '../edit/picture'
@@ -2523,11 +2523,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The last press was on a chart, a picture or a shape over the cells. It selects nothing here, and no key empties
-  // or writes over a cell until one is chosen again.
-  const aside = useRef(false)
+  // or writes over a cell until one is chosen again, or that drawing is gone (another in the room removed it).
+  const aside = useRef<{ like: string; count: number } | null>(null)
+  const like = (d: ShownDrawing) => [d.kind, d.chart, d.target].join('|')
+  /** how many of its kind lie on the sheet (one whose rows are deleted or hidden does not) */
+  const alike = (k: string) => drawings.filter((d) => like(d) === k && drawingBox(d, colAxis, rowAxis)).length
+  const isAside = () => {
+    const a = aside.current
+    if (a && alike(a.like) < a.count) aside.current = null
+    return !!aside.current
+  }
   const refuseAside = () => {
-    if (aside.current) setToast(str.xlsx.overCells)
-    return aside.current
+    if (isAside()) setToast(str.xlsx.overCells)
+    return isAside()
   }
   const setSel = (next: Selection) => {
     // (whole columns / rows keep their corner: moved to the first cell of a merged title, it would take the title's other columns in)
@@ -2535,7 +2543,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (m) next = { ...next, ar: m.r0, ac: m.c0 }
     setFillTag(null)
     setFillMenu(null)
-    aside.current = false
+    aside.current = null
     setSelState(next)
   }
   /**
@@ -2544,7 +2552,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * rows alike.
    */
   const extendTo = (r: number, c: number, keys?: { dr: number; dc: number }) => {
-    aside.current = false
+    aside.current = null
     setSelState((p) => {
       const at = toSheetEnd(p, s.rows, s.cols)
       const whole = (at.whole === 'col' && keys?.dr === 0) || (at.whole === 'row' && keys?.dc === 0) ? at.whole : undefined
@@ -3409,12 +3417,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const { x, y } = pointIn(clientX, clientY, el)
     return cellIn(x, y, scrollX, scrollY)
   }
-  /** whether a chart, a picture or a shape hides the cells at this point of the window */
-  const coveredAt = (clientX: number, clientY: number, el: HTMLElement) => {
+  /** the chart, picture or shape that hides the cells at this point of the window */
+  const coveredBy = (clientX: number, clientY: number, el: HTMLElement) => {
     const { x, y } = pointIn(clientX, clientY, el)
-    if (x < 0 || y < 0) return false
+    if (x < 0 || y < 0) return undefined
     const at = { x: x < frozenW ? x : x + scrollX, y: y < frozenH ? y : y + scrollY }
-    return drawings.some((d) => {
+    return drawings.find((d) => {
       const b = drawingBox(d, colAxis, rowAxis)
       // (a sheet from the right counts from there; a drawing is not mirrored)
       return !!b && hidesCells(d, s.rtl ? b.x + b.w - at.x : at.x - b.x, at.y - b.y, b.w, b.h, el.querySelectorAll('img'))
@@ -3556,7 +3564,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!editable || !s.done || edit || refuseLocked()) return
     const { r: ar, c: ac } = act
     const begin = (value: string, initialText: string, mode: EditState['mode'], hidden?: boolean) => {
-      aside.current = false
+      aside.current = null
       setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, held, hidden, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
     }
     // typing replaces the content: no need to know the current value
@@ -4859,7 +4867,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (an edit F2 asked for and the worker has not answered yet is let go, whatever else Escape closes)
     if (e.key === 'Escape') opening.current = null
     if (edit) return
-    if (e.key === 'Escape') aside.current = false
+    if (e.key === 'Escape') aside.current = null
     if (gathering()) return keepKey(e)
     // Shift+F8: one more range, gone to with the keys; again, one more; Escape ends it. So does any other command.
     if (e.key === 'F8' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -4899,7 +4907,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (any other key is the grid's; a modifier pressed alone is the start of one, as Alt of Alt+Down)
       if (e.key !== 'Shift' && e.key !== 'Alt' && e.key !== 'Control' && e.key !== 'Meta') setListAt(null)
     }
-    if (editable && aside.current) {
+    if (editable && isAside()) {
       const empties = e.key === 'Delete' || (e.key === 'Backspace' && !ctrl) || (whole && ctrl && e.key === '-')
       const writes = e.key === 'F2' || repeatKey(e) || (mod && !e.altKey && (k === 'd' || k === 'r' || (k === 'y' && !store.history.redo))) || (ctrl && !e.altKey && e.code === 'Semicolon') || (e.altKey && e.code === 'Equal')
       if (empties || writes) {
@@ -5287,9 +5295,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (edit) commit()
     e.preventDefault()
-    if (editable && r >= 0 && c >= 0 && coveredAt(e.clientX, e.clientY, el)) {
+    const over = editable && r >= 0 && c >= 0 ? coveredBy(e.clientX, e.clientY, el) : undefined
+    if (over) {
       focusGrid()
-      aside.current = true
+      aside.current = { like: like(over), count: alike(like(over)) }
       return
     }
     if (painter) {
@@ -6739,8 +6748,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               // a header: the menu is that column's / row's, unless it is one of the columns / rows selected
               else if (r < 0 && c >= 0 && !areasOf(sel).some((a, i) => a.whole === 'col' && c >= rects[i].c0 && c <= rects[i].c1)) setSel({ ar: 0, ac: c, fr: Math.max(0, s.rows - 1), fc: c, whole: 'col' })
               else if (c < 0 && r >= 0 && !areasOf(sel).some((a, i) => a.whole === 'row' && r >= rects[i].r0 && r <= rects[i].r1)) setSel({ ar: r, ac: 0, fr: r, fc: Math.max(0, s.cols - 1), whole: 'row' })
-              // (the menu is that of the cell under a chart, as its address says; the keys after it are still not)
-              if (r >= 0 && c >= 0 && coveredAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)) aside.current = true
+              // (under a chart too the menu is the cell's, whose address is shown: so are the keys after it)
+              aside.current = null
               setCtx({ x: e.clientX, y: e.clientY })
             }}
             onDoubleClick={(e) => {
@@ -6754,7 +6763,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               }
               const grip = el.closest('[data-grip-col],[data-grip-row]') as HTMLElement | null
               if (grip) void fitGrip(grip)
-              else if (!aside.current) void startEdit()
+              else if (!isAside()) void startEdit()
             }}
           >
             {region('main', r0, r1, c0, c1, mainOx, mainOy, HW + fw, HH + fh, mainW, mainH)}

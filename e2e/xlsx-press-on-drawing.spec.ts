@@ -1,5 +1,5 @@
 /** A click on a chart, a picture or a shape: the keys after it do not empty or write over the cells hidden there (#1252) */
-import { expect, test } from 'bun:test'
+import { afterAll, expect, test } from 'bun:test'
 import { overBook } from '../test/xlsx-over-builder'
 import { useBrowser, viewer, type Viewer } from './harness'
 
@@ -51,11 +51,6 @@ test('a chart, a picture, an oval, a text box: Delete, typing, F2, Backspace, cu
   await v.page.mouse.up()
   await keys(v, 'Delete')
   expect(await at(v)).toBe('B5')
-  // the menu of the cell there, closed: the keys are still not the cell's
-  await v.page.mouse.click(a.x, a.y, { button: 'right' })
-  await v.page.locator('.de-ctx').waitFor()
-  await keys(v, 'Escape', 'Delete')
-  expect(await v.shown('B5')).toBe('')
   await settled(v, 'P19', '280')
   expect(v.errors).toEqual([])
 })
@@ -109,4 +104,81 @@ test('a cell that can be seen is clicked as before: in an outline, beside an ova
   expect(await v.page.locator('textarea.de-cell-edit').inputValue()).toBe('=D5')
   await keys(v, 'Escape')
   expect(v.errors).toEqual([])
+})
+
+test('a right click on a chart chooses the cell under it: cut and pasted, typed in, also after a click on the chart', async () => {
+  const v = await open(await overBook())
+  await v.page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await drawn(v)
+  const menu = async (ref: string) => {
+    const p = await v.cellPoint(ref)
+    await v.page.mouse.click(p.x, p.y, { button: 'right' })
+    await v.page.locator('.de-ctx').waitFor()
+    expect(await at(v)).toBe(ref)
+  }
+  await v.clickCell('B5')
+  await menu('D5')
+  await keys(v, 'Escape')
+  await v.page.keyboard.type('41')
+  await keys(v, 'Enter')
+  await v.waitShown('A1', '320')
+  await v.clickCell('D6')
+  await menu('D5')
+  await v.page.locator('.de-ctx').getByText('Cut', { exact: true }).click()
+  await v.clickCell('B7')
+  await keys(v, 'ControlOrMeta+v')
+  await v.waitShown('B7', '41')
+  await v.waitShown('A1', '279')
+  // the menu of the cell that is selected already
+  await v.clickCell('D6')
+  await menu('B7')
+  await keys(v, 'Escape', 'Delete')
+  await v.waitShown('B7', '')
+  expect(v.errors).toEqual([])
+})
+
+test('a link in a text box over the cells opens; a picture with a link is a picture', async () => {
+  const v = await open(await overBook({ link: 'https://example.com/figures' }))
+  await drawn(v)
+  await v.page.context().route('**/*example.com/**', (r) => r.fulfill({ body: 'here' }))
+  await v.clickCell('B5')
+  const [opened] = await Promise.all([v.page.context().waitForEvent('page'), v.page.locator('.de-xl-shapes a').click()])
+  expect(opened.url()).toBe('https://example.com/figures')
+  await opened.close()
+  await v.clickCell('H3')
+  await keys(v, 'Delete')
+  expect(await v.toast()).toContain('lies over the cells')
+  await settled(v, 'P19', '280')
+  expect(v.errors).toEqual([])
+})
+
+let server: ReturnType<typeof Bun.spawn> | undefined
+afterAll(() => server?.kill())
+
+test('in a room: another takes the chart away while it is pressed, and the keys are the cell’s again', async () => {
+  const PORT = 21_000 + Math.floor(Math.random() * 1000)
+  const http = `http://localhost:${PORT}`
+  server = Bun.spawn(['bun', 'scripts/collab-server.ts'], { env: { ...process.env, PORT: String(PORT) }, stdout: 'ignore', stderr: 'inherit' })
+  for (let i = 0; i < 200 && !(await fetch(http).then((r) => r.ok, () => false)); i++) await Bun.sleep(50)
+  await fetch(`${http}/rooms/over/file`, { method: 'PUT', body: await overBook(), headers: { 'X-File-Name': 'x.xlsx' } })
+  const join = async (user: string) => {
+    const v = await viewer({ src: `${http}/rooms/over/file?base=0`, name: 'x.xlsx', collab: `ws://localhost:${PORT}/collab`, room: 'over', user, base: 0, editable: true }, { viewport: { width: 1300, height: 700 } })
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    return v
+  }
+  const [ann, ben] = [await join('Ann'), await join('Ben')]
+  await drawn(ben)
+  await ben.clickCell('P19')
+  await ben.clickCell('D5')
+  await keys(ben, 'Delete')
+  expect(await ben.toast()).toContain('lies over the cells')
+  // (the chart goes with the rows it lies on)
+  await ann.selectRange('B2', 'B9')
+  await ann.pick('Insert, delete or hide rows & columns', 'Delete row(s)')
+  await ben.waitShown('A1', '168')
+  await ben.page.waitForFunction(() => !document.querySelector('.de-xl-chart'))
+  expect(await at(ben)).toBe('P11')
+  await keys(ben, 'Delete')
+  await ben.waitShown('A1', '167')
+  expect([...ann.errors, ...ben.errors]).toEqual([])
 })
