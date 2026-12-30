@@ -15,6 +15,7 @@ import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
 import { throughGroup } from './group'
 import { rawItems } from './paras'
+import { letGo, rejoin, renumber, type IdMap } from './joins'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -442,30 +443,7 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
   if (shapes.length < clip.shapes.length) whole = false
 
   // ids of their own, those of what groups hold too; a connector stays joined to what came with it
-  const own: RNode[] = []
-  const again: RNode[] = []
-  const ends: [RNode, RNode][] = []
-  const collect = (n: RNode, fallback: boolean) => {
-    if (local(n.q) === 'cNvPr') (fallback ? again : own).push(n)
-    for (const c of n.c) {
-      if (!isNode(c)) continue
-      if (/^(stCxn|endCxn)$/.test(local(c.q))) ends.push([n, c])
-      collect(c, fallback || local(c.q) === 'Fallback')
-    }
-  }
-  for (const s of shapes) collect(s, false)
-  const was = own.map((c) => getAttr(c, 'id'))
-  const extra = again.filter((c) => !was.includes(getAttr(c, 'id')))
-  const ids = allocIds(nodes, want, own.length + extra.length, taken)
-  const now = new Map(was.map((id, k) => [id, ids[k]]))
-  extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
-  for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
-  own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
-  for (const [holder, end] of ends) {
-    const to = now.get(getAttr(end, 'id'))
-    if (to === undefined) holder.c = holder.c.filter((c) => c !== end)
-    else setAttr(end, 'id', String(to))
-  }
+  rejoin(shapes, renumber(shapes, (n) => allocIds(nodes, want, n, taken)))
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1e5, Math.min(1e5, v)) : 0)
   for (const s of shapes) for (const b of branches(s)) shift(b, num(op.dx), num(op.dy))
   const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
@@ -938,6 +916,12 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
   const read = ops.some((o) => o.op === 'format') ? textsOf(await pres.slide(index)) : undefined
   const written = new Set<number>()
   let partly = false
+  // the copies the duplications of this call made, all copied together, and the new ids of what they were made of
+  const copies: RNode[] = []
+  const copied: IdMap = new Map()
+  // the shapes moved or resized, and those of them that stand otherwise than they did
+  const moved = new Set<RNode>()
+  const changed = new Set<RNode>()
   const model = await editSlide(pres, index, async (nodes, tree, A, P) => {
     const path = pres.meta.slides[index].path
     const rels = await pres.pkg.rels(path)
@@ -992,7 +976,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
       if (!hit) continue
       const { node, i } = hit
       switch (op.op) {
-        case 'xfrm':
+        case 'xfrm': {
+          moved.add(node)
+          const stood = JSON.stringify(branches(node).map(emuBox))
           // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
           for (const b of branches(node)) {
             if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame|contentPart)$/.test(local(b.q))) continue
@@ -1003,7 +989,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
             }
             setXfrm(b, box, A, P)
           }
+          if (JSON.stringify(branches(node).map(emuBox)) !== stood) changed.add(node)
           break
+        }
         case 'delete': {
           let noted = pres.deleted.get(path)
           if (!noted) pres.deleted.set(path, (noted = new Set()))
@@ -1028,22 +1016,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         }
         case 'duplicate': {
           const copy = clone(node)
-          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries. A
-          // fallback says the same shapes as its choice, by the same ids
-          const own: RNode[] = []
-          const again: RNode[] = []
-          const collect = (n: RNode, fallback: boolean) => {
-            if (local(n.q) === 'cNvPr') (fallback ? again : own).push(n)
-            for (const c of n.c) if (isNode(c)) collect(c, fallback || local(c.q) === 'Fallback')
-          }
-          collect(copy, false)
-          const was = own.map((c) => getAttr(c, 'id'))
-          const extra = again.filter((c) => !was.includes(getAttr(c, 'id')))
-          const ids = allocIds(nodes, op.id, own.length + extra.length, taken())
-          const now = new Map(was.map((id, k) => [id, ids[k]]))
-          extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
-          for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
-          own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
+          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries
+          for (const [was, now] of renumber([copy], (n) => allocIds(nodes, op.id, n, taken()))) copied.set(was, now)
+          copies.push(copy)
           const dx = op.dx ?? 16
           const dy = op.dy ?? 16
           for (const b of branches(copy)) {
@@ -1083,6 +1058,8 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         }
       }
     }
+    rejoin(copies, copied)
+    letGo([...moved], (s) => changed.has(s))
   }, written)
   // (said to who pasted: what they copied is not all there)
   return partly ? { ...model, pasteLeft: true } : model

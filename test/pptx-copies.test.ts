@@ -7,7 +7,7 @@ import type { PresentationMeta, ShapeClip, ShapeOp, SlideModel, SlideOp } from '
 import { Engine } from '../src/core/worker/engine'
 import { writeZip, type PartData } from '../src/core/zipwrite'
 import { unzipBlob } from './package-closed'
-import { buildDeck, chart, relsXml, slideXml, type Deck } from './pptx-delete-deck'
+import { buildDeck, chart, cxn, group, relsXml, slideXml, sp, type Deck } from './pptx-delete-deck'
 import { assertPresentationValid } from './pptx-valid'
 
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -148,5 +148,71 @@ describe('#1269: a deck without slides', () => {
     const d = await none()
     expect(await d.engine.call('pptx.titles', [])).toEqual([])
     await expect(d.engine.call('pdf', [{}])).rejects.toThrow('no slides')
+  })
+})
+
+/** the ids of a slide's shapes by name, and the ends of its connectors, as the saved file has them */
+const shapesOf = (xml: string) => ({
+  ids: [...xml.matchAll(/<p:cNvPr id="(\d+)" name="([^"]*)"/g)].filter((m) => m[1] !== '1').map((m) => Number(m[1])),
+  joins: [...xml.matchAll(/<p:cxnSp>[\s\S]*?<\/p:cxnSp>/g)].map((m) => [...m[0].matchAll(/<a:(?:st|end)Cxn id="(\d+)"/g)].map((e) => Number(e[1]))),
+})
+/** two boxes and the connector between them, alone or in a group */
+const joined = (grouped: boolean): Deck => {
+  const els = sp(2, 'Order') + sp(3, 'Invoice') + cxn(4, 2, 3)
+  return { els: grouped ? [[5, group(5, els)]] : [[2, sp(2, 'Order')], [3, sp(3, 'Invoice')], [4, cxn(4, 2, 3)]], rels: [], parts: {}, types: {} }
+}
+
+describe('#1350: a connector copied with its shapes is joined to the copies', () => {
+  for (const grouped of [true, false]) {
+    test(`duplicated ${grouped ? 'as a group' : 'as three shapes selected together'}`, async () => {
+      const d = await open(joined(grouped))
+      await d.shapes(0, ...(grouped ? [5] : [2, 3, 4]).map((top): ShapeOp => ({ op: 'duplicate', top, dx: 40, dy: 40 })))
+      const { ids, joins } = shapesOf(await d.part())
+      expect(new Set(ids).size).toBe(ids.length)
+      expect(joins).toHaveLength(2)
+      expect(joins).toContainEqual([2, 3])
+      const copy = joins.find((j) => j[0] !== 2)!
+      expect(copy.every((id) => ids.includes(id) && id > (grouped ? 5 : 4))).toBe(true)
+      expect(copy[0]).not.toBe(copy[1])
+    })
+  }
+
+  test('duplicated or pasted alone it lets go', async () => {
+    const d = await open(joined(false))
+    await d.shapes(0, { op: 'duplicate', top: 4 })
+    await d.paste(0, await d.copy(0, [4, 2]))
+    const { joins } = shapesOf(await d.part())
+    expect(joins[0]).toEqual([2, 3])
+    expect(joins.map((j) => j.length).sort()).toEqual([0, 1, 2])
+  })
+})
+
+describe('#1396: a connector moved or resized away lets go', () => {
+  const at = (x: number, y = 400): ShapeOp => ({ op: 'xfrm', top: 4, box: { x, y, w: 90, h: 60 } })
+  const box = (top: number, x: number): ShapeOp => ({ op: 'xfrm', top, box: { x, y: 500, w: 90, h: 60 } })
+  const cases: [string, ShapeOp[], number[]][] = [
+    ['moved alone', [at(50)], []],
+    ['moved with one of its boxes', [at(50), box(2, 10)], [2]],
+    ['moved with both', [at(50), box(2, 10), box(3, 200)], [2, 3]],
+    ['not moved, one of its boxes is', [box(2, 10)], [2, 3]],
+  ]
+  for (const [what, ops, joins] of cases) {
+    test(what, async () => {
+      const d = await open(joined(false))
+      await d.shapes(0, ...ops)
+      expect(shapesOf(await d.part()).joins).toEqual([joins])
+      await d.undo()
+      expect(shapesOf(await d.part()).joins).toEqual([[2, 3]])
+    })
+  }
+
+  test('named where it stands already (an alignment) it stays joined, and a group moved keeps its own joined', async () => {
+    const d = await open(joined(false))
+    const px = (emu: number) => emu / 9525
+    await d.shapes(0, { op: 'xfrm', top: 4, box: { x: px(400000), y: px(360000), w: px(900000), h: px(600000) } })
+    expect(shapesOf(await d.part()).joins).toEqual([[2, 3]])
+    const g = await open(joined(true))
+    await g.shapes(0, { op: 'xfrm', top: 5, box: { x: 300, y: 300, w: 200, h: 100 } })
+    expect(shapesOf(await g.part()).joins).toEqual([[2, 3]])
   })
 })
