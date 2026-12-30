@@ -688,14 +688,21 @@ function isPhone(t: string): boolean {
 /** an amount typed without a locale that could be read in two ways: it is kept as the text typed (a file's field is read as it always was) */
 const unsure = (n: TypedNumber, ctx: InputContext) => ctx.year !== 0 && !inputLocale(ctx.locale) && unclearAmount(n)
 
-/** "(100)", "1 1/2" and "5 %": the forms of a number that are read in a cell and not in the fields (`readTyped`) */
+/**
+ * Whether "1/2" typed in a cell of format `fmt` is a half: the format writes numbers, as a fraction or not. Without one, and
+ * in one of dates, it is a day; so are 01/02 and 12/2026 to whoever types them, and those stay text.
+ */
+const bareFraction = (num: string, den: string, fmt: string) =>
+  /[0#?]/.test(fmt.replace(/"[^"]*"|[\\_*].|\[[^\]]*\]/g, '')) && !isDateFormat(fmt) && !/^0\d/.test(num) && !/^0/.test(den) && !(Number(num) <= 12 && /^(?:19|20)\d\d$/.test(den))
+
+/** "(100)", "1 1/2", "1/2" and "5 %": the forms of a number that are read in a cell and not in the fields (`readTyped`) */
 function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string } | undefined {
-  const fraction = /^(-?)(\d{1,15})\s+(\d{1,5})\/(\d{1,5})$/.exec(t)
-  if (fraction) {
+  const fraction = /^(-?)(?:(\d{1,15})\s+)?(\d{1,5})\/(\d{1,5})$/.exec(t)
+  if (fraction && (fraction[2] !== undefined || bareFraction(fraction[3], fraction[4], ctx.fmt))) {
     const [num, den] = [Number(fraction[3]), Number(fraction[4])]
     if (!den || den > 32767 || num > 32767) return undefined
     const places = '?'.repeat(Math.min(fraction[4].length, 3))
-    const value = Number(fraction[2]) + num / den
+    const value = Number(fraction[2] ?? 0) + num / den
     return { value: fraction[1] ? -value : value, fmt: `# ${places}/${places}` }
   }
   const negative = /^\(([^\s()+-](?:[^()]*[^\s()])?)\)$/.exec(t)
@@ -783,7 +790,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   }
   // A date typed is a date whatever number format the cell has, and the cell then shows it as one (Excel stores the
   // date there too). A file's field is one only where the cell already takes it. Two numbers without a year are no
-  // day in such a cell ("1/2" there is a ratio or a score): a day is written with its year or its month's name.
+  // day in such a cell ("1/2" there is a half: `cellNumber`): a day is written with its year or its month's name.
   const dated = !general && isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
