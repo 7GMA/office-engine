@@ -253,7 +253,8 @@ test('a long paragraph with such text goes on on the next page as any other (#32
     return v.page.evaluate(() => document.querySelector('.de-page')!.textContent!.trim().slice(-60))
   }
   const plain = await first('')
-  expect(plain).toMatch(/words$/)
+  // (cut at the end of a line: after a whole word)
+  expect(plain).toMatch(/(word\d+|and|some|more|words)$/)
   expect(await first('<w:u w:val="single" w:color="FF0000"/><w:strike/>')).toBe(plain)
 })
 

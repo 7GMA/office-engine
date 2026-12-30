@@ -12,6 +12,20 @@ export interface Effect {
   under?: [number, number, string][]
 }
 
+/**
+ * What of its font's pairs and ligatures a run is set with, on screen and in the PDF alike: none, as Word sets text,
+ * unless the run asks. `size`: the run's, pt (kerning is asked from a size on). Text of a script whose letters the font
+ * joins keeps the font's ligatures all the same: they are how it is written, not a nicety (see `JOINS`).
+ */
+export const fontFeatures = (s: RunStyle, size: number, text = ''): { kerning: boolean; ligatures: boolean } => ({ kerning: s.kern !== undefined && size >= s.kern, ligatures: !!s.lig || JOINS.test(text) })
+
+/**
+ * Arabic and the other joined scripts have ligatures of the words themselves in `liga` (vowelled text, the word Allah);
+ * Indic scripts, Sinhala, Tibetan, Myanmar and Khmer form conjuncts that some fonts keep in `clig`, which goes off with
+ * the standard ligatures (CSS `no-common-ligatures`, and the PDF's rules alike).
+ */
+const JOINS = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Tibetan}\p{Script=Myanmar}\p{Script=Khmer}]/u
+
 const GREY = '#808080'
 const PALE = '#d0d0d0'
 

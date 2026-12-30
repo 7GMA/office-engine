@@ -28,6 +28,10 @@ export interface RunStyle extends RunLangs {
   smallCaps?: boolean
   vanish?: boolean
   spacing?: number
+  /** pairs of letters are kerned in text of at least this size, pt (w:kern) */
+  kern?: number
+  /** the standard ligatures of the font are set (w14:ligatures) */
+  lig?: boolean
   /** the color of the underline (w:u w:color), where it is not that of the text */
   uc?: string
   /** a box around the text (w:bdr): one around neighbours that have the same */
@@ -371,6 +375,8 @@ export interface Float {
   wrap: 'square' | 'tight' | 'through' | 'topAndBottom' | 'none'
   /** the sides text goes on: 'bothSides', 'left', 'right', 'largest' */
   side?: string
+  /** in a table cell: placed by the page and not by the cell (wp:anchor layoutInCell="0") */
+  outOfCell?: boolean
   /** behind the text (wrap 'none') */
   behind?: boolean
   /** room kept free around it: top, right, bottom, left (pt) */

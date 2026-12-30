@@ -3,7 +3,7 @@ import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import { effectOf } from '../../core/docx/charlook'
+import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
@@ -16,6 +16,7 @@ import { columnWidths } from '../../core/docx/table-fit'
 import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
+import { lineRatio } from './line-height'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -64,6 +65,9 @@ export interface RenderCtx {
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
   t?: Strings
+  /** the size (pt) and the font of text that says none */
+  sz?: number
+  font?: string
 }
 
 /** tooltip of a tracked change */
@@ -118,7 +122,8 @@ export const inkOver = (fill: string | undefined): CSSProperties => {
   return ink ? { color: ink, caretColor: ink } : {}
 }
 
-export function runCss(s: RunStyle | undefined): CSSProperties {
+/** `usual`: the size (pt) of text that says none (Word's own, 10, where the document says none) */
+export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSProperties {
   const css: CSSProperties = {}
   if (!s) return css
   if (s.b) css.fontWeight = 700
@@ -136,12 +141,17 @@ export function runCss(s: RunStyle | undefined): CSSProperties {
   if (s.color) css.color = cssColor(s.color)
   else Object.assign(css, inkOver(runFill(s)))
   if (s.sz) css.fontSize = `${s.va ? s.sz * 0.65 : s.sz}pt`
-  if (s.font) css.fontFamily = s.font
+  // (the line of a run is as high as its font's lines are: see `.de-p` in the style sheet)
+  if (s.font) Object.assign(css, { fontFamily: s.font, '--docx-ratio': lineRatio(s.font, s.b, s.i) })
   if (s.hl || s.shd) css.background = cssColor(s.hl ?? s.shd)
   if (s.va) css.verticalAlign = s.va === 'sup' ? 'super' : 'sub'
   if (s.caps) css.textTransform = 'uppercase'
   if (s.smallCaps) css.fontVariant = 'small-caps'
   if (s.spacing) css.letterSpacing = `${s.spacing}pt`
+  // (the text of a document has neither, see `.de-doc`, unless the run asks)
+  const set = fontFeatures(s, s.sz ?? usual, text)
+  if (set.kerning) css.fontKerning = 'normal'
+  if (set.ligatures) css.fontVariantLigatures = 'common-ligatures'
   // (raised letters make their line higher, as in Word; smaller ones are raised from where they stand)
   if (s.pos) css.verticalAlign = s.va ? `calc(${s.va === 'sup' ? 0.51 : -0.31}em + ${s.pos}pt)` : `${s.pos}pt`
   if (s.em) Object.assign(css, emphasis(s.em))
@@ -223,14 +233,18 @@ function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
  * The text of a run with the characters of other scripts in their fonts and sizes: the style of all of it, and what
  * goes in it. `show` draws a stretch of it (`alone`: all of it).
  */
-function inScripts(text: string, s: RunStyle, show: (text: string, alone?: boolean) => ReactNode = (t) => t): [RunStyle, ReactNode] {
+function inScripts(text: string, s: RunStyle, show: (text: string, alone?: boolean) => ReactNode = (t) => t, exact?: boolean): [RunStyle, ReactNode] {
   const parts = scriptParts(text, s)
   if (!parts || parts.length === 1) return [parts?.[0].s ?? s, show(text, true)]
   return [
     s,
     parts.map((p, i) => {
+      const joins = fontFeatures(p.s, 0, text.slice(p.from, p.to)).ligatures
       const css: CSSProperties = {
-        ...(p.s.font !== s.font ? { fontFamily: p.s.font } : {}),
+        // (a part of another font has lines as high as that font's, as in the PDF; but not in a line of an exact height)
+        ...(p.s.font !== s.font ? { fontFamily: p.s.font, ...(p.s.font && !exact ? { '--docx-ratio': lineRatio(p.s.font, p.s.b, p.s.i) } : {}) } : {}),
+        // (the run's ligatures go by all of its text)
+        ...(joins !== fontFeatures(s, 0, text).ligatures ? { fontVariantLigatures: joins ? 'common-ligatures' : 'no-common-ligatures' } : {}),
         ...(p.s.sz !== s.sz ? { fontSize: runCss(p.s).fontSize } : {}),
         ...(!p.s.b !== !s.b ? { fontWeight: p.s.b ? 700 : 400 } : {}),
         ...(!p.s.i !== !s.i ? { fontStyle: p.s.i ? 'italic' : 'normal' } : {}),
@@ -253,11 +267,42 @@ function guideLook(text: string, s: RunStyle): RunStyle {
   return first ? { ...first, font: rest.reduce((font, look) => overFont(font, look.font), first.font) } : wholeLook(s)
 }
 
-function lineHeight(ps: ParaStyle): string | number | undefined {
-  if (!ps.line) return 1.17
-  if (ps.lineRule === 'exact') return `${ps.line}pt`
-  if (ps.lineRule === 'atLeast') return `max(${ps.line}pt, 1.17em)`
-  return +(ps.line * 1.17).toFixed(3)
+/**
+ * The line spacing of a paragraph, for the rule of `.de-p`: what multiplies the height its fonts give a line, or the
+ * height a line has at least. An exact height is the line's own.
+ */
+function lineSpacing(ps: ParaStyle): CSSProperties {
+  if (ps.line && ps.lineRule === 'exact') return { lineHeight: `${ps.line}pt` }
+  const least = ps.line && ps.lineRule === 'atLeast' ? ps.line : 0
+  // (both are said: a paragraph in a text box takes neither from the one around the box)
+  return { '--docx-lh': least ? 1 : (ps.line ?? 1), '--docx-least': `${least}pt` } as CSSProperties
+}
+
+/**
+ * A line box of the browser is at least as high as the paragraph's own font makes one, whatever is in it: text in a
+ * smaller size than the document's, or in a font of lower lines, would stand in lines higher than the PDF's. So the
+ * paragraph takes the look of the text of its lowest line, and what says no size or font of its own gets the
+ * document's back (`.de-p[data-strut]`). Undefined where the document's look is the lowest.
+ */
+function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
+  if (!ctx.sz) return undefined
+  const usual = ctx.font ?? ''
+  const high = (sz: number, font: string, b?: boolean, i?: boolean) => sz * (font ? lineRatio(font, b, i) : 1)
+  let low = high(ctx.sz, usual)
+  let out: CSSProperties | undefined
+  for (const x of p.runs) {
+    // (what else stands in a paragraph has a size of its own, or sets its text by the paragraph's)
+    if (x.t !== 'text' && x.t !== 'field' && x.t !== 'ref') return undefined
+    if (x.t !== 'field' && !x.text) continue
+    const sz = x.s.sz ?? ctx.sz
+    const font = x.s.font ?? usual
+    const h = high(sz, font, x.s.b, x.s.i)
+    if (h >= low - 0.01) continue
+    low = h
+    out = { fontSize: `${sz}pt`, ...(font ? ({ fontFamily: font, '--docx-ratio': lineRatio(font, x.s.b, x.s.i) } as CSSProperties) : {}) }
+  }
+  // (a list number that says no size would shrink with it)
+  return p.marker && !p.marker.s.sz ? undefined : out
 }
 
 /**
@@ -313,7 +358,7 @@ function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
     // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
     textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
     ...(dist ? { textAlignLast: 'justify' as const } : {}),
-    lineHeight: lineHeight(ps),
+    ...lineSpacing(ps),
   }
   if (ps.shd) css.background = cssColor(ps.shd)
   return css
@@ -659,12 +704,12 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
   switch (x.t) {
     case 'text': {
       const tc = x.tc
-      const [s, text] = inScripts(x.text, x.s, tabs ? (t) => tabPieces(t) : undefined)
+      const [s, text] = inScripts(x.text, x.s, tabs ? (t) => tabPieces(t) : undefined, exact)
       const span = (
         <span
           data-o={o}
           lang={x.s.lang}
-          style={boxed(inExact(tc ? trackCss(tc, runCss(s)) : runCss(s), exact, s), s, box)}
+          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text)) : runCss(s, ctx.sz, x.text), exact, s), s, box)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
@@ -687,15 +732,15 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
       const s = wholeLook(x.s)
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={boxed(inExact(runCss(s), exact, s), s, box)}>
+        <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
           {letters(s, String(v), exact)}
         </span>
       )
     }
     case 'ref': {
-      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
+      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s, ctx.sz)} sz={x.s.sz} exact={exact} />
       // (tabs of its own are counted over all of its text; text beside a tab is in an element, which can be moved to a stop past the edge)
-      const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined)
+      const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined, exact)
       // what the mark of a note says of it to a screen reader, on the link to it while reading
       const named =
         x.note && x.text && ctx.noteId !== undefined && !ctx.repeat
@@ -706,13 +751,13 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
         x.note,
         named,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact, s), s, box)}>
+        <span {...obj} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : runCss(s, ctx.sz, x.text), exact, s), s, box)}>
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
                 {letters(s, text)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
-                <rt style={runCss(guideLook(x.ruby.text, x.ruby.s))} data-guide={x.ruby.text} />
+                <rt style={runCss(guideLook(x.ruby.text, x.ruby.s), ctx.sz, x.ruby.text)} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (
@@ -794,17 +839,17 @@ function inkCss(s: RunStyle | undefined): CSSProperties {
  * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`. The room it takes is
  * a box; what is around the box says whether a line may end after it.
  */
-function MarkerView({ m, ps, editable, exact }: { m: ListMarker; ps: ParaStyle; editable: boolean; exact?: boolean }) {
+function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: ParaStyle; editable: boolean; exact?: boolean; usual?: number }) {
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
-  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s)
+  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span
         className="de-marker-box"
         data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
-        style={{ ...objExact(exact), ...runCss(look), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { marginBlock: `${-ps.line! / 2}pt` } : {}) }}
+        style={{ ...objExact(exact), ...runCss(look, usual, m.text), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { lineHeight: 'inherit', marginBlock: `${-ps.line! / 2}pt` } : {}) }}
       >
         {m.jc ? (
           // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
@@ -842,7 +887,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
-    if (p.markFont) style.fontFamily = p.markFont
+    if (p.markFont) Object.assign(style, { fontFamily: p.markFont, '--docx-ratio': lineRatio(p.markFont) })
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   const boxed = frame && !markOnly(p) ? (p.ps.shd ? (p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
@@ -859,7 +904,8 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   }
   const strut = visible ? exactFont(p) : undefined
   const exact = !!strut
-  Object.assign(style, strut)
+  const low = visible && !exact ? strutFont(p, ctx) : undefined
+  Object.assign(style, strut ?? low)
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
   // (a shape over or behind the text is placed from its paragraph)
@@ -922,6 +968,8 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       data-li={ctx.web && item ? `${item[0]} ${listItem(p)?.bullet ? 'ul' : 'ol'}` : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}${gone ? ' de-gone' : ''}`}
       data-boxed={boxed || undefined}
+      data-strut={low ? '' : undefined}
+      data-least={p.ps.line && p.ps.lineRule === 'atLeast' ? '' : undefined}
       style={style}
       data-pa={pa}
       data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
@@ -935,7 +983,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
       {first && p.marker && (
-        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} />
+        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
       )}
       {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
       {runs}

@@ -181,6 +181,12 @@ const atTop = (v: Viewer) =>
     }
     return null
   })
+/** the paragraph at the top, 5 px into it: to the pixel the scroll position rounds to (lines are not whole px high) */
+const near = async (v: Viewer, text: string) => {
+  const now = (await atTop(v))!
+  expect(now.text).toBe(text)
+  expect(Math.abs(now.dy + 5)).toBeLessThanOrEqual(1)
+}
 const status = (v: Viewer) => v.page.waitForFunction(() => /word/.test(document.querySelector('.de-bar')?.textContent ?? ''))
 const LONG = Array.from({ length: 6000 }, (_, i) => `Paragraph ${i + 1} of the notes.`).join('\n\n') + '\n'
 /** the page at paragraph `n`, a few pixels into it */
@@ -221,17 +227,17 @@ describe('the page built again is where it was (#840)', () => {
     await readAt(v, 3000)
     await built(v, () => retype(v, 'Paragraph 3001 of', 'Paragraph 3001 of all'))
     await settled(v)
-    expect(await atTop(v)).toEqual({ text: 'Paragraph 3000 of the notes.', dy: -5 })
+    await near(v, 'Paragraph 3000 of the notes.')
     // the paragraph at the top typed in: it stays at the top
     await built(v, () => retype(v, 'Paragraph 3000 of', 'Paragraph 3000 of all'))
     await settled(v)
-    expect(await atTop(v)).toEqual({ text: 'Paragraph 3000 of all the notes.', dy: -5 })
+    await near(v, 'Paragraph 3000 of all the notes.')
     await built(v, () => retype(v, 'Paragraph 10 of the notes.', 'Paragraph 10 of the notes.\n\nOne.\n\nTwo.\n\nThree.'))
     await settled(v)
-    expect(await atTop(v)).toEqual({ text: 'Paragraph 3000 of all the notes.', dy: -5 })
+    await near(v, 'Paragraph 3000 of all the notes.')
     await built(v, () => retype(v, '\n\nParagraph 2 of the notes.\n\nParagraph 3 of the notes.', ''))
     await settled(v)
-    expect(await atTop(v)).toEqual({ text: 'Paragraph 3000 of all the notes.', dy: -5 })
+    await near(v, 'Paragraph 3000 of all the notes.')
     // zoomed: the zoom stays, and the place
     const fitted = await v.page.locator('.de-zoom').innerText()
     await v.page.locator('.de-zoom button[aria-label^="Zoom in"], .de-zoom button[title^="Zoom in"]').click()

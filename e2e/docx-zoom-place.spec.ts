@@ -67,7 +67,8 @@ test('a heading gone to in the outline stays there through three steps in and ba
 
 test('the text in the middle of the view stays there, also by the fit, and after the whole document was in view (#409)', async () => {
   const v = await open(120)
-  await scrollTo(v, 3300)
+  // (the middle of the view well inside a line: at the smallest zoom a line is 4 px high)
+  await scrollTo(v, 3290)
   const y = await scrollTop(v)
   const from = await middle(v)
   for (const z of [2, 0.5, 'fit', 3, 0.25, 1.75, 1] as const) {

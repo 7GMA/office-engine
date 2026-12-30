@@ -445,8 +445,9 @@
 .de-em[data-under]::before { inset-block: 100% auto; }
 .de-doc {
   color: var(--de-page-ink, #000);
-  font-kerning: normal;
-  text-rendering: optimizeLegibility;
+  /* text is set as the PDF sets it, and as Word does unless a run asks for more: no kerning, no ligatures */
+  font-kerning: none;
+  font-variant-ligatures: no-common-ligatures;
 }
 .de-doc a { color: inherit; text-decoration: inherit; }
 .de-doc a[data-anchor] { cursor: pointer; }
@@ -476,6 +477,13 @@
   text-decoration-skip-spaces: var(--docx-ul-trail, end);
 }
 .de-p > span { white-space: inherit; }
+/* A line is as high as its font says (--docx-ratio, see docx/line-height.ts) times the paragraph's spacing, a number:
+   each size in it has its own of that. A run of a font of its own says that font's. */
+/* a paragraph of the look of its smallest text (see strutFont): what says no look of its own has the document's */
+.de-p[data-strut] > * { font-size: var(--docx-size); font-family: var(--docx-font); --docx-ratio: var(--docx-base); }
+.de-p, .de-p [style*='--docx-ratio'], .de-p[data-strut] > * { line-height: calc(var(--docx-lh, 1) * var(--docx-ratio, 1.17)); }
+/* at least so high: a length, so each run is asked for its own */
+.de-p[data-least], .de-p[data-least] > span, .de-p[data-least] > a > span { line-height: max(var(--docx-least, 0pt), calc(var(--docx-ratio, 1.17) * 1em)); }
 /* the box of a paragraph's borders, under its text (see boxCss in docx/render.tsx) */
 .de-p.de-boxed { position: relative; }
 .de-p.de-boxed[data-boxed="shd"] { isolation: isolate; }

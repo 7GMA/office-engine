@@ -615,6 +615,8 @@ describe('docx: a press on an object of a header or footer', () => {
     await v.page.keyboard.press('End')
     await v.page.waitForTimeout(400)
     expect(await scrollTop(v)).toBeGreaterThan(1000)
+    // (the end of the document may show only the empty foot of a last page of a few lines)
+    await wheel(v, -600)
     const last = await inView(v)
     // (right of its text: the caret is at its end)
     await v.page.mouse.click(last.right, last.y)

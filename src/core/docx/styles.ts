@@ -129,6 +129,9 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       }
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
       case 'spacing': { const v = num(c.a.val); if (v !== undefined) s.spacing = v ? v / 20 : undefined; break }
+      case 'kern': { const v = num(c.a.val); if (v !== undefined) s.kern = v > 0 ? v / 2 : undefined; break }
+      // (w14: 'standard', 'standardContextual', …, 'all' have the standard ones; 'none', 'contextual', … have not)
+      case 'ligatures': s.lig = /^(standard|all)/.test(c.a.val ?? '') || undefined; break
     }
   }
   return s
