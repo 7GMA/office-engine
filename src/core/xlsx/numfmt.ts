@@ -561,7 +561,10 @@ export interface ShownSigns {
   date?: string
 }
 
-const POINT: ShownSigns = { decimal: '.', group: ',' }
+export const POINT: ShownSigns = { decimal: '.', group: ',' }
+
+/** the format code a cell of the built-in format 14 or 22 (`local`) is shown in to a reader of `signs`; undefined: its own */
+export const dateOf = (local: 14 | 22 | undefined, signs: ShownSigns | undefined): string | undefined => (local && signs?.date ? signs.date + (local === 22 ? ' h:mm' : '') : undefined)
 
 /** `x` when it is a `ShownSigns` (it may come from another machine) */
 export function signsOf(x: unknown): ShownSigns | undefined {
@@ -1138,6 +1141,53 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
   if (at < 0) return f
   // (Excel fills at the first one of a section)
   return { ...f, text: withoutFills(f.text), fill: [at, String.fromCodePoint(f.text.codePointAt(at + 1)!)] }
+}
+
+/**
+ * The number that a cell with the format `fmt` shows as `text` to a reader of `signs`, so far as the text says it (150
+ * where the cell holds 149.7): one that is shown as this very text. Undefined: there is none, or the text leaves open
+ * which (a date without its year, a sign the format leaves out). White space counts as one space, and none at the ends.
+ */
+export function numberShown(text: string, fmt: string | undefined, signs: ShownSigns = POINT, date1904 = false): number | undefined {
+  const plain = (t: string) => t.replace(/\s+/g, ' ').trim()
+  const want = plain(text)
+  if (!want || want.length > 200) return undefined
+  const shows = (v: number) => plain(formatValue(v, fmt, date1904, false, signs).text) === want
+  // (`-` for nothing, as an accounting format has it)
+  if (!/\d/.test(want)) return shows(0) ? 0 : undefined
+  const sec = compile(fmt || 'General')[0]
+  if (sec.isDate) {
+    const has = new Set(shownDate(sec)?.fields.map((f) => f.kind))
+    const short = has.has('short year')
+    const dated = has.has('month') && has.has('day') && (short || has.has('year'))
+    if (dated ? false : !has.has('hour') || has.has('month') || has.has('day') || has.has('year') || short) return undefined
+    // (what the format does not write is that of the first of January 2000, or of a day that is none)
+    const first = 36526 - (date1904 ? 1462 : 0)
+    let v = readAsShown(want, dated ? first : 0, fmt!, date1904)
+    // (two digits from 30 on are of the century before)
+    if (v !== undefined && short && v >= first + 30 * 365.25) v = readAsShown(want, first - 365, fmt!, date1904)
+    return v !== undefined && shows(v) ? v : undefined
+  }
+  const lit = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+  const mark = lit(plain(signs.group) || (/\s/.test(signs.group) ? ' ' : ''))
+  const found = new Set<number>()
+  const code = fmt ?? ''
+  // (hundredths of a percent sign, the thousands and millions a comma at its end leaves out)
+  const units = [1, ...(code.includes('%') ? [0.01] : []), ...(/[0#?],+(?![0#?,])/.test(code) ? [1e3, 1e6] : [])]
+  const below = code.includes(';') || /[-(]/.test(want)
+  // (a format may have digits among its words: each number in the text is tried)
+  for (const [i, m] of [...want.matchAll(new RegExp(`(?:\\d+${mark && `(?:${mark}\\d+)*`})?(?:${lit(signs.decimal)}\\d+)?(?:[eE][-+]?\\d+)?`, 'g'))].filter((m) => /\d/.test(m[0])).entries()) {
+    if (i > 3) break
+    const [whole, ...more] = m[0].split(signs.decimal)
+    const digits = whole.replace(/[^\dEe+-]/g, '') + (more.length ? '.' + more[0] : '')
+    if (digits.replace(/[eE].*$/, '').replace(/\D/g, '').length > 15) continue
+    for (const unit of units) {
+      const v = Number((Number(digits) * unit).toPrecision(15))
+      if (Number.isFinite(v)) for (const x of below ? [v, -v] : [v]) if (shows(x)) found.add(x || 0)
+    }
+    if (found.size) break
+  }
+  return found.size === 1 ? [...found][0] : undefined
 }
 
 /**

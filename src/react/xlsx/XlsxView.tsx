@@ -4,7 +4,7 @@ import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks 
 import { FAULT_MESSAGE, RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
-import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
+import { colName, MAX_ROWS, T_BOOL, T_NUM } from '../../core/xlsx/workbook'
 import { bandsOf, overlaps, within, without } from '../../core/xlsx/areas'
 import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
@@ -30,7 +30,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { formatValue, type ShownSigns } from '../../core/xlsx/numfmt'
+import { dateOf, formatValue, isDateFormat, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
 import { shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
@@ -62,7 +62,7 @@ import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth, runCss } from './measure'
 import { useDocFonts } from '../common/fonts'
-import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
+import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, SHORT_DATE, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
@@ -731,6 +731,7 @@ class XlsxStore {
     for (const st of res.styles ?? []) {
       meta.styles[st.index] = st.css
       meta.formats[st.index] = st.format
+      if (st.local) (meta.local ??= {})[st.index] = st.local
     }
     if (res.sheets) {
       meta.sheets = res.sheets
@@ -970,7 +971,7 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
     }, notUndone, async ({ copy, later }, r, c) => {
       try {
         const data = await client.call('xlsx.copy', store.indexOf(h.sheet), { r0: r, c0: c, r1: r, c1: c }, copy, store.signs)
-        await later.write(data.text)
+        await later.write(data.text, undefined, store.signs)
       } catch (e) {
         later.drop()
         say((e as Error).message)
@@ -5023,9 +5024,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /**
    * The formats of copied cells for the HTML of the clipboard. `rows` are those of the sheet its rows are, `c0` its
-   * first column, `at` the format (style index) of a place and whether it holds text.
+   * first column, `at` the format (style index) of a place and what it holds: text, or which number or truth value.
    */
-  const copiedLook = (rows: number[], c0: number, at: (i: number, j: number) => { style: number; text: boolean } | undefined) => {
+  const copiedLook = (rows: number[], c0: number, at: (i: number, j: number) => { style: number; text?: boolean; value?: number | boolean } | undefined) => {
     const spans = new Map<string, CopiedCell | 'covered'>()
     const line = new Map(rows.map((r, i) => [r, i]))
     for (const m of s.merges ?? []) {
@@ -5034,11 +5035,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (i === undefined || m.c0 < c0 || line.get(m.r1) !== i + m.r1 - m.r0) continue
       for (let y = 0; y <= m.r1 - m.r0; y++) for (let x = 0; x <= m.c1 - m.c0; x++) spans.set(`${i + y},${m.c0 - c0 + x}`, x || y ? 'covered' : { span: [m.r1 - m.r0 + 1, m.c1 - m.c0 + 1] })
     }
+    // (other programs count their days from 1900)
+    const from1900 = (v: number | boolean | undefined, fmt: string | undefined) => (typeof v === 'number' && meta.date1904 && isDateFormat(fmt ?? '') ? v + 1462 : v)
     return (i: number, j: number): CopiedCell | 'covered' | undefined => {
       const merged = spans.get(`${i},${j}`)
       if (merged === 'covered') return merged
       const cell = at(i, j)
-      return cell ? { ...merged, css: meta.styles[cell.style], numFmt: meta.formats[cell.style], text: cell.text } : merged
+      return cell ? { ...merged, css: meta.styles[cell.style], numFmt: meta.local?.[cell.style] === 14 ? SHORT_DATE : meta.formats[cell.style], text: cell.text, value: from1900(cell.value, meta.formats[cell.style]) } : merged
     }
   }
 
@@ -5048,7 +5051,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (let r = rect.r0; r <= Math.max(rect.r0, Math.min(rect.r1, s.rows - 1)); r++) if (cut || !filtered(r)) rows.push(r)
     return copiedLook(rows, rect.c0, (i, j) => {
       const cell = store.row(sheet, rows[i])?.find((x) => x[0] === rect.c0 + j)
-      return cell && { style: cell[2], text: cell[3] === 0 }
+      // (a number as far as it is shown)
+      const value = cell?.[3] === 1 ? numberShown(cell[1], dateOf(meta.local?.[cell[2]], store.signs) ?? meta.formats[cell[2]], store.signs, !!meta.date1904) : cell?.[3] === 2 && /^(?:TRUE|FALSE)$/.test(cell[1]) ? cell[1] === 'TRUE' : undefined
+      return cell && { style: cell[2], text: cell[3] === 0, value }
     })
   }
 
@@ -5105,7 +5110,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const local = store.pasting ? null : tsv(cut)
     if (local === null) return takeCopy(cut, laterCopy(e.clipboardData))
     const id = newCopyId()
-    const html = copyHtml(id, local, shownLook(cut))
+    const html = copyHtml(id, local, shownLook(cut), store.signs)
     e.clipboardData.setData('text/plain', local)
     if (html) e.clipboardData.setData('text/html', html)
     takeCopy(cut, undefined, { id, text: local, marked: !!html })
@@ -5137,8 +5142,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         // (what a browser leaves of HTML written this way is not counted on: without the id, the text tells the copy)
         if (later && store.clip === clip) void later.write(data.text, copiedLook(data.rows ?? data.cells.map((_, i) => g.r0 + i), g.c0, (i, j) => {
           const cell = data.cells[i]?.[j]
-          return cell ? { style: cell[2], text: cell[0] === 2 } : undefined
-        })).then(() => (clip.marked = false), failed)
+          return cell ? { style: cell[2], text: cell[0] === 2, value: cell[0] === T_NUM ? Number(cell[1]) : cell[0] === T_BOOL ? !!Number(cell[1]) : undefined } : undefined
+        }), store.signs).then(() => (clip.marked = false), failed)
         else later?.drop()
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
         if (clip.cut) void client.call('xlsx.vet', store.indexOf(sid), [{ op: 'clear', range: cutFrom({ from: g, cells: data.cells }), hidden: true }]).catch((e) => ((clip.cut = false), sayRefused(e)))

@@ -20,7 +20,7 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
@@ -1728,6 +1728,7 @@ export class XlsxWorkbook {
       sheets: this.sheets,
       styles: this.styles.xfs.map((x) => x.css),
       formats: this.styles.xfs.map((x) => x.numFmt),
+      local: Object.fromEntries(this.styles.xfs.flatMap((x, i) => (x.local ? [[i, x.local]] : []))),
       baseFont: this.styles.baseFont,
       date1904: this.date1904,
       ...(this.active ? { active: this.active } : {}),
@@ -2616,7 +2617,7 @@ export class XlsxWorkbook {
 
   /** the format a cell with style `xf` is shown in to a reader with `signs` */
   private shownFormat(xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): string {
-    return (signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt) ?? ''
+    return dateOf(xf?.local, signs) ?? xf?.numFmt ?? ''
   }
 
   /** the text shown for the date a file has as one (`t="d"`), at `row[k]` */

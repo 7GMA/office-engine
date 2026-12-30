@@ -224,4 +224,13 @@ describe('what looks grouped and is not', () => {
     expect(await values('a;b;c;d\n3.140;12.345;0.125;1.005\n')).toEqual([['a', 'b', 'c', 'd'], [3.14, 12.345, 0.125, 1.005]])
     expect(await values('a;b;c;d\n25.000;30.000;0.125;1,5\n')).toEqual([['a', 'b', 'c', 'd'], [25000, 30000, 0.125, 1.5]])
   })
+  test('one number with a decimal point says so for those with three decimals (#1242)', async () => {
+    expect(await values('Item;Price;Weight kg\nPen;1.25;1.125\nPaper;3.40;2.375\nInk;;12.875\n')).toEqual([['Item', 'Price', 'Weight kg'], ['Pen', 1.25, 1.125], ['Paper', 3.4, 2.375], ['Ink', 12.875]])
+    expect(await values('a;b\n1.25;1.125\n')).toEqual([['a', 'b'], [1.25, 1.125]])
+    // (a decimal comma, or a number grouped twice, says the opposite: then the most say it)
+    expect(await values('a;b;c;d\n1.25;1.125;2.375;12,5\n')).toEqual([['a', 'b', 'c', 'd'], [1.25, 1125, 2375, 12.5]])
+    expect(await values('a;b;c\n1.25;1.125;1.250.000\n')).toEqual([['a', 'b', 'c'], [1.25, 1125, 1250000]])
+    // (an address says nothing)
+    expect(await values('a;b;c\n1.25;1.125;192.168.100.101\n')).toEqual([['a', 'b', 'c'], [1.25, 1.125, '192.168.100.101']])
+  })
 })

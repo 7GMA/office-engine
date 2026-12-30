@@ -3471,7 +3471,7 @@ export class XlsxEditor {
     const xml = ed.xml()
     this.wb.pkg.setPart(this.stylesPath!, xml)
     this.wb.styles = parseSheetStyles(parseXml(xml), this.wb.theme)
-    return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt }))
+    return this.wb.styles.xfs.slice(before).map((x, i) => ({ index: before + i, css: x.css, format: x.numFmt, ...(x.local ? { local: x.local } : {}) }))
   }
 
   /**
