@@ -17,7 +17,7 @@ import { throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
 import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
-import { addAnimations, aims, animationsOf, retarget, saidOf, timingOf } from './timing'
+import { addAnimations, aims, animationsOf, retarget, saidOf, timingOf, triggers } from './timing'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -366,7 +366,11 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
   const theirs = new Set<number>()
   for (const s of shapes) idsIn(s, theirs)
   const timing = timingOf(nodes)
-  const moving = animationsOf(timing, theirs)
+  // (what a click on a shape that stays starts among theirs goes too: a paste beside that shape keeps it)
+  const stay = triggers(timing)
+  for (const id of theirs) stay.delete(id)
+  const moving = animationsOf(timing, theirs, stay)
+  const clicked = marksOf(nodes, moving.timing ? triggers(moving.timing) : new Set(), theirs)
   if (moving.timing) relIdsIn(moving.timing, prefixes, ids)
   const said = saidOf(timing, theirs)
   // a diagram's drawing is named by its data, not by the slide's shapes
@@ -392,12 +396,25 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
   const animated = {
     ...(moving.timing ? { timing: serialize([moving.timing]) } : {}),
     ...(moving.left ? { effectsLeft: moving.left } : {}),
+    ...(Object.keys(clicked).length ? { triggers: clicked } : {}),
     ...(said ? { said: markOf(said) } : {}),
   }
   return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...named, ...animated, ...(stays.length ? { stays } : {}) }
 }
 
 const markOf = (text: string) => hexOf(hash128Bytes(new TextEncoder().encode(text)), 32)
+
+/** by id, a mark of each shape of `ids` (but those of `but`) as the slide has it */
+function marksOf(nodes: RChild[], ids: ReadonlySet<number>, but: ReadonlySet<number>): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (n: RNode) => {
+    const id = SHAPE_ELEMENT.test(local(n.q)) ? idOf(n) : undefined
+    if (id !== undefined && ids.has(id) && !but.has(id)) out[id] ??= markOf(serialize([n]))
+    for (const c of n.c) if (isNode(c)) walk(c)
+  }
+  for (const n of nodes) if (isNode(n)) walk(n)
+  return out
+}
 
 /** declares on `node`, written as `xml`, what its prefixes meant where it was copied; false when one means nothing here */
 function declareAs(node: RNode, xml: string, ns: Record<string, string>, there: Record<string, string>): boolean {
@@ -540,7 +557,11 @@ async function pasteAnimations(
   const xml = clip.timing
   const node = wellFormed(xml) ? parseRaw(xml).find(isNode) : undefined
   if (!node || local(node.q) !== 'timing' || !declareAs(node, xml, clip.ns, there)) return false
-  const carried = animationsOf(node, was)
+  // (the shapes to click that are here as they were where the copy was made: what they start still does)
+  const clicked = clip.triggers ?? {}
+  const marks = marksOf(nodes, new Set(Object.keys(clicked).map(Number)), was)
+  const here = new Set(Object.keys(marks).filter((id) => marks[id] === clicked[id]).map(Number))
+  const carried = animationsOf(node, was, here)
   if (carried.left) all = false
   const timing = carried.timing
   if (!timing) return all
@@ -1175,7 +1196,10 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
     }
     rejoin(copies, copied)
     // and their animations, all copied together
-    const moving = animationsOf(timingOf(nodes), new Set(copied.keys()))
+    const there = new Set<number>()
+    idsIn(tree, there)
+    const moving = animationsOf(timingOf(nodes), new Set(copied.keys()), there)
+    if (moving.lost) partly = true
     if (moving.timing) {
       retarget(moving.timing, copied)
       addAnimations(nodes, moving.timing)

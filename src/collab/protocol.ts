@@ -279,7 +279,8 @@
  * - 127: in a presentation, a connector duplicated with its shapes is joined to the copies, and one moved or resized
  *   without them lets go (a copy of before leaves its ends as they were); a first slide of a deck without any takes the
  *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
- *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back). A paste
+ *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
+ *   edit's `lines` which paragraph went where when the words do not say it). A paste
  *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes
  */
 export const OPS_REV = 127

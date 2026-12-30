@@ -298,6 +298,8 @@ export interface ShapeClip {
   timing?: string
   /** how many effects of theirs also need another shape, and are not in `timing` */
   effectsLeft?: number
+  /** by id, a mark of each shape not copied a click on which starts some of `timing` */
+  triggers?: Record<string, string>
   /** a mark of all the slide's animations said of the shapes: a cut pasted back on it takes them all up again */
   said?: string
   /** the definitions (`a:tblStyle`) of the styles the shapes' tables name */

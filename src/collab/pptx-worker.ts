@@ -4,6 +4,7 @@
  * a text (its templates, its run maps) is its own, made again from the slide when an operation changed the text.
  */
 import { addImagePart, idOf, layoutsOf, setLayoutRel, shapeOps, slideImageRel, slideOp, spTreeOf } from '../core/pptx/edit'
+import type { ParaMoves } from '../core/pptx/parser'
 import type { PptxPresentation } from '../core/pptx/parser'
 import type { PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../core/pptx/types'
 import { relOfType } from '../core/opc'
@@ -12,7 +13,8 @@ import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
 import { isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, walkOoxml, type RChild, type RNode } from '../core/raw'
 import { jumps, readableRec, type POp, type PRec } from './pptx-ops'
-import { paragraphsOf, placeTiming, retime, timingOf } from '../core/pptx/timing'
+import { idsIn } from '../core/pptx/joins'
+import { addAnimations, aims, animationsOf, effectParagraphs, movedTo, paragraphsOf, placeTiming, removeAnimations, retime, timingOf } from '../core/pptx/timing'
 
 /** a slide taken apart into what operations change one by one */
 interface Frame {
@@ -84,6 +86,8 @@ export interface PptxCollabResult {
 export interface PCarried {
   /** a text edit: the paragraphs it wrote */
   xml?: string[]
+  /** and where the text's paragraphs went, when the words alone do not say it (see `ParaMoves`) */
+  lines?: ParaMoves
   /** an operation taken back or made again: what that operation changed */
   rec?: PRec
 }
@@ -189,7 +193,8 @@ function diffTableCells(key: string, beforeXml: string, afterXml: string): CellD
 
 /**
  * The animations go back with the shapes: all of them, when they and the shapes are as the operation left them.
- * Changed by others since, they stay, and only the paragraph numbers follow the texts that are put back.
+ * Changed by others since, they stay: what is said of a shape the operation brought goes and comes with it, and the
+ * paragraph numbers follow the texts that are put back (a line that comes back has its effect again only so).
  */
 function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 'before' | 'after', done: Set<string>) {
   const timing = timingOf(nodes)
@@ -206,16 +211,46 @@ function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 
     }
     return swap(root)
   }
+  const recorded = (side: 'before' | 'after') => {
+    const xml = rec.timing?.[side]
+    return xml ? (parseRaw(xml).find(isNode) as RNode) : undefined
+  }
   const paras = (xml: string | null) => {
     const shape = xml === null ? undefined : parseRaw(xml).find(isNode)
     return shape && paragraphsOf(shape)
   }
+  const came = new Set<number>()
+  const went = new Set<number>()
   for (const key of done) {
     const s = rec.shapes.get(key)
-    const was = s && paras(s[from])
-    const now = s && paras(s[to])
-    if (was && now) retime(nodes, Number(key.split('~')[0]), was, now)
+    if (!s) continue
+    const sid = Number(key.split('~')[0])
+    if (s[from] === null) came.add(sid)
+    // (only what the operation brought: what one deleted keeps what is said of it, for it to come back to)
+    else if (s[to] === null && s.before === null) went.add(sid)
+    const was = paras(s[from])
+    const now = paras(s[to])
+    if (!was || !now) continue
+    // (which line is which: as the effects the record has on both sides tell, else as the words do)
+    const before = effectParagraphs(recorded(from), sid)
+    const same = new Map<number, number>()
+    for (const [id, p] of effectParagraphs(recorded(to), sid)) {
+      const q = before.get(id)
+      if (q !== undefined) same.set(p, q)
+    }
+    const lines = movedTo(was.map((text, i) => ({ text, k: i })), now.map((text, i) => ({ text, k: same.get(i) ?? -1 - i })))
+    retime(nodes, sid, lines, now.length, false)
   }
+  if (went.size) removeAnimations(nodes, went)
+  const then = recorded(to)
+  if (!came.size || !then) return
+  // (what the slide still says of one of them is not said twice)
+  const said = aims(timingOf(nodes))
+  for (const id of said) came.delete(id)
+  const there = new Set<number>()
+  for (const n of nodes) if (isNode(n)) idsIn(n, there)
+  const carried = animationsOf(then, came, there).timing
+  if (carried) addAnimations(nodes, carried)
 }
 
 /** an image part of the presentation, as an operation may name one (and nothing else of the package) */
@@ -552,8 +587,9 @@ export class PptxCollabWorker {
         // The paragraphs are made once, by the copy that edits (from its templates, which are its own), and written
         // as they are by every copy, this one too.
         const made = op.xml ? undefined : await pres.textXml(i, op.sid, op.paras ?? [], op.cell)
-        if (made) carried = { xml: made.xml }
-        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map, false, op.size)
+        const lines = op.xml ? op.lines : made!.lines
+        if (made) carried = { xml: made.xml, ...(lines ? { lines } : {}) }
+        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map, false, op.size, lines)
       } catch {
         // shape deleted by a collaborator (or paragraphs that are none): skipped everywhere alike
         return { res: {}, rec: null }

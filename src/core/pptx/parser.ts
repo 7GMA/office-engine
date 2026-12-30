@@ -30,7 +30,7 @@ import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
-import { paragraphsOf, retime } from './timing'
+import { movedTo, paragraphText, paragraphsOf, retime, type Line } from './timing'
 import { dict, own } from '../dict'
 import { safeHref } from '../url'
 import { REL_NS } from '../ooxml'
@@ -446,6 +446,24 @@ export interface UndoEntry {
   gen?: [before: GenSnap, after: GenSnap]
   /** a text edit: which entry of its text made it (see `forgetText`) */
   of?: number
+}
+
+/**
+ * Where the paragraphs of a text went in an edit, as its references (`PParaSpec.k`) tell it, which only the copy that
+ * made it can read: `was` marks the text they were said of, `to` is the new number of each old one (-1: gone). Lines
+ * that say the same are told apart by this alone.
+ */
+export interface ParaMoves { was: string; to: number[] }
+
+const markOfLines = (lines: string[]) => hexOf(hash128(JSON.stringify(lines)), 16)
+
+/** what `lines` says, when it was said of the text `said`; else what the words say */
+function movesOf(lines: ParaMoves | undefined, said: string[], now: string[]): number[] {
+  const sound = lines && Array.isArray(lines.to) && lines.to.length === said.length && lines.was === markOfLines(said)
+  // (in order, each a paragraph there is: what another sends is not taken as it is)
+  let last = -1
+  if (sound && lines.to.every((x) => x === -1 || (Number.isInteger(x) && x > last && x < now.length && (last = x) >= 0))) return lines.to
+  return movedTo(said.map((text) => ({ text })), now.map((text) => ({ text })))
 }
 
 /** the run maps of the edited texts of one slide (see `genMaps`) */
@@ -920,9 +938,10 @@ export class PptxPresentation {
    * The paragraphs `paras` say, built from the template `orig` of text `key`: the properties of a paragraph are those
    * of the template paragraph `k` (left out: the last one the template had first), those of a run are those of the
    * template run `src`, with what the edit sets on top. A paragraph that says what one of the text's (`shape`) says is
-   * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from.
+   * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from. `lines`: where
+   * the paragraphs of the text went, when the references say more of it than the words do (see `ParaMoves`).
    */
-  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[] } {
+  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[]; lines?: ParaMoves } {
     const origBody = kidOf(orig, 'txBody')
     const origParas = kidsOf(origBody, 'p')
     const A = prefixOf((kidOf(origBody, 'bodyPr') ?? origParas[0])?.q ?? 'a:x') || 'a:'
@@ -996,7 +1015,19 @@ export class PptxPresentation {
       return node
     })
     const at = (i: number) => (paras[i].k !== undefined ? origParas[paras[i].k!] : undefined)
-    return { nodes: keepParas(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes, at), map }
+    const kept = keepParas(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes, at)
+    return { nodes: kept, map, lines: this.paraMoves(key, shape, paras, kept) }
+  }
+
+  /** see `ParaMoves`; undefined when the words alone say the same */
+  private paraMoves(key: string, shape: RNode, paras: PParaSpec[], nodes: RNode[]): ParaMoves | undefined {
+    const said = paragraphsOf(shape)
+    const now = nodes.map(paragraphText)
+    const gm = this.genMaps.get(key)
+    const was: Line[] = said.map((text, i) => ({ text, k: gm ? gm[i]?.k : i }))
+    const to = movedTo(was, now.map((text, i) => ({ text, k: paras[i].k })))
+    const words = movedTo(said.map((text) => ({ text })), now.map((text) => ({ text })))
+    return to.some((x, i) => x !== words[i]) ? { was: markOfLines(said), to } : undefined
   }
 
   /**
@@ -1093,7 +1124,7 @@ export class PptxPresentation {
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
    * references they were built from (see `intern`). `size`: what the text takes, for a shape that grows to it.
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean, size?: TextSize): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves }, step: boolean, size?: TextSize): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1112,7 +1143,7 @@ export class PptxPresentation {
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     dropDeadLinks(origShape, await this.pkg.rels(p))
-    const { nodes, map } = make(key, origShape, shape)
+    const { nodes, map, lines } = make(key, origShape, shape)
     await this.linkRels(p, nodes)
     // (given as XML by a copy that made them before a slide they link to went)
     const rels = await this.pkg.rels(p)
@@ -1134,7 +1165,10 @@ export class PptxPresentation {
     txBody.c = [...keep, ...nodes]
     txBody.self = false
     // (the animations name paragraphs by their numbers)
-    if (!cell) retime(curNodes, sid, said, paragraphsOf(shape))
+    if (!cell) {
+      const now = paragraphsOf(shape)
+      retime(curNodes, sid, movesOf(lines, said, now), now.length)
+    }
     const read = size && !cell ? await this.slide(index) : undefined
     const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
@@ -1217,7 +1251,7 @@ export class PptxPresentation {
    * `paras` (`k`, `src`) mean something in this copy only (its templates are its own); the paragraphs they give are
    * what every copy writes (`setTextXml`).
    */
-  async textXml(index: number, sid: number, paras: PParaSpec[], cell?: [number, number]): Promise<{ xml: string[]; map: GenPara[] }> {
+  async textXml(index: number, sid: number, paras: PParaSpec[], cell?: [number, number]): Promise<{ xml: string[]; map: GenPara[]; lines?: ParaMoves }> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1234,17 +1268,17 @@ export class PptxPresentation {
     }
     dropDeadLinks(orig, await this.pkg.rels(p))
     const made = this.buildParas(key, orig, shape, paras)
-    return { xml: made.nodes.map((n) => serialize(n)), map: made.map }
+    return { xml: made.nodes.map((n) => serialize(n)), map: made.map, ...(made.lines && !cell ? { lines: made.lines } : {}) }
   }
 
   /**
    * Writes paragraphs given as XML (see `textXml`) as the text of shape `sid`: nothing of this copy's templates goes
    * into them, so every copy that holds the shape writes the same. `map`: the references they were built from here,
-   * when they were (the copy that made the edit).
+   * when they were (the copy that made the edit). `lines`: where the paragraphs went, as that copy saw it.
    */
-  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize): Promise<SlideModel> {
+  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize, lines?: ParaMoves): Promise<SlideModel> {
     const nodes = xml.map(paraNode)
-    return this.writeParas(index, sid, cell, () => ({ nodes, map }), step, size)
+    return this.writeParas(index, sid, cell, () => ({ nodes, map, lines }), step, size)
   }
 
   /**

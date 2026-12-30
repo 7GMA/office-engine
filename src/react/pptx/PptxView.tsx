@@ -888,6 +888,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       putSlide(client, slide, m)
       viewer.setDirty(true)
       syncHist()
+      // (a paste or a duplicate says that not all of it came)
+      if (m.pasteLeft) setToast(str.pptx.pasteLeft)
       if (selectNew) {
         // (those that were not there: the number of a new shape may be any)
         setActivePath(meta.slides[slide]?.path)
@@ -1404,8 +1406,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       // (what was copied before it was read is in the page it was copied in only; what is too much is nowhere)
       if (!clip) return setToast(str.pptx.pasteNothing)
       setActivePath(part)
-      const m = await runShapes(at, [{ op: 'paste', clip, dx: 16 * n, dy: 16 * n }], true)
-      if (m?.pasteLeft) setToast(str.pptx.pasteLeft)
+      await runShapes(at, [{ op: 'paste', clip, dx: 16 * n, dy: 16 * n }], true)
     })
   }
   /** Cut and Copy of a menu: as the keys do, by the events of the slides */
