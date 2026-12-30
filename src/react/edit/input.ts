@@ -1442,8 +1442,12 @@ export class RichInput {
   }
   /** the pointer is down in the text */
   private held = false
-  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages */
-  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean } | null = null
+  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages; `para`: the paragraph three clicks were made in */
+  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean; by: MouseEvent; para?: string } | null = null
+  /** paragraphs selected with three clicks of which a page is not shown: `lastSel` has it drawn, and they are selected on it then */
+  private waits: Sel | null = null
+  /** what three clicks in a paragraph selected: a click with Shift goes on from it by whole paragraphs, as long as it is the selection */
+  private chosen: { pa: string; sel: Sel } | null = null
   /** the key that is about to move the caret, and from where */
   private step: { by: 'char' | 'line' | 'page'; dir: 1 | -1; extend: boolean; from: Sel } | null = null
   private onAct = () => {
@@ -1452,11 +1456,17 @@ export class RichInput {
     this.dragged = null
     this.held = true
   }
+  /** A press that selected whole paragraphs is over a moment after the button is up: the selection is not put back to them later */
+  private pressOver(press: RichInput['press']) {
+    if (press) setTimeout(() => press.para !== undefined && this.press === press && (this.press = null), 100)
+  }
+
   private onRelease = () => {
     this.held = false
     // (what is selected later, by the browser's menu or a program, is not of that press; what the browser made of it is told a moment after)
     const { press } = this
     if (press?.off) setTimeout(() => (press.off = false), 100)
+    this.pressOver(press)
   }
   /**
    * The caret an edit asked for, until the DOM shows it: the next key press can come before the view is rebuilt, and
@@ -1635,7 +1645,8 @@ export class RichInput {
    */
   private keepIn() {
     const root = this.root
-    if (!root || !this.host.goTo || this.composing || this.override) return
+    // (a text box of a slide has nothing beside its text: only its paragraphs are selected here)
+    if (!root || !(this.host.goTo || this.press?.para !== undefined) || this.composing || (this.override && this.press?.para === undefined)) return
     // (the view was built anew under the caret: `repair` puts it back)
     if (this.seen && !this.seen.isConnected) return
     const s = selPoints(root)
@@ -1653,12 +1664,13 @@ export class RichInput {
       // (the focus went to another field meanwhile: the caret is not taken from there)
       if (this.activeHost()) return
       const f = this.beyond(step, s?.focusNode ?? null)
-      if (f) this.host.goTo(step.extend ? { a: step.from.a, f } : caret(f))
+      if (f) this.host.goTo?.(step.extend ? { a: step.from.a, f } : caret(f))
       return
     }
     const press = this.press
     // (a dialog the press opened has the focus: it is not taken from there)
     if (!press || !s?.anchorNode || !s.focusNode || this.activeHost()) return
+    if (press.para !== undefined) return void (press.by.defaultPrevented || this.wholeParas(press.para, press.to))
     // text that is only shown can be selected to be copied
     const shut = (s.anchorNode.nodeType === 1 ? (s.anchorNode as Element) : s.anchorNode.parentElement)?.closest('[contenteditable="false"]')
     if (shut && root.contains(shut) && !shut.matches('.de-hf-zone')) return
@@ -1666,6 +1678,8 @@ export class RichInput {
     // (beside the text, but the browser found a place in it: in the empty part of a cell, below the last line. That one
     // counts, as for a press that is let go at once)
     if (press.fresh && a) press.base = undefined
+    // (close beside a paragraph the browser takes three clicks for ones in it)
+    if (press.fresh && a && press.clicks > 2 && !press.off && (s.anchorNode !== s.focusNode || s.anchorOffset !== s.focusOffset) && this.takes(paraOf(s.anchorNode)!)) return this.wholeParas((press.para = paraOf(s.anchorNode)!.dataset.pa!), press.to)
     press.fresh = false
     if (a && f && !press.off && (!this.held || !press.base)) return
     // (three clicks end the selection before the next block, which is read as it is)
@@ -1674,6 +1688,29 @@ export class RichInput {
     const end = f ? { pos: posFromDom(root, s.focusNode, s.focusOffset)! } : placeBeside(root, ...press.to, this.takes)
     if (!end) return
     this.put(press.off ? end.pos : (base ?? end.pos), end)
+  }
+
+  /**
+   * Three clicks select the paragraph, and dragged on, those up to the pointer, to the start of the next one. The browser
+   * ends it at what is not text (a note's mark, a picture, an equation, a field), at a line break, and at the page.
+   */
+  private wholeParas(from: string, [x, y]: [number, number]) {
+    const root = this.root!
+    const { host } = this
+    const at = paraOf(elementAt(root, x, y))
+    const to = (at && root.contains(at) && this.takes(at) ? at.dataset.pa : placeBeside(root, x, y, this.takes)?.pos.pa) ?? from
+    const [first, last] = host.cmp(from, to) > 0 ? [to, from] : [from, to]
+    const next = host.next(last)
+    const el = next && paraEl(root, next, 0)
+    const start: Pos = { pa: first, o: 0 }
+    // (none in a cell's last one, or before a table; one that takes no text is not gone into)
+    const end: Pos = next && (!el || this.takes(el)) ? { pa: next, o: 0 } : { pa: last, o: plen(host.para(last)!.runs) }
+    const sel = first === from ? { a: start, f: end } : { a: end, f: start }
+    this.chosen = { pa: from, sel }
+    const now = this.readSel()
+    if (now && sameSel(now, sel) && inParas(root)) return
+    this.upstream = false
+    this.waits = this.restore(sel) ? null : sel
   }
 
   /** selects from `a` to a place found from a point; a caret at the end of a wrapped line is shown there, not on the next line */
@@ -1834,6 +1871,11 @@ export class RichInput {
    */
   repair(): boolean {
     const root = this.root
+    const { waits } = this
+    if (waits && !this.composing) {
+      if (!this.expected || !sameSel(waits, this.expected)) this.waits = null
+      else if (this.restore(waits, false)) return (this.waits = null), true
+    }
     const ov = this.override
     if (root && ov && !this.composing) {
       // a select-all the rebuilt pages no longer show: the nodes of its DOM range were replaced (pages cut again while a
@@ -1977,6 +2019,8 @@ export class RichInput {
     const root = this.root
     if (!root || !sel) return false
     this.left = false
+    // (another selection than the one of three clicks: somebody's edit moved the paragraphs, and their numbers are other ones now)
+    if (this.press?.para !== undefined && !(this.chosen && sameSel(sel, this.chosen.sel))) this.press = null
     const active = (root.getRootNode() as Document | ShadowRoot).activeElement
     if (focus === 'preserve' && active !== root && !root.contains(active)) {
       this.lastSel = sel
@@ -2706,8 +2750,23 @@ export class RichInput {
     this.out.arm(false)
     this.expected = null
     this.pressed = performance.now()
-    if (!e || !this.host.goTo || this.leave(e)) return
+    if (!e || this.leave(e)) return
     const t = e.target as Element
+    const at: [number, number] = [e.clientX, e.clientY]
+    const own = paraOf(t)
+    // (not one on a picture, or on the text of a text box, which is only shown: that is not the paragraph it stands in)
+    const inText = !e.button && (!own || this.takes(own)) && !t.closest('[data-drawn]')
+    const { chosen } = this
+    const now = chosen && this.live()
+    if (!e.shiftKey && !e.button) this.chosen = null
+    const pa = e.shiftKey ? (now && sameSel(now, chosen!.sel) ? chosen!.pa : undefined) : e.detail > 2 ? own?.dataset.pa : undefined
+    const para = inText ? pa : undefined
+    if (this.seen && !this.seen.isConnected) this.seen = null
+    if (!this.host.goTo) {
+      this.press = para === undefined ? null : { to: at, clicks: e.detail, fresh: true, off: false, by: e, para }
+      if (!this.held) this.pressOver(this.press)
+      return
+    }
     // (Shift+click with no caret: the browser would select from its own, at the top of the pages shown)
     if (this.gone() && e.shiftKey && !e.button) {
       e.preventDefault()
@@ -2716,15 +2775,15 @@ export class RichInput {
       return
     }
     const area = !!t.closest('.de-hf-zone')
-    const at: [number, number] = [e.clientX, e.clientY]
     // (Shift: the selection grows from where it began)
-    const base = !e.button && !e.shiftKey && (area || !paraOf(t)) ? placeBeside(this.root!, ...at, this.takes)?.pos : undefined
+    const base = !e.button && !e.shiftKey && (area || !own) ? placeBeside(this.root!, ...at, this.takes)?.pos : undefined
     // (beside the page itself, or between two: a drag from there selects nothing that a letter would replace, as before)
     const off = !e.button && !e.shiftKey && !t.closest('.de-page')
     // (in a header or footer the browser leaves the selection where it was: that says nothing of the press)
-    const press = { to: at, base, clicks: e.detail, fresh: !area, off }
+    const press = { to: at, base, clicks: e.detail, fresh: !area, off, by: e, para }
     this.press = press
-    if (this.seen && !this.seen.isConnected) this.seen = null
+    // (after a tap the button is up already)
+    if (!this.held) this.pressOver(press)
     if (!area || e.button) return
     const from = e.shiftKey ? this.live()?.a : base
     // the browser leaves the selection as it is on a press in the header or the footer
