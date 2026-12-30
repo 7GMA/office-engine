@@ -1,0 +1,140 @@
+/** What a slide's file says of lines, shadows, fills and colors, as the screen and a PDF draw it */
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { FontBook } from '../src/core/font/book'
+import { slidePage } from '../src/core/pptx/draw'
+import { dashArray, withEnds } from '../src/core/pptx/lines'
+import type { SlideEl, SlideModel, Stroke } from '../src/core/pptx/types'
+import type { DrawItem, Seg } from '../src/core/draw/types'
+import type { DocumentClient } from '../src/core/worker/client'
+import { Engine } from '../src/core/worker/engine'
+import { SlideView } from '../src/react/pptx/Slide'
+
+const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
+
+const EMU = 9525
+const xfrm = (x: number, y: number, w: number, h: number, attrs = '') => `<a:xfrm${attrs}><a:off x="${x * EMU}" y="${y * EMU}"/><a:ext cx="${w * EMU}" cy="${h * EMU}"/></a:xfrm>`
+const solid = (c: string, mods = '') => `<a:solidFill><a:srgbClr val="${c}">${mods}</a:srgbClr></a:solidFill>`
+const sp = (id: number, spPr: string, more = '', attrs = '') => `<p:sp${attrs}><p:nvSpPr><p:cNvPr id="${id}" name="S${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${spPr}</p:spPr>${more}</p:sp>`
+const prst = (name: string, av = '') => `<a:prstGeom prst="${name}"><a:avLst>${av}</a:avLst></a:prstGeom>`
+const ln = (w: number, inner: string, attrs = '') => `<a:ln w="${w * EMU}"${attrs}>${solid('1F4E79')}${inner}</a:ln>`
+
+/** the sample with `tree` for the shapes of its first slide, and `bg` for its background */
+function deck(tree: string, bg = '', more: Record<string, Uint8Array> = {}, rels = '') {
+  const z = { ...SAMPLE, ...more }
+  let xml = strFromU8(z['ppt/slides/slide1.xml'])
+  xml = xml.slice(0, xml.indexOf('<p:grpSpPr')) + '<p:grpSpPr/>' + tree + xml.slice(xml.indexOf('</p:spTree>'))
+  if (bg) xml = xml.replace('<p:spTree>', `${bg}<p:spTree>`)
+  z['ppt/slides/slide1.xml'] = strToU8(xml)
+  if (rels) z['ppt/slides/_rels/slide1.xml.rels'] = strToU8(strFromU8(z['ppt/slides/_rels/slide1.xml.rels']).replace('</Relationships>', `${rels}</Relationships>`))
+  return new Blob([zipSync(z) as BlobPart])
+}
+
+async function slide(tree: string, bg = '', more: Record<string, Uint8Array> = {}, rels = ''): Promise<SlideModel> {
+  const engine = new Engine(() => {})
+  await engine.open(deck(tree, bg, more, rels), { name: 'a.pptx' })
+  return (await engine.call('pptx.slide', [0])) as SlideModel
+}
+
+const shapes = (m: SlideModel) => m.els.filter((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape')
+const html = (m: SlideModel) => renderToStaticMarkup(<SlideView model={m} client={{} as DocumentClient} scale={1} live={false} />)
+
+/** the items of the PDF's page, groups opened */
+async function pdfItems(m: SlideModel) {
+  const page = await slidePage(m, { fonts: new FontBook([]), part: async () => null })
+  const out: DrawItem[] = []
+  const walk = (items: DrawItem[]) => {
+    for (const it of items) {
+      out.push(it)
+      if (it.t === 'group') walk(it.items)
+    }
+  }
+  walk(page.items)
+  return out
+}
+const stroked = async (m: SlideModel) => (await pdfItems(m)).flatMap((i) => (i.t === 'path' && i.stroke ? [i.stroke] : []))
+
+describe('lines', () => {
+  const line = (inner: string, attrs = '') => sp(2, xfrm(100, 100, 300, 0) + prst('line') + ln(8, inner, attrs))
+
+  test('custom dashes, caps and corners of a line are read (#1388)', async () => {
+    const m = await slide(
+      line('<a:custDash><a:ds d="800000" sp="300000"/><a:ds d="100000" sp="300000"/></a:custDash>') +
+        line('<a:prstDash val="sysDot"/>', ' cap="rnd"') +
+        sp(3, xfrm(100, 200, 90, 80) + prst('triangle') + ln(8, '<a:miter lim="800000"/>')) +
+        sp(4, xfrm(200, 200, 90, 80) + prst('triangle') + ln(8, '<a:bevel/>', ' cap="sq"')) +
+        sp(5, xfrm(300, 200, 90, 80) + prst('triangle') + ln(8, '<a:round/>')),
+    )
+    expect(shapes(m).map((s) => [s.stroke!.dash, s.stroke!.cap, s.stroke!.join, s.stroke!.miter])).toEqual([
+      ['64 24 8 24', undefined, undefined, undefined],
+      ['8 8', 'round', undefined, undefined],
+      [undefined, undefined, 'miter', 8],
+      [undefined, 'square', 'bevel', undefined],
+      [undefined, undefined, undefined, undefined],
+    ])
+    const pdf = await stroked(m)
+    expect(pdf.map((s) => [s.dash, s.cap, s.join, s.miter])).toEqual([
+      [[64, 24, 8, 24], 'butt', 'round', undefined],
+      // (the caps are in PowerPoint's dashes: a dot as long as the line is wide is one round cap on each side of nothing)
+      [[0.01, 16], 'round', 'round', undefined],
+      [undefined, 'butt', 'miter', 8],
+      [undefined, 'square', 'bevel', undefined],
+      [undefined, 'butt', 'round', undefined],
+    ])
+    const out = html(m)
+    for (const want of ['stroke-dasharray="64 24 8 24"', 'stroke-dasharray="0.01 16" stroke-linecap="round"', 'stroke-linejoin="miter" stroke-miterlimit="8"', 'stroke-linecap="square" stroke-linejoin="bevel"']) expect(out).toContain(want)
+  })
+
+  test('the dashes of the standard: a dot is one width on, three off', async () => {
+    const m = await slide(line('<a:prstDash val="dot"/>') + line('<a:prstDash val="dash"/>', ' cap="rnd"') + line('<a:prstDash val="solid"/>'))
+    expect(shapes(m).map((s) => dashArray(s.stroke!))).toEqual([[8, 24], [24, 32], undefined])
+  })
+
+  test('a style and a table border give their dashes too, in a PDF as well (#1394)', async () => {
+    const side = (tag: string, dash: string) => `<a:${tag} w="${2 * EMU}">${solid('000000')}<a:prstDash val="${dash}"/></a:${tag}>`
+    const table = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="9" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="${200 * EMU}" cy="${40 * EMU}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="${200 * EMU}"/></a:tblGrid><a:tr h="${40 * EMU}"><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr>${side('lnL', 'dash')}${side('lnR', 'dash')}${side('lnT', 'sysDot')}${side('lnB', 'sysDot')}</a:tcPr></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+    const m = await slide(table)
+    expect((await stroked(m)).map((s) => s.dash)).toEqual([[2, 2], [2, 2], [8, 6], [8, 6]])
+  })
+
+  const ends = (d: Seg[]) => d.flatMap((s) => (s.k === 'Z' ? [] : [[+s.x.toFixed(2), +s.y.toFixed(2)]]))
+  const heads: Partial<Stroke> = { head: 'triangle', tail: 'triangle' }
+
+  test('a thick line stops short under its heads: straight, bent and curved, both ends (#1392)', () => {
+    const s = { c: '#000000', w: 10, ...heads } as Stroke
+    // (a triangle of the middle size is 3 widths long: the line stops at nine tenths of that)
+    expect(ends(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 200, y: 0 }], s).line)).toEqual([[27, 0], [173, 0]])
+    // a bent connector whose last piece is shorter than the head: what is left of it is under the head, and goes
+    const bent = withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 100, y: 0 }, { k: 'L', x: 100, y: 100 }, { k: 'L', x: 110, y: 100 }], s)
+    expect(ends(bent.line).at(-1)![0]).toBe(100)
+    expect(Math.hypot(110 - 100, 100 - ends(bent.line).at(-1)![1])).toBeCloseTo(27, 3)
+    // a curve: stopped on itself, 27 from its tip
+    const curve = withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'C', x1: 100, y1: 0, x2: 100, y2: 100, x: 200, y: 100 }], s)
+    const [a, b] = ends(curve.line)
+    expect(Math.hypot(a[0], a[1])).toBeCloseTo(27, 1)
+    expect(Math.hypot(b[0] - 200, b[1] - 100)).toBeCloseTo(27, 1)
+    expect(curve.heads).toHaveLength(2)
+    // a curve whose control point is on its end still has a head
+    expect(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'C', x1: 50, y1: 0, x2: 200, y2: 0, x: 200, y: 0 }], s).heads).toHaveLength(2)
+    // no further than half of the line; an oval or a diamond is centred on the end, the line runs to it
+    expect(ends(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 20, y: 0 }], { ...s, head: undefined }).line)).toEqual([[0, 0], [10, 0]])
+    expect(ends(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 200, y: 0 }], { c: '#000000', w: 10, head: 'oval', tail: 'diamond' }).line)).toEqual([[0, 0], [200, 0]])
+    // a round cap reaches half a width further: the line stops sooner, not past the head's base
+    expect(ends(withEnds([{ k: 'M', x: 0, y: 0 }, { k: 'L', x: 200, y: 0 }], { ...s, head: undefined, cap: 'round' }).line)).toEqual([[0, 0], [170, 0]])
+  })
+
+  test('the screen draws the shortened line and its ends as the PDF does, a see-through one as a whole', async () => {
+    const arrow = `<a:ln w="${10 * EMU}">${solid('000000', '<a:alpha val="50000"/>')}<a:headEnd type="oval"/><a:tailEnd type="stealth" w="lg" len="lg"/></a:ln>`
+    const m = await slide(sp(2, xfrm(100, 100, 300, 0) + prst('line') + arrow))
+    const out = html(m)
+    expect(out).not.toContain('<marker')
+    expect(out).toContain('<g opacity="0.5">')
+    // (5 widths long, the line stops at 0.55 of that)
+    expect(out).toContain('d="M0 0 L272.5 0"')
+    const group = (await pdfItems(m)).find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.opacity === 0.5)!
+    expect(group.items).toHaveLength(3)
+    expect(ends((group.items[0] as Extract<DrawItem, { t: 'path' }>).d)).toEqual([[0, 0], [272.5, 0]])
+  })
+})

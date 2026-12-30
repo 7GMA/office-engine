@@ -312,7 +312,7 @@ interface Layout extends Part {
 
 const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify', justLow: 'justify' })
 const DASH: Record<string, string> = dict({
-  dash: '4 3', sysDash: '3 1', dot: '1 1', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
+  dash: '4 3', sysDash: '3 1', dot: '1 3', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',
 })
 
@@ -1429,6 +1429,32 @@ function sigOfProps(rPr: XEl | undefined): { rp?: string } {
 /** of the elements of a line, those of which one takes the place of another: its fill, its dash, its joins */
 const lineKind = (n: string) => (FILLS.has(n) ? 'fill' : /Dash$/.test(n) ? 'dash' : /^(round|bevel|miter)$/.test(n) ? 'join' : n)
 
+const isJoin = (x: XEl) => x.n === 'round' || x.n === 'bevel' || x.n === 'miter'
+
+/** an `ST_PositivePercentage`, in hundred-thousandths or with a `%`, as a fraction */
+const share = (v: string | undefined, not: number) => {
+  const n = v === undefined ? NaN : parseFloat(v) / (v.endsWith('%') ? 100 : 100000)
+  return Number.isFinite(n) && n >= 0 ? n : not
+}
+
+/** as many dashes and gaps as a custom dash is read for */
+const MAX_DASHES = 64
+
+/**
+ * The dashes a line `ln` of width `w` says (`a:prstDash`, or `a:custDash` with lengths as shares of the width), as
+ * px: undefined where it says none, '' for a solid line
+ */
+function dashOf(ln: XEl | undefined, w: number): string | undefined {
+  const custom = kid(ln, 'custDash')
+  const preset = kid(ln, 'prstDash')?.a.val
+  const lengths = custom
+    ? kids(custom, 'ds').slice(0, MAX_DASHES).flatMap((d) => [share(d.a.d, 0), share(d.a.sp, 0)])
+    : preset !== undefined
+      ? (DASH[preset]?.split(' ').map(Number) ?? [])
+      : undefined
+  return lengths?.map((n) => +(Math.min(n, 1000) * w).toFixed(2)).join(' ')
+}
+
 /** a shape's line: what each of its chain says of it, the shape's own over what it inherits */
 function lineOf(chain: XEl[]): XEl | undefined {
   let out: XEl | undefined
@@ -1763,11 +1789,20 @@ class SlideRenderer {
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
     if (!color) return undefined
     const wEmu = num(ln?.a.w) ?? num(refLn?.a.w) ?? 9525
-    const dash = kid(ln, 'prstDash')?.a.val ?? kid(refLn, 'prstDash')?.a.val
     const s: Stroke = { c: color, w: Math.max(0.5, emuToPx(wEmu)) }
     const cmpd = ln?.a.cmpd ?? refLn?.a.cmpd
     if (isCompound(cmpd)) s.cmpd = cmpd
-    if (dash && DASH[dash]) s.dash = DASH[dash].split(' ').map((d) => +(Number(d) * s.w).toFixed(2)).join(' ')
+    const dash = dashOf(ln, s.w) ?? dashOf(refLn, s.w)
+    if (dash) s.dash = dash
+    const cap = ln?.a.cap ?? refLn?.a.cap
+    if (cap === 'rnd' || cap === 'sq') s.cap = cap === 'rnd' ? 'round' : 'square'
+    const join = ln?.c.find(isJoin) ?? refLn?.c.find(isJoin)
+    if (join?.n === 'bevel') s.join = 'bevel'
+    else if (join?.n === 'miter') {
+      s.join = 'miter'
+      // (800 % is what PowerPoint writes; under 1 no corner is pointed)
+      s.miter = clamp(share(join.a.lim, 8), 1, 100)
+    }
     const headEnd = kid(ln, 'headEnd') ?? kid(refLn, 'headEnd')
     const tailEnd = kid(ln, 'tailEnd') ?? kid(refLn, 'tailEnd')
     const size = (v: string | undefined): EndSize | undefined => (v === 'sm' || v === 'lg' ? v : undefined)

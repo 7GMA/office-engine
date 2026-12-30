@@ -243,7 +243,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
         const s = it.stroke
         let stroke = ''
         if (s && s.width > 0) {
-          stroke = `${paint(s.paint, 'stroke')} stroke-width="${n(s.width)}"${s.dash?.length ? ` stroke-dasharray="${s.dash.map(n).join(' ')}"` : ''}${s.cap && s.cap !== 'butt' ? ` stroke-linecap="${s.cap}"` : ''}${s.join && s.join !== 'miter' ? ` stroke-linejoin="${s.join}"` : ''}`
+          stroke = `${paint(s.paint, 'stroke')} stroke-width="${n(s.width)}"${s.dash?.length ? ` stroke-dasharray="${s.dash.map(n).join(' ')}"` : ''}${s.cap && s.cap !== 'butt' ? ` stroke-linecap="${s.cap}"` : ''}${s.join && s.join !== 'miter' ? ` stroke-linejoin="${s.join}"` : s.miter ? ` stroke-miterlimit="${n(s.miter)}"` : ''}`
         }
         return `<path d="${pathData(it.d, ox, oy)}"${it.blend ? ` style="mix-blend-mode:${it.blend}"` : ''}${fill}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${stroke}/>`
       }

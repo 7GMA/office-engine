@@ -50,7 +50,14 @@ export type EndSize = 'sm' | 'med' | 'lg'
 export interface Stroke {
   c: string
   w: number
+  /** dash and gap lengths, px, one after the other, as the file says them (with the caps in the dashes: `dashArray`) */
   dash?: string
+  /** how its ends and those of its dashes look; absent: flat */
+  cap?: 'round' | 'square'
+  /** its corners; absent: round */
+  join?: 'miter' | 'bevel'
+  /** how far a pointed corner reaches, in widths of the line */
+  miter?: number
   /** a compound line: dbl, thickThin, thinThick, tri (absent: one line) */
   cmpd?: string
   /** line ends: triangle, stealth, diamond, oval, arrow */

@@ -1,11 +1,11 @@
-import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
-import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
+import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
 import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { frameOfText, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
-import { parsePath } from '../../core/draw/path'
+import { parseColor, parsePath } from '../../core/draw/path'
 import { symbolShown, symbolTyped } from '../../core/symbol'
 import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -477,26 +477,26 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
   )
 })
 
-const END_SIZE = { sm: 2, med: 3, lg: 5 }
+/** a line's stroke as SVG says it, `width` wide; `join`: what its corners are where the file says nothing */
+function strokeProps(s: Stroke, color: string | undefined, width = s.w, join?: 'miter' | 'round') {
+  const look = lineStyle(s, width, join)
+  return { stroke: color ?? 'none', strokeWidth: width, strokeDasharray: look.dash?.join(' '), strokeLinecap: look.cap, strokeLinejoin: look.join, strokeMiterlimit: look.miter }
+}
 
-/** a line end as PowerPoint draws it: its kind, 2, 3 or 5 times the line's width (at least 2 pt's) across and along */
-function Marker({ id, s, end }: { id: string; s: Stroke; end: 'head' | 'tail' }) {
-  const kind = end === 'head' ? s.head : s.tail
-  const base = Math.max(s.w, 8 / 3) / Math.max(s.w, 0.01)
-  const mw = base * END_SIZE[(end === 'head' ? s.headLen : s.tailLen) ?? 'med']
-  const mh = base * END_SIZE[(end === 'head' ? s.headW : s.tailW) ?? 'med']
-  const color = cssColor(s.c)
-  const centred = kind === 'diamond' || kind === 'oval'
+/**
+ * A path with the line `s` along it and its ends on it, the line stopped short under them (`withEnds`). A see-through
+ * line is drawn solid and made see-through as a whole, so that line and ends are of one color where they overlap.
+ */
+function EndedLine({ d, line: s, head, tail, transform }: { d: string; line: Stroke; head: boolean; tail: boolean; transform?: string }) {
+  const c = parseColor(s.c)
+  if (!c) return null
+  const color = `rgb(${c.r},${c.g},${c.b})`
+  const { line, heads } = withEnds(parsePath(d), { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
   return (
-    <marker id={id} viewBox="0 0 10 10" refX={centred ? 5 : 10} refY="5" markerWidth={mw} markerHeight={mh} orient="auto-start-reverse" preserveAspectRatio="none" overflow="visible">
-      {kind === 'oval' ? (
-        <ellipse cx="5" cy="5" rx="5" ry="5" fill={color} />
-      ) : kind === 'arrow' ? (
-        <path d="M0 0 L10 5 L0 10" fill="none" stroke={color} strokeWidth={10 / mw} />
-      ) : (
-        <path d={kind === 'stealth' ? 'M0 0 L10 5 L0 10 L4 5 Z' : kind === 'diamond' ? 'M0 5 L5 0 L10 5 L5 10 Z' : 'M0 0 L10 5 L0 10 Z'} fill={color} />
-      )}
-    </marker>
+    <g transform={transform} opacity={c.a < 1 ? c.a : undefined}>
+      {isCompound(s.cmpd) ? <CompoundLine d={pathData(line)} line={s} color={color} /> : <path d={pathData(line)} fill="none" {...strokeProps(s, color)} />}
+      {heads.map((h, i) => (h.open ? <path key={i} d={pathData(h.d)} fill="none" stroke={color} strokeWidth={s.w} strokeLinejoin="miter" /> : <path key={i} d={pathData(h.d)} fill={color} />))}
+    </g>
   )
 }
 
@@ -551,9 +551,9 @@ const flipCss = (b: Box) => (b.flipH || b.flipV ? `scale(${b.flipH ? -1 : 1}, ${
 const flipPath = (b: Box) => (b.flipH || b.flipV ? `translate(${b.flipH ? b.w : 0} ${b.flipV ? b.h : 0}) scale(${b.flipH ? -1 : 1} ${b.flipV ? -1 : 1})` : undefined)
 
 /** the lines of a compound line along the path `d` */
-function CompoundLine({ d, line, transform }: { d: string; line: Stroke; transform?: string }) {
+function CompoundLine({ d, line, transform, color = cssColor(line.c) }: { d: string; line: Stroke; transform?: string; color?: string }) {
   return compoundLines(parsePath(d), line.w, line.cmpd!).map((ln, i) => (
-    <path key={i} d={pathData(ln.d)} transform={transform} fill="none" stroke={cssColor(line.c) ?? 'none'} strokeWidth={ln.w} strokeDasharray={line.dash} strokeLinejoin="miter" />
+    <path key={i} d={pathData(ln.d)} transform={transform} fill="none" {...strokeProps(line, color, ln.w)} />
   ))
 }
 
@@ -648,35 +648,34 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               )}
             {(solid || s) && (
               <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
-                {s && (s.head || s.tail) && (
-                  <defs>
-                    {s.head && <Marker id={`h${id}`} s={s} end="head" />}
-                    {s.tail && <Marker id={`t${id}`} s={s} end="tail" />}
-                  </defs>
-                )}
                 {parts.map((p, i) => {
                   const paint = solid && p.fill !== 'none' ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
                   const line = p.stroke === false ? undefined : s
                   if (!paint && !line) return null
-                  return (
+                  // (a path with a line end: its line is not its outline as it is)
+                  const head = !!line?.head && p === ends.head
+                  const tail = !!line?.tail && p === ends.tail
+                  const outline = (stroked: Stroke | undefined) => (
                     <path
                       key={i}
                       d={p.d}
                       transform={flip}
                       fill={paint ?? 'none'}
                       fillRule="evenodd"
-                      // (a compound line is the paths below: this one still carries the line's ends)
-                      stroke={isCompound(line?.cmpd) ? 'none' : (cssColor(line?.c) ?? 'none')}
-                      strokeWidth={line?.w}
-                      strokeDasharray={line?.dash}
-                      strokeLinejoin="round"
-                      markerStart={line?.head && p === ends.head ? `url(#h${id})` : undefined}
-                      markerEnd={line?.tail && p === ends.tail ? `url(#t${id})` : undefined}
+                      // (a compound line is the paths below)
+                      {...(stroked && !isCompound(stroked.cmpd) ? strokeProps(stroked, cssColor(stroked.c)) : { stroke: 'none' })}
                     />
+                  )
+                  if (!head && !tail) return outline(line)
+                  return (
+                    <Fragment key={i}>
+                      {paint && outline(undefined)}
+                      <EndedLine d={p.d} line={line!} head={head} tail={tail} transform={flip} />
+                    </Fragment>
                   )
                 })}
                 {/* (over the fill) */}
-                {s && isCompound(s.cmpd) && lined.map((p, i) => <CompoundLine key={`c${i}`} d={p.d} line={s} transform={flip} />)}
+                {s && isCompound(s.cmpd) && lined.map((p, i) => ((s.head && p === ends.head) || (s.tail && p === ends.tail) ? null : <CompoundLine key={`c${i}`} d={p.d} line={s} transform={flip} />))}
               </svg>
             )}
           </>
@@ -782,7 +781,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
               {isCompound(el.stroke!.cmpd) ? (
                 <CompoundLine d={outline.line} line={el.stroke!} transform={flipPath(box)} />
               ) : (
-                <path d={outline.line} transform={flipPath(box)} fill="none" stroke={line} strokeWidth={el.stroke!.w} strokeDasharray={el.stroke!.dash} strokeLinejoin="round" />
+                <path d={outline.line} transform={flipPath(box)} fill="none" {...strokeProps(el.stroke!, line)} />
               )}
             </svg>
           )}
@@ -804,9 +803,9 @@ function strokeCss(s: Stroke | undefined) {
   let style = 'solid'
   if (s.cmpd) style = 'double'
   else if (s.dash) {
-    // Only dot and sysDot have a single dash as long as the gap.
+    // (dots: one dash no longer than the line is wide)
     const pattern = s.dash.split(' ')
-    style = pattern.length === 2 && pattern[0] === pattern[1] ? 'dotted' : 'dashed'
+    style = pattern.length === 2 && Number(pattern[0]) <= s.w * 1.01 ? 'dotted' : 'dashed'
   }
   return `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${style} ${cssColor(s.c) ?? 'transparent'}`
 }
@@ -818,7 +817,7 @@ function Diagonals({ cell }: { cell: TCell }) {
   return (
     <svg className="de-diag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
       {lines.map(([s, y1, y2]) => (
-        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" stroke={cssColor(s!.c)} strokeWidth={Math.max(1, s!.w)} strokeDasharray={s!.dash?.split(' ').map((n) => Number(n) * Math.max(1, s!.w)).join(' ')} />
+        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" {...strokeProps(s!, cssColor(s!.c), Math.max(1, s!.w))} />
       ))}
     </svg>
   )
