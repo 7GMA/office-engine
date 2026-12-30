@@ -42,6 +42,8 @@ export interface WorkbookMeta {
   styles: CellCss[]
   /** number format code per style */
   formats: string[]
+  /** the styles whose format is the built-in 14 or 22, the short date of whoever reads the file (`XfInfo.local`) */
+  local?: Record<number, 14 | 22>
   /** CSS for font 0 (grid default) */
   baseFont: CellCss
   date1904: boolean
@@ -623,7 +625,7 @@ export interface XlsxEditResult {
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
-  styles?: { index: number; css: CellCss; format: string }[]
+  styles?: { index: number; css: CellCss; format: string; local?: 14 | 22 }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
   /** another sheet a table left, or came to: its filter buttons and the ends Tab adds a row at, as they are now */

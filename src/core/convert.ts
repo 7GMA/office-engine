@@ -378,7 +378,7 @@ export interface FieldSigns {
  * longer text, and may end inside a field.
  */
 export const fieldSigns = (sep: string, sample: string, cut = false): FieldSigns => {
-  // (a `;` file is one of a comma-decimal country, unless most of its numbers say the point is the decimal mark)
+  // (a `;` file is one of a comma-decimal country, unless its numbers say the point is the decimal mark)
   const comma = sep === ';'
   return { decimalComma: comma, pointGroups: comma && !writesPoint(sample, cut) }
 }
@@ -400,9 +400,12 @@ function writesPoint(sample: string, cut: boolean): boolean {
   // (`25.000` cut after `25.00` would say the opposite)
   if (cut || sample.length > SIGNS_SAMPLE) fields.pop()
   let points = 0
-  // (`0.125` can be nothing grouped: with it, and no decimal comma, the point is the mark, however many `3.140` follow)
+  // One number that only a decimal point can be in (`1.25`) says it for all, however many `3.140` are beside it, where
+  // none has a decimal comma and none is grouped twice (`1.250.000`; what begins `0.` says it beside those too).
+  let point = false
   let below = false
   let comma = false
+  let twice = false
   for (const raw of fields) {
     // (by steps: a pattern for spaces at the end is tried from every one of them, over a run of them quadratic)
     let f = raw.trim()
@@ -413,13 +416,16 @@ function writesPoint(sample: string, cut: boolean): boolean {
       comma = true
       points--
     } else if (GROUPED_BY_POINTS.test(f)) {
-      if (!ADDRESS.test(f)) points--
+      if (ADDRESS.test(f)) continue
+      twice ||= f.indexOf('.') !== f.lastIndexOf('.')
+      points--
     } else if (SAYS_POINT.test(f)) {
+      point = true
       below ||= /^-?0\./.test(f)
       points++
     }
   }
-  return points > 0 || (below && !comma)
+  return points > 0 || (!comma && (below || (point && !twice)))
 }
 
 /** the currency signs a number may begin with, and those it may end with after a space */
