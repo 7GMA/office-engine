@@ -202,9 +202,9 @@ async function run(seed: number) {
 const FIRST = Number(process.env.CUT_FIRST ?? 1)
 /**
  * One action at a time, so that what is right is known: every item of the table is in the workbook once (or gone because
- * somebody deleted its row, column or sheet), and the table is over those there are. One of them cuts and takes it
- * back; rows and columns are inserted and deleted by all, on any sheet. (Cells somebody else moved on since are not
- * followed by an Undo, of a table or not, so that two cutting one after the other is left to the runs above.)
+ * somebody deleted its row, column or sheet), and the table is over those there are. All of them cut, take back, and
+ * insert and delete rows and columns, on any sheet. (No cut to where the table is: taken back after another moved the
+ * cells on, it writes them a second time, of a table or not.)
  */
 async function walk(seed: number) {
   let state = (seed * 2654435761) | 0
@@ -221,7 +221,7 @@ async function walk(seed: number) {
   const deleted = new Set<string>()
   for (let step = 0; step < 24; step++) {
     const kind = rand(12)
-    const who = kind >= 3 && kind < 6 ? rand(copies.length) : 0
+    const who = rand(copies.length)
     const c = copies[who]
     const t = (await tables(c))[0]
     const g = t && parse(t.ref)
@@ -297,5 +297,5 @@ const all = (name: string, one: (seed: number) => Promise<void>, few: number[], 
 }, 3_000_000)
 
 all('cut tables in a room', run, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1121, 1429])
-// (451 and 522: a row deleted through both places of a table, at another row of each)
-all('cut tables in a room, one action after another', walk, [1, 2, 3, 4, 451, 522])
+// (113: a row deleted through both places of a table, at another row of each)
+all('cut tables in a room, one action after another', walk, [1, 2, 3, 4, 5, 113])
