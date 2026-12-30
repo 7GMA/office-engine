@@ -372,7 +372,7 @@ export interface RangeValues {
   values: (number | string | null)[]
   formats: (string | undefined)[]
   hidden: boolean[]
-  /** the columns of a reference of one area: the shape of a category range of several levels */
+  /** the columns of a reference of one area: the shape of a category range of several levels, and of the values */
   cols?: number
 }
 
@@ -815,12 +815,18 @@ interface Read {
   values: (number | string | null)[]
   format?: string
   hidden?: boolean[]
-  /** of a multi-level reference read from the cells: its columns, and the points its cache says it has */
+  /** of a reference read from the cells: its columns (one area only) and its cells' formats */
   cols?: number
+  formats?: (string | undefined)[]
+  /** stored as a multi-level reference, and the points its cache says it has */
+  multi?: boolean
   points?: number
-  /** of a multi-level cache: its outer levels, the next one first */
-  outer?: (string | null)[][]
+  /** of a multi-level reference: its outer levels, the next one first, and their number formats */
+  outer?: (number | string | null)[][]
+  outerFormats?: (string | undefined)[]
 }
+
+const formatOf = (formats: (string | undefined)[]) => formats.find((x) => x && x !== 'General')
 
 /** a title whose text is a cell (`c:tx/c:strRef`): the cell's text, else the cached one */
 async function referencedText(el: XEl | undefined, ctx: ColorCtx, src: Sources, size: number, bold = false): Promise<ChartText | undefined> {
@@ -860,7 +866,7 @@ async function source(el: XEl | undefined, src: Sources): Promise<Read | null> {
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
     const points = multi ? num(val(kid(kid(ref, 'multiLvlStrCache'), 'ptCount'))) : undefined
-    if (got) return { values: got.values, format: got.formats.find((x) => x && x !== 'General'), hidden: got.hidden, ...(multi ? { cols: got.cols, points } : {}) }
+    if (got) return { values: got.values, format: formatOf(got.formats), formats: got.formats, hidden: got.hidden, cols: got.cols, multi, points }
   }
   const cache = cacheOf(kid(ref, 'numCache') ?? kid(ref, 'strCache') ?? lit, src)
   return cache ? { values: cache.values, format: cache.format } : multiLevel(kid(ref, 'multiLvlStrCache'), src)
@@ -880,24 +886,32 @@ async function multiLevel(cache: XEl | undefined, src: Sources): Promise<Read | 
 }
 
 /**
- * A multi-level reference read from the cells, taken apart: a column per level (or a row, where the series run along
- * the rows), the innermost the last one. `n` is the number of values, for a part that saved no count of its own.
+ * Categories read from a range of more than one column and row, taken apart, however the part stored the reference
+ * (`c:numRef` too): a column per level (a row, where the series run along the rows), the innermost the last one.
+ * `val`: the series' values, whose range says which way the series run.
  */
-function levelsOf(r: Read, n: number): Read {
-  const { cols, values, hidden } = r
+function levelsOf(r: Read, val: Read | null): Read {
+  const { cols, values, hidden, formats } = r
   if (!cols || !values.length) return r
   const rows = values.length / cols
+  const n = val?.values.length ?? 0
+  const wide = val?.cols
+  // (values down a column or along a row say it; else the shape that has as many lines as there are points)
   const points = r.points || n
-  const across = cols === points && rows !== points
+  const across = wide && n > 1 && (wide === 1 || wide === n) ? wide === n : cols === points && rows !== points
   const levels = across ? rows : cols
   if (levels < 2 || levels > MAX_LEVELS) return r
   const length = across ? cols : rows
   const at = <T>(list: T[], level: number) => Array.from({ length }, (_, k) => list[across ? level * cols + k : k * cols + level])
+  // (ranges that do not go together give the labels next to the axis alone; a part that says it has levels keeps them)
+  const fits = r.multi || !n || length === n
+  const outer = fits ? Array.from({ length: levels - 1 }, (_, i) => levels - 2 - i) : []
   return {
     values: at(values, levels - 1),
-    format: r.format,
+    format: formats ? formatOf(at(formats, levels - 1)) : r.format,
     ...(hidden ? { hidden: at(hidden, levels - 1) } : {}),
-    outer: Array.from({ length: levels - 1 }, (_, i) => at(values, levels - 2 - i) as (string | null)[]),
+    outer: outer.map((l) => at(values, l)),
+    outerFormats: outer.map((l) => (formats ? formatOf(at(formats, l)) : undefined)),
   }
 }
 
@@ -937,20 +951,20 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const scatter = type === 'scatter' || type === 'bubble'
   let catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read)
   const valSrc = await source(kid(ser, scatter ? 'yVal' : 'val'), read)
-  if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc?.values.length ?? 0)
+  if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
   let values = (valSrc?.values ?? []).map(toNum)
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
   // categories that are numbers or dates are shown in their format, text as it is
-  const catText = (v: number | string | null) => {
+  const catText = (v: number | string | null, format = catSrc?.format) => {
     if (v === null) return ''
-    const n = typeof v === 'number' ? v : catSrc?.format ? toNum(v) : null
+    const n = typeof v === 'number' ? v : format ? toNum(v) : null
     // (a number that is none, 1e999 read from a cell, has no format to be shown in)
-    return n === null || !Number.isFinite(n) ? String(v) : formatValue(n, catSrc?.format || 'General', date1904).text
+    return n === null || !Number.isFinite(n) ? String(v) : formatValue(n, format || 'General', date1904).text
   }
-  let cats = (catSrc?.values ?? []).map(catText)
+  let cats = (catSrc?.values ?? []).map((v) => catText(v))
   let catValues = !scatter && catSrc ? catSrc.values.map(toNum) : undefined
-  let catLevels = scatter ? undefined : catSrc?.outer?.map((l) => cats.map((_, k) => String(l[k] ?? '')))
+  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats?.[i])))
   // a scatter series without X values, or with X values that are text, is numbered 1, 2, 3, ... (left undefined), as
   // Excel does; with numbers, a missing one leaves a gap
   const textX = !!catSrc?.values.some((v) => v !== null && v !== '' && toNum(v) === null)
