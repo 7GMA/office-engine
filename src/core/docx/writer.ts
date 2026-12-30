@@ -4989,17 +4989,22 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
   if (order.length !== paras.length || serialize(nodes) !== xml) return undefined
   const place = new Map(order.map((pid, i) => [pid, i]))
   const all = new Set([...doc.itemParas.values()].flat())
+  const placed = new Map<number, { start: RNode; end: RNode }>()
   /**
    * The paragraph to put an end in that belongs to paragraph `pid` of the file: Enter in it makes more of them, the first
    * has its id. The first with text of it for a start, the last for an end; not one copied behind the next of the file
    */
   const placeOf = (pid: number, side: 'start' | 'end') => {
+    const known = placed.get(pid)
+    if (known) return known[side]
     const i = place.get(pid)!
     const parts = [i]
     const made = (at: number) => doc.genXml.has(order[at]) && madeOf.get(doc)?.get(order[at])?.has(pid)
     for (let k = i + 1; k < order.length && !all.has(order[k]); k++) if (made(k)) parts.push(k)
     const full = parts.filter((k) => HAS_TEXT.test(serialize(paras[k].node)))
-    return paras[(full.length ? full : parts).at(side === 'start' ? 0 : -1)!].node
+    const [first, last] = [0, -1].map((n) => paras[(full.length ? full : parts).at(n)!].node)
+    placed.set(pid, { start: first, end: last })
+    return side === 'start' ? first : last
   }
   /** the paragraphs of the file, and the ends of these bookmarks in them */
   const file: number[] = []
@@ -5017,6 +5022,8 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
     })
   }
   const put: { key: string; list: RChild[]; mark: RNode }[] = []
+  /** where the text of a paragraph begins, behind its properties */
+  const first = new Map<RNode, number>()
   for (const key of keys) {
     const [start, end] = [ends.get(`${key} Start`), ends.get(`${key} End`)]
     if (!start || !end) continue
@@ -5027,20 +5034,34 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
       const p = i >= start.at && i <= end.at ? placeOf(file[i], side) : undefined
       if (!p) break
       const mark = { ...gone.node }
-      p.c.splice(side === 'start' ? p.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1 : p.c.length, 0, mark)
+      if (!first.has(p)) first.set(p, p.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1)
+      p.c.splice(side === 'start' ? first.get(p)! : p.c.length, 0, mark)
       p.self = false
       put.push({ key, list: p.c, mark })
     }
   }
   const text = serialize(nodes)
   const ranges = rangesIn(text)
-  const some = put.filter(({ key, list, mark }) => {
+  // (looked for once, not between the ends of each: thousands of bookmarks can be at one place)
+  const texts = [...text.matchAll(new RegExp(HAS_TEXT, 'g'))].map((m) => m.index)
+  const bare = put.filter(({ key }) => {
     const { start = 0, end = 0 } = ranges.get(key) ?? {}
-    const has = HAS_TEXT.test(text.slice(start, end))
-    if (!has) list.splice(list.indexOf(mark), 1)
-    return has
+    let [lo, hi] = [0, texts.length]
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (texts[mid] < start) lo = mid + 1
+      else hi = mid
+    }
+    return !(texts[lo] < end)
   })
-  return some.length ? serialize(nodes) : undefined
+  if (bare.length === put.length) return undefined
+  const none = new Set<RChild>(bare.map((b) => b.mark))
+  for (const list of new Set(bare.map((b) => b.list))) {
+    const kept = list.filter((c) => !none.has(c))
+    list.length = 0
+    for (const c of kept) list.push(c)
+  }
+  return serialize(nodes)
 }
 
 /**

@@ -257,3 +257,15 @@ test('twenty thousand bookmarks at one place: Enter behind them takes no longer 
   expect(performance.now() - from).toBeLessThan(3000)
   expect(d.st.blocks).toHaveLength(2)
 })
+
+test('ten thousand bookmarks that begin in a deleted row: each begins at what is left, as fast', async () => {
+  const ids = Array.from({ length: 10000 }, (_, i) => i + 1)
+  const d = await load(await bareDocx(table(p(ids.map((i) => S(`m${i}`, i)).join('') + r('one')), p(r('two') + ids.map((i) => E(i)).join(''))) + p(r('x'))))
+  const from = performance.now()
+  op('delRow', '0.0.0.0')(d)
+  const xml = await (await ZipArchive.open(new BlobSource(await d.file()))).text('word/document.xml')
+  // (the text between the ends of each looked for on its own took 20 s)
+  expect(performance.now() - from).toBeLessThan(4000)
+  expect(xml.match(/<w:bookmarkStart /g)).toHaveLength(10000)
+  expect(xml.lastIndexOf('<w:bookmarkStart ')).toBeLessThan(xml.indexOf('two'))
+})
