@@ -782,7 +782,7 @@ class XlsxStore {
     }
     // (a range of whole rows reaches the last column of the sheet, not of what there is)
     if (res.range.c1 < 16383) s.cols = Math.max(s.cols, res.range.c1 + 1)
-    this.invalidate(res.sheet, res.range.r0, res.range.r1)
+    this.invalidate(res.sheet, ...(res.rows ?? ([res.range.r0, res.range.r1] as const)))
   }
 
   row(sheet: number, r: number): CellOut[] | undefined {

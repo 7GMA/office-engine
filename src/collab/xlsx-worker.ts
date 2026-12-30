@@ -168,7 +168,7 @@ export class XlsxCollabWorker {
   /** the rows `op` leaves as they are by this copy's filter (undefined: it is no edit that leaves any out) */
   private async skipOf(op: XOp): Promise<SkipRows | undefined> {
     const rows = (r0: number, r1: number): SheetOp => ({ op: 'clear', range: { r0, c0: 0, r1, c1: 0 } })
-    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
+    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(Math.max(0, op.range.r0 - 1), op.range.r1 + 1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
     // (an edit of a sheet that is gone does nothing: see `run`)
     const sheet = of && 'sheet' in op ? this.wb.sheets.findIndex((s) => s.path === op.sheet) : -1
     return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
