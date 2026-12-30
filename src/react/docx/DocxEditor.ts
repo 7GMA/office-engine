@@ -11,7 +11,7 @@ import { listStarts } from '../../core/docx/list-starts'
 import { fileTable, goesWith, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { saidSpace } from '../../core/docx/spacing'
 import { own as ofKey } from '../../core/dict'
-import { unsaid } from '../../core/docx/marks'
+import { unsaid, unseen } from '../../core/docx/marks'
 import { carriedCut, carriedFrom, carriedOnce, carriedPid, carriedPlace } from '../../core/docx/carried'
 import { everyScript, wholeLook } from '../../core/docx/scripts'
 import { mirrored } from '../../core/docx/styles'
@@ -2944,7 +2944,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (collapsed(sel)) {
       const at = this.input.placed(sel).a
       const p = this.para(at.pa)
-      this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...(p ? this.unmarked(at.pa, p, lookTyped(this, at) ?? (p.caret && (this.defaultRun(p) as RRun)), d) : d) }, at }
+      const less = p ? this.unmarked(at.pa, p, lookTyped(this, at) ?? (p.caret && (this.defaultRun(p) as RRun)), d) : d
+      this.pend = { s: { ...(this.pend?.s ?? {}), ...unseen(s, d, less) }, d: { ...(this.pend?.d ?? {}), ...less }, at }
       // (chosen for what is typed next: nothing is edited, and F4 has nothing older to do)
       this.forgetCommand()
       this.input.restore(sel)
@@ -2957,8 +2958,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
-      const fit = (run: RRun, x: object) => this.unmarked(pa, p, run, opts.fit ? opts.fit(run, x) : x)
-      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, fit, opts.look && ((run, x) => opts.look!(p, run, x))))
+      const said = (run: RRun) => (opts.fit ? opts.fit(run, d) : d)
+      const fit = (run: RRun) => this.unmarked(pa, p, run, said(run))
+      const look = (run: RRun) => unseen(opts.look ? opts.look(p, run, s) : s, said(run), fit(run))
+      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, fit, look))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
   }

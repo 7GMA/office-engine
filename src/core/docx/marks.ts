@@ -28,3 +28,9 @@ export function unsaid(d: RunSet, styled: string): RunSet {
   const off = MARKS.filter((k) => (d[k] === false || (k === 'u' && d.u === 'none') || (k === 'va' && d.va === 'baseline')) && !kept.includes(k))
   return off.length ? { ...d, ...Object.fromEntries(off.map((k) => [k, null])) } : d
 }
+
+/** the look `s` beside what is written for it, `d` made `less` by `unsaid`: a mark that leaves nothing on the text is not in its look either, as the file gives it to every other copy */
+export function unseen(s: Partial<RunStyle>, d: RunSet, less: RunSet): Partial<RunStyle> {
+  const gone = d === less ? [] : MARKS.filter((k) => less[k] === null && d[k] !== null)
+  return gone.length ? { ...s, ...Object.fromEntries(gone.flatMap((k) => (k === 'b' || k === 'i' ? [k, `${k}Cs`] : [k])).map((k) => [k, undefined])) } : s
+}

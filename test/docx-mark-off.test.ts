@@ -72,6 +72,10 @@ async function open(src: Blob) {
     const one = (l: string[]) => l.map((x) => x.split('|').reduce((out: string[], r) => { const k = /(<.*)?$/.exec(r)![0]; const last = out.at(-1); if (last !== undefined && /(<.*)?$/.exec(last)![0] === k) out[out.length - 1] = last.slice(0, last.length - k.length) + r; else out.push(r); return out }, []).join('|'))
     expect(one(now)).toEqual(want)
     expect(one(again.looks())).toEqual(want)
+    // (the look each letter is kept with, "not bold" said or not: another copy in a room has that of the file. A style
+    // that says "not bold" itself, Light, is all that says it there)
+    const kept = (st: DocState) => st.blocks.flatMap((b) => (b.t === 'p' ? b.runs.flatMap((r) => (r.t === 'text' ? Array(r.text.length).fill(JSON.stringify(Object.entries(r.s).filter(([, v]) => v !== undefined && !(b.sid === 'Light' && v === false)).sort())) : [])) : []))
+    expect(kept(st)).toEqual(kept(again.st))
     expect((again.xml.match(/<w:(b|i|strike) w:val="0"\/>|<w:u w:val="none"\/>|w:val="baseline"/g) ?? []).length).toBe(n)
     return again
   }
