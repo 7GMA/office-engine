@@ -2170,6 +2170,7 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.tighten = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2223,6 +2224,8 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
+  tighten = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2500,6 +2503,7 @@ export class DocxDocument {
       ...(this.ulTrail ? { ulTrail: true } : {}),
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
+      ...(this.tighten ? { tighten: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []

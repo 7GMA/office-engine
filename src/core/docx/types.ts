@@ -1060,6 +1060,8 @@ export interface DocxMeta {
   addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
+  /** the PDF makes the spaces of a justified line a little narrower for one more word, as Word does from 2013 on (compatibilityMode 15) */
+  tighten?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */
