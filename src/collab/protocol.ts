@@ -294,7 +294,8 @@
  *   is written for the cell it goes into. An HTML file is read into another document: its lists have levels,
  *   colors by name and the look of table rows count.
  *   In a sheet, a negative number that rounds to zero is shown without a sign: `TEXT()` and filters of a copy of before
- *   would give another text
+ *   would give another text. `COUNTIF` counts the empty cells of a whole column, and a bond function without one of its
+ *   dates is `#N/A`
  */
 export const OPS_REV = 127
 
