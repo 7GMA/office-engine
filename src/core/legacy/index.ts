@@ -10,7 +10,8 @@ import type { ZipArchive } from '../zip'
 import { Cfb, isCfb } from './cfb'
 import { docToDocx } from './doc'
 import { decryptDoc } from './doc/decrypt'
-import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
+import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit, odfEncryptedWhole } from './odf'
+import { ODF_PASSWORD_MESSAGE } from './odf/common'
 import { pptToPptx } from './ppt'
 import { type DocProps, oleProps } from './props'
 import { decryptPpt } from './ppt/decrypt'
@@ -139,6 +140,7 @@ export async function convertRtf(bytes: Uint8Array): Promise<Converted> {
 
 /** Converts an OpenDocument package, or null when the ZIP is not one. `native`: it is to be saved in its own format (text documents). */
 export async function convertOdfZip(zip: ZipArchive, native = NATIVE_ODF): Promise<Converted | null> {
+  if (await odfEncryptedWhole(zip)) throw new Error(ODF_PASSWORD_MESSAGE)
   const format = await odfFormatOf(zip)
   if (!format) {
     // OpenOffice.org 1.x (.sxw, .sxc, .sxi): the format OpenDocument came from

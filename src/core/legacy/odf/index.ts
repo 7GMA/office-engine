@@ -38,6 +38,18 @@ export async function odfFormatOf(src: ZipArchive | string): Promise<OdfFormat |
   return null
 }
 
+/**
+ * A package encrypted as a whole (LibreOffice 24 and later): it holds `encrypted-package` instead of its parts, and
+ * says what it is in `mimetype` or the manifest. Any kind of OpenDocument: templates and drawings too.
+ */
+export async function odfEncryptedWhole(src: ZipArchive): Promise<boolean> {
+  if (!src.has('encrypted-package')) return false
+  const kind = /^\s*application\/vnd\.oasis\.opendocument\./
+  if (src.has('mimetype') && kind.test(await src.text('mimetype'))) return true
+  if (!src.has('META-INF/manifest.xml')) return false
+  return /manifest:media-type\s*=\s*["']application\/vnd\.oasis\.opendocument\./.test(await src.text('META-INF/manifest.xml'))
+}
+
 /** a text document in a package, not a template (.ott) or a master document (.odm): what `docxToOdt` writes back */
 const NATIVE = 'application/vnd.oasis.opendocument.text'
 

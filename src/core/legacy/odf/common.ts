@@ -372,6 +372,8 @@ export class OdfStyles {
   }
 }
 
+export const ODF_PASSWORD_MESSAGE = 'Password-protected OpenDocument files are not supported'
+
 /** An OpenDocument file: its content, styles, settings and other parts. */
 export class OdfPackage {
   private constructor(
@@ -424,7 +426,7 @@ export class OdfPackage {
       for (const e of children(manifest)) {
         const path = Object.entries(e.attrs).find(([k]) => k.endsWith(':full-path'))?.[1]
         if ((path === 'content.xml' || path === 'styles.xml') && children(e).some((k) => k.name.endsWith(':encryption-data'))) {
-          throw new Error('Password-protected OpenDocument files are not supported')
+          throw new Error(ODF_PASSWORD_MESSAGE)
         }
       }
     }
