@@ -15,6 +15,7 @@ import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
 import { throughGroup } from './group'
 import { rawItems } from './paras'
+import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
 import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
 import { addAnimations, animationsOf, retarget, saidOf, timingOf } from './timing'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
@@ -385,12 +386,15 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
     const { whole } = await relink(clone(node), prefixes, async (rid) => (short.has(rid) || !Object.hasOwn(held.rels, rid) ? undefined : rid))
     if (!whole) stays.push([i, idOf(node)!])
   }
+  const styles = await tableStylesOf(pres, stylesUsed(shapes))
+  const shows = await showsUsed(pres, shapes)
+  const named = { ...(styles.length ? { styles } : {}), ...(shows ? { shows } : {}) }
   const animated = {
     ...(moving.timing ? { timing: serialize([moving.timing]) } : {}),
     ...(moving.left ? { effectsLeft: moving.left } : {}),
     ...(said ? { said: markOf(said) } : {}),
   }
-  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...animated, ...(stays.length ? { stays } : {}) }
+  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...named, ...animated, ...(stays.length ? { stays } : {}) }
 }
 
 const markOf = (text: string) => hexOf(hash128Bytes(new TextEncoder().encode(text)), 32)
@@ -467,10 +471,13 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
     const prefixes = relPrefixes(`<x${root.a}>${serialize([node])}</x>`)
     const linked = await relink(node, prefixes, async (rid) => (await bring(rid))?.id)
     if (!linked.whole) whole = false
-    if (linked.keep) shapes.push(node)
+    if (!linked.keep) continue
+    if (!(await dropMissingShows(pres, node, clip.shows))) whole = false
+    shapes.push(node)
   }
   if (!shapes.length) return !clip.shapes.length
   if (shapes.length < clip.shapes.length) whole = false
+  if (!(await pasteTableStyles(pres, clip, stylesUsed(shapes), there))) whole = false
 
   // ids of their own, those of what groups hold too; a connector stays joined to what came with it
   const now = renumber(shapes, (n) => allocIds(nodes, want, n, taken))
@@ -481,6 +488,21 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
   const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
   tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
   tree.self = false
+  return whole
+}
+
+/** gives the deck the styles of the pasted tables it lacks; false when one cannot be brought as it was */
+async function pasteTableStyles(pres: PptxPresentation, clip: ShapeClip, used: Set<string>, there: Record<string, string>): Promise<boolean> {
+  let whole = true
+  const styles: RNode[] = []
+  for (const xml of clip.styles ?? []) {
+    const node = wellFormed(xml) ? parseRaw(xml).find(isNode) : undefined
+    if (!node || local(node.q) !== 'tblStyle' || !used.has(getAttr(node, 'styleId') ?? '') || !declareAs(node, xml, clip.ns, there)) continue
+    // (a picture a style fills cells with stays behind)
+    if (!(await relink(node, relPrefixes(xml), async () => undefined)).whole) whole = false
+    styles.push(node)
+  }
+  await addTableStyles(pres, styles)
   return whole
 }
 

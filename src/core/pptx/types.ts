@@ -300,6 +300,10 @@ export interface ShapeClip {
   effectsLeft?: number
   /** a mark of all the slide's animations said of the shapes: a cut pasted back on it takes them all up again */
   said?: string
+  /** the definitions (`a:tblStyle`) of the styles the shapes' tables name */
+  styles?: string[]
+  /** the names of the custom shows the shapes open, by number */
+  shows?: Record<string, string>
   /** of the copying deck: the shapes (index in `shapes`, id on the slide) a paste could not bring back whole */
   stays?: [number, number][]
 }
