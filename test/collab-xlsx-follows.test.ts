@@ -102,3 +102,24 @@ describe('a table cut and pasted in a room', () => {
     await same([r.a, r.b])
   }, 30000)
 })
+
+describe('a row inserted into a table in a room', () => {
+  test('both copies fill the calculated column, and its Undo takes the row out again', async () => {
+    const r = await two()
+    const start = await same([r.a, r.b])
+    await r.a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 3, n: 2 })
+    const after = await same([r.a, r.b])
+    expect(after.join()).toContain('0!4,3:0:=Sales[')
+    await r.a.client.call('xlsx.undo')
+    expect(await same([r.a, r.b])).toEqual(start)
+    await r.a.client.call('xlsx.redo')
+    expect(await same([r.a, r.b])).toEqual(after)
+  }, 30000)
+
+  test('Tab in the last cell of a table with a totals row', async () => {
+    const r = await two(sales({ totals: true }))
+    await r.a.client.call('xlsx.addRow', 0, 'Sales', null)
+    const s = await same([r.a, r.b])
+    expect(s.join()).toContain('0!6,3:0:=Sales[')
+  }, 30000)
+})

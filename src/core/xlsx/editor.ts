@@ -1776,8 +1776,11 @@ export class XlsxEditor {
     const within = (r: number, c: number) => (byRow ? r >= at && r < at + n : c >= at && c < at + n)
     // (rows that are all the data a table has by now stay too: it would keep one of them, and Redo put one too many)
     if (byRow && this.wb.tables.some((t) => t.sheet === this.wb.sheets[sheet].name && t.headers && t.r0 === at - 1 && t.r1 - t.totals >= at && t.r1 - t.totals < at + n)) return true
-    for (const key of d.formulas.keys()) if (within(Math.floor(key / MAX_COL), key % MAX_COL)) return true
     const { name, path } = this.wb.sheets[sheet]
+    // (what the insert put in the rows itself, the formulas of calculated columns, is nobody's typing)
+    const calc = byRow ? await this.calculatedIn(name, at, n) : new Map<number, string>()
+    const ours = (key: number) => calc.has(key) && calc.get(key) === d.formulas.get(key)
+    for (const key of d.formulas.keys()) if (within(Math.floor(key / MAX_COL), key % MAX_COL) && !ours(key)) return true
     const heads = byRow ? [] : this.wb.tables.filter((t) => t.sheet === name && t.headers > 0)
     const named = (r: number, c: number, v: unknown) => /^Column\d+$/.test(String(v)) && heads.some((t) => t.r0 === r && c > t.c0 && c <= t.c1)
     for (let r = byRow ? at : 0, end = byRow ? Math.min(at + n, d.rows.length) : d.rows.length; r < end; r++) {
@@ -1785,7 +1788,7 @@ export class XlsxEditor {
       if (!row) continue
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
-        if (row[k + 1] !== T_EMPTY && within(r, c) && !named(r, c, row[k + 2]) && !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return true
+        if (row[k + 1] !== T_EMPTY && within(r, c) && !named(r, c, row[k + 2]) && !ours(r * MAX_COL + c) && !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return true
       }
     }
     return this.wb.comments.threads().some(({ root: { at: a } }) => !!a && 'sheet' in a && a.sheet === path && within(a.r, a.c))
@@ -2999,6 +3002,23 @@ export class XlsxEditor {
   private filledCell(d: SheetData, r: number, c: number): boolean {
     const e = getEntry(d, r, c)
     return d.formulas.has(r * MAX_COL + c) || (!!e && e[0] !== T_EMPTY && e[1] !== '')
+  }
+
+  /**
+   * The formulas that the calculated columns of the tables of `sheet` give the rows of the `n` rows at `at` that are
+   * among their data rows, by cell: what a row inserted into a table gets.
+   */
+  private async calculatedIn(sheet: string, at: number, n: number): Promise<Map<number, string>> {
+    const out = new Map<number, string>()
+    for (const t of this.wb.tables) {
+      const first = t.r0 + t.headers
+      if (t.sheet !== sheet || !t.part || at <= t.r0 || at > t.r1 - t.totals || !this.wb.pkg.has(t.part)) continue
+      for (const [i, f] of calculatedColumns(await this.wb.pkg.text(t.part)).entries()) {
+        if (f === undefined) continue
+        for (let r = Math.max(at, first); r < at + n && r <= t.r1 - t.totals; r++) out.set(r * MAX_COL + t.c0 + i, translateFormula(f, r - first, 0))
+      }
+    }
+    return out
   }
 
   /** the cells of sheet `d` table `t` cannot take in */
@@ -4586,6 +4606,12 @@ export class XlsxEditor {
         // (the names and tables the formulas know are those of the parts as they are now)
         const book: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
         if (followed.parts.length) await this.wb.loadNames()
+        if (delta > 0 && axis === 'row')
+          for (const [key, f] of await this.calculatedIn(name, at, delta)) {
+            const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+            setEntry(d, r, c, [T_STR, '=' + f, getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)])
+            setFormula(d, key, f)
+          }
         const cm = this.shiftComments(this.wb.sheets[sheet].path, axis, at, delta, kept === undefined ? undefined : { row: kept, has: inEmptied })
         this.formulaTouched = true
         // (`after` is taken once nothing more is to be rewritten)

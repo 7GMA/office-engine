@@ -1627,7 +1627,9 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
       if (!rel.type.endsWith('/table') || rel.external) continue
       const table = (xml: string) => {
         if (t.kind === 'move' && carried?.has(rel.target)) return movedTable(xml, t.move)
-        const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found)
+        // (a row inserted above the first one takes that place: the column formula is written for it as before)
+        const anchored = shift && ((f: string) => shiftFormula(f, { sheet: (t as { sheet: string }).sheet, formulaSheet: s.name, ...shift, fixed: true }))
+        const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found, anchored)
         if (next !== null) return next
         dropped.push(rel.target)
         found.removed.push({ path: s.path, id: rel.id })
@@ -1728,7 +1730,7 @@ function movedTable(xml: string, m: MoveOp): string {
  * columns of its sheet (`s`): its range, filter and sort move; a header or totals row deleted is one it has no more;
  * columns inserted in it or deleted from it are its own. Null: none of its cells is left.
  */
-function followTable(xml: string, s: Shift | undefined, formula: (text: string, table: string) => string, found: FollowedParts): string | null {
+function followTable(xml: string, s: Shift | undefined, formula: (text: string, table: string) => string, found: FollowedParts, anchored?: (text: string) => string): string | null {
   const nodes = parseRaw(xml)
   const table = rootEl(nodes)
   const ref = table && getAttr(table, 'ref')
@@ -1754,7 +1756,7 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
       if (kind !== 'calculatedColumnFormula' && kind !== 'totalsRowFormula') continue
       const was = textContent(f)
       const from = kind === 'calculatedColumnFormula' && skip ? translateFormula(was, skip, 0) : was
-      const now = formula(from, name)
+      const now = kind === 'calculatedColumnFormula' && anchored && s?.axis === 'row' && s.delta > 0 && s.at === first ? anchored(from) : formula(from, name)
       if (now === was) continue
       f.c = [escText(now)]
       changed = true

@@ -267,7 +267,7 @@
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
  * - 126: in a spreadsheet, cells cut that hold a whole end of a range take that end along; a duplicated
  *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
- *   the table with it
+ *   the table with it; a row inserted into a table gets the formulas of its calculated columns
  */
 export const OPS_REV = 126
 

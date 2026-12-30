@@ -181,3 +181,40 @@ describe('a whole table that is cut goes with its cells (#1233)', () => {
     expect((await tableIn(o)).ref).toBe('A1:D6')
   })
 })
+
+describe('a row inserted into a table gets the formulas of its calculated columns (#1234)', () => {
+  const insert = (o: Opened, at: number, n = 1) => o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at, n }])
+  const column = (o: Opened, ...refs: string[]) => formulas(o, 0, ...refs)
+  const own = '=Sales[@Qty]*Sales[@Price]'
+
+  test('in the middle, several, at the first data row and above the totals; Undo and Redo', async () => {
+    for (const [at, n, totals, cells] of [[3, 1, false, ['D4', 'D5']], [1, 2, false, ['D2', 'D3']], [6, 1, true, ['D7', 'D6']]] as const) {
+      const o = await open(sales({ totals }))
+      await insert(o, at, n)
+      expect(await column(o, ...cells)).toEqual([own, own])
+      await o.set(0, `B${at + 1}`, '2')
+      await o.set(0, `C${at + 1}`, '500')
+      expect(await shown(o, 0, `D${at + 1}`)).toEqual(['1000'])
+      expect(await shown(o, 1, 'A1')).toEqual(['2000'])
+      for (let i = 0; i < 3; i++) await undo(o)
+      expect(await shown(o, 1, 'A1')).toEqual(['1000'])
+      await redo(o)
+      expect(await column(o, `D${at + 1}`)).toEqual([own])
+      const zip = await o.save()
+      expect(await zip.text('xl/tables/table1.xml')).toContain('<calculatedColumnFormula>Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]</calculatedColumnFormula>')
+    }
+  })
+
+  test('under the table none is filled; a column formula of cells stays the one of the first row', async () => {
+    const spec = sales()
+    spec.parts!['xl/tables/table1.xml'] = (spec.parts!['xl/tables/table1.xml'] as string).replace(/<calculatedColumnFormula>[^<]*/, '<calculatedColumnFormula>B2*C2*$G$9')
+    const o = await open(spec)
+    await insert(o, 6)
+    expect(await column(o, 'D7')).toEqual([undefined])
+    await insert(o, 1)
+    expect(await column(o, 'D2')).toEqual(['=B2*C2*$G$11'])
+    expect(await (await o.save()).text('xl/tables/table1.xml')).toContain('<calculatedColumnFormula>B2*C2*$G$11</calculatedColumnFormula>')
+    await insert(o, 3)
+    expect(await column(o, 'D4')).toEqual(['=B4*C4*$G$12'])
+  })
+})
