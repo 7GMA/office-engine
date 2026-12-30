@@ -1060,6 +1060,17 @@ interface PointMark {
 /** the paragraphs with a part of the marks of one of the file, that is cut in two (see `Carried`): edits made at once may leave a range with an end alone, see `fixRanges` */
 const cutParas = new WeakMap<DocxDocument, Set<number>>()
 
+/** per document: the paragraphs of the file each generated one has text or marks of */
+const madeOf = new WeakMap<DocxDocument, Map<number, Set<number>>>()
+
+function noteMade(doc: DocxDocument, spec: ParaSpec) {
+  const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
+  const of = new Set([...has.flatMap((c) => carriedPid(c) ?? []), ...carriedFrom(spec.parts.flat()).map((s) => s[0])])
+  ;(madeOf.get(doc) ?? madeOf.set(doc, new Map()).get(doc)!).set(spec.pid, of)
+  if (has.some((c) => typeof c === 'string')) (cutParas.get(doc) ?? cutParas.set(doc, new Set()).get(doc)!).add(spec.pid)
+  else cutParas.get(doc)?.delete(spec.pid)
+}
+
 /**
  * The points between the runs of the source paragraphs of `spec` (bookmarks, permission ranges, move ranges, and comment
  * ranges with nothing in them: the others come from the runs' own marks), to write back where they stood. A point stays between the source runs it was
@@ -1068,7 +1079,7 @@ const cutParas = new WeakMap<DocxDocument, Set<number>>()
  * bookmark of the whole paragraph (a REF field to it would then show all of it).
  */
 function pointMarks(doc: DocxDocument, spec: ParaSpec) {
-  const queues: { pid: number; list: PointMark[]; i: number; runs: number }[] = []
+  const queues: { pid: number; list: PointMark[]; i: number; runs: number; met?: boolean }[] = []
   const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
   for (const pid of carriedInOrder(has, carriedFrom(spec.parts.flat()))) {
     const op = origPara(doc, pid)
@@ -1111,8 +1122,6 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
     const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
     if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs })
   }
-  if (has.some((c) => typeof c === 'string')) (cutParas.get(doc) ?? cutParas.set(doc, new Set()).get(doc)!).add(spec.pid)
-  else cutParas.get(doc)?.delete(spec.pid)
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
   return {
     /** the points before the run `src`: those of its paragraph up to it, and everything of the paragraphs that come before it (`to`: where they are written) */
@@ -1124,6 +1133,7 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
         const q = queues[k]
         while (q.i < q.list.length && (k < at || q.list[q.i].at <= src[1])) out += xmlOf(q.list[q.i++], to)
       }
+      queues[at].met = true
       return out
     },
     rest(to: Scope): { starts: string; ends: string } {
@@ -1132,7 +1142,9 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
       for (const q of queues)
         for (; q.i < q.list.length; q.i++) {
           const m = q.list[q.i]
-          if (m.start && m.at < q.runs) starts += xmlOf(m, to)
+          // (a bookmark that goes on in the next paragraph, its text in this one deleted: behind the text before it)
+          const on = q.met && m.key?.startsWith('bookmark ') && !q.list.some((x) => !x.start && x.key === m.key)
+          if (m.start && m.at < q.runs && !on) starts += xmlOf(m, to)
           else ends += xmlOf(m, to)
         }
       return { starts, ends }
@@ -2244,6 +2256,7 @@ async function paraXml(doc: DocxDocument, spec: ParaSpec): Promise<Written & { r
   const orig = origPara(doc, spec.pid)
   const sect = sectFrom(doc, spec)
   if (orig && spec.pristine) return { xml: serialize(orig), map: srcMap(spec.pid, orig), read: true, file: true, sect }
+  noteMade(doc, spec)
   const gen = await genParagraph(doc, spec)
   const own = !orig || sect === ownSect(doc, spec.pid) ? gen : await genParagraph(doc, { ...spec, keepSect: spec.pid })
   return { ...gen, read: !!orig && own.xml === (await writtenAsRead(doc, spec.pid)), file: false, sect }
@@ -4967,6 +4980,8 @@ function onceIn(xml: string, keys: Set<string>): string {
   })
 }
 
+const HAS_TEXT = /<(?:[\w.-]+:)?(?:t|sym|drawing|pict|object)(?=[\s>/])/
+
 /**
  * The body `xml` with those ends of the bookmarks `keys` that went with deleted rows put at what is left of their text: a
  * start before the first paragraph of the file that is still there after it, an end after the last one before it (Word). A
@@ -4977,7 +4992,20 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
   const order = doc.order()
   const paras = collectParasRaw(nodes)
   if (order.length !== paras.length || serialize(nodes) !== xml) return undefined
-  const place = new Map(order.map((pid, i) => [pid, paras[i].node]))
+  const place = new Map(order.map((pid, i) => [pid, i]))
+  const all = new Set([...doc.itemParas.values()].flat())
+  /**
+   * The paragraph to put an end in that belongs to paragraph `pid` of the file: Enter in it makes more of them, the first
+   * has its id. The first with text of it for a start, the last for an end; not one copied behind the next of the file
+   */
+  const placeOf = (pid: number, side: 'start' | 'end') => {
+    const i = place.get(pid)!
+    const parts = [i]
+    const made = (at: number) => doc.genXml.has(order[at]) && madeOf.get(doc)?.get(order[at])?.has(pid)
+    for (let k = i + 1; k < order.length && !all.has(order[k]); k++) if (made(k)) parts.push(k)
+    const full = parts.filter((k) => HAS_TEXT.test(serialize(paras[k].node)))
+    return paras[(full.length ? full : parts).at(side === 'start' ? 0 : -1)!].node
+  }
   /** the paragraphs of the file, and the ends of these bookmarks in them */
   const file: number[] = []
   const ends = new Map<string, { at: number; node: RNode }>()
@@ -5001,7 +5029,7 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
       if (now.get(key)?.[side] !== undefined) continue
       let i = gone.at
       while (i >= start.at && i <= end.at && !place.has(file[i])) i += by
-      const p = i >= start.at && i <= end.at ? place.get(file[i]) : undefined
+      const p = i >= start.at && i <= end.at ? placeOf(file[i], side) : undefined
       if (!p) break
       const mark = { ...gone.node }
       p.c.splice(side === 'start' ? p.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1 : p.c.length, 0, mark)
@@ -5013,7 +5041,7 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
   const ranges = rangesIn(text)
   const some = put.filter(({ key, list, mark }) => {
     const { start = 0, end = 0 } = ranges.get(key) ?? {}
-    const has = /<(?:[\w.-]+:)?(?:t|sym|drawing|pict|object)(?=[\s>/])/.test(text.slice(start, end))
+    const has = HAS_TEXT.test(text.slice(start, end))
     if (!has) list.splice(list.indexOf(mark), 1)
     return has
   })

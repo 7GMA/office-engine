@@ -7,6 +7,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
 import { ZipArchive } from '../src/core/zip'
+import type { Paragraph } from '../src/core/docx/types'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opBackspace, opDelete, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
@@ -92,6 +93,10 @@ const SPLIT: Case[] = [
   ['Enter in an empty paragraph', p(S() + E()), [enter('0', 0)], { x: '' }],
   ['Enter before one of no text', p(r('ab') + S() + E() + r('cd', BOLD)), [enter('0', 2)], { x: '' }],
   ['a bookmark over two paragraphs: Enter in the first', OVER, [enter('0', 3)], { x: 'b/c/de' }],
+  ['its text in the first deleted', OVER, [cut('0', 2, '0', 4)], { x: '/de' }],
+  ['a part of it deleted', OVER, [cut('0', 1, '0', 3)], { x: 'c/de' }],
+  ['its text in the first replaced', OVER, [type('0', 2, 'Q', 4)], { x: 'Q/de' }],
+  ['all of the first paragraph deleted', OVER, [cut('0', 0, '0', 4)], { x: '/de' }],
   ['Enter after its end in the second', OVER, [enter('1', 3)], { x: 'bc/de' }],
   ['one in another', p(S('o', 1) + r('one ') + S('i', 2) + r('two', BOLD) + E(2) + r(' three') + E(1)), [enter('0', 4)], { o: 'one /two three', i: 'two' }],
   ['a joined paragraph cut', p(r('A ')) + SEE, [back('1'), enter('0', 6)], { x: 'rules' }],
@@ -108,6 +113,12 @@ const ROWS: Case[] = [
   ['the row with the start', table(p(r('a')), p(S() + r('b')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.1.0.0')], { x: 'c' }],
   ['the row with the end', table(p(r('a')), p(S() + r('b')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.2.0.0')], { x: 'b' }],
   ['both, a row between them stays', table(p(r('a')), p(S() + r('b')), p(r('m')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.1.0.0'), op('delRow', '0.2.0.0')], { x: 'm' }, [op('delRow', '0.1.0.0'), op('delRow', '0.3.0.0')]],
+  // (the text that is left is more than one paragraph: the end goes to the last of them)
+  ['the row with the end, Enter in the text left', table(p(r('a')), p(S() + r('def')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.2.0.0'), enter('0.1.0.0', 2)], { x: 'de/f' }],
+  ['Enter first, then the row', table(p(r('a')), p(S() + r('def')), p(r('c') + E()), p(r('d'))), [enter('0.1.0.0', 2), op('delRow', '0.2.0.0')], { x: 'de/f' }],
+  ['the row with the end, Enter before the text left', table(p(r('a')), p(S() + r('def')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.2.0.0'), enter('0.1.0.0', 0)], { x: 'def' }],
+  ['the row with the end, lines put in the text left', table(p(r('a')), p(S() + r('def')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.2.0.0'), lines('0.1.0.0', 1)], { x: 'da/b/cef' }],
+  ['the row with the start, Enter in the text left', table(p(r('a')), p(S() + r('bc')), p(r('def') + E()), p(r('d'))), [op('delRow', '0.1.0.0'), enter('0.1.0.0', 1)], { x: 'd/ef' }, [op('delRow', '0.1.0.0'), enter('0.2.0.0', 1)]],
   ['the row with all of it', table(p(r('a')), HEAD, p(r('d'))), [op('delRow', '0.1.0.0')], {}],
   ['all its rows', table(p(r('a')), p(S() + r('b')), p(r('c') + E()), p(r('d'))), [op('delRow', '0.1.0.0'), op('delRow', '0.1.0.0')], {}, [op('delRow', '0.1.0.0'), op('delRow', '0.2.0.0')]],
   ['the start in the table, the end after it', table(p(r('a')), p(S() + r('b'))) + p(r('c') + E() + r(' d')), [op('delRow', '0.1.0.0')], { x: 'c' }],
@@ -167,6 +178,15 @@ async function room(body: string, people: number) {
   await same()
   return { all, same, end: () => all.forEach((d) => d.collab.close()) }
 }
+
+test('the part with the beginning has the number of its paragraph too: an editor that knows no parts reads that', async () => {
+  for (const [at, first, second] of [[0, [], ['1', '1:-']], [6, ['1', '1:-0.5'], ['1:0.5-']]] as const) {
+    const d = await load(await bareDocx(HEAD))
+    enter('0', at)(d)
+    await d.settle()
+    expect((d.st.blocks as Paragraph[]).map((b) => b.orig?.map(String))).toEqual([[...first], [...second]])
+  }
+})
 
 describe('two people at once', () => {
   const PAIR = p(S('a', 1) + r('abc') + E(1) + S('b', 2) + r('def', BOLD) + E(2)) + p(r('end'))

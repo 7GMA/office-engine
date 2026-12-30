@@ -134,6 +134,7 @@ export type SrcRef = [pid: number, run: number, obj?: number]
  * The marks between the runs of paragraph `pid` of the file: all of them (the number), or those between two places in it,
  * as `pid:from-to`. A place is a number of runs before it, and a half is in the run after those: `12:-3` is what stands in
  * paragraph 12 before its fourth run, `12:3.5-` what stands after a cut in that run.
+ * The part with the beginning stands behind the number of its paragraph (`12`, `12:-3`): an editor that knows no parts reads that.
  */
 export type Carried = number | string
 

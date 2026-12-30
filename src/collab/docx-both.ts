@@ -8,7 +8,7 @@
  * between them. What both left stays, what one of them took out is gone, what each put stands at its place: the same
  * whichever comes first.
  */
-import { carriedApart } from '../core/docx/carried'
+import { carriedApart, carriedParts } from '../core/docx/carried'
 import type { Block, Carried, Inline, Paragraph } from '../core/docx/types'
 import type { Moved } from '../react/docx/DocxEditor'
 import { paraEdit, type ParaEdit } from '../react/docx/merge'
@@ -437,7 +437,7 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
   const said: [number, Carried][] = []
   for (const { of } of [...out.filter((m) => !m.start), ...out, ...last.starts, ...(last === A ? B : A).starts])
     if (isPara(of))
-      for (const id of carried(of)) {
+      for (const id of carriedParts(carried(of))) {
         const k = home.get(id as number) ?? home.get(of.pid!)
         if (k === undefined) continue
         said.push([k, id])

@@ -8,7 +8,7 @@
  * is there (with its id, its style) as long as its start is, and holds the text from there to the next start.
  */
 import { markedAs } from '../../core/docx/spec'
-import { carriedApart } from '../../core/docx/carried'
+import { carriedApart, carriedParts } from '../../core/docx/carried'
 import type { Carried, Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { bothParas, bothRuns, givenPara, givenRuns, isGiven } from './given'
 import { endAlike, normalize, plen, runsText, sliceRuns, textDiff, type RRun } from '../edit/rich'
@@ -576,7 +576,7 @@ function finish(rows: Row[], ids: number[], into: number[], A: Side, B: Side): P
   const said: [number, Carried][] = []
   // (one that came back has its own again)
   for (const p of [...rows.filter((r) => r.made), ...rows].map((r) => r.p).concat(A.text ? [] : A.next, B.text ? [] : B.next))
-    for (const id of carried(p)) {
+    for (const id of carriedParts(carried(p))) {
       let k = home.get(id as number) ?? at.get(p) ?? home.get(p.pid!)
       if (k === undefined) continue
       // (a part after a page break is of the paragraph before it)

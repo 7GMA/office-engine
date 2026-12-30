@@ -10,27 +10,39 @@ interface Span {
   pid: number
   from: number
   to: number
+  /** all of them, said by the number alone */
+  plain?: boolean
 }
 
 const read = (c: Carried): Span | undefined => {
-  if (typeof c === 'number') return { pid: c, from: -Infinity, to: Infinity }
+  if (typeof c === 'number') return { pid: c, from: -Infinity, to: Infinity, plain: true }
   const m = /^(\d+):(\d+(?:\.5)?)?-(\d+(?:\.5)?)?$/.exec(c)
   return m ? { pid: +m[1], from: m[2] ? +m[2] : -Infinity, to: m[3] ? +m[3] : Infinity } : undefined
 }
-const part = ({ pid, from, to }: Span): Carried => `${pid}:${from === -Infinity ? '' : from}-${to === Infinity ? '' : to}`
+/**
+ * How a part is said: the one with the beginning has the number before it, which a copy of a room that knows no parts reads
+ * (all the marks are there for it). For one that knows them the part counts.
+ */
+const said = ({ pid, from, to, plain }: Span): Carried[] => (plain ? [pid] : [...(from === -Infinity ? [pid] : []), `${pid}:${from === -Infinity ? '' : from}-${to === Infinity ? '' : to}`])
 const all = (s: Span) => s.from === -Infinity && s.to === Infinity
 const isPart = (c: Carried) => typeof c !== 'number'
 
 /** the paragraph of the file whose marks `c` are */
 export const carriedPid = (c: Carried): number | undefined => read(c)?.pid
 
+/** `list` without the numbers that belong to the part right behind them (see `said`): any other is all of its paragraph */
+export const carriedParts = (list: Carried[]): Carried[] => list.filter((c, i) => isPart(c) || !String(list[i + 1]).startsWith(`${c}:-`))
+const spansOf = (list: Carried[]) => carriedParts(list).flatMap((c) => read(c) ?? [])
+
 /** `list` with each thing once: two parts that meet are one */
 export function carriedOnce(list: Carried[]): Carried[] {
   const once = [...new Set(list)]
-  if (once.length < 2 || !once.some(isPart)) return once
+  return once.length < 2 || !once.some(isPart) ? once : united(spansOf(list))
+}
+
+function united(spans: Span[]): Carried[] {
   const out: Carried[] = []
   const done = new Set<number>()
-  const spans = once.flatMap((c) => read(c) ?? [])
   for (const { pid } of spans) {
     if (done.has(pid)) continue
     done.add(pid)
@@ -42,7 +54,7 @@ export function carriedOnce(list: Carried[]): Carried[] {
       else joined.push({ ...s })
     }
     // (moved whole to another paragraph it is a part still: a number is looked for with the paragraph of that id)
-    out.push(...joined.map((s) => (all(s) && mine.length > 1 ? pid : part(s))))
+    out.push(...joined.flatMap((s) => (all(s) && mine.length > 1 ? [pid] : said(s))))
   }
   return out
 }
@@ -50,32 +62,29 @@ export function carriedOnce(list: Carried[]): Carried[] {
 /** `list` with the place each of its paragraphs is cut at given by `cut`: what is before it, and what is after it. Infinity: all is before, -Infinity: all is after */
 export function carriedCut(list: Carried[], cut: (pid: number) => number): [Carried[], Carried[]] {
   const out: [Carried[], Carried[]] = [[], []]
-  for (const c of list) {
-    const s = read(c)
-    if (!s) continue
+  for (const s of spansOf(list)) {
     const at = cut(s.pid)
-    if (at >= s.to) out[0].push(c)
-    else if (at <= s.from) out[1].push(part(s))
-    else out[0].push(part({ ...s, to: at })), out[1].push(part({ ...s, from: at }))
+    if (at >= s.to) out[0].push(...said(s))
+    // (moved whole to another paragraph: a part still, see `carriedOnce`)
+    else if (at <= s.from) out[1].push(...said({ ...s, plain: false }))
+    else out[0].push(...said({ ...s, to: at, plain: false })), out[1].push(...said({ ...s, from: at, plain: false }))
   }
   return out
 }
 
 /** `list` without what is in `given` */
 export function carriedLess(list: Carried[], given: Carried[]): Carried[] {
-  const cut = given.flatMap((c) => read(c) ?? [])
-  return list.flatMap((c) => {
-    const s = read(c)
-    if (!s) return []
+  const cut = spansOf(given)
+  return spansOf(list).flatMap((s) => {
     const less = cut.filter((x) => x.pid === s.pid && x.from < s.to && x.to > s.from).sort((a, b) => a.from - b.from)
-    if (!less.length) return [c]
+    if (!less.length) return said(s)
     const out: Carried[] = []
     let { from } = s
     for (const x of less) {
-      if (x.from > from) out.push(part({ ...s, from, to: x.from }))
+      if (x.from > from) out.push(...said({ ...s, from, to: x.from, plain: false }))
       from = Math.max(from, x.to)
     }
-    return from < s.to ? [...out, part({ ...s, from })] : out
+    return from < s.to ? [...out, ...said({ ...s, from, plain: false })] : out
   })
 }
 
@@ -116,7 +125,7 @@ export function carriedApart(has: Carried[][], said: [at: number, what: Carried]
   const out = has.map((l) => l.filter((c) => !cut.has(carriedPid(c)!)))
   for (const pid of cut) {
     const mine = said.filter(([, c]) => carriedPid(c) === pid)
-    const all = carriedOnce(mine.map(([, c]) => c))
+    const all = united(mine.flatMap(([, c]) => read(c) ?? []))
     const places = [...new Set(mine.map(([k]) => k))].sort((a, b) => a - b)
     const texts = places.map((k) => ({ k, src: carriedFrom(runs(k)).filter((s) => s[0] === pid) })).filter((t) => t.src.length)
     let rest = all
@@ -135,7 +144,7 @@ export function carriedApart(has: Carried[][], said: [at: number, what: Carried]
  * with what follows, an end with what is before it, and what has nothing in it with what follows.
  */
 export function carriedMarks<M extends { at: number; start: boolean; key?: string }>(marks: M[], parts: Carried[]): M[] {
-  const spans = parts.flatMap((c) => read(c) ?? [])
+  const spans = spansOf(parts)
   if (spans.some(all)) return marks
   const after = (m: M, i: number, place: number) =>
     m.at > place || (m.at === place && (m.start || (m.key !== undefined && marks.slice(0, i).some((x) => x.start && x.at === place && x.key === m.key))))
