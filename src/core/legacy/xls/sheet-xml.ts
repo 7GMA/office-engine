@@ -14,6 +14,8 @@ export interface SheetOut {
   selected: boolean
   /** formulas without a computed value were written */
   uncached?: boolean
+  /** it has formulas */
+  formulas?: boolean
 }
 
 /** XLSX string escaping: control characters as _xHHHH_ (and a literal "_xHHHH_" kept as text) */
@@ -40,8 +42,9 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
   const b8 = env.biff === 8
   const maxCol = MAX_COL - 1
   let uncached = false
+  let formulas = false
   const xml = writeSheet()
-  return { xml, links, notes: m.notes, selected: window2 !== undefined && !!(window2 & 0x200), uncached }
+  return { xml, links, notes: m.notes, selected: window2 !== undefined && !!(window2 & 0x200), uncached, formulas }
 
   /** the AutoFilter over `ref`, with what its columns ask */
   function filterXml(ref: string): string {
@@ -121,6 +124,7 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       case FORMULA: {
         const f = v as FormulaCell
         const { text, array } = formulaOf(f, r, c)
+        if (text !== undefined) formulas = true
         const fx = text === undefined ? '' : array ? `<f t="array" ref="${array}">${escText(text)}</f>` : `<f>${escText(text)}</f>`
         switch (f.kind) {
           case 0:

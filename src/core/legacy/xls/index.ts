@@ -61,10 +61,21 @@ const uriText = (t: string) => t.replace(/[\s"<>{}|^`]/g, (ch) => '%' + ch.charC
 /** Excel sheet names: no []:*?/\, at most 31 characters, unique */
 const sheetName = (name: string, used: Set<string>) => smlSheetName(name, used, true)
 
+/**
+ * The calculation engine from which the results in a file are kept ([MS-XLS] 2.4.215: a program computes all formulas
+ * of a file whose engine is older than its own). 114210 is that of the specification's example, of an Excel that wrote
+ * .xls as its own format. Older Excel writes the results it computed, but other programs write an old number over
+ * results they did not compute (LibreOffice: 101716, and 0 for a text). Where a result cannot be computed here, the
+ * file's stays in any case.
+ */
+const KEPT_RECALC_ID = 114210
+
 class XlsBook {
   biff: 5 | 8 = 8
   text8: (b: Uint8Array) => string = codepageDecoder(1252)
   date1904 = false
+  /** the calculation engine that last computed the file (RECALCID): none in a file of Excel 97 or before */
+  private recalcId?: number
   fonts: Font[] = []
   xfs: Xf[] = []
   formats = new Map<number, string>()
@@ -144,6 +155,9 @@ class XlsBook {
           return
         case R.CODEPAGE:
           if (n >= 2) this.text8 = codepageDecoder(dv.getUint16(o, true))
+          break
+        case R.RECALCID:
+          if (n >= 8) this.recalcId = dv.getUint32(o + 4, true)
           break
         case R.DATEMODE:
           this.date1904 = n >= 2 && dv.getUint16(o, true) === 1
@@ -470,8 +484,8 @@ class XlsBook {
       firstSheet: first > 0 && !states[first] ? first : undefined,
       date1904: this.date1904,
       definedNames: this.definedNames(formulas),
-      // formulas the file has no results for: Excel computes them on load
-      fullCalcOnLoad: outs.some((o) => o.uncached),
+      // formulas the file has no results for, or results Excel would not take as they are: computed on load
+      fullCalcOnLoad: outs.some((o) => o.uncached) || ((this.recalcId ?? 0) < KEPT_RECALC_ID && outs.some((o) => o.formulas)),
     })
   }
 
