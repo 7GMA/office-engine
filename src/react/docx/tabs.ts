@@ -226,6 +226,9 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
   const right = width - indR
   const most = !plain || cs.direction === 'rtl' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
+  // (in PowerPoint the text at a right, centre or decimal stop past a slide's box ends at the box's edge, on its line;
+  // where lines do not wrap, the box goes as far as the stop)
+  const clamps = !doc && !pel.closest('.de-nowrap')
   /** how far to the right of where the line has it the text stands since the last tab */
   let shift = 0
   /** what the tab's gap is so far */
@@ -248,7 +251,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         return { x, stop: { pos: abs === 'center' ? (a + b) / 2 : abs === 'right' ? b : a, a: abs } as Stop, leader: undefined }
       }
       // the next stop set; past the last one, the next default stop (they count from the text margin)
-      const set = stops.find((s) => s.pos > x + 0.5)
+      let set = stops.find((s) => s.pos > x + 0.5)
+      if (set && clamps && set.a !== 'left' && set.pos > right + 0.5) set = { ...set, pos: right, a: 'right' }
       // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
       const stop: Stop = x < indL - 0.5 && !(set && set.pos <= indL + 0.5) ? { pos: indL, a: 'left' } : (set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' })
       return { x, stop, leader: stop.ld }
