@@ -55,7 +55,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
-import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
+import { cellAlign, cellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
@@ -1788,9 +1788,7 @@ function LinkCard(props: {
 }
 
 /** each side of a cell with the padding on it */
-const PADS = [['borderTop', 'paddingTop'], ['borderBottom', 'paddingBottom'], ['borderLeft', 'paddingLeft'], ['borderRight', 'paddingRight']] as const
-/** the padding of a side of a cell's box: its format's (an indent), else `.de-cell`'s own */
-const padding = (css: Record<string, string | number>, side: Side, pad: string) => parseFloat(String(css[pad] ?? (side === 'borderTop' ? 0 : side === 'borderBottom' ? 1 : 3)))
+const PADS = [['borderTop', 'paddingTop', 'top'], ['borderBottom', 'paddingBottom', 'bottom'], ['borderLeft', 'paddingLeft', 'left'], ['borderRight', 'paddingRight', 'right']] as const
 
 /** what a format gives a cell's box, found once a format: a scroll draws thousands of boxes */
 const BOXES = new WeakMap<object, CSSProperties>()
@@ -1804,10 +1802,8 @@ function boxOf(css: Record<string, string | number>): CSSProperties {
     const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
-    for (const [side, pad] of PADS) {
-      const b = parseBorder(css[side])
-      if (b) rest[pad] = padding(css, side, pad) + b.w
-    }
+    const pads = cellPads(css)
+    for (const [side, pad, at] of PADS) if (parseBorder(css[side])) rest[pad] = pads[at]
     BOXES.set(css, (box = rest as CSSProperties))
   }
   return box
@@ -2799,6 +2795,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
       const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
+      // the box the text is drawn in, and the columns it may be seen over (`textrun.ts`: the PDF and the web page too)
+      const pads = cellPads(css)
+      const place = textPlace(c, css, kind, taken ? undefined : room, (cc) => styles[styleAt(r, cc)])
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       let times = 1
       // text runs over neighbours as it is seen, and they are next to each other as the sheet counts them: offsets as
@@ -2806,9 +2805,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const seen = (a: number, w = 0) => (s.rtl ? -a - w : a)
       if (text && !look?.hide && fills(css) && !fitted?.squeeze && !(fill && text === raw)) {
         const x = colAxis.pos(c)
-        const span = room && !taken && mayRunOver(css, kind) && room.right > c ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)], 'fillText') + 1) - x : cw
-        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
-        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const span = place.across === 'fillText' ? colAxis.pos(place.end + 1) - x : cw
+        const padL = pads.left + taken
+        const padR = pads.right
         const tw = textW()
         times = fillTimes(tw, span - padL - padR)
         if (span > cw) {
@@ -2820,23 +2819,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if ((c < cc0 && lo + b - a <= colAxis.pos(cc0)) || (c > cc1 && x >= colAxis.pos(cc1 + 1))) return null
           over = { clipPath: `inset(0 ${cell + cw - from - span}px 0 ${from - cell}px)`, shift: from - cell }
           if (s.gridLines)
-            for (const cc of crossedColumns(c, room!.right, lo, lo + b - a, (i) => colAxis.pos(i))) {
+            for (const cc of crossedColumns(c, place.right, lo, lo + b - a, (i) => colAxis.pos(i))) {
               let rows = crossed.get(cc - 1)
               if (!rows) crossed.set(cc - 1, (rows = new Set()))
               rows.add(r)
             }
         }
-      } else if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
+      } else if (text && !look?.hide && (place.left < c || place.right > c)) {
         const x = colAxis.pos(c)
-        const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
-        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
-        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const span = place.across ? colAxis.pos(place.end + 1) - x : cw
+        const { left: padL, right: padR } = pads
         const tw = textW()
         if (tw > cw - padL - padR + 0.5 || span > cw) {
           const cell = seen(x, cw)
           const from = seen(x, span)
-          const x0 = colAxis.pos(room.left)
-          const x1 = colAxis.pos(room.right + 1)
+          const x0 = colAxis.pos(place.left)
+          const x1 = colAxis.pos(place.right + 1)
           // (where the flex box puts the text)
           const at = from + textStart(span > cw ? 'center' : justify === 'flex-end' ? 'right' : justify === 'center' ? 'center' : 'left', span, tw, padL, padR)
           const lo = seen(at, tw)
@@ -2845,7 +2843,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const edge = seen(x0, x1 - x0)
           over = { clipPath: `inset(0 ${cell + cw - edge - (x1 - x0)}px 0 ${edge - cell}px)`, shift: from + span / 2 - cell - cw / 2 }
           if (s.gridLines)
-            for (const cc of crossedColumns(room.left, room.right, lo, lo + tw, (i) => colAxis.pos(i))) {
+            for (const cc of crossedColumns(place.left, place.right, lo, lo + tw, (i) => colAxis.pos(i))) {
               let rows = crossed.get(cc - 1)
               if (!rows) crossed.set(cc - 1, (rows = new Set()))
               rows.add(r)
@@ -2866,7 +2864,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         direction: rtl ? 'rtl' : css.direction ? 'ltr' : undefined,
       }
       if (color) style.color = cssColor(color)
-      if (taken) style.paddingLeft = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
+      if (taken) style.paddingLeft = pads.left + taken
       // (a word wider than its cell breaks, as on the printed page)
       if (whiteSpace) Object.assign(style, { whiteSpace, overflowWrap: 'break-word' })
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
@@ -2882,17 +2880,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (fitted?.squeeze) shrink = { ...scaled(`scaleX(${fitted.squeeze})`), whiteSpace: 'pre' }
       else if (shrinkToFit && text && !rot && !whiteSpace) {
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
-        if (w > cw - 6 - taken) shrink = scaled(`scale(${Math.max(0.2, (cw - 6 - taken) / w)})`)
+        const by = shrinkBy(w, cw - pads.left - pads.right - taken)
+        if (by < 1) shrink = scaled(`scale(${by})`)
       }
       // vertical Justify and Distributed: wrapped lines over the whole height of the cell (not a text of several sizes,
       // whose lines differ in height)
       let spreadLines: CSSProperties | undefined
       if (text && css.valignSpread && whiteSpace && !look?.hide && !runs?.some((p) => runCss(p)?.fontSize !== undefined)) {
         const line = fontPx(css.fontSize, basePx) * 1.2
-        const border = (side: Side) => parseBorder(css[side])?.w ?? 0
-        const inner = cw - padding(css, 'borderLeft', 'paddingLeft') - border('borderLeft') - padding(css, 'borderRight', 'paddingRight') - border('borderRight') - taken
+        const inner = cw - pads.left - pads.right - taken
         const [high] = wrapHeights([{ text, css, width: inner, parts: runs?.map((p) => ({ t: p.t, css: runCss(p) })) }], meta.baseFont as Record<string, string>, basePx)
-        const pitch = spreadPitch(ch - padding(css, 'borderTop', 'paddingTop') - border('borderTop') - padding(css, 'borderBottom', 'paddingBottom') - border('borderBottom'), line, Math.round((high - 1) / line))
+        const pitch = spreadPitch(ch - pads.top - pads.bottom, line, Math.round((high - 1) / line))
         // (a line box puts half of what it has over the text above it, half below: taken off the first and the last)
         if (pitch !== undefined) spreadLines = { lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }
       }

@@ -32,7 +32,7 @@ import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, print
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
-import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, spreadPitch, stopsOf, textRoom, textStart, type Span } from './textrun'
+import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
@@ -1283,10 +1283,10 @@ export class SheetDrawer {
         }
         // centred across the selection: over this cell and the empty ones after it set the same way
         // (and one repeated over them: "Fill")
-        const across = centersAcross(css, cell[3]) ? 'centerAcross' : isFill(css) && mayRunOver(css, cell[3]) ? 'fillText' : undefined
-        const span = across ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)], across) + 1) - X(c) : undefined
         // (text beside an icon stays in the room the icon leaves)
         const inset = own ? this.inset(key(r, c)) : 0
+        const place = textPlace(c, css, cell[3], inset ? undefined : { left, right }, (cc) => this.styles[styleAt(cc, row)])
+        const span = place.across ? X(place.end + 1) - X(c) : undefined
         // (the box of the text, and the room it may run over: a text centred across starts at the left of all of them)
         const room0 = at(X(left), X(right + 1) - X(left))
         const { items, reach } = await this.cellText(cell, css, at(X(c), Math.max(w, span ?? w)) + inset, y, w - inset, h, inset ? null : { x0: room0, x1: room0 + X(right + 1) - X(left) }, covers, span)
@@ -1607,7 +1607,7 @@ export class SheetDrawer {
     }
     const shrunk = !!css.shrinkToFit && laid.width > inner && inner > 0
     if (shrunk) {
-      factor = Math.max(0.2, inner / laid.width)
+      factor = shrinkBy(laid.width, inner)
       laid = await layoutParagraphs(this.opts.fonts, paras(factor, 'left'), 1e6, { wrap: false, onMissing })
     }
     const tw = laid.width * squeeze

@@ -7,6 +7,7 @@
  * its own way.
  */
 import { RTL } from '../bidi'
+import { parseBorder } from './borders'
 import { MAX_COL } from './limits'
 import type { CellCss, CellOut, Merge } from './types'
 
@@ -115,6 +116,42 @@ export function acrossEnd(c: number, last: number, style: (c: number) => CellCss
   let end = c
   while (end < last && end - c < MAX_ACROSS && style(end + 1)?.[set]) end++
   return end
+}
+
+/** where a cell's line of text is seen (`textPlace`) */
+export interface TextPlace {
+  /** the first and the last column it may be seen over */
+  left: number
+  right: number
+  /** it is centred across, or repeated over ("Fill"), its cell and those up to column `end` */
+  end: number
+  across?: 'centerAcross' | 'fillText'
+}
+
+/**
+ * The one rule of the grid, the PDF and the web page for the columns the text of column `c` is seen over. `room`: the
+ * columns it may run over (`textRoom`; undefined: a merged cell, or one with an icon, whose text stays in its cell).
+ * `style`: the format of another column of the row. A number, a wrapped, turned or shrunk text stays in its cell too.
+ */
+export function textPlace(c: number, css: CellCss | undefined, kind: number, room: { left: number; right: number } | undefined, style: (c: number) => CellCss | undefined): TextPlace {
+  if (!room || !mayRunOver(css, kind)) return { left: c, right: c, end: c }
+  const across = css?.centerAcross ? 'centerAcross' : fills(css) ? 'fillText' : undefined
+  const end = across ? acrossEnd(c, room.right, style, across) : c
+  // (the copies of a "Fill" are never past the cells set to it)
+  return across === 'fillText' ? { left: c, right: end, end, across } : { left: room.left, right: room.right, end, across }
+}
+
+/** how much smaller a text `text` px wide is set to fit `room` px ("Shrink to fit"); 1: as it is */
+export const shrinkBy = (text: number, room: number): number => (text > room && room > 0 ? Math.max(0.2, room / text) : 1)
+
+/**
+ * The px a cell's box keeps free of its text at each side: the padding (more of it is an indent) and the width of the
+ * cell's own borders. The grid draws a cell's text and measures it for its row's height in the same box.
+ */
+export function cellPads(css: CellCss | undefined): { top: number; right: number; bottom: number; left: number } {
+  const side = (pad: 'paddingTop' | 'paddingRight' | 'paddingBottom' | 'paddingLeft', border: 'borderTop' | 'borderRight' | 'borderBottom' | 'borderLeft', own: number) =>
+    parseFloat(String(css?.[pad] ?? own)) + (parseBorder(css?.[border])?.w ?? 0)
+  return { top: side('paddingTop', 'borderTop', 0), right: side('paddingRight', 'borderRight', 3), bottom: side('paddingBottom', 'borderBottom', 1), left: side('paddingLeft', 'borderLeft', 3) }
 }
 
 /**
