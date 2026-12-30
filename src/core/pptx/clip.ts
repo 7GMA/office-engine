@@ -246,7 +246,9 @@ export function readableClip(x: unknown): x is ShapeClip {
   if (!obj(x) || x.v !== 1 || !Array.isArray(x.shapes) || !Array.isArray(x.parts) || !obj(x.rels) || !obj(x.ns)) return false
   const { shapes, parts, rels, ns } = x as unknown as ShapeClip
   if (shapes.length > MAX_CLIP_SHAPES || parts.length > MAX_PARTS || !Array.from(shapes).every((s) => typeof s === 'string')) return false
-  let bytes = shapes.reduce((n, s) => n + s.length, 0)
+  const { timing, effectsLeft, said } = x as unknown as ShapeClip
+  if ((timing !== undefined && typeof timing !== 'string') || (said !== undefined && typeof said !== 'string') || (effectsLeft !== undefined && typeof effectsLeft !== 'number')) return false
+  let bytes = shapes.reduce((n, s) => n + s.length, timing?.length ?? 0)
   for (const p of Array.from(parts)) {
     if (!obj(p) || typeof p.type !== 'string' || typeof p.name !== 'string' || !(p.data instanceof Uint8Array) || !Array.isArray(p.rels)) return false
     bytes += p.data.length

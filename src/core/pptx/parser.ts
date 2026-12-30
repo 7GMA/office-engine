@@ -30,6 +30,7 @@ import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
+import { paragraphsOf, retime } from './timing'
 import { dict, own } from '../dict'
 import { safeHref } from '../url'
 import { REL_NS } from '../ooxml'
@@ -1128,9 +1129,12 @@ export class PptxPresentation {
       shape.self = false
     }
     const had = serialize(kidsOf(txBody, 'p'))
+    const said = cell ? [] : paragraphsOf(shape)
     const keep = txBody.c.filter((c) => !(isNode(c) && local(c.q) === 'p'))
     txBody.c = [...keep, ...nodes]
     txBody.self = false
+    // (the animations name paragraphs by their numbers)
+    if (!cell) retime(curNodes, sid, said, paragraphsOf(shape))
     const read = size && !cell ? await this.slide(index) : undefined
     const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)

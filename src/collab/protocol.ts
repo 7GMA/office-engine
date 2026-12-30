@@ -277,7 +277,9 @@
  *   `A1:.A9`, `A2:A` and an optional parameter of LAMBDA are written as a file writes them, a name of LET that is a cell's
  *   address gets a `_`, and what Excel cannot read is a text; `-5:00` is typed as text. In a presentation, a connector
  *   duplicated with its shapes is joined to the copies, and one moved or resized without them lets go (a copy of before
- *   leaves its ends as they were); a first slide of a deck without any takes the title layout
+ *   leaves its ends as they were); a first slide of a deck without any takes the title layout. Pasted and duplicated
+ *   shapes bring their animations, and the paragraph numbers of the animations follow a text that is edited: a copy of
+ *   before writes neither (`PRec.timing` carries them when they are taken back)
  */
 export const OPS_REV = 126
 

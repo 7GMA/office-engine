@@ -15,7 +15,8 @@ import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
 import { throughGroup } from './group'
 import { rawItems } from './paras'
-import { letGo, rejoin, renumber, type IdMap } from './joins'
+import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
+import { addAnimations, animationsOf, retarget, saidOf, timingOf } from './timing'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -360,6 +361,13 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
     }
     relIdsIn(node, prefixes, ids)
   }
+  // the animations of the shapes go with them, and the sounds those play
+  const theirs = new Set<number>()
+  for (const s of shapes) idsIn(s, theirs)
+  const timing = timingOf(nodes)
+  const moving = animationsOf(timing, theirs)
+  if (moving.timing) relIdsIn(moving.timing, prefixes, ids)
+  const said = saidOf(timing, theirs)
   // a diagram's drawing is named by its data, not by the slide's shapes
   const rels = await pres.pkg.rels(path)
   for (const id of [...ids]) {
@@ -377,7 +385,38 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
     const { whole } = await relink(clone(node), prefixes, async (rid) => (short.has(rid) || !Object.hasOwn(held.rels, rid) ? undefined : rid))
     if (!whole) stays.push([i, idOf(node)!])
   }
-  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...(stays.length ? { stays } : {}) }
+  const animated = {
+    ...(moving.timing ? { timing: serialize([moving.timing]) } : {}),
+    ...(moving.left ? { effectsLeft: moving.left } : {}),
+    ...(said ? { said: markOf(said) } : {}),
+  }
+  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...animated, ...(stays.length ? { stays } : {}) }
+}
+
+const markOf = (text: string) => hexOf(hash128Bytes(new TextEncoder().encode(text)), 32)
+
+/** declares on `node`, written as `xml`, what its prefixes meant where it was copied; false when one means nothing here */
+function declareAs(node: RNode, xml: string, ns: Record<string, string>, there: Record<string, string>): boolean {
+  const own = new Set([...xml.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map((m) => m[1]))
+  const used = new Set([...xml.matchAll(/<\/?([\w.-]+):|\s([\w.-]+):[\w.-]+\s*=|\sRequires\s*=\s*["']([\w.-]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]))
+  let readable = true
+  for (const prefix of used) {
+    if (prefix === 'xmlns' || prefix === 'xml') continue
+    const uri = Object.hasOwn(ns, prefix) ? ns[prefix] : undefined
+    if (uri && uri !== there[prefix] && !new RegExp(`\\sxmlns:${prefix.replace(/\./g, '\\.')}\\s*=`).test(node.a)) setAttr(node, `xmlns:${prefix}`, uri)
+    else if (!uri && !there[prefix] && !own.has(prefix)) readable = false
+  }
+  return readable
+}
+
+/** notes the new shapes that got animations: a save drops those when the shape is not there (an undo of another's took it) */
+function noteAnimated(pres: PptxPresentation, path: string, timing: RNode, now: IdMap) {
+  const there = new Set(now.values())
+  walkOoxml(timing, (n) => {
+    const spid = Number(getAttr(n, 'spid'))
+    if (there.has(spid)) pres.note(path, `#${spid}`)
+    return false
+  })
 }
 
 const SHAPE_ELEMENT = /^(sp|cxnSp|pic|grpSp|graphicFrame|AlternateContent)$/
@@ -423,16 +462,7 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
     const node = parseRaw(xml).find(isNode)
     if (!node || !SHAPE_ELEMENT.test(local(node.q)) || !branches(node).length || !branches(node).every((b) => /^(sp|cxnSp|pic|grpSp|graphicFrame|contentPart)$/.test(local(b.q)))) continue
     // every prefix it is written in means there what it meant where it was copied
-    const own = new Set([...xml.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map((m) => m[1]))
-    const used = new Set([...xml.matchAll(/<\/?([\w.-]+):|\s([\w.-]+):[\w.-]+\s*=|\sRequires\s*=\s*["']([\w.-]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]))
-    let readable = true
-    for (const prefix of used) {
-      if (prefix === 'xmlns' || prefix === 'xml') continue
-      const uri = Object.hasOwn(clip.ns, prefix) ? clip.ns[prefix] : undefined
-      if (uri && uri !== there[prefix] && !new RegExp(`\\sxmlns:${prefix.replace(/\./g, '\\.')}\\s*=`).test(node.a)) setAttr(node, `xmlns:${prefix}`, uri)
-      else if (!uri && !there[prefix] && !own.has(prefix)) readable = false
-    }
-    if (!readable) continue
+    if (!declareAs(node, xml, clip.ns, there)) continue
 
     const prefixes = relPrefixes(`<x${root.a}>${serialize([node])}</x>`)
     const linked = await relink(node, prefixes, async (rid) => (await bring(rid))?.id)
@@ -443,13 +473,75 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
   if (shapes.length < clip.shapes.length) whole = false
 
   // ids of their own, those of what groups hold too; a connector stays joined to what came with it
-  rejoin(shapes, renumber(shapes, (n) => allocIds(nodes, want, n, taken)))
+  const now = renumber(shapes, (n) => allocIds(nodes, want, n, taken))
+  rejoin(shapes, now)
+  if (!(await pasteAnimations(pres, path, nodes, clip, now, taken, bring, there))) whole = false
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1e5, Math.min(1e5, v)) : 0)
   for (const s of shapes) for (const b of branches(s)) shift(b, num(op.dx), num(op.dy))
   const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
   tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
   tree.self = false
   return whole
+}
+
+/**
+ * Gives the pasted shapes (`now`: their ids, by those they had) their animations. A cut pasted back where it was finds
+ * them as they were, in their place in the order, and they are of the pasted shapes; else those the copy brought come
+ * after the slide's. False when some of them do not come.
+ */
+async function pasteAnimations(
+  pres: PptxPresentation,
+  path: string,
+  nodes: RChild[],
+  clip: ShapeClip,
+  now: IdMap,
+  taken: number[],
+  bring: (rid: string) => Promise<{ id: string } | undefined>,
+  there: Record<string, string>,
+): Promise<boolean> {
+  const was = new Set(now.keys())
+  const held = timingOf(nodes)
+  if (held && clip.said) {
+    // (the shapes are gone from this slide, and it says of them all that the copy was made with)
+    const present = new Set<number>()
+    for (const n of nodes) if (isNode(n)) idsIn(n, present)
+    const gone = new Set(taken.filter((id) => !present.has(id)))
+    if ([...was].every((id) => gone.has(id) || !saidOf(held, new Set([id]))) && markOf(saidOf(held, was)) === clip.said) {
+      retarget(held, now)
+      noteAnimated(pres, path, held, now)
+      return true
+    }
+  }
+  let all = !clip.effectsLeft
+  if (!clip.timing) return all
+  const xml = clip.timing
+  const node = wellFormed(xml) ? parseRaw(xml).find(isNode) : undefined
+  if (!node || local(node.q) !== 'timing' || !declareAs(node, xml, clip.ns, there)) return false
+  const carried = animationsOf(node, was)
+  if (carried.left) all = false
+  const timing = carried.timing
+  if (!timing) return all
+  // a sound that cannot be brought goes from its effect, which stays
+  const prefixes = relPrefixes(`<x${rootEl(nodes)!.a}>${serialize([timing])}</x>`)
+  const to = new Map<string, string>()
+  for (const rid of relIdsIn(timing, prefixes)) {
+    const got = await bring(rid)
+    if (got) to.set(rid, got.id)
+  }
+  const sounds = (n: RNode) => {
+    n.c = n.c.filter((c) => !(isNode(c) && local(c.q) === 'subTnLst' && [...relIdsIn(c, prefixes)].some((id) => !to.has(id))) || ((all = false), false))
+    for (const c of n.c) if (isNode(c)) sounds(c)
+  }
+  sounds(timing)
+  const linked = await relink(timing, prefixes, async (rid) => to.get(rid))
+  if (!linked.whole) all = false
+  retarget(timing, now)
+  addAnimations(nodes, timing)
+  const made = timingOf(nodes)!
+  // (the namespaces declared for what came, on the slide's own element)
+  for (const m of timing.a.matchAll(/\s(xmlns:[\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (getAttr(made, m[1]) === undefined) setAttr(made, m[1], m[2] ?? m[3])
+  noteAnimated(pres, path, made, now)
+  return all
 }
 
 /** gives each of `items` its part of `total`, in proportion to what its `attr` says now: they add up to it exactly */
@@ -1059,6 +1151,13 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
       }
     }
     rejoin(copies, copied)
+    // and their animations, all copied together
+    const moving = animationsOf(timingOf(nodes), new Set(copied.keys()))
+    if (moving.timing) {
+      retarget(moving.timing, copied)
+      addAnimations(nodes, moving.timing)
+      noteAnimated(pres, path, timingOf(nodes)!, copied)
+    }
     letGo([...moved], (s) => changed.has(s))
   }, written)
   // (said to who pasted: what they copied is not all there)

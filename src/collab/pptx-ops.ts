@@ -25,6 +25,8 @@ export interface PRec {
   bg?: { before: string | null; after: string | null }
   /** the part of the slide's layout */
   layout?: { before: string | null; after: string | null }
+  /** the slide's animations (`p:timing`): a paste, a duplication and the paragraphs of a text change them */
+  timing?: { before: string | null; after: string | null }
 }
 
 /**
@@ -88,7 +90,8 @@ export function readableRec(x: unknown): x is PRec {
     (!r.cells || list(r.cells, (c) => Array.isArray(c) && str(c[0]) && idx(c[1]) && idx(c[2]) && str(c[3]) && str(c[4]))) &&
     (!r.order || sides(r.order, (l) => list(l, str))) &&
     (!r.bg || sides(r.bg, strOrNull)) &&
-    (!r.layout || sides(r.layout, strOrNull))
+    (!r.layout || sides(r.layout, strOrNull)) &&
+    (!r.timing || sides(r.timing, strOrNull))
   )
 }
 

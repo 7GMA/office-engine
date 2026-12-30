@@ -12,6 +12,7 @@ import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
 import { isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, walkOoxml, type RChild, type RNode } from '../core/raw'
 import { jumps, readableRec, type POp, type PRec } from './pptx-ops'
+import { paragraphsOf, placeTiming, retime, timingOf } from '../core/pptx/timing'
 
 /** a slide taken apart into what operations change one by one */
 interface Frame {
@@ -23,6 +24,8 @@ interface Frame {
   bg: string | null
   /** the part of the slide's layout */
   layout: string | null
+  /** `p:timing` as XML (null: the slide has none) */
+  timing: string | null
 }
 
 interface Pair<T> {
@@ -54,6 +57,7 @@ interface Rec {
   order?: Pair<string[]>
   bg?: Pair<string | null>
   layout?: Pair<string | null>
+  timing?: Pair<string | null>
   /** how many slide list operations there were when it was made (see `epoch`) */
   epoch?: number
   /** what it noted as deleted from the slide (see `core/pptx/prune`): a rollback forgets it, an undo does not */
@@ -114,6 +118,10 @@ function recOf(x: PRec, id: number, op: string): Rec | undefined {
     rec.bg = { before: x.bg.before, after: x.bg.after }
   }
   if (x.layout) rec.layout = { before: x.layout.before, after: x.layout.after }
+  if (x.timing) {
+    if (!element(x.timing.before) || !element(x.timing.after)) return undefined
+    rec.timing = { before: x.timing.before, after: x.timing.after }
+  }
   return rec
 }
 
@@ -132,6 +140,7 @@ const wireOf = (r: Rec): PRec => ({
   ...(r.order ? { order: r.order } : {}),
   ...(r.bg ? { bg: r.bg } : {}),
   ...(r.layout ? { layout: r.layout } : {}),
+  ...(r.timing ? { timing: r.timing } : {}),
 })
 
 /** the `a:tbl` element inside a `graphicFrame` shape, if it holds a table */
@@ -178,6 +187,36 @@ function diffTableCells(key: string, beforeXml: string, afterXml: string): CellD
   return diffs.length && serialize(aRoot) === afterXml ? diffs : undefined
 }
 
+/**
+ * The animations go back with the shapes: all of them, when they are as the operation left them. Changed by others
+ * since, they stay, and only the paragraph numbers follow the texts that are put back.
+ */
+function restoreTiming(nodes: RChild[], rec: Rec, from: 'before' | 'after', to: 'before' | 'after', done: Set<string>) {
+  const timing = timingOf(nodes)
+  if (rec.timing && (timing ? serialize([timing]) : null) === rec.timing[from]) {
+    const root = rootEl(nodes)!
+    const back = rec.timing[to]
+    const node = back === null ? undefined : (parseRaw(back)[0] as RNode)
+    if (!timing) return node && placeTiming(nodes, node)
+    const swap = (n: RNode) => {
+      const i = n.c.indexOf(timing)
+      if (i >= 0) n.c.splice(i, 1, ...(node ? [node] : []))
+      else for (const c of n.c) if (isNode(c)) swap(c)
+    }
+    return swap(root)
+  }
+  const paras = (xml: string | null) => {
+    const shape = xml === null ? undefined : parseRaw(xml).find(isNode)
+    return shape && paragraphsOf(shape)
+  }
+  for (const key of done) {
+    const s = rec.shapes.get(key)
+    const was = s && paras(s[from])
+    const now = s && paras(s[to])
+    if (was && now) retime(nodes, Number(key.split('~')[0]), was, now)
+  }
+}
+
 /** an image part of the presentation, as an operation may name one (and nothing else of the package) */
 const MEDIA_RE = /^ppt\/media\/[^/]+$/
 
@@ -213,7 +252,8 @@ function frameOf(xml: string, layout: string | null): Frame {
     order.push(key)
   }
   const bg = kidOf(kidOf(rootEl(nodes), 'cSld'), 'bg')
-  return { shapes, order, bg: bg ? serialize(bg) : null, layout }
+  const timing = timingOf(nodes)
+  return { shapes, order, bg: bg ? serialize(bg) : null, layout, timing: timing ? serialize([timing]) : null }
 }
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
@@ -234,6 +274,7 @@ function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): 
   if (!sameList(a.order, b.order)) rec.order = { before: a.order, after: b.order }
   if (a.bg !== b.bg) rec.bg = { before: a.bg, after: b.bg }
   if (a.layout !== b.layout) rec.layout = { before: a.layout, after: b.layout }
+  if (a.timing !== b.timing) rec.timing = { before: a.timing, after: b.timing }
   return rec
 }
 
@@ -384,6 +425,7 @@ export class PptxCollabWorker {
         cSld.self = false
       }
     }
+    restoreTiming(nodes, rec, from, to, done)
     pres.pkg.setPart(rec.path, serialize(nodes))
     const layout = rec.layout?.[to]
     // (only to a layout of the deck: the record may come from the room)

@@ -97,7 +97,7 @@ export function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>(
 }
 
 /** `n` and every element below it, both branches of an `mc:AlternateContent` with them */
-function each(n: RNode, f: (x: RNode) => void) {
+export function each(n: RNode, f: (x: RNode) => void) {
   f(n)
   for (const c of n.c) if (isNode(c)) each(c, f)
 }
@@ -173,7 +173,7 @@ const delayOf = (group: RNode) => {
  * the place of did (on the click, after the previous one), and the groups after a group that went start as much
  * earlier as it took (the delay of the next one minus its own, as the file has them).
  */
-function keepSequences(timing: RNode): () => void {
+export function keepSequences(timing: RNode): () => void {
   const fixes: (() => void)[] = []
   each(timing, (seq) => {
     if (local(seq.q) !== 'seq') return
@@ -237,7 +237,7 @@ function pruneNode(n: RNode, gone: Set<number>, cut: (x: RNode) => void): boolea
 }
 
 /** `shape id:build group` of every effect there is */
-function builds(timing: RNode): Set<string> {
+export function builds(timing: RNode): Set<string> {
   const out = new Set<string>()
   each(timing, (n) => {
     const grp = local(n.q) === 'cTn' ? getAttr(n, 'grpId') : undefined
