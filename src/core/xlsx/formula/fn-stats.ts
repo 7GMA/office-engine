@@ -294,7 +294,7 @@ export const STATS: Record<string, FnDef> = {
     let n = 0
     const add = (v: Value) => v !== null && n++
     const t = tally(a, ev, add)
-    if (t === undefined) for (const x of a) x instanceof ArrayV && !x.cells ? (n += x.h * x.w) : visit(x, ev, add, () => n++)
+    if (t === undefined) for (const x of a) x instanceof ArrayV && !x.cells && !ev.blanks ? (n += x.h * x.w) : visit(x, ev, add, () => n++)
     return t ? t.filled : n
   }),
   COUNTBLANK: A(1, 1, ([x], ev) => {

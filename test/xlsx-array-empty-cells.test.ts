@@ -83,3 +83,16 @@ test('ranges, groups and results of a query count no empty cell, and an IFERROR 
   // (no error: the other value has no part in the result, its shape either)
   expect(at('ROWS(IFERROR(B1:B2,A1:A5))')).toEqual([[2]])
 })
+
+test('an empty cell a query gives stays empty in what is around it, in IFERROR and IF too', () => {
+  const at = on([['a', 1, 5], ['a', null, null], ['b', ERR.NA, 2], ['b', 3, null]])
+  const q = 'QUERY(A1:C4,"select A, B, C",0)'
+  // (as the cells get it: empty, not 0; with an error in the data and without)
+  const rest = [['a', 1, 5], ['a', null, null]]
+  expect(at(`IFERROR(${q},"e")`)).toEqual([...rest, ['b', 'e', 2], ['b', 3, null]])
+  expect(at('IFERROR(QUERY(A1:C2,"select A, B, C",0),"e")')).toEqual(rest)
+  expect(at(`IFNA(${q},"e")`)).toEqual([...rest, ['b', 'e', 2], ['b', 3, null]])
+  expect(at(`IF({TRUE;TRUE},QUERY(A1:C2,"select A, B, C",0))`)).toEqual(rest)
+  expect(at('COUNTA(SORT(QUERY(A1:C2,"select A, B, C",0)))')).toEqual([[4]])
+  expect(at('AVERAGE(IFERROR(QUERY(A1:C4,"select C",0),0))')).toEqual([[3.5]])
+})
