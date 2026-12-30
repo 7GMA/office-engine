@@ -870,10 +870,24 @@ function lastLine(runs: Inline[]): string {
 /** an empty line: a paragraph with nothing in it but its mark (not one whose text is deleted or hidden, nor one that holds a break or a picture) */
 const blankLine = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' && !r.tc && !r.s.vanish && !r.text.trim())
 
+/** what is behind code */
+const CODE_BOX = '#f3f3f3'
+
+/** how light a color looks, 0 to 1 */
+function lightness(color: string | undefined): number {
+  const m = /^#(..)(..)(..)$/.exec(color ?? '')
+  const [r, g, b] = m ? m.slice(1).map((x) => (parseInt(x, 16) / 255) ** 2.2) : [0, 0, 0]
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+/** whether text in this color is not read in the box of code (a contrast below 3) */
+const lostInCode = (color: string | undefined) => lightness(color) > 0.265
+/** whether the blue a browser gives a link is not read on this fill */
+const hidesLinks = (fill: string | undefined) => !!fill && lightness(fill) < 0.285
+
 const HTML_CSS =
   'body{max-width:48em;margin:2em auto;padding:0 1em;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222}' +
   'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:top}th{font-weight:inherit;text-align:start}img{max-width:100%;height:auto}' +
-  'code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f3f3f3;padding:0 .2em}pre{background:#f3f3f3;padding:.6em .8em;overflow:auto}pre code{padding:0}' +
+  `code{font-family:ui-monospace,Menlo,Consolas,monospace;background:${CODE_BOX};padding:0 .2em}pre{background:${CODE_BOX};padding:.6em .8em;overflow:auto}pre code{padding:0}` +
   'merror{border:0;background:none;color:#a33;font-family:ui-monospace,Menlo,Consolas,monospace}'
 
 /**
@@ -884,15 +898,19 @@ const HTML_CSS =
 export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean } = {}): string {
   blocks = shownBlocks(blocks)
   const back = cssColor(opts.back)
-  // The page's text was chosen for this color, and that of a cell, a paragraph, a run or a text box for the fill it
-  // has over it: these fills are written too (a page without a color has none of them). Text and links without a
-  // color of their own go by what is behind them; code keeps its light box.
-  const body = back ? htmlBlocks(walk(blocks, [], false, true), { images: opts.images, as: 'page', ids: new Set(), fills: true }) : docxBodyHtml(blocks, opts.images)
+  // The text of a cell, a paragraph or a run was chosen for the fill it has: white on dark is not read without. So was
+  // the page's text for this color, and a text box's for its fill, which is written on a page with a color. Text and
+  // links without a color of their own go by what is behind them; code keeps its light box.
+  const body = htmlBlocks(walk(blocks, [], false, !!back), { images: opts.images, as: 'page', ids: new Set(), fills: true })
   const dark = autoInk(back) === WHITE_INK
+  // on a page without a color: over a fill that hides a link's blue it has the color of the text there, and code is dark
+  // in its light box
+  const fills = back ? [] : [...new Set(Array.from(body.matchAll(/style="[^"]*background:(#[0-9a-f]{6});color:#/gi), (m) => m[1]))].filter(hidesLinks)
+  const over = fills.length ? `:is(${fills.map((f) => `[style*="background:${f};color"]`)}) a{color:inherit}[style*=";color:${WHITE_INK}"] :is(code,pre){color:#222}` : ''
   const page = back ? `html{background:${back}}${dark ? `body{color:${WHITE_INK}}a{color:inherit}` : '[style*="background:"] a{color:inherit}'}code,pre{color:#222}.box{padding:.1px .6em}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${over}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
   )
 }
 
@@ -911,7 +929,7 @@ interface HtmlCtx {
   ids: Set<string>
   /** the size and font a run says are written too: a slide's text has them of its own */
   looks?: boolean
-  /** the pages have a color: what is filled over it has its fill written */
+  /** what is filled has its fill written */
   fills?: boolean
 }
 
@@ -925,7 +943,9 @@ function fillCss(fill: string | null | undefined, ink?: string): string {
 /** the runs written by `html`, those with a fill in an element with it */
 function overFills(runs: Inline[], ctx: HtmlCtx, html: (runs: Inline[]) => string): string {
   if (!ctx.fills) return html(runs)
-  const css = (r: Inline) => (('s' in r && fillCss(runFill(r.s))) || '')
+  // (light text is not read in the light box of code; a link is not blue on a dark highlight)
+  runs = runs.map((r) => (r.t === 'text' && r.s.font && MONO.test(r.s.font) && lostInCode(cssColor(r.s.color)) ? { ...r, s: { ...r.s, color: undefined } } : r))
+  const css = (r: Inline) => (('s' in r && fillCss(r.t === 'text' && r.href && hidesLinks(cssColor(r.s.hl)) ? r.s.hl : runFill(r.s))) || '')
   let out = ''
   for (let a = 0, b = 0; a < runs.length; a = b) {
     const over = css(runs[a])
