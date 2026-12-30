@@ -90,6 +90,8 @@ interface Section {
   /** `[DBNum1]`: numbers in East Asian numerals */
   dbnum?: boolean
   hasDigits: boolean
+  /** it has a text in quotes, be it an empty one: `""` alone shows nothing */
+  quoted?: boolean
 }
 
 const COLORS: Record<string, string> = dict({
@@ -235,6 +237,7 @@ function parseSection(src: string): Section {
   let lcid: number | undefined
   let dbnum = false
   let isDate = false
+  let quoted = false
   let i = 0
   /** a fill read, and the place of the token it stands before (of several, the first counts) */
   let fill: { v: string; at: number } | undefined
@@ -259,6 +262,7 @@ function parseSection(src: string): Section {
     if (c === '"') {
       const e = src.indexOf('"', i + 1)
       lit(src.slice(i + 1, e < 0 ? undefined : e))
+      quoted = true
       i = e < 0 ? src.length : e + 1
     } else if (c === '\\') {
       lit(src[i + 1] ?? '')
@@ -379,7 +383,7 @@ function parseSection(src: string): Section {
   const hasDigits = toks.some((t) => t.k === 'digit')
   if (hasDigits) for (const j of eastAsianAt) toks[j.at] = { k: 'lit', v: j.v, fill: toks[j.at].fill }
   else if (eastAsianAt.length) isDate = true
-  return { toks, color, isDate, cond, lcid, hasDigits, ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
+  return { toks, color, isDate, cond, lcid, hasDigits, ...(quoted ? { quoted } : {}), ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
 }
 
 const cache = new Map<string, Section[]>()
@@ -1098,11 +1102,11 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
     return signed(sec.toks.map((t) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {
-    // pure literal / text section ("-" for zero etc.)
+    // pure literal / text section ("-" for zero, "" to hide it, etc.)
     // (a section of nothing but `@`s shows a number once: `@@`)
     const once = sec.toks.every((t) => t.k === 'text' || (t.k === 'lit' && !t.v))
     const lit = sec.toks.map((t, i) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? plain(val) : '')).join('')
-    if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
+    if (sec.quoted || sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: plain(v), color: sec.color }
   }
   return signed(formatNumber(val, sec, signs))
