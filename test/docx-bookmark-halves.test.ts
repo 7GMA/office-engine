@@ -211,6 +211,19 @@ describe('two people at once', () => {
     }
   })
 
+  test('each deletes a table or a row that holds ends of two bookmarks: the copies save the same', async () => {
+    const body = table(p(r('x')), p(S('a', 1) + S('b', 2) + r('keep'))) + p(r('m')) + table(p(r('c') + E(2)), p(r('d') + E(1))) + p(r('z'))
+    const { all, same, end } = await room(body, 2)
+    op('delTable', '2.0.0.0')(all[0])
+    op('delRow', '0.0.0.0')(all[1])
+    await same()
+    const xml = async (d: Doc) => (await ZipArchive.open(new BlobSource(await d.file()))).text('word/document.xml')
+    const [a, b] = [await xml(all[0]), await xml(all[1])]
+    end()
+    expect(Object.keys(marks(a)).sort()).toEqual(['a', 'b'])
+    expect(b).toBe(a)
+  })
+
   test('the end of a bookmark deleted, then Enter by both in what is left of it', async () => {
     const { all, same, end } = await room(p(S() + r('ab', BOLD)) + p(r('cd') + E()) + p(r('ef')), 2)
     cut('0', 1, '2', 0)(all[1])

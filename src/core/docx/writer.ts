@@ -5194,7 +5194,9 @@ function fixRanges(doc: DocxDocument, xml: string): string {
   const twice = new Set([...ours].filter((k) => now.get(k)?.many))
   if (twice.size) now = rangesIn((xml = onceIn(xml, twice)))
   const whole = (r: { start?: number; end?: number } | undefined) => r?.start !== undefined && r.end !== undefined && r.start < r.end
-  const cut = new Set([...ours].filter((k) => k.startsWith('bookmark ') && whole(file.get(k)) && (now.get(k)?.start === undefined || now.get(k)!.end === undefined)))
+  // (in the order of the file, not of `ours`: that one follows which table a copy wrote first, and `endsPut` writes
+  // the ends it puts at one place in this order)
+  const cut = new Set([...file.keys()].filter((k) => ours.has(k) && k.startsWith('bookmark ') && whole(file.get(k)) && (now.get(k)?.start === undefined || now.get(k)!.end === undefined)))
   const put = cut.size ? endsPut(doc, xml, cut, now) : undefined
   if (put !== undefined) now = rangesIn((xml = put))
   const broken = new Set([...ours].filter((k) => whole(file.get(k)) && now.has(k) && !whole(now.get(k))))
