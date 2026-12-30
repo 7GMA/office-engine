@@ -625,7 +625,7 @@ export const en = {
     /** what a screen reader says of several selected ranges: `list` the first of them, `more` when that is not all */
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `${n} ranges selected: ${list}${more ? ' and more' : ''}; active cell ${active}`,
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
-    mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
+    mergeDropped: (n: number, undo: string) => `Merging keeps only the first value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
     replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date or time that would be none, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */

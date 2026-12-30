@@ -5944,21 +5944,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (each range is merged by itself: two that share cells would undo each other)
     if (many && !fewEnough(rects.length)) return
     if (many && rects.some((a, i) => rects.some((b, j) => j > i && overlaps(a, b)))) return setToast(str.xlsx.mergeOverlap)
-    // like Excel, only the upper-left value of each merged block survives: say what goes (Undo brings it back)
-    let dropped = 0
-    const ranges = rects.map((g) => ({ ...g }))
-    for (const range of ranges) {
-      if (range.r1 - range.r0 >= 5000) continue
-      for (const [r, cells] of await rowsOf(range.r0, range.r1)) {
-        for (const [c, text] of cells) {
-          if (c < range.c0 || c > range.c1 || !text) continue
-          if (!(mode === 'all' ? r === range.r0 && c === range.c0 : mode === 'across' ? c === range.c0 : r === range.r0)) dropped++
-        }
-      }
-    }
+    const ops = rects.map((range): SheetOp => ({ op: 'merge', range: { ...range }, mode }))
     // (a merge that is refused has dropped nothing: its reason stays said)
-    const ops = ranges.map((range): SheetOp => ({ op: 'merge', range, mode }))
     if (!(await store.lastCommand.command((g) => g.merge(mode), () => (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))))) return
+    // like Excel, only the first value of each merged block survives: say how many went (Undo brings them back)
+    const res = lastEdit.current
+    const dropped = [...(res?.earlier ?? []), ...(res ? [res] : [])].reduce((n, x) => n + (x.dropped ?? 0), 0)
     if (dropped) setToast(str.xlsx.mergeDropped(dropped, shortcut('mod+z', str)))
   }
   const freeze = (kind: 'none' | 'row' | 'col' | 'sel') =>
