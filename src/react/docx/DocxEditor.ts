@@ -4110,6 +4110,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replaceBlocks(bi, 1, [{ ...next, tid: t.tid ?? this.nextPid++ }], { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } })
   }
 
+  /** replaces a table by one with the same cells that looks different: what is selected in it stays selected, for the next command */
+  private dressCells(r: { bi: number; t: Table }, next: Table) {
+    this.replaceBlocks(r.bi, 1, [{ ...next, tid: r.t.tid ?? this.nextPid++ }], this.input.sel())
+  }
+
   /** Merges the selected cells, or splits the merged cell at the caret. */
   mergeCells(): boolean {
     const r = this.cellRange()
@@ -4138,24 +4143,24 @@ export class DocxEditor implements RichHost<Paragraph> {
     const r = this.cellRange()
     // (left and right are the sides seen: a right-to-left table says them the other way round)
     const side = r?.t.bidi && preset === 'left' ? 'right' : r?.t.bidi && preset === 'right' ? 'left' : preset
-    if (r) this.putTable(r.bi, r.t, setBorders(r.t, r.rect, side, css), r.rect.r0, r.rect.g0)
+    if (r) this.dressCells(r, setBorders(r.t, r.rect, side, css))
   }
 
   /** Fill of the selected cells (null: no fill). */
   setCellShade(color: string | null) {
     const r = this.cellRange()
-    if (r) this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => ({ ...c, shd: color ?? undefined, set: { ...c.set, shd: true } })), r.rect.r0, r.rect.g0)
+    if (r) this.dressCells(r, patchCells(r.t, r.rect, (c) => ({ ...c, shd: color ?? undefined, set: { ...c.set, shd: true } })))
   }
 
   setCellVAlign(v: 'top' | 'middle' | 'bottom') {
     const r = this.cellRange()
-    if (r) this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => ({ ...c, vAlign: v === 'top' ? undefined : v, set: { ...c.set, vAlign: true } })), r.rect.r0, r.rect.g0)
+    if (r) this.dressCells(r, patchCells(r.t, r.rect, (c) => ({ ...c, vAlign: v === 'top' ? undefined : v, set: { ...c.set, vAlign: true } })))
   }
 
   /** Makes the selected columns (one cell selected: every column) the same width. */
   distributeColumns() {
     const r = this.cellRange()
-    if (r) this.putTable(r.bi, r.t, distributeCols(r.t, r.cells > 1 ? r.rect : undefined), r.rect.r0, r.rect.g0)
+    if (r) this.dressCells(r, distributeCols(r.t, r.cells > 1 ? r.rect : undefined))
   }
 
   /** Column widths of a table (pt), e.g. after dragging a column edge. */
