@@ -3876,7 +3876,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       await h.arrived
       await new Promise((r) => setTimeout(r))
       api.current.drain()
-      while (store.walk?.busy) {
+      // (nor is it played before the grid is drawn at the row; one that is not drawn is not waited for for ever)
+      for (let tries = 0; store.walk?.busy || (store.held === h && !isDrawn() && ++tries < 50); ) {
         await new Promise((r) => setTimeout(r, 20))
         api.current.drain()
       }
@@ -4010,6 +4011,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return () => win.removeEventListener('pointerdown', press, true)
   }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
   /**
+   * Whether the grid is drawn with the selection as it was set last: what is played goes by what was drawn. A slow
+   * machine draws it a while after a jump, an Undo or a table's new row has set it, and an effect of the drawing before
+   * may ask for the playing in between (a key went on from the cell before, what was typed for the row wrote over it).
+   */
+  const isDrawn = () => wanted.current === api.current.picked
+  /**
    * The grid cannot do what is kept: it is going (another sheet, a chart sheet, the view itself), or cannot be drawn.
    * What was typed is for where the key or the Undo under way goes, and is entered there once that says; with nothing
    * under way, in the selected cell.
@@ -4017,7 +4024,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const handOver = (w: Walk) => {
     store.walk = null
     if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g)) return
-    const h = new Held(sid, { r: s.sel?.ar ?? 0, c: s.sel?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
+    const at = isDrawn() ? s.sel : wanted.current
+    const h = new Held(sid, { r: at?.ar ?? 0, c: at?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
     h.queue = w.queue.splice(0)
     h.options = typed
     store.leave(h)
@@ -4055,9 +4063,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!w || w.busy || draining.current) return
     draining.current = true
     try {
-      // (drawn with the selection where the jump or the Undo put it: a slow machine draws it a while after the walk is
-      // over, and a key played before that went on from the cell before)
-      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && wanted.current === api.current.picked) {
+      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && isDrawn()) {
         const g = w.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -4065,7 +4071,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } finally {
       draining.current = false
     }
-    if (store.walk !== w || w.busy || w.queue.length || opening.current) return
+    if (store.walk !== w || w.busy || w.queue.length || opening.current || !isDrawn()) return
     store.walk = null
     if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
     setSinkText('')
@@ -4074,10 +4080,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const drain = () => {
     const h = store.held
     if (!h) return drainWalk()
-    if (!h.playing || h.sheet !== sid || draining.current) return
+    if (!h.playing || h.sheet !== sid || draining.current || !isDrawn()) return
     draining.current = true
     try {
-      while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current) {
+      while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current && isDrawn()) {
         const g = h.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -4085,7 +4091,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } finally {
       draining.current = false
     }
-    if (store.held !== h || h.queue.length || store.walk?.busy || opening.current) return
+    if (store.held !== h || h.queue.length || store.walk?.busy || opening.current || !isDrawn()) return
     store.release(h)
     // (text still being composed stays in the field, which becomes the editor of the cell)
     if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
@@ -4099,7 +4105,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       composing.current = false
       takeSink(editRef.current)
     }
-    store.detach(h.playing ? { r: act.r, c: act.c } : undefined)
+    // (the row is there: from its cell on, drawn there yet or not)
+    const at = isDrawn() ? act : { r: wanted.current.ar, c: wanted.current.ac }
+    store.detach(h.playing ? { r: at.r, c: at.c } : undefined)
   }
   /** keeps a key that ends or moves an entry, or is a command of the grid's, in its order with the text */
   const keepKey = (e: React.KeyboardEvent) => {
