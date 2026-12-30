@@ -10,6 +10,8 @@ import { awayWords, webAddress } from '../../core/docx/away'
 import { listStarts } from '../../core/docx/list-starts'
 import { fileTable, goesWith, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { saidSpace } from '../../core/docx/spacing'
+import { own as ofKey } from '../../core/dict'
+import { unsaid, unseen } from '../../core/docx/marks'
 import { carriedCut, carriedFrom, carriedOnce, carriedPid, carriedPlace } from '../../core/docx/carried'
 import { everyScript, wholeLook } from '../../core/docx/scripts'
 import { mirrored } from '../../core/docx/styles'
@@ -560,6 +562,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
   pendingNoRefocus = false
   styles: StyleInfo[] = []
+  /** see `DocxMeta.marks`; not known until the document has said */
+  marks?: Record<string, string>
   private history: Entry[] = []
   private future: Entry[] = []
   /** the last command, for F4 (see edit/repeat.ts) */
@@ -2939,7 +2943,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel) return
     s = everyScript(s)
     if (collapsed(sel)) {
-      this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: this.input.placed(sel).a }
+      const at = this.input.placed(sel).a
+      const p = this.para(at.pa)
+      const less = p ? this.unmarked(at.pa, p, lookTyped(this, at) ?? (p.caret && (this.defaultRun(p) as RRun)), d) : d
+      this.pend = { s: { ...(this.pend?.s ?? {}), ...unseen(s, d, less, ofKey(this.marks, p?.sid ?? '')) }, d: { ...(this.pend?.d ?? {}), ...less }, at }
       // (chosen for what is typed next: nothing is edited, and F4 has nothing older to do)
       this.forgetCommand()
       this.input.restore(sel)
@@ -2952,9 +2959,24 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
-      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit, opts.look && ((run, x) => opts.look!(p, run, x))))
+      const said = (run: RRun) => (opts.fit ? opts.fit(run, d) : d)
+      const fit = (run: RRun) => this.unmarked(pa, p, run, said(run))
+      const look = (run: RRun) => unseen(opts.look ? opts.look(p, run, s) : s, said(run), fit(run), ofKey(this.marks, p.sid ?? ''))
+      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, fit, look))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
+  }
+
+  /**
+   * What is written to give `run` of the paragraph `p` at `pa` the marks `d`: one taken off that no style gives it leaves
+   * nothing on it (see marks.ts). Where that is not known, or in a table whose style has the mark somewhere, "off" is said.
+   */
+  private unmarked(pa: string, p: Paragraph, run: RRun | undefined, d: RunSet): RunSet {
+    const { eq, math, note } = (run ?? {}) as { eq?: boolean; math?: object; note?: unknown }
+    const styled = ofKey(this.marks, p.sid ?? '')
+    if (styled === undefined || eq || math || note) return d
+    const t = this.st.blocks[path(pa)[0]]
+    return unsaid(d, [styled, t.t === 'tbl' && t.look?.marks, (run?.s as RunStyle | undefined)?.cst, linkOf(run) !== undefined && 'u'].filter(Boolean).join(' '))
   }
 
   /** every run a point larger or smaller than it is, by its own size (Ctrl+] and Ctrl+[ of Word) */
@@ -5402,10 +5424,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** takes in the answer of a style call: the picker's list and, when styles look different now, what shows them */
-  styled(res: { styles: StyleInfo[]; changed?: string[]; headers?: HeaderFooters }) {
+  styled(res: { styles: StyleInfo[]; marks?: Record<string, string>; changed?: string[]; headers?: HeaderFooters }) {
     if (this.taken.has(res)) return
     this.taken.add(res)
     this.styles = res.styles
+    if (res.marks) this.marks = res.marks
     this.onStyles?.(res.styles)
     if (!res.changed?.length) return
     if (res.headers) this.onHeaders?.(res.headers)

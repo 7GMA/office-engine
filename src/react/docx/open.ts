@@ -89,6 +89,7 @@ function make(client: DocumentClient, beside?: OpenDocx): OpenDocx {
   editor.tracksOnly = takesTrackedOnly(client)
   editor.tracking = editor.tracksOnly || !!client.info?.trackRevisions
   if (beside?.editor.styles) editor.styles = beside.editor.styles
+  editor.marks = beside?.editor.marks
   if (beside?.moves && beside.done && !beside.done.error) editor.movesRead(beside.moves)
   let offs: (() => void)[] | undefined
   let registered = false
@@ -118,6 +119,7 @@ function make(client: DocumentClient, beside?: OpenDocx): OpenDocx {
           if (editor.sectsNow) next = { ...next, sects: editor.sectsNow }
           tell(next)
           if (m.styles) editor.styles = m.styles
+          if (m.marks) editor.marks = m.marks
           if (m.final) open.moves = m
         }),
         // (not before the last of the blocks is here: a move is reviewed with both its halves)

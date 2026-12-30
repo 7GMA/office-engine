@@ -624,11 +624,11 @@ function canonDef(kind: Exclude<CanonStyle, 'normal'>, W: string): { id: string;
 }
 
 /** Id of a built-in paragraph style (Title, Heading 1…), added to styles.xml when the document lacks it. */
-export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[] }> {
+export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[]; marks: Record<string, string> }> {
   // the kind may come from a collaborator: one of the built-in styles, not any key of the table below
   if (!CANON_KINDS.includes(kind)) throw new Error('Unknown style')
   const have = doc.styles.canonical()[kind]
-  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles() }
+  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
   const rel = relOfType(doc.rels, 'styles')
   const path = rel?.target ?? 'word/styles.xml'
   const xml = doc.pkg.has(path)
@@ -655,7 +655,7 @@ export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<
   }
   doc.styles.add(parseStyle(styleXml, W))
   doc.markEdited()
-  return { id, styles: doc.styles.quickStyles() }
+  return { id, styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
 }
 
 // ---------------------------------------------------------------- style look ("update style to match")
@@ -754,7 +754,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const nodes = rel && x && doc.pkg.has(rel.target) ? parseRaw(await doc.pkg.text(rel.target)) : []
   const root = rootEl(nodes)
   const node = kidsOf(root, 'style').find((n) => getAttr(n, 'styleId', true) === id)
-  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), changed: [], undo: {}, missing: true }
+  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo: {}, missing: true }
   const W = prefixOf(root.q)
   // the definition the file came with: a property going back to the value it had there gets its elements back as
   // they were (theme fonts and colours stay tied to the theme)
@@ -786,7 +786,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
       if (keep && lookValue(k, first) === want) back.push(k)
     }
   }
-  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), changed: [], undo }
+  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo }
   applyRunSet(rPr, set, W)
   const origRPr = kidOf(orig.raw, 'rPr')
   for (const k of back) for (const l of RUN_ELS[k]) setOrdered(rPr, kidOf(origRPr, l) && clone(kidOf(origRPr, l)!), l, RPR_ORDER)
@@ -795,7 +795,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   doc.pkg.setPart(rel.target, serialize(nodes))
   styles.add(parseStyle(serialize(node), W))
   doc.markEdited()
-  return { styles: styles.quickStyles(), changed: styles.family(id), undo, headers: await doc.headers() }
+  return { styles: styles.quickStyles(), marks: styles.marks(), changed: styles.family(id), undo, headers: await doc.headers() }
 }
 
 /** Finds (or creates in numbering.xml) a list definition of the given kind. */
