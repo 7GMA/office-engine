@@ -293,6 +293,41 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
+/** the content controls around paragraphs of each paragraph asked about, outermost first (see `controlsLeft`) */
+const holding = new WeakMap<DocxDocument, Map<number, RNode[]>>()
+function controlsHolding(doc: DocxDocument, pid: number): RNode[] {
+  let of = holding.get(doc)
+  if (!of) holding.set(doc, (of = new Map()))
+  let found = of.get(pid)
+  if (found) return found
+  found = []
+  const at = doc.origLoc.get(pid)
+  if (at && doc.items[at.item]?.includes('sdtContent')) {
+    const nodes = parseItem(doc, at.item)
+    const target = collectParasRaw(nodes)[at.ord]?.node
+    const walk = (list: RChild[], around: RNode[]): boolean =>
+      list.some((n) => {
+        if (!isNode(n)) return false
+        if (n === target) return !!(found = around)
+        const holds = local(n.q) === 'sdt' && kidsOf(kidOf(n, 'sdtContent')).some((c) => local(c.q) === 'p')
+        return walk(n.c, holds ? [...around, n] : around)
+      })
+    walk(nodes, [])
+    for (const n of found) controlNames.set(n, `${pid}.${AROUND_TEXT}`)
+  }
+  of.set(pid, found)
+  return found
+}
+
+/** the controls around paragraph `pid` of the file that are not around paragraph `from` */
+function controlsLeft(doc: DocxDocument, pid: number, from: number): RNode[] {
+  const around = controlsHolding(doc, pid)
+  if (!around.length) return around
+  const still = new Set(controlsHolding(doc, from).map(serialize))
+  // (of one item: the same control is the same XML; a prompt is no text of its own)
+  return around.filter((n) => !still.has(serialize(n)) && !isAsking(n))
+}
+
 const isAsking = (n: RNode): boolean => local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), 'showingPlcHdr')
 
 /** for each item of the file, which of its paragraphs are in a content control that shows its prompt */
@@ -1433,6 +1468,8 @@ function mapControls(xml: string, fn: (id: number, of: string | undefined) => st
   })
 }
 
+/** in place of its number: a control around paragraphs written around text that was joined out of it */
+const AROUND_TEXT = 999999
 /** the content controls of a paragraph of the file, by their element: which each is (the paragraph's id and its number there) */
 const controlNames = new WeakMap<RNode, string>()
 const namedParas = new WeakSet<RNode>()
@@ -1476,24 +1513,39 @@ export async function numberControls(xml: string, standing: (pid: number) => boo
   if (!xml.includes('="sdt:')) return xml
   const written = new Set<string>()
   const taken = new Set<number>()
+  /** ids written as they are, and those of controls written around joined text so far */
+  const plain = new Set<number>()
+  const around = new Set<number>()
   /** whether this writing of the control `of` is another one of it */
-  const again = (of: string) => {
-    const is = written.has(of) || standing(Number(of.split('.')[0]))
+  const again = (of: string, id: number) => {
+    const [pid, k] = of.split('.').map(Number)
+    // (one around joined text: another writing where the control itself still stands, or was written so already)
+    if (k === AROUND_TEXT) {
+      const is = plain.has(id) || around.has(id)
+      around.add(id)
+      return is
+    }
+    const is = written.has(of) || standing(pid)
     written.add(of)
     return is
   }
   let more = false
   mapControls(xml, (id, of) => {
     taken.add(id)
-    if (of !== undefined && again(of)) more = true
+    if (of === undefined) plain.add(id)
+    return id
+  })
+  mapControls(xml, (id, of) => {
+    if (of !== undefined && again(of, id)) more = true
     return id
   })
   written.clear()
+  around.clear()
   if (more) for (const part of await others()) mapControls(part, (id) => (taken.add(id), id))
   let next = 0
   for (const id of taken) next = Math.max(next, id)
   return mapControls(xml, (id, of) => {
-    if (of === undefined || !again(of)) return id
+    if (of === undefined || !again(of, id)) return id
     do next = next >= 0x7fffffff ? 1 : next + 1
     while (taken.has(next))
     taken.add(next)
@@ -1855,8 +1907,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const own = origRun(doc, src && [src[0], src[1]])
     const run = stands ? origRun(doc, [stands[0], stands[1]]) : own
     const p = at && origPara(doc, at[0])
-    const nodes = run && p && aroundRuns(p).get(run)
+    let nodes = run && p && aroundRuns(p).get(run)
     if (p) nameControls(at![0], p)
+    // text a join took out of a content control keeps the control, around itself
+    if (nodes && stands && stands[0] !== spec.from && stands[0] !== spec.pid) {
+      const left = controlsLeft(doc, at![0], spec.from)
+      if (left.length) nodes = [...left, ...nodes]
+    }
     const out: Piece = {
       around: aroundOf(nodes || [], lk, tc, ids),
       nodes: nodes || [],

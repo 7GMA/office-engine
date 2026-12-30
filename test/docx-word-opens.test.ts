@@ -1,6 +1,6 @@
 /** What an edit saves is a file Word opens without a question: tracked changes and content controls (#1213 #1214 #1258 #1259 #1333 #1386). */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { opBackspace, opInsert, opInsertRuns } from '../src/react/edit/input'
+import { opBackspace, opDelete, opDeleteForward, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { RRun } from '../src/react/edit/rich'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
 import { PNG } from './docx-tracks-only'
@@ -250,5 +250,90 @@ describe('a part that one frame has for itself is named by one frame (#1213)', (
     expect(data).not.toContain('relId="rIdDrawing"')
     expect(own['word/diagrams/drawing2.xml']).toBeDefined()
     expect(new TextDecoder().decode(own['word/_rels/document.xml.rels'])).toContain(`Id="${/relId="([^"]+)"/.exec(data)![1]}"`)
+  })
+})
+
+const sdt = (alias: string, inner: string, kind = '') => `<w:sdt><w:sdtPr><w:alias w:val="${alias}"/>${kind}</w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+const MINUTES = P(r('Agenda:')) + sdt('Agenda', P(r('Approve the plan.')) + P(r('Choose a date.'))) + P(r('Decision:')) + sdt('Decision', P(r('The plan is approved.'))) + P(r('End.'))
+/** what each control of `body` holds, by its alias, and the text of all of it */
+const controlled = (body: string) => Object.fromEntries([...body.matchAll(/<w:sdt>.*?<w:alias w:val="([^"]+)".*?<w:sdtContent>(.*?)<\/w:sdtContent>/g)].map((m) => [m[1], m[2].split('</w:p>').map((p) => [...p.matchAll(/<w:(?:t|delText)>([^<]*)/g)].map((t) => t[1]).join('')).filter(Boolean)]))
+const forward = (d: Doc, text: string) => opDeleteForward(d.ed, d.select(text, text.length))
+const back = (d: Doc, text: string) => opBackspace(d.ed, d.select(text, 0))
+const KEPT = { Agenda: ['Approve the plan.', 'Choose a date.'], Decision: ['The plan is approved.'] }
+
+describe('an edit over the edge of a content control leaves the text in it (#1333)', () => {
+  for (const tracked of [false, true]) {
+    const how = tracked ? ', tracked and accepted' : ''
+    const run = async (edit: (d: Doc) => void, body = MINUTES) => {
+      const d = await load(body)
+      if (tracked) d.ed.setTracking(true)
+      edit(d)
+      await d.settle()
+      if (tracked) {
+        await saved(d)
+        d.ed.review(true, true)
+      }
+      return saved(d)
+    }
+    test(`Delete before a control of several paragraphs does nothing${how}`, async () => {
+      expect(controlled(await run((d) => forward(d, 'Agenda:')))).toEqual(KEPT)
+    })
+    test(`Delete before a control of one paragraph joins the lines, the control around its own text${how}`, async () => {
+      const body = await run((d) => forward(d, 'Decision:'))
+      expect(controlled(body).Agenda).toEqual(KEPT.Agenda)
+      expect(body).toMatch(/Decision:<\/w:t><\/w:r><w:sdt>.*The plan is approved\..*<\/w:sdt><\/w:p>/)
+    })
+    test(`Backspace at the start of the paragraph after a control does not pull it in${how}`, async () => {
+      expect(controlled(await run((d) => back(d, 'Decision:')))).toEqual(KEPT)
+    })
+    test(`Backspace at the start of a control of several paragraphs, and Delete at its end, do nothing${how}`, async () => {
+      const body = await run((d) => {
+        back(d, 'Approve')
+        forward(d, 'Choose a date.')
+      })
+      expect(controlled(body)).toEqual(KEPT)
+    })
+    test(`a selection over both edges leaves what is not covered where it was${how}`, async () => {
+      const body = await run((d) => {
+        d.select('Agenda:')
+        const a = { pa: d.at('Choose'), o: 7 }
+        opDelete(d.ed, (d.ed.input.lastSel = { a, f: { pa: d.at('The plan'), o: 4 } }))
+      })
+      expect(controlled(body)).toEqual({ Agenda: ['Approve the plan.', 'Choose '], Decision: ['plan is approved.'] })
+      expect(body).not.toContain('Decision:')
+    })
+    test(`a control covered whole goes${how}`, async () => {
+      const body = await run((d) => {
+        opDelete(d.ed, (d.ed.input.lastSel = { a: { pa: d.at('Agenda:'), o: 7 }, f: { pa: d.at('End.'), o: 3 } }))
+      })
+      expect(controlled(body)).toEqual({})
+    })
+  }
+  test('the empty line before a control goes', async () => {
+    const d = await load(P(r('a')) + '<w:p/>' + sdt('Name', P(r('Ann'))))
+    opDeleteForward(d.ed, (d.ed.input.lastSel = { a: { pa: '1', o: 0 }, f: { pa: '1', o: 0 } }))
+    const body = await saved(d)
+    expect(body).not.toContain('<w:p/>')
+    expect(controlled(body)).toEqual({ Name: ['Ann'] })
+  })
+  test('typing over a selection that crosses the edge', async () => {
+    const d = await load(MINUTES)
+    opInsert(d.ed, (d.ed.input.lastSel = { a: { pa: d.at('Choose'), o: 7 }, f: { pa: d.at('Decision:'), o: 3 } }), 'the day')
+    expect(controlled(await saved(d)).Agenda).toEqual(['Approve the plan.', 'Choose the day'])
+  })
+  test('nested controls, controls in a cell and around a table', async () => {
+    const cell = (x: string) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${x}</w:tc>`
+    const table = (x: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${cell(x)}</w:tr></w:tbl>`
+    const d = await load(table(P(r('Name:')) + sdt('Cell', P(r('Ann'))) + P(r('x'))) + sdt('Around', table(P(r('one')) + P(r('two')))) + sdt('Outer', P(r('first')) + sdt('Inner', P(r('second')) + P(r('third')))) + P(r('End.')))
+    back(d, 'x')
+    forward(d, 'first')
+    back(d, 'End.')
+    await d.settle()
+    expect(controlled(await saved(d)).Cell).toEqual(['Ann'])
+    forward(d, 'Name:')
+    const body = await saved(d)
+    expect(body).toMatch(/Name:<\/w:t><\/w:r><w:sdt>/)
+    expect(body).toContain('<w:alias w:val="Inner"/>')
+    expect(body).toContain('third</w:t></w:r></w:p></w:sdtContent></w:sdt></w:sdtContent></w:sdt><w:p>')
   })
 })

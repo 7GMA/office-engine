@@ -2528,6 +2528,7 @@ export class DocxDocument {
         if (el.n === 'sectPr') finalSect = el
         else conv.blocks(el, pending)
       }
+      if (capture!.items[index].includes('sdtContent')) this.stampControls(index, els, ords, pending.slice(before))
       // (all an item gives at once: an mc:AlternateContent is read as the elements of its branch)
       const made = pending.slice(before)
       if (made.length === 1 && made[0].t === 'tbl') this.tableItems.add(index)
@@ -2673,8 +2674,33 @@ export class DocxDocument {
     const lists = this.numbering.counted()
     const out: Block[] = []
     for (const el of root.c) conv.blocks(el, out)
+    this.stampControls(i, root.c, ords, out)
     this.numbering.recount(lists)
     return out
+  }
+
+  /** says on each paragraph of body item `i` which content controls stand around it (see `Paragraph.cc`) */
+  private stampControls(i: number, els: XEl[], ords: Map<XEl, number>, blocks: Block[]): void {
+    const chains = new Map<number, string>()
+    let nth = 0
+    const walk = (el: XEl, chain: string) => {
+      if (el.n === 'p') {
+        const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
+        if (pid !== undefined && chain) chains.set(pid, chain)
+        return
+      }
+      const inside = el.n === 'sdt' ? `${chain}${chain ? ' ' : ''}${i}.${nth++}` : chain
+      for (const c of el.c) if (typeof c !== 'string') walk(c, inside)
+    }
+    for (const el of els) walk(el, '')
+    if (!chains.size) return
+    const stamp = (list: Block[]) => {
+      for (const b of list) {
+        if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) stamp(c.blocks)
+        else if (b.t === 'p' && b.pid !== undefined && chains.has(b.pid)) b.cc = chains.get(b.pid)
+      }
+    }
+    stamp(blocks)
   }
 
   /**

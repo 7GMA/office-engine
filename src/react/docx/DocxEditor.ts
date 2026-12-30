@@ -24,6 +24,7 @@ import { typedHref, type TextLink } from '../../core/url'
 import { titleMarks } from '../../core/markdown/titles'
 import type { DocumentClient } from '../../core/worker/client'
 import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
+import { apartOf, controlsAt, joinedAs, mayJoinAt, onlyEnds } from '../edit/control-edges'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
 import { holdsParas, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -1063,10 +1064,86 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
     // (two parts of one, with the page break between them gone: what it carries is there once)
-    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], end: b.end, ...(b.holds ? { holds: true } : {}) }
+    // (over the edge of a control it is the paragraph outside it: the writer puts the other's text in its control. A
+    // range that takes text away with the join is as before)
+    const whole = plen(runs as RRun[]) === plen(a.runs as RRun[]) + plen(b.runs as RRun[])
+    const into = whole && this.joinedAs(a, b) === 'b' ? b : a
+    let all = runs
+    const [x, y] = a.cc === b.cc ? [[], []] : apartOf(a.cc?.split(' ') ?? [], b.cc?.split(' ') ?? [])
+    const left = into === a ? (y.length ? b : undefined) : x.length ? a : undefined
+    // (its runs say where they stand, so that the control is written around them: see `controlsLeft`)
+    if (left && whole) {
+      const marked = (q: Paragraph) => (q === left ? (q.runs as RRun[]).map((r) => (r.src && !r.in ? { ...r, in: r.src } : r)) : (q.runs as RRun[]))
+      all = normalize([...marked(a), ...marked(b)]) as Inline[]
+    }
+    const p: Paragraph = { ...this.withRuns(into, all), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], end: b.end, ...(b.holds ? { holds: true } : {}) }
     // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
     const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
+  }
+
+  // ---------------------------------------------------------------- the edges of content controls
+
+  private controlsOf(pa: string): string[] {
+    const c = this.container(pa)
+    return c ? controlsAt(c.list, c.at) : []
+  }
+
+  private joinedAs(a: Paragraph, b: Paragraph): 'a' | 'b' {
+    // (nearly every paragraph of a file is in no control)
+    if (!a.cc && !b.cc && a.pid! < 1_000_000_000 && b.pid! < 1_000_000_000) return 'a'
+    const [x, y] = [a, b].map((p) => this.locate(p.pid!)[0])
+    return x && y ? joinedAs(a, this.controlsOf(x.pa), b, this.controlsOf(y.pa)) : 'a'
+  }
+
+  /** whether a key joins the paragraph at `a` with the one at `b` (see `mayJoinAt`) */
+  mayJoin(a: string, b: string): boolean {
+    const x = this.container(a)
+    const y = this.container(b)
+    return !x || !y || x.list !== y.list || mayJoinAt(x.list, x.at, y.at)
+  }
+
+  /**
+   * Deletes what a selection over the edge of a control covers, from offset `from` of the first paragraph of `list` to
+   * `to` of the last: the two ends stay paragraphs of their own, each in its control, and a control all of which was
+   * covered goes. Controls of nothing but the end they are around are joined over, as by a key. Undefined: no edge lies
+   * between them.
+   */
+  deleteApart(list: string[], from: number, to: number): Pos | undefined {
+    const chains = list.map((pa) => this.controlsOf(pa).join(' '))
+    // (a range that begins and ends in the same controls takes what is between whole: controls in it go with it)
+    if (chains[0] === chains[chains.length - 1]) return undefined
+    const first = this.para(list[0])!
+    const last = this.para(list[list.length - 1])!
+    const toEnd = to >= plen(last.runs as RRun[])
+    let at: Pos = { pa: list[0], o: from }
+    const c = this.container(list[0])
+    const lone = !!c && onlyEnds(c.list, c.at, c.at + list.length - 1)
+    if (this.tracking) {
+      const mark = this.mark()
+      // (a mark goes between paragraphs of the same controls, and within a control that is covered whole)
+      const whole = (id: string) => {
+        const inIt = chains.map((c) => c.split(' ').includes(id))
+        const [a, b] = [inIt.indexOf(true), inIt.lastIndexOf(true)]
+        return (a > 0 || !from) && (b < list.length - 1 || toEnd)
+      }
+      const goes = list.slice(0, -1).map((_, i) => lone || chains[i] === chains[i + 1] || apartOf(chains[i].split(' '), chains[i + 1].split(' ')).flat().every((id) => !id || whole(id)))
+      this.together(() => list.forEach((pa, i) => this.strikeText(pa, mark, i ? 0 : from, i === list.length - 1 ? to : Infinity, i < list.length - 1 && goes[i])))
+    } else {
+      const all = list.flatMap((pa) => this.para(pa)!.runs as RRun[])
+      const kept = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
+      let head: Paragraph | undefined = this.withRuns(first, normalize([...splitRuns(first.runs as RRun[], from)[0], ...kept]))
+      let tail: Paragraph | undefined = this.withRuns(last, splitRuns(last.runs as RRun[], to)[1])
+      if (!from && !kept.length) head = undefined
+      if (toEnd) tail = undefined
+      // (all of it: one empty line is left, outside the controls where it can be)
+      if (!head && !tail) head = this.withRuns(chains[0].length <= chains[chains.length - 1].length ? first : last, [])
+      if (!head) at = { pa: list[0], o: 0 }
+      const left = lone && head && tail ? [this.join(head, tail, normalize([...head.runs, ...tail.runs] as RRun[]) as Inline[])] : [head, tail].filter((p): p is Paragraph => !!p)
+      this.replace(list, left, { a: at, f: at }, { label: 'delete' })
+    }
+    this.shown({ a: at, f: at })
+    return at
   }
 
   // ---------------------------------------------------------------- mutation core
@@ -1612,7 +1689,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!locs.length || paras.length !== locs.length) continue
       locs.forEach((l, i) => {
         const was = l.list[l.index] as Paragraph
-        const p = { ...paras[i], ...(was.ro ? { ro: true } : {}), from: was.from, orig: was.orig, pd: was.pd, edited: was.edited, ver: was.ver, pb: was.pb }
+        const p = { ...paras[i], ...(was.ro ? { ro: true } : {}), cc: was.cc, from: was.from, orig: was.orig, pd: was.pd, edited: was.edited, ver: was.ver, pb: was.pb }
         this.put(l.pa, p)
         // (the first part starts a page when the file says so: the property set or taken off, another style; the others
         // follow a page break in the text)

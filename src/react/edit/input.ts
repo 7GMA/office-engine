@@ -76,6 +76,9 @@ export interface RichHost<P extends RichPara = RichPara> {
   taskBox?(p: P): RRun[]
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
   keepsLines?(p: P): boolean
+  /** content controls around paragraphs, see `control-edges.ts` */
+  mayJoin?(a: string, b: string): boolean
+  deleteApart?(list: string[], from: number, to: number): Pos | undefined
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
   leaveLines?(pa: string, p: P): boolean
   /** the notes with a mark of their own in a paragraph: whoever edits has the reference and the mark for one (see `markWhole`) */
@@ -339,6 +342,8 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   const last = host.para(list[list.length - 1])!
   const [o] = markWhole(host, first, s.o, plen(first.runs))
   const [, end] = markWhole(host, last, 0, e.o)
+  const apart = host.deleteApart?.(list, o, end)
+  if (apart) return { pas: [apart.pa], paras: [host.para(apart.pa)!], at: apart, applied: true }
   // (what the range takes is looked at as one: a field may begin in one of the paragraphs and end in another)
   const all = list.flatMap((pa) => host.para(pa)?.runs ?? [])
   const runs = normalize([...splitRuns(first.runs, o)[0], ...staying(all, o, plen(all) - plen(last.runs) + end), ...splitRuns(last.runs, end)[1]])
@@ -772,7 +777,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
   const between: string[] = []
   for (; prev && host.unseen?.(prev); prev = host.prev(prev)) between.unshift(prev)
   const pp = prev ? host.para(prev) : undefined
-  if (!prev || !pp) return
+  if (!prev || !pp || host.mayJoin?.(prev, pa) === false) return
   const merged = host.join(pp, p, normalize([...pp.runs, ...p.runs]))
   // (what is hidden between them stays, after the two)
   const kept = between.map((x) => host.para(x)!)
@@ -808,6 +813,7 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
   for (; next && host.unseen?.(next); next = host.next(next)) between.push(next)
   const np = next ? host.para(next) : undefined
   if (!next || !np) return void host.deleteAtEnd?.(pa, p)
+  if (host.mayJoin?.(pa, next) === false) return
   const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
   const kept = between.map((x) => host.para(x)!)
   host.replace([pa, ...between, next], [merged, ...kept], caret({ pa, o }), { label: 'merge', ...(kept.length ? {} : { keep: [len, plen(np.runs)] }) })
