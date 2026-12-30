@@ -59,7 +59,9 @@ const asks = (v: Viewer) =>
   v.page.addInitScript(() => {
     const held: (() => void)[] = []
     const post = Worker.prototype.postMessage
+    const kept: Set<Worker> = ((window as unknown as { __kept: Set<Worker> }).__kept = new Set())
     Worker.prototype.postMessage = function (this: Worker, m: { method?: string }, ...more: never[]) {
+      kept.add(this)
       if (m?.method === 'xlsx.placeOf') return void held.push(() => post.call(this, m, ...more))
       return post.call(this, m, ...more)
     } as typeof post
@@ -70,6 +72,20 @@ const asks = (v: Viewer) =>
     }
   })
 const send = (v: Viewer) => v.page.waitForFunction(() => (window as unknown as { __send: () => boolean }).__send(), null, { timeout: 10_000 })
+/** what each worker's copy of the file is, in one number: two people in a room must hold the same */
+const digest = (v: Viewer) =>
+  v.page.evaluate(() =>
+    Promise.all(
+      [...(window as unknown as { __kept: Set<Worker> }).__kept].map(
+        (w) =>
+          new Promise<string>((done) => {
+            const id = 9e8 + Math.floor(Math.random() * 1e6)
+            w.addEventListener('message', (e) => e.data?.id === id && done(JSON.stringify(e.data)?.replace(String(id), '')))
+            w.postMessage({ id, method: 'collab.digest', args: [] })
+          }),
+      ),
+    ),
+  )
 const remove = async (v: Viewer, sheet: string) => {
   await v.page.locator('.de-tab[role=tab]').filter({ hasText: sheet }).click({ button: 'right' })
   await v.page.locator('.de-ctx').getByText('Delete sheet').click()
@@ -435,6 +451,9 @@ test('in a room: rows another person puts in meanwhile, and the sheet named or t
   await a.page.keyboard.press('Enter')
   await b.waitShown('B1', 'here')
   expect(await b.shown('A1')).toBe('t')
+  const of = await digest(a)
+  expect(of.join()).toContain('"ok":true')
+  expect(await digest(b)).toEqual(of)
   expect([...a.errors, ...b.errors]).toEqual([])
   await a.ctx.close()
   await b.ctx.close()
