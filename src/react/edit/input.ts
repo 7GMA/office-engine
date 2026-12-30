@@ -83,6 +83,10 @@ export interface RichHost<P extends RichPara = RichPara> {
   taskBox?(p: P): RRun[]
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
   keepsLines?(p: P): boolean
+  /** content controls around paragraphs, see `control-edges.ts` */
+  mayJoin?(a: string, b: string): boolean
+  inPlainControl?(pa: string): boolean
+  deleteApart?(list: string[], from: number, to: number): Pos | undefined
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
   leaveLines?(pa: string, p: P): boolean
   /** the notes with a mark of their own in a paragraph: whoever edits has the reference and the mark for one (see `markWhole`) */
@@ -356,6 +360,8 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = fals
   const last = host.para(list[list.length - 1])!
   const [o] = markWhole(host, first, s.o, plen(first.runs))
   const [, end] = markWhole(host, last, 0, e.o)
+  const apart = host.deleteApart?.(list, o, end)
+  if (apart) return { pas: [apart.pa], paras: [host.para(apart.pa)!], at: apart, applied: true }
   // (what the range takes is looked at as one: a field may begin in one of the paragraphs and end in another)
   const all = list.flatMap((pa) => host.para(pa)?.runs ?? [])
   const stays = staying(all, o, plen(all) - plen(last.runs) + end)
@@ -595,6 +601,19 @@ export function opInsertRuns(
   opts: ReplaceOpts & { lone?: boolean; dress?: (run: RRun, typed: RRun | undefined) => RRun } = {},
   props?: ((p: RichPara) => RichPara)[],
 ) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opInsertRunsHere(host, sel, lines, opts, props)
+  host.together(() => opInsertRunsHere(host, sel, lines, opts, props))
+}
+
+function opInsertRunsHere(
+  host: RichHost,
+  sel: Sel,
+  lines: RRun[][],
+  // (`dress`: what becomes of a pasted run, given the run that typed text would be like)
+  opts: ReplaceOpts & { lone?: boolean; dress?: (run: RRun, typed: RRun | undefined) => RRun } = {},
+  props?: ((p: RichPara) => RichPara)[],
+) {
   const over = typedOver(host, sel)
   sel = over.sel
   // (what is pasted ends with a line break: the paragraph after it is there already, and the caret goes to it)
@@ -697,6 +716,12 @@ function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string
 
 /** `again`: the text is written in place of letters taken back (see `newIn`) */
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opInsertHere(host, sel, text, opts, again)
+  host.together(() => opInsertHere(host, sel, text, opts, again))
+}
+
+function opInsertHere(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
   const chosen = sel
   if (text) sel = typedOver(host, sel).sel
   const within = again ? again.within : opts?.link ?? linkIn(host, sel, text)
@@ -739,7 +764,14 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
+  // (over several paragraphs the text may go out in a step of its own, see `RichHost.deleteApart`: one Undo for both)
+  if (sel.a.pa === sel.f.pa || !host.together) return opEnterHere(host, sel)
+  host.together(() => opEnterHere(host, sel))
+}
+
+function opEnterHere(host: RichHost, sel: Sel) {
   const at = host.para(sel.a.pa)
+  if (host.inPlainControl?.(sel.a.pa)) return opInsert(host, sel, '\n', { label: 'linebreak' })
   // (in a code block Enter is a new line of the same paragraph)
   const plan = planAt(host, sel, !(at && host.keepsLines?.(at)))
   if (!plan) return
@@ -880,7 +912,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
   const between: string[] = []
   for (; prev && host.unseen?.(prev); prev = host.prev(prev)) between.unshift(prev)
   const pp = prev ? host.para(prev) : undefined
-  if (!prev || !pp) return
+  if (!prev || !pp || host.mayJoin?.(prev, pa) === false) return
   const merged = (pp.runs.length ? undefined : host.without?.(pp, p, prev)) ?? host.join(pp, p, normalize([...pp.runs, ...p.runs]))
   // (what is hidden between them stays, after the two)
   const kept = between.map((x) => host.para(x)!)
@@ -920,6 +952,7 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
   for (; next && host.unseen?.(next); next = host.next(next)) between.push(next)
   const np = next ? host.para(next) : undefined
   if (!next || !np) return void host.deleteAtEnd?.(pa, p)
+  if (host.mayJoin?.(pa, next) === false) return
   const merged = (len ? undefined : host.without?.(p, np, pa)) ?? host.join(p, np, normalize([...p.runs, ...np.runs]))
   const kept = between.map((x) => host.para(x)!)
   host.replace([pa, ...between, next], [merged, ...kept], caret({ pa, o: floats ? sel.a.o : o }), { label: 'merge', ...(kept.length ? {} : { keep: [len, plen(np.runs)] }) })

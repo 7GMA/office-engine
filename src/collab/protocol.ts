@@ -279,8 +279,11 @@
  *   (`(?i)`), REGEXEXTRACT with return mode 1, VDB from a part of a period and INDEX with one number over a block give
  *   what Excel gives: a copy of before would sort and filter by other results. In a document, a numbered list pasted from
  *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
+ * - 127: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
+ *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
+ *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint
  */
-export const OPS_REV = 126
+export const OPS_REV = 127
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

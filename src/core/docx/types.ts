@@ -554,6 +554,11 @@ export interface Paragraph {
   // ---- editor bookkeeping (main thread) ----
   /** template paragraph (original pid) */
   from?: number
+  /**
+   * The content controls around a paragraph of the file, among its blocks, outermost first: a name for each, ending in
+   * `!` for one of plain text. A join, a delete or Enter must know where their edges are (see `control-edges.ts`).
+   */
+  cc?: string
   /** original paragraphs whose bookmarks/comments this one carries */
   orig?: number[]
   /** paragraph-level changes */

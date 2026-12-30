@@ -3,6 +3,7 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { fitControls } from './control-kinds'
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { fixMoves, hasMoves } from './moves'
 import { mdPicXml } from '../convert'
@@ -260,16 +261,15 @@ function wrapOpen(n: RNode): string {
   const l = local(n.q)
   const q = n.q
   if (l === 'sdt') {
-    const pr = kidOf(n, 'sdtPr')
-    return `<${q}${n.a}>${pr ? serialize(pr) : ''}<${prefixOf(q)}sdtContent>`
+    // (the order of the schema: what ends it comes before its content, though it says the look of its end mark)
+    const before = [kidOf(n, 'sdtPr'), kidOf(n, 'sdtEndPr')].map((c) => (c ? serialize(c) : '')).join('')
+    return `<${q}${n.a}>${before}<${prefixOf(q)}sdtContent>`
   }
   const pr = kidsOf(n).filter((c) => local(c.q) === 'smartTagPr' || local(c.q) === 'customXmlPr')
   return `<${q}${n.a}>${pr.map((c) => serialize(c)).join('')}`
 }
 function wrapClose(n: RNode): string {
-  if (local(n.q) !== 'sdt') return `</${n.q}>`
-  const end = kidOf(n, 'sdtEndPr')
-  return `</${prefixOf(n.q)}sdtContent>${end ? serialize(end) : ''}</${n.q}>`
+  return local(n.q) === 'sdt' ? `</${prefixOf(n.q)}sdtContent></${n.q}>` : `</${n.q}>`
 }
 
 const runCache = new WeakMap<RNode, RNode[]>()
@@ -292,6 +292,44 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   // (a reference may come from a peer: the name of something every list has is not a run)
   const run = Number.isInteger(src[1]) ? runsOfPara(p)[src[1]] : undefined
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
+}
+
+/** whether control `n` is around paragraphs: its own, or those of a control that is all it holds */
+const holdsParas = (n: RNode): boolean => kidsOf(kidOf(n, 'sdtContent')).some((c) => local(c.q) === 'p' || (local(c.q) === 'sdt' && holdsParas(c)))
+
+/** the content controls around paragraphs of each paragraph asked about, outermost first (see `controlsLeft`) */
+const holding = new WeakMap<DocxDocument, Map<number, RNode[]>>()
+function controlsHolding(doc: DocxDocument, pid: number): RNode[] {
+  let of = holding.get(doc)
+  if (!of) holding.set(doc, (of = new Map()))
+  let found = of.get(pid)
+  if (found) return found
+  found = []
+  const at = doc.origLoc.get(pid)
+  if (at && doc.items[at.item]?.includes('sdtContent')) {
+    const nodes = parseItem(doc, at.item)
+    const target = collectParasRaw(nodes)[at.ord]?.node
+    const walk = (list: RChild[], around: RNode[]): boolean =>
+      list.some((n) => {
+        if (!isNode(n)) return false
+        if (n === target) return !!(found = around)
+        const holds = local(n.q) === 'sdt' && holdsParas(n)
+        return walk(n.c, holds ? [...around, n] : around)
+      })
+    walk(nodes, [])
+    for (const n of found) controlNames.set(n, `${pid}.${AROUND_TEXT}`)
+  }
+  of.set(pid, found)
+  return found
+}
+
+/** the controls around paragraph `pid` of the file that are not around paragraph `from` */
+function controlsLeft(doc: DocxDocument, pid: number, from: number): RNode[] {
+  const around = controlsHolding(doc, pid)
+  if (!around.length) return around
+  const still = new Set(controlsHolding(doc, from).map(serialize))
+  // (of one item: the same control is the same XML; a prompt is no text of its own)
+  return around.filter((n) => !still.has(serialize(n)) && !isAsking(n))
 }
 
 const isAsking = (n: RNode): boolean => local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), 'showingPlcHdr')
@@ -1363,8 +1401,10 @@ function allowed(chain: Around[]): Around[] {
   return out
 }
 
-/** whether text written in `chain` is deleted text to the file: it is in a deletion, or where moved text was */
-const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
+/** whether text written in `chain` is deleted text to the file (`w:delText`): it is in a `w:del`. Where moved text was, it is `w:t` */
+const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && elementOf(a) === 'del')
+/** whether text written in `chain` is no more in the document: deleted, or where moved text was. It looks as it did */
+const gone = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
 
 /** the changes all of a simple field's content is in, one inside the other: as if they stood around it */
 function changesInside(fld: RNode): RNode[] {
@@ -1527,6 +1567,8 @@ function mapControls(xml: string, fn: (id: number, of: string | undefined) => st
   })
 }
 
+/** in place of its number: a control around paragraphs written around text that was joined out of it */
+const AROUND_TEXT = 999999
 /** the content controls of a paragraph of the file, by their element: which each is (the paragraph's id and its number there) */
 const controlNames = new WeakMap<RNode, string>()
 const namedParas = new WeakSet<RNode>()
@@ -1570,24 +1612,39 @@ export async function numberControls(xml: string, standing: (pid: number) => boo
   if (!xml.includes('="sdt:')) return xml
   const written = new Set<string>()
   const taken = new Set<number>()
+  /** ids written as they are, and those of controls written around joined text so far */
+  const plain = new Set<number>()
+  const around = new Set<number>()
   /** whether this writing of the control `of` is another one of it */
-  const again = (of: string) => {
-    const is = written.has(of) || standing(Number(of.split('.')[0]))
+  const again = (of: string, id: number) => {
+    const [pid, k] = of.split('.').map(Number)
+    // (one around joined text: another writing where the control itself still stands, or was written so already)
+    if (k === AROUND_TEXT) {
+      const is = plain.has(id) || around.has(id)
+      around.add(id)
+      return is
+    }
+    const is = written.has(of) || standing(pid)
     written.add(of)
     return is
   }
   let more = false
   mapControls(xml, (id, of) => {
     taken.add(id)
-    if (of !== undefined && again(of)) more = true
+    if (of === undefined) plain.add(id)
+    return id
+  })
+  mapControls(xml, (id, of) => {
+    if (of !== undefined && again(of, id)) more = true
     return id
   })
   written.clear()
+  around.clear()
   if (more) for (const part of await others()) mapControls(part, (id) => (taken.add(id), id))
   let next = 0
   for (const id of taken) next = Math.max(next, id)
   return mapControls(xml, (id, of) => {
-    if (of === undefined || !again(of)) return id
+    if (of === undefined || !again(of, id)) return id
     do next = next >= 0x7fffffff ? 1 : next + 1
     while (taken.has(next))
     taken.add(next)
@@ -1949,8 +2006,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const own = origRun(doc, src && [src[0], src[1]])
     const run = stands ? origRun(doc, [stands[0], stands[1]]) : own
     const p = at && origPara(doc, at[0])
-    const nodes = run && p && aroundRuns(p).get(run)
+    let nodes = run && p && aroundRuns(p).get(run)
     if (p) nameControls(at![0], p)
+    // text a join took out of a content control keeps the control, around itself
+    if (nodes && stands && stands[0] !== spec.from && stands[0] !== spec.pid) {
+      const left = controlsLeft(doc, at![0], spec.from)
+      if (left.length) nodes = [...left, ...nodes]
+    }
     const out: Piece = {
       around: aroundOf(nodes || [], lk, tc, ids),
       nodes: nodes || [],
@@ -2056,7 +2118,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const from = pieces.length
       if (!('obj' in run)) {
         const out = piece(run, (around) => {
-          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined, around)
+          let rPr = baseRPr(run.src, gone(around) ? 'gone' : undefined, around)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
           // (nor is the prompt said to be cleared then: what is typed into it later has the look the page shows)
           const set = run.set?.clear && isPrompt(run) ? besideClear(run.set) : run.set
@@ -2933,19 +2995,95 @@ const NAMING = /<(?:(?:[\w.-]+:)?docPr|v:(?:shape|rect|roundrect|oval|line|polyl
 const attr = (tag: string, name: string) => new RegExp(`(\\s${name}\\s*=\\s*["'])([^"']*)`).exec(tag)?.[2]
 const withAttr = (tag: string, name: string, value: string) => tag.replace(new RegExp(`(\\s${name}\\s*=\\s*["'])[^"']*`), (_, head: string) => head + value)
 
+/** the relationship types of a part one frame has for itself (`customXml`: ink). A picture, a link and a note's part are shared */
+const FRAMES_OWN = /\/(chart|chartEx|diagramData|diagramLayout|diagramQuickStyle|diagramColors|oleObject|package|control|customXml|ink)$/
+/** what such a part names that stays shared by its copies */
+const SHARED_BY_COPIES = /\/(image|hyperlink)$/
+const REL_ATTR = /(\s[\w.-]+:(?:id|dm|lo|qs|cs|embed|link|pict)\s*=\s*)(["'])([^"']*)\2/g
+const FRAME_TAG = inTags(`<(\\/?)((?:[\\w.-]+:)?[\\w.-]+)((?:\\s+[^\\s=<>\\/]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*)\\s*(\\/?)>`)
+
+/**
+ * The parts that only one frame may name (a chart, the parts of a SmartArt, an embedded object, a control, ink): each
+ * frame more than the file has of one gets a copy, with the parts that part has of its own. Word does not open a file
+ * in which two frames name one chart, as a cut and paste leaves it while changes are tracked (the deleted frame and the
+ * inserted one). The first frame in the order they stand keeps the file's part, so that every copy of a room writes
+ * the same. The two branches of an `mc:AlternateContent` are one frame.
+ */
+async function ownFrameParts(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  const rels = await pkg.rels(doc.mainPath)
+  const owned = new Set([...rels.values()].filter((r) => !r.external && FRAMES_OWN.test(r.type) && pkg.has(r.target)).map((r) => r.id))
+  if (!owned.size) return xml
+  const count = (text: string, into: Map<string, number>) => {
+    for (const m of text.matchAll(REL_ATTR)) if (owned.has(m[3])) into.set(m[3], (into.get(m[3]) ?? 0) + 1)
+    return into
+  }
+  const had = new Map<string, number>()
+  // (as `met` does below: a fallback says its choice again)
+  for (const item of doc.items) count(item.replace(/<((?:[\w.-]+:)?Fallback)[ >][^]*?<\/\1>/g, ''), had)
+  const now = count(xml, new Map())
+  const allowed = (id: string) => Math.max(1, had.get(id) ?? 0)
+  if (![...now].some(([id, n]) => n > allowed(id))) return xml
+
+  /** a copy of the part relationship `id` names, by the id of a relationship of its own */
+  const copy = async (id: string): Promise<string> => {
+    const r = rels.get(id)!
+    const made = new Map<string, string>()
+    const part = await pkg.clonePart(r.target, (t) => !SHARED_BY_COPIES.test(t), made)
+    // (a diagram's drawing is named by its data, by the id the main part has for it)
+    if (r.type.endsWith('/diagramData')) {
+      const data = await pkg.text(part)
+      const drawing = rels.get(/\brelId\s*=\s*["']([^"']+)["']/.exec(data)?.[1] ?? '')
+      if (drawing && !drawing.external && drawing.type.endsWith('/diagramDrawing') && pkg.has(drawing.target)) {
+        const own = await pkg.addRel(doc.mainPath, drawing.type, await pkg.clonePart(drawing.target, (t) => !SHARED_BY_COPIES.test(t), made))
+        pkg.setPart(part, data.replace(/(\brelId\s*=\s*["'])[^"']+/, `$1${own}`))
+      }
+    }
+    return pkg.addRel(doc.mainPath, r.type, part)
+  }
+
+  const met = new Map<string, number>()
+  /** for each mc:AlternateContent open: what its choice made of each id, for its fallback to say the same */
+  const alts: { made: Map<string, string>; fallback?: boolean }[] = []
+  let out = ''
+  let from = 0
+  for (const m of xml.matchAll(FRAME_TAG)) {
+    const [tag, close, name] = m
+    if (name === undefined) continue
+    const l = local(name)
+    if (l === 'AlternateContent') close ? alts.pop() : tag.endsWith('/>') || alts.push({ made: new Map() })
+    else if (l === 'Fallback' && alts.length) alts[alts.length - 1].fallback = !close
+    if (close) continue
+    let next = tag
+    for (const a of tag.matchAll(REL_ATTR)) {
+      const id = a[3]
+      if (!owned.has(id)) continue
+      const alt = [...alts].reverse().find((x) => x.fallback)
+      let as = alt?.made.get(id)
+      if (!alt) {
+        met.set(id, (met.get(id) ?? 0) + 1)
+        as = met.get(id)! > allowed(id) ? await copy(id) : id
+        if (alts.length) alts[alts.length - 1].made.set(id, as)
+      }
+      if (as && as !== id) next = next.replace(a[0], `${a[1]}${a[2]}${as}${a[2]}`)
+    }
+    if (next === tag) continue
+    out += xml.slice(from, m.index) + next
+    from = m.index + tag.length
+  }
+  return from ? out + xml.slice(from) : xml
+}
+
 /**
  * A picture or an embedded object of the file pasted beside itself is its own XML again. Each one more than the file has
- * gets an id of its own (a drawing's, a VML shape's and what points at that, an object's: Word wants them distinct), and
- * an embedded object a part of its own, or editing one would edit both. `pkg`: the package being saved.
+ * gets an id of its own (a drawing's, a VML shape's and what points at that, an object's: Word wants them distinct).
+ * What parts it has of its own are copied by `ownFrameParts`.
  */
-async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+function ownCopies(doc: DocxDocument, xml: string): string {
   const had = new Map<string, number>()
   const used = new Set<string>()
   // (what a tag is told by: the kind of name, and the name)
   const names = (tag: string): [string, string | undefined][] =>
-    tag.startsWith('<o:')
-      ? [['object', attr(tag, 'ObjectID')], ['part', attr(tag, 'r:id')]]
-      : [[tag.startsWith('<v:') ? 'shape' : 'drawing', attr(tag, 'id')]]
+    tag.startsWith('<o:') ? [['object', attr(tag, 'ObjectID')]] : [[tag.startsWith('<v:') ? 'shape' : 'drawing', attr(tag, 'id')]]
   for (const item of doc.items)
     for (const [tag] of item.matchAll(NAMING))
       for (const [kind, name] of names(tag)) {
@@ -2986,11 +3124,6 @@ async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promi
       const shape = attr(tag, 'ShapeID')
       if (shape !== undefined && shapes.has(shape)) tag = withAttr(tag, 'ShapeID', shapes.get(shape)!)
       if (more('object', attr(tag, 'ObjectID'))) tag = withAttr(tag, 'ObjectID', fresh('_'))
-      const rid = attr(tag, 'r:id')
-      if (more('part', rid)) {
-        const r = (await pkg.rels(doc.mainPath)).get(rid!)
-        if (r && !r.external && pkg.has(r.target)) tag = withAttr(tag, 'r:id', await pkg.addRel(doc.mainPath, r.type, await pkg.clonePart(r.target, () => false)))
-      }
     } else if (more('drawing', attr(tag, 'id'))) tag = withAttr(tag, 'id', fresh(''))
     out += xml.slice(from, m.index) + tag
     from = m.index + m[0].length
@@ -5328,6 +5461,8 @@ export async function savedParts(doc: DocxDocument): Promise<{ body?: string; co
   if (body?.includes(' oe:tex=') || (!!body && /<oe:md(Mark|Pic) /.test(body))) body = withMathNs(body)
   // (the same for the UTC time of a tracked change: a file from an older Word does not declare it)
   if (body?.includes(` ${UTC_ATTR}=`)) body = withIgnorable(body, 'w16du', W16DU_NS)
+  // (last: comment marks are content of a control too)
+  if (body !== undefined) body = fitControls(body, () => doc.prefix + doc.items.join('') + doc.suffix)
   return { body, comments: files }
 }
 
@@ -5342,7 +5477,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
-  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownFrameParts(pkg, doc, ownCopies(doc, body))))
   if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges')
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg

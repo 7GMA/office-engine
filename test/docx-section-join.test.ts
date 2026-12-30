@@ -170,8 +170,8 @@ const CASES: Case[] = [
     done: ['One', 'Two', '[]', '', '§10000', ...TAIL],
   },
   {
-    name: 'the first paragraph in a content control',
-    src: () => bareDocx(`<w:sdt><w:sdtPr><w:tag w:val="c"/></w:sdtPr><w:sdtContent>${para('In') + para('One')}</w:sdtContent></w:sdt>` + para('Two', A) + para('Three')),
+    name: 'the paragraph of a content control of its own',
+    src: () => bareDocx(para('In') + `<w:sdt><w:sdtPr><w:tag w:val="c"/></w:sdtPr><w:sdtContent>${para('One')}</w:sdtContent></w:sdt>` + para('Two', A) + para('Three')),
     steps: [(x) => opBackspace(x.ed, at(2, 0))],
     done: ['In', 'OneTwo', '§10000', 'Three'],
   },

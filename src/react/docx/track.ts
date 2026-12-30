@@ -9,10 +9,8 @@
  * Where paragraph marks and text go out and something comes in, what comes in stands first: it is where the edit would
  * have it, in the first of the paragraphs, and the ones after stay as they were.
  *
- * Not tracked: formatting, pictures and other objects (removed for real; one already deleted in the file stays
- * deleted). The reference of a note with a mark of its own is, with that mark. What is cut or dragged away is, every
- * kind of it: pictures, text boxes, shapes (charts, lines, the marks of a field), page number fields and references. So is
- * every object that any edit puts in or takes out where a document takes tracked changes only (`objects`).
+ * Pictures and other objects are tracked as text is, every kind of them: pictures, text boxes, shapes (charts, lines,
+ * the marks of a field), page number fields, equations, notes and references. Not tracked: formatting.
  */
 import type { Block, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
@@ -47,7 +45,9 @@ function flatten(paras: Paragraph[]): Tok[] {
 export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
 
 const alike = (a: Tok, b: Tok) => (a.b || b.b ? !!a.b && !!b.b : a.ch === b.ch)
-const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || (a as { run?: Inline }).run === (b as { run?: Inline }).run)
+/** an object is the same one also where a join has since said of it which file run it stands for (`in`, see `DocxEditor.join`) */
+const sameRun = (a: Inline, b: Inline) => a === b || (!a.in && !!b.in && said([a]) === said([{ ...b, in: undefined }]))
+const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || sameRun((a as { run: Inline }).run, (b as { run: Inline }).run))
 /** the reference of a note whose mark is the text after it: it is deleted as that text is */
 const marked = (t: Tok | undefined) => !!t && isText(t) && t.run.t === 'ref' && t.run.own !== undefined
 const high = (t: Tok | undefined) => !!t && isText(t) && /[\uD800-\uDBFF]/.test(t.ch)
@@ -103,10 +103,9 @@ function runsOf(toks: Char[]): Inline[] {
  * The edit `before` → `next` (paragraphs at `pa0`, the caret `sel` after it, `selBefore` before it) made by the author
  * of `mark`, as tracked changes. `keep`: the characters at the start of the first paragraph and at the end of the last
  * that the edit does not replace (see `ReplaceOpts.keep`); not given by a command that changes no text. `marks`: whether
- * the file the document is saved as can say that a paragraph mark is a change. `objects`: pictures and other objects are
- * marked too.
+ * the file the document is saved as can say that a paragraph mark is a change.
  */
-export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true, objects = false): { next: Paragraph[]; sel: Sel; cuts?: [number, number, number][] } {
+export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true): { next: Paragraph[]; sel: Sel; cuts?: [number, number, number][] } {
   const B = flatten(before)
   const N = flatten(next)
   // the same text (a format, a comment): nothing for the marks to say
@@ -143,14 +142,13 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const right = s > 0 ? B[B.length - s] : undefined
 
   // what stays of the removed text: deleted marks. The author's own insertion taken out again is gone for good;
-  // someone else's becomes a deletion, so the reviewer still sees it. Objects go for real, unless already deleted.
+  // someone else's becomes a deletion, so the reviewer still sees it. So does an object, a run that is no text: a
+  // picture, a text box, a note's reference.
   // (an object the edit puts back as it was, a deleted one a selection goes over, is not taken out: it would be twice)
-  // (`objects`: every kind of run that is no text stays too, struck out: a picture, a page number field, a text box, a
-  // shape, a reference. What is cut is put in elsewhere, and rejecting that has to give it back here)
   const back = new Set(inserted.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
   const theirs = new Set(removed.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
   const mine = (t: Tok) => t.tc?.k === 'ins' && t.tc.author === mark.author
-  const stays = removed.filter((t) => (isText(t) ? !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || ((!t.obj || objects || marked(t)) && !mine(t))) : marks && !mine(t)))
+  const stays = removed.filter((t) => (isText(t) ? !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || !mine(t)) : marks && !mine(t)))
   const chars = stays.filter(isText)
   // A field's marks and instruction stay in a range that takes only text of the field (see `staying`): what is struck
   // out stays on the side of each that it was on, not all of it before them
@@ -282,7 +280,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     if (over && incoming && anchor(t)) return
     if (!isText(t)) closeNext(marks && incoming && !t.part ? ins : next[j].end, i >= at && !incoming)
     // (text that is deleted already is not made new)
-    else toks.push(incoming && (!t.obj || (objects && !theirs.has(t.run))) && t.tc?.k !== 'del' ? { ...t, tc: ins } : t)
+    else toks.push(incoming && !(t.obj && theirs.has(t.run)) && t.tc?.k !== 'del' ? { ...t, tc: ins } : t)
     if (between && incoming && isText(t) && anchors.has(t.run)) toks.push(...(between[++passed] ?? []))
   })
   if (!between && at >= N.length) putKept()
