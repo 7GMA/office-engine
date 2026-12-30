@@ -18,6 +18,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
+import { boundsOf } from './group-fx'
 import { tableEdges } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
@@ -27,7 +28,7 @@ import { attrValue, decodeXml, embedOf, kid, kids, num, path, textOf, type XEl, 
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
-import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, GroupFx, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
@@ -716,7 +717,7 @@ export class PptxPresentation {
       const model = models[k]
       const shown = i >= 0 && model ? showable(room, model) : undefined
       // (a chart's labels are colored by what shows through it: a copy per background, with a picture of its own)
-      if (shown) els[i] = { t: 'chart', box: c.el.box, model: under ? { ...shown, under, key: `${shown.key} ${under}` } : shown, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}), ...(c.el.alt ? { alt: c.el.alt } : {}) }
+      if (shown) els[i] = { t: 'chart', box: c.el.box, model: under ? { ...shown, under, key: `${shown.key} ${under}` } : shown, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}), ...(c.el.alt ? { alt: c.el.alt } : {}), ...(c.el.grpFx ? { grpFx: c.el.grpFx } : {}) }
     })
     this.shownPoints.set(index, { left: MAX_READ_POINTS - others.left - room.left, spare: MAX_READ_POINTS - others.spare - room.spare })
     return {
@@ -756,8 +757,8 @@ export class PptxPresentation {
       const at = frame && drawnSize(frame, found)
       const inner = r.diagram(found, shown.colors)
       if (!inner.length) continue
-      const { box, top, action, alt } = d.el
-      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}) }
+      const { box, top, action, alt, grpFx } = d.el
+      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}), ...(grpFx ? { grpFx } : {}) }
     }
   }
 
@@ -2411,16 +2412,23 @@ class SlideRenderer {
     return Object.keys(fx).length ? fx : undefined
   }
 
+  /** how many groups with effects were read: what tells one from the next */
+  private effectGroups = 0
+
   private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: GroupFill) {
     // what `a:grpFill` means inside: the group's own fill, which may itself be that of the group around it
     const fills = kid(el, 'grpSpPr')
     const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
+    const start = out.length
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
-    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction, grp)
+    if (!off || !ext) {
+      this.walk(part, el, xf, out, skipPh, top, inAction, grp)
+      return this.groupEffects(el, part, undefined, out, start)
+    }
     const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
     const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
@@ -2430,6 +2438,28 @@ class SlideRenderer {
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
     this.walk(part, el, local, out, skipPh, top, inAction, grp)
+    this.groupEffects(el, part, xf(frame), out, start)
+  }
+
+  /** the group's own effects, on all it drew from `start`; `box`: where the group stands */
+  private groupEffects(el: XEl, part: Part, box: Box | undefined, out: SlideEl[], start: number) {
+    const list = path(el, 'grpSpPr', 'effectLst')
+    if (!list || out.length === start) return
+    // (read as a shape's own list is)
+    const chain = [styleEl('grpSp', [styleEl('spPr', [list])])]
+    const rot = box?.rot ?? 0
+    // worked out in the group's space, drawn in the slide's: a direction that turns with the group is turned here
+    const turned = <T extends { dx: number; dy: number }>(v: T): T => {
+      const [cos, sin] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180)]
+      return rot ? { ...v, dx: +(v.dx * cos - v.dy * sin).toFixed(3), dy: +(v.dx * sin + v.dy * cos).toFixed(3) } : v
+    }
+    let shadow = this.shadow(chain, undefined, rot)
+    shadow &&= turned(shadow)
+    let effects = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start)))
+    if (effects?.inner) effects = { ...effects, inner: turned(effects.inner) }
+    if (!shadow && !effects) return
+    const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}) }
+    for (let k = start; k < out.length; k++) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
   }
 
   private frame(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {

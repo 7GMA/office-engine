@@ -1,8 +1,9 @@
 import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
-import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
+import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
+import { boundsOf, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
@@ -618,14 +619,14 @@ function CompoundLine({ d, line, transform, color = cssColor(line.c) }: { d: str
 }
 
 /** `Effects` as an SVG filter: of the outline alone, the text over it stays as it is */
-function EffectsFilter({ id, fx, w, h }: { id: string; fx: Effects; w: number; h: number }) {
+function EffectsFilter({ id, fx, w, h, x = 0, y = 0 }: { id: string; fx: Effects; w: number; h: number; /** where the box is, from the filtered element's corner */ x?: number; y?: number }) {
   const { glow, soft, inner } = fx
   // (room around the box for what goes out of it: the halo, and a line's half outside)
   const pad = (glow?.r ?? 0) * 2 + 32
   const body = inner ? 'shaded' : soft ? 'soft' : 'SourceGraphic'
   return (
     <svg width="0" height="0" aria-hidden style={{ position: 'absolute' }}>
-      <filter id={id} filterUnits="userSpaceOnUse" x={-pad} y={-pad} width={w + 2 * pad} height={h + 2 * pad} colorInterpolationFilters="sRGB">
+      <filter id={id} filterUnits="userSpaceOnUse" x={x - pad} y={y - pad} width={w + 2 * pad} height={h + 2 * pad} colorInterpolationFilters="sRGB">
         {!!soft && (
           <>
             <feMorphology in="SourceAlpha" operator="erode" radius={soft / 2} />
@@ -1012,19 +1013,61 @@ export function elKeys(els: SlideEl[]): string[] {
 /** elements one over the other, each with what a click on it does in a slide show */
 function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
   const keys = elKeys(els)
-  return els.map((el, i) => {
+  const view = (el: SlideEl, i: number) => {
     const key = keys[i]
-    const view = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <ElView key={key} el={el} client={client} live={live} editing={editing} />
+    const drawn = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <ElView key={key} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)
     return data ? (
       <div key={key} style={{ display: 'contents' }} {...data}>
-        {view}
+        {drawn}
       </div>
     ) : (
-      view
+      drawn
     )
-  })
+  }
+  // (those of a group with effects are in one element, which the effects are of)
+  const run = (from: number, to: number, depth: number): ReactNode[] =>
+    groupRuns(els.slice(from, to), depth).map((r) => {
+      const [a, b] = [from + r.from, from + r.to]
+      return r.fx ? (
+        <GroupView key={r.fx.key} fx={r.fx} els={els.slice(a, b)} depth={depth} client={client} live={live}>
+          {run(a, b, depth + 1)}
+        </GroupView>
+      ) : (
+        view(els[a], a)
+      )
+    })
+  return run(0, els.length, 0)
+}
+
+/**
+ * What a group with effects holds. The element has no size of its own: what it holds stands in the slide as before, and
+ * takes the pointer as before; its filters are of all that is painted in it.
+ */
+function GroupView({ fx, els, depth, client, live, children }: { fx: GroupFx; els: SlideEl[]; depth: number; client: DocumentClient; live: boolean; children: ReactNode }) {
+  const id = `gfx${useId().replace(/:/g, '')}`
+  const box = boundsOf(els)
+  const { shadow: sh, effects } = fx
+  const filter = [effects && `url(#${id})`, shadowCss(sh).filter].filter(Boolean).join(' ')
+  return (
+    <>
+      {sh && slanted(sh) && (
+        <div style={{ position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h, pointerEvents: 'none' }}>
+          <CastShadow shadow={sh} box={box} pad={0}>
+            {/* (the copy says nothing of which elements it is of: nothing is found, selected or described by it) */}
+            <div style={{ position: 'absolute', left: -box.x, top: -box.y }}>
+              <Els els={els.map((e): SlideEl => ({ ...e, top: undefined, action: undefined, alt: undefined, grpFx: e.grpFx?.slice(depth + 1), ...('sid' in e ? { sid: undefined } : {}) }))} client={client} live={live} />
+            </div>
+          </CastShadow>
+        </div>
+      )}
+      {effects && <EffectsFilter id={id} fx={effects} x={box.x} y={box.y} w={box.w} h={box.h} />}
+      <div className="de-grpfx" style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, filter: filter || undefined }}>
+        {children}
+      </div>
+    </>
+  )
 }
 
 function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentClient; live: boolean; editing?: SlideEditing }) {

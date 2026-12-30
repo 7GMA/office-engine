@@ -259,6 +259,14 @@ export interface TextBody {
   lnReduce?: number
 }
 
+/** the effects of a group that holds an element (see group-fx.ts) */
+export interface GroupFx {
+  /** one group's, the same on all it holds */
+  key: string
+  shadow?: Shadow
+  effects?: Effects
+}
+
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */
 export type SlideEl = (
   /**
@@ -285,6 +293,8 @@ export type SlideEl = (
 ) & {
   top?: number
   action?: ClickAction
+  /** the groups with effects of their own that hold it, the outermost first */
+  grpFx?: GroupFx[]
   /** the alternative text the file gives (`descr`) a picture, a chart, a table, a diagram or a group */
   alt?: string
   /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
