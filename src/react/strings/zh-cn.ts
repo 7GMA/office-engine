@@ -380,6 +380,7 @@ export const zhCn: Strings = {
     originalSize: '原始大小',
     replaceImage: '替换图片',
     replaceImageMenu: '替换图片…',
+    selectBehind: '选择文字下方的对象',
     downloadImage: '下载图片',
     deleteImage: '删除图片',
     imageHead: '图片',
