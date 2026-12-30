@@ -2596,7 +2596,8 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
+    // (a style may have been changed since the first part was shown)
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
     if (sect) {
