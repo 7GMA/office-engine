@@ -688,8 +688,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     return null
   }
 
-  /** the text of the selected shape is edited: all of it selected, or `typed` put in at its end */
-  const enterText = (typed?: string) => {
+  /** the text of the selected shape is edited: all of it selected, or `typed` put in at its end (`over`: in its place) */
+  const enterText = (typed?: string, over = false) => {
     const at = textOfSelected()
     if (!at) return false
     beginText(at.slide, at.sid, 0, 0, at.cell)
@@ -697,8 +697,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     caretAt.current = null
     const k = editor.paras.length - 1
     const end = { pa: String(k), o: plen(editor.paras[k].runs) }
-    if (typed === undefined) editor.pendingSel = { a: { pa: '0', o: 0 }, f: end }
-    else opInsert(editor, { a: end, f: end }, typed, { label: 'type' })
+    const start = { pa: '0', o: 0 }
+    if (typed === undefined) editor.pendingSel = { a: start, f: end }
+    else opInsert(editor, { a: over ? start : end, f: end }, typed, { label: 'type' })
     bump()
     return true
   }
@@ -707,11 +708,15 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // the focus is in a field of the view while a shape with a text is selected: what it gets goes into the shape's text
   const typeRef = useRef<HTMLTextAreaElement>(null)
   const [composing, setComposing] = useState(false)
+  /** what is typed while a new shape is on its way: it is for that one, not for the one still selected */
+  const early = useRef<{ text: string } | null>(null)
   const typed = (field: HTMLTextAreaElement) => {
     const text = field.value
     field.value = ''
     setComposing(false)
-    if (text && viewer.editable) enterText(text)
+    if (!text || !viewer.editable) return
+    if (early.current) early.current.text += text
+    else enterText(text)
   }
 
   /** Tab / Shift+Tab in a table cell: the next / previous cell that holds text (no row is added past the last one) */
@@ -881,6 +886,15 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const runShapes = async (slide: number, ops: ShapeOp[], selectNew = false, kept: number[] = []) => {
     if (!ops.length) return
     editor.lastCommand.edited()
+    // (what is new is selected, and takes the keys: no text is being edited any more, and what was typed is written
+    // before, for Undo to take the new shape back first)
+    const part = meta.slides[slide]?.path
+    const wait = selectNew ? (early.current = { text: '' }) : null
+    if (selectNew && editor.active) {
+      stopEditing()
+      await editor.flush().catch(() => undefined)
+      if ((slide = indexOf(part)) < 0) return void (early.current = null)
+    }
     const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
     try {
       const m = await client.call('pptx.shapes', slide, ops)
@@ -890,12 +904,19 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       if (selectNew) {
         // (those that were not there: the number of a new shape may be any)
         setActivePath(meta.slides[slide]?.path)
+        // (another text opened meanwhile)
+        stopEditing()
         select(slide, topsOf(m).filter((t) => !were.has(t) || kept.includes(t)))
+        if (early.current === wait) early.current = null
+        // (in place of the sample text of a new text box)
+        if (wait?.text && editableNow.current) enterText(wait.text, ops.some((o) => o.op === 'insert' && !!o.text))
       }
       return m
     } catch (err) {
       console.error('[office-engine]', err)
       if ((err as Error).name === 'TooLargeToShare') setToast(str.pptx.pasteTooLargeToShare)
+    } finally {
+      if (early.current === wait) early.current = null
     }
   }
 
@@ -1053,6 +1074,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       if ((slide = indexOf(path)) < 0) return
     }
     const m = await runShapes(slide, [{ op: 'insert', kind, box, rid, text: kind === 'text' ? 'Text' : undefined }], true)
+    // (typed on already: that text has the keys)
+    if (editor.active) return
     // the new shape is selected: arrow keys, Delete, ⌘D act on it right away
     scrollRef.current?.focus({ preventScroll: true })
     if (m && kind === 'text') {
@@ -1569,7 +1592,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (cmd(e) && keyOf(e) === 'd') shapeCmd.duplicate()
     else if (cmd(e) && !e.altKey && keyOf(e) === 'g') (e.shiftKey ? shapeCmd.ungroup : shapeCmd.group)()
     else if (mod && !e.altKey && bracket) shapeCmd.arrange(bracket > 0 ? (e.shiftKey ? 'front' : 'forward') : e.shiftKey ? 'back' : 'backward')
-    else if (e.key === 'Delete' || e.key === 'Backspace') shapeCmd.remove()
+    // (not the shape that was selected before, while a new one is on its way)
+    else if (e.key === 'Delete' || e.key === 'Backspace') early.current || shapeCmd.remove()
     else if (arrow && !e.altKey) arrowShapes(arrow[0], arrow[1], e.shiftKey, mod)
     else if (e.key === 'Escape') {
       select(0, [])
