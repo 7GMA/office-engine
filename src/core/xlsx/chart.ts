@@ -170,6 +170,8 @@ export interface ChartSeries {
   shape?: string
   /** the values' number format */
   format?: string
+  /** the display units of its value axis (`ChartAxis.units`): the values in its labels are divided by them too */
+  units?: number
   /** fill (bars, areas, slices, bubbles); null: none */
   fill: string | null
   /** a gradient or pattern over the fill */
@@ -1321,6 +1323,10 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!groups.length || !groups.some((g) => g.series.length)) return null
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
+  for (const g of groups) {
+    const units = axes.find((a) => a.id === g.axIds[1])?.units
+    if (units) for (const s of g.series) s.units = units
+  }
   // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
   // a chart of one series without a title element has that automatic title too unless it was deleted
   const single = groups.length === 1 && groups[0].series.length === 1
