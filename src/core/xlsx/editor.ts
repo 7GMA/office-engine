@@ -9241,15 +9241,14 @@ class RowPatcher {
     setAttr(row, 'spans', undefined)
     if (this.d.dirtyRows.has(r)) {
       const a = this.d.rowAttrs.get(r)
+      // As the model has them, and in one order, that of a row made here (`rowAttrXml`), whatever the file has: a row
+      // given its height and then a format reads alike in a copy that wrote both and in one that wrote the second into
+      // the file of the first; and a format taken back goes from a file that had it.
+      for (const name of ['ht', 'customHeight', 'hidden', 'collapsed', 's', 'customFormat']) setAttr(row, name, undefined)
       setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
       setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
       setAttr(row, 'hidden', this.d.rowHidden(r, a) ? '1' : undefined)
-      setAttr(row, 'collapsed', a?.x?.collapsed)
-      // (the format of the row itself, when it has one)
-      if (a?.x?.s !== undefined) {
-        setAttr(row, 's', a.x.s)
-        setAttr(row, 'customFormat', a.x.customFormat)
-      }
+      for (const name in a?.x) if (name === 'collapsed' || name === 's' || name === 'customFormat') setAttr(row, name, a!.x![name])
     }
     if (this.d.rewrite.has(r)) {
       // its cells moved as wholes: every cell is written from the model, what else the row holds stays

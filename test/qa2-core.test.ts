@@ -508,3 +508,16 @@ describe('an empty cell left with no format is no cell', () => {
     expect(await read.engine.call('collab.digest', [])).toBe(await o.engine.call('collab.digest', []))
   })
 })
+
+describe('a row given its height and its format', () => {
+  test('is written alike in a copy that did both and in one that read the first from a file', async () => {
+    const first = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] }))
+    await first.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 16383 }, { fill: '#ff00ff' }])
+    const second = await openBook((await first.save()).blob)
+    const tag = async (o: Opened) => {
+      await o.engine.call('xlsx.sheetOp', [0, { op: 'rowHeight', r0: 0, r1: 0, px: 40 }])
+      return /<row r="1"[^>]*>/.exec(await (await o.save()).text('xl/worksheets/sheet1.xml'))![0]
+    }
+    expect(await tag(second)).toBe(await tag(first))
+  })
+})
