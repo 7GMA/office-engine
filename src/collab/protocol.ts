@@ -348,8 +348,16 @@
  *   written as none): a copy of before keeps the highlight, which hides the color, and saves the file so;
  *   a picture of a binary presentation (.ppt) keeps its transparent color, `a:clrChange` in the converted file: another
  *   document than that of a copy of before (each copy converts the upload itself)
+ * - 141: a defined name with relative parts, of an OpenDocument sheet and of an .xls file, is the one its cells read: it
+ *   was that of its base cell, or stopped at the edges of the old sheet;
+ *   an array formula over several cells is one again where all of it is pasted or filled, and what it shows by then
+ *   does not keep Undo from taking it back: a copy of before makes a formula of the first cell and leaves values beside it;
+ *   the text of a shape of an OpenDocument presentation is turned as `draw:text-rotate-angle` says, and with a shape
+ *   mirrored vertically that is a path of its own;
+ *   a copy of a content control that holds another text than the control it was copied from is saved without its
+ *   data binding: a copy of before saves its text as the value, and as the text of the control it was copied from.
  */
-export const OPS_REV = 140
+export const OPS_REV = 141
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
