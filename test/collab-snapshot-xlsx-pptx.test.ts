@@ -610,6 +610,28 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     await same([a, b, j])
     expect((await parts(a))['xl/workbook.xml']).toContain('fullCalcOnLoad="1"')
   })
+
+  test('a sheet copied while a formula typed here is taken back: the copy has the cell as the file has it', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('xlsx', hub, 'Ann', file)
+    const c = await join('xlsx', hub, 'Cy', file)
+    // (Bob's line is slow: what he types reaches the hub after the others' edits, which reach him one at a time)
+    const b = await join('xlsx', hub, 'Bob', file, 0, 40)
+    // Bob types into the first sheet a formula that reads the second; meanwhile Ann changes a cell of the second, and
+    // Cy copies the first. Bob's copy computes his formula again with Ann's edit, then takes the formula back to put
+    // Cy's copy of the sheet before it: the cell that is copied is the text the file has, spelled as the file has it.
+    const typed = b.client.call('xlsx.set', 0, [{ r: 6, c: 4, input: "=SUM('Lists'!A1:B4)+E6" }])
+    await a.client.call('xlsx.set', 1, [{ r: 0, c: 1, input: 'y14' }])
+    await c.client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
+    await typed
+    await settle([a, b, c])
+    // (Bob's is the last the hub took, and he had seen neither of the others')
+    expect(hub.rooms.get('r')!.log.map((x) => x.user)).toEqual(['Ann', 'Cy', 'Bob'])
+    expect(hub.rooms.get('r')!.log[2].base).toBe(0)
+    await same([a, b, c])
+    expect((await parts(b))['xl/worksheets/sheet3.xml']).toContain('<c r="E7" t="inlineStr"><is><t>f</t></is></c>')
+  })
 })
 
 describe('operations from before they carried their content are applied by the copies that hold what they name', () => {

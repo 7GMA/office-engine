@@ -14,7 +14,7 @@ import {
   type RChild, type RNode,
 } from '../raw'
 import { comparable, searcher } from '../find'
-import { kid, kids, parseXml } from '../xml'
+import { decodeEntities, kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, seriesAmong, textSeries } from './series'
@@ -8592,6 +8592,21 @@ function inverse(order: number[]): number[] {
   return out
 }
 
+/** whether the `<c>` element the file has holds the value `e`, however it is spelled; false when in doubt */
+function holdsValue(cell: RNode, [t, v]: Entry, wb: XlsxWorkbook): boolean {
+  const type = getAttr(cell, 't') ?? 'n'
+  const raw = (n: RNode | undefined) => (n ? decodeEntities(n.c.filter((x): x is string => typeof x === 'string').join('')) : undefined)
+  const said = raw(kidOf(cell, 'v'))
+  if (t === T_NUM) return type === 'n' && !!said && Number(said) === v
+  if (t === T_BOOL) return type === 'b' && said === (v ? '1' : '0')
+  if (t === T_ERR) return type === 'e' && said === errorValue(v)
+  if (t === T_DATE) return type === 'd' && said === v
+  if (t === T_SST && type === 's') return Number(said) === v
+  if (t !== T_SST && t !== T_STR) return false
+  const text = t === T_SST ? (wb.sst[v as number] ?? '') : String(v)
+  return type === 'str' ? said === text : type === 'inlineStr' && raw(kidOf(kidOf(cell, 'is'), 't')) === text
+}
+
 /** gives the cell of a file the value its formula has now (the formula, the format and the rest of it stay as they are) */
 function revalue(cell: RNode, e: Entry | null, P: string, wb: XlsxWorkbook) {
   if (!e) return
@@ -9277,7 +9292,10 @@ class RowPatcher {
           f.c = [escText(this.fix.get(key)!)]
           f.self = false
         }
-        if (this.valued.has(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
+        // (not over a plain cell that holds the value already: a formula typed here and taken back, to put a
+        // collaborator's edit before it, was computed meanwhile, and the cell is the file's again, its bytes too)
+        const e = this.valued.has(key) ? getEntry(this.d, r, c) : null
+        if (e && (f || this.d.formulas.has(key) || !holdsValue(cell, e, this.wb))) revalue(cell, e, P, this.wb)
       } else if (this.valued.has(key)) {
         // a cell an array formula fills that the file did not have
         const xml = cellXml(this.d, r, c, P, this.wb)
