@@ -31,6 +31,7 @@ import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows,
 import { apartOf, controlsAt, joinedAs, mayJoinAt, onlyEnds } from '../edit/control-edges'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
+import { Behind } from '../common/behind'
 import { holdsParas, linkFrom, lookBeside, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { takesNoRoom } from '../../core/docx/layout/place'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
@@ -561,6 +562,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (sel) this.input.expect(sel)
   }
   pendingNoRefocus = false
+  private readonly drawing = new Behind(() => this.changed())
   styles: StyleInfo[] = []
   /** see `DocxMeta.marks`; not known until the document has said */
   marks?: Record<string, string>
@@ -3308,6 +3310,16 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (next) return next
     }
     return undefined
+  }
+
+  /** draws what a collaborator changed (see `Behind`) */
+  drawChanges(more?: boolean) {
+    this.drawing.changed(more)
+  }
+
+  /** what a collaborator changed is not all drawn yet */
+  get pageBehind() {
+    return this.drawing.behind
   }
 
   goTo(sel: Sel) {
