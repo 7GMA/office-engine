@@ -3,6 +3,9 @@
  * what is typed, sorting, formats of whole columns, collaboration.
  */
 import { describe, expect, test } from 'bun:test'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { rebuildZip } from '../src/core/zipwrite'
 import { at, book, openBook, rows, type Opened } from './xlsx-builder'
 
 const recalculated = async (o: Opened) => {
@@ -53,6 +56,45 @@ describe('P1-013: a sheet where every row reads the whole table', () => {
     expect(first).toContain('0')
     await o.set(0, 'A3', '4')
     expect([await o.shown(0, 0, 1), await o.shown(0, 1, 1), await o.shown(0, 2, 1)]).toEqual(['26', '26', '47'])
+  })
+})
+
+describe('an empty cell of the file that says nothing', () => {
+  const XML = 'xl/worksheets/sheet1.xml'
+  const ROWS = '<row r="1"><c r="A1"><v>1</v></c><c r="C1" s="0"></c></row><row r="2"><c r="A2"><v>2</v></c><c r="C2"/><c r="D2"><v>3</v></c></row><row r="3"><c><v>4</v></c><c/><c/><c><v>5</v></c></row><row r="4"><c r="C4"/></row><row r="9"><c r="H9"/></row>'
+  const HEAD = '<dimension ref="A1:H9"/>'
+  const fill = async (o: Opened, ref: string) => {
+    const { r, c } = at(ref)
+    return ((await o.engine.call('xlsx.formatOf', [0, { r0: r, c0: c, r1: r, c1: c }])) as { fill: string | null }).fill
+  }
+
+  test('does not keep the format of its row or column from showing in the saved file', async () => {
+    for (const px of ['', 'x:']) {
+      for (const [range, refs] of [[{ r0: 1, c0: 0, r1: 2, c1: 16383 }, ['C2', 'B3', 'C3']], [{ r0: 0, c0: 2, r1: 1048575, c1: 2 }, ['C1', 'C2', 'C3', 'C4']]] as const) {
+        const file = await book({ sheets: [{ name: 'S', head: HEAD, rows: ROWS }] })
+        const zip = await ZipArchive.open(new BlobSource(file))
+        const xml = (await zip.text(XML)).replace(/<(\/?)(?=[a-z])/g, `<$1${px}`)
+        const o = await openBook(px ? await rebuildZip(zip, new Map([[XML, xml.replace('xmlns=', 'xmlns:x=')]])) : file)
+        await o.engine.call('xlsx.format', [0, range, { fill: '#ffff00' }])
+        for (const ref of refs) expect(await fill(o, ref)).toBe('#ffff00')
+        const saved = await o.save()
+        const again = await openBook(saved.blob)
+        for (const ref of refs) expect([ref, await fill(again, ref)]).toEqual([ref, '#ffff00'])
+        expect([await again.shown(0, 2, 0), await again.shown(0, 2, 3), await again.shown(0, 1, 3)]).toEqual(['4', '5', '3'])
+        // (what the sheet holds, as it says itself, and as the copy that read it says)
+        const out = await saved.text(XML)
+        expect(/<(?:x:)?dimension [^>]*>/.exec(out)?.[0]).toContain('ref="A1:D3"')
+        expect(await (await again.save()).text(XML)).toBe(out)
+        expect(await again.engine.call('collab.digest', [])).toBe(await o.engine.call('collab.digest', []))
+      }
+    }
+  })
+
+  test('stays where only a cell was written', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', head: HEAD, rows: ROWS }] }))
+    await o.set(0, 'A1', '7')
+    const out = await (await o.save()).text(XML)
+    for (const cell of ['<c r="C2"/>', '<c/>', '<c r="H9"/>', 'ref="A1:H9"']) expect(out).toContain(cell)
   })
 })
 

@@ -428,7 +428,7 @@ export class SheetData implements MarkHolder {
   valueless: number[] = []
   /** formula cells with no value anywhere: a function the engine does not have, and no value in the file (they show #NAME?) */
   uncomputed = new Set<number>()
-  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that keeps its rows keeps them */
+  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that writes only some cells keeps them (`dropsBlank`) */
   blank?: Merge
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
   calculated = false

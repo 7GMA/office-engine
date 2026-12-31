@@ -8880,6 +8880,32 @@ class RowPatcher {
     private places: Map<string, string>,
   ) {}
 
+  /**
+   * The empty cells of row `r` that say nothing in the file (`d.blank`: the model does not hold them) go, where
+   * `dropsBlank` says so.
+   */
+  private swept(xml: string, r: number): string {
+    const P = this.P
+    let left = false
+    let gone = false
+    const cell = (this.empties ??= new RegExp(`<${P}c((?:\\s+[\\w:.-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*)\\s*(?:/>|>\\s*</${P}c>)`, 'g'))
+    const out = xml.replace(cell, (was, attrs: string) => {
+      const at = /\sr\s*=\s*["']([^"']*)["']/.exec(attrs)
+      if (at && !this.saysNothing(r, parseRef(at[1])[1], /\ss\s*=\s*["']([^"']*)["']/.exec(attrs)?.[1])) return was
+      gone = true
+      // (a cell that does not name its place: those after it may count from it)
+      if (!at) left = true
+      return at ? '' : was
+    })
+    return left || (gone && !out.includes(`<${P}c `)) ? this.patchRow(xml, r) : out
+  }
+  private empties?: RegExp
+
+  /** whether an empty cell the file has, with format `s`, says nothing: the model holds none there */
+  private saysNothing(r: number, c: number, s: string | undefined): boolean {
+    return !Number(s ?? 0) && !getEntry(this.d, r, c)
+  }
+
   /** the columns of the cells row `r` has in the model */
   private modelCols(r: number): number[] {
     const row = this.d.rows[r]
@@ -9252,7 +9278,7 @@ class RowPatcher {
       if (this.next < this.rows.length && this.rows[this.next] === r) {
         this.next++
         chunk += this.patchRow(numbered(s.slice(ro, end)), r)
-      } else chunk += numbered(s.slice(ro, end))
+      } else chunk += dropsBlank(this.d) && !self ? this.swept(numbered(s.slice(ro, end)), r) : numbered(s.slice(ro, end))
       i = end
     }
     if (final) throw unwritable()
@@ -9323,6 +9349,12 @@ class RowPatcher {
         if (xml) inserts.push({ c, node: xml })
       }
     }
+    if (dropsBlank(this.d)) {
+      for (const [c, i] of pos) {
+        const cell = row.c[i]
+        if (!replacements.has(i) && isNode(cell) && !cell.c.some((x) => isNode(x) || x.trim()) && this.saysNothing(r, c, getAttr(cell, 's'))) replacements.set(i, '')
+      }
+    }
     for (const [i, x] of replacements) row.c[i] = x
     if (unordered) {
       // The file has the cells of this row out of column order, or a column twice (this engine wrote such rows before
@@ -9351,6 +9383,14 @@ class RowPatcher {
 const unwritable = () => new Error('The sheet could not be written: its rows are not as a worksheet has them. Nothing was saved.')
 
 /**
+ * Whether the empty cells of the file that say nothing (`d.blank`) are left out when the sheet is written. A row or a
+ * column given a format shows it there, as an empty place does; left in the file such a cell would say that it has none.
+ * All of the sheet's go together, once its rows or columns say something else: then the file is the same whether it was
+ * read before or after that.
+ */
+const dropsBlank = (d: SheetData): boolean => !!d.blank && (d.structural || d.dirtyCols || d.dirtyRows.size > 0)
+
+/**
  * The cells the sheet holds, as `<dimension>` names them. Of a sheet read by pages, not all of them in memory, what
  * the file said (`was`) together with what was written since: it never shrinks.
  */
@@ -9368,8 +9408,7 @@ function usedRange(d: SheetData, was: string | undefined): string {
     for (const key of d.edited) holds(Math.floor(key / MAX_COL), key % MAX_COL)
     if (d.structural) holds(0, 0), holds(Math.max(0, d.maxRow), Math.max(0, d.maxCol))
   } else {
-    // (rows moved are written from the model, and the file's empty cells are not)
-    if (d.blank && !d.structural) holds(d.blank.r0, d.blank.c0), holds(d.blank.r1, d.blank.c1)
+    if (d.blank && !dropsBlank(d)) holds(d.blank.r0, d.blank.c0), holds(d.blank.r1, d.blank.c1)
     for (let r = 0; r < d.rows.length; r++) {
       const row = d.rows[r]
       if (!row) continue
