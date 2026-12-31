@@ -15,6 +15,9 @@
  *   FUZZ_BASE=excel                                             XLSX: the runs start from the workbook with its numbers
  *                                                               written as Excel writes them (the third test does)
  *   FUZZ_BASE=links                                             the runs with links among the actions (the fourth test)
+ *   FUZZ_WIDE=1                                                 the wider families too: sheets added, copied, moved and
+ *                                                               deleted, replies, fills, grid lines, borders; pictures,
+ *                                                               slides copied and hidden, table cells, groups, layouts
  *
  * (DOCX: test/collab-fuzz-docx.test.ts on the same harness, and the timer-driven test/collab-docx.test.ts.) A failure prints the seed, the minimal action trace (delta debugging over
  * the events, deliveries and connection drops included) and the first differing part.
@@ -33,6 +36,7 @@ const snapshots = env('FUZZ_SNAPS') === '1'
 const saves = env('FUZZ_SAVES') === '1'
 const nJoined = Number(env('FUZZ_JOINED') ?? 40)
 const base = env('FUZZ_BASE')
+const wide = env('FUZZ_WIDE') === '1'
 
 /**
  * Seeds that failed with snapshots and saves before what they found was fixed. XLSX: an operation taken back that the
@@ -62,7 +66,7 @@ describe('collab fuzz xlsx/pptx', () => {
     test(`${format}: ${seeds.length} seeds converge, replay and lose nothing (known bugs ${known ? JSON.stringify(known) : 'off'})`, async () => {
       const failures: string[] = []
       for (const seed of seeds) {
-        const f = await runSeed(format, seed, { ops, known, verbose: one !== undefined, snapshots, saves, ...variant })
+        const f = await runSeed(format, seed, { ops, known, verbose: one !== undefined, snapshots, saves, wide, ...variant })
         if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
       }
       if (failures.length) console.log(`${failures.length} of ${seeds.length} seeds failed\n\n` + failures.slice(0, 8).join('\n\n'))
@@ -73,7 +77,7 @@ describe('collab fuzz xlsx/pptx', () => {
     // saved then, and holds what the others hold) and replicas that save along the way (what a copy saves later is what
     // one that never saved does). Seeds of a range of their own: a failure found here is rerun with FUZZ_SNAPS=1
     // FUZZ_SAVES=1 FUZZ_SEED=….
-    const joined = one !== undefined || snapshots || saves || base ? [] : [...new Set([...JOINED[format], ...Array.from({ length: nJoined }, (_, i) => first + i)])]
+    const joined = one !== undefined || snapshots || saves || base || wide ? [] : [...new Set([...JOINED[format], ...Array.from({ length: nJoined }, (_, i) => first + i)])]
     test.skipIf(!joined.length)(`${format}: ${joined.length} seeds with server snapshots and saves along the way`, async () => {
       const failures: string[] = []
       for (const seed of joined) {
@@ -88,7 +92,7 @@ describe('collab fuzz xlsx/pptx', () => {
     // replica writes again and another leaves as the file has it differs in the bytes, where the usual file (written by
     // this engine's own rules) hides it. The seeds that once failed as they did (plain), then a range with snapshots
     // and saves.
-    const excel = format !== 'xlsx' || one !== undefined || snapshots || saves || base ? [] : [...EXCEL.map((seed) => ({ seed, plain: true })), ...Array.from({ length: nJoined }, (_, i) => ({ seed: first + i, plain: false }))]
+    const excel = format !== 'xlsx' || one !== undefined || snapshots || saves || base || wide ? [] : [...EXCEL.map((seed) => ({ seed, plain: true })), ...Array.from({ length: nJoined }, (_, i) => ({ seed: first + i, plain: false }))]
     test.skipIf(!excel.length)(`${format}: ${excel.length} seeds on a workbook that spells its numbers as Excel does`, async () => {
       const failures: string[] = []
       for (const { seed, plain } of excel) {
