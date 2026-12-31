@@ -628,6 +628,45 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     for (const c of [a, b]) c.client.destroy()
   })
 
+  test('an empty cell that said it has no format goes with the format of its row, and comes back with it, for who joined in between too', async () => {
+    const { hub, file, a, b } = await room()
+    const [row, h2] = [{ r0: 1, c0: 0, r1: 1, c1: 16383 }, { r0: 1, c0: 7, r1: 1, c1: 7 }]
+    await a.client.call('xlsx.format', 0, row, { fill: '#ffff00' })
+    await a.client.call('xlsx.format', 0, h2, { clear: true })
+    await a.client.call('xlsx.format', 0, row, { clear: true })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    // (a column put in: every row is written from the model)
+    await b.client.call('xlsx.sheetOp', 0, { op: 'insertCols', at: 9, n: 1 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    await b.client.call('xlsx.undo')
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    expect(await Promise.all([a, b, j].map(async (c) => (await c.client.call('xlsx.formatOf', 0, h2)).fill))).toEqual([null, null, null])
+    await same([a, b, j])
+    for (const c of [a, b, j]) c.client.destroy()
+  })
+
+  test('an empty cell sorted out of a row with a format is no cell where nothing has one: the next format of the row shows there for all', async () => {
+    const { hub, file, a, b } = await room()
+    const [row, h2] = [{ r0: 1, c0: 0, r1: 1, c1: 16383 }, { r0: 1, c0: 7, r1: 1, c1: 7 }]
+    await a.client.call('xlsx.format', 0, row, { fill: '#ffff00' })
+    await a.client.call('xlsx.format', 0, h2, { clear: true })
+    await a.client.call('xlsx.set', 0, [{ r: 1, c: 6, input: '1' }, { r: 2, c: 6, input: '2' }])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 1, c0: 6, r1: 2, c1: 7 }, col: 6, desc: true })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await b.client.call('xlsx.format', 0, { ...row, r0: 2, r1: 2 }, { fill: '#ff0000' })
+    await settle([a, b, j])
+    const h3 = { ...h2, r0: 2, r1: 2 }
+    expect(await Promise.all([a, b, j].map(async (c) => (await c.client.call('xlsx.formatOf', 0, h3)).fill))).toEqual(['#ff0000', '#ff0000', '#ff0000'])
+    await same([a, b, j])
+    for (const c of [a, b, j]) c.client.destroy()
+  })
+
   test('a sheet copied while a formula typed here is taken back: the copy has the cell as the file has it', async () => {
     const hub = new CollabHub()
     const file = await upload()

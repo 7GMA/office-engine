@@ -39,7 +39,7 @@ import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, resultsLeft, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
-import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, plainAt, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
@@ -299,6 +299,8 @@ type Restyle = NonNullable<Change['restyle']>
  * format, rows sorted): it stays, where an empty cell somebody left without a format goes.
  */
 const PLAIN = -2
+
+const colStyleOf = (d: SheetData, c: number) => d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style
 
 /** the cells of both, one after the other */
 function restyles(a: Restyle, b: Restyle): Restyle {
@@ -1675,7 +1677,7 @@ export class XlsxEditor {
 
   /** the format a cell that is not there shows: its row's own, else its column's */
   private defaultAt(d: SheetData, r: number, c: number): number {
-    return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
+    return defaultStyle(d, r, colStyleOf(d, c))
   }
 
   /** a protected sheet refuses to change a locked cell of `range`, but for those in a range that everyone may edit */
@@ -3953,6 +3955,7 @@ export class XlsxEditor {
     const keys: number[] = []
     const was: number[] = []
     const now: number[] = []
+    const drop = (r: number, c: number) => (keys.push(r * MAX_COL + c), was.push(PLAIN), now.push(-1))
     const put = (r: number, c: number, st: number, exists: boolean, under?: number) => {
       const s = styled(st, r, c)
       // (a place without a cell shows the format of its row / column: no cell is made to say the same,
@@ -4027,12 +4030,22 @@ export class XlsxEditor {
         }
       }
       // the cells there are
+      const plain: number[] = []
       for (let r = R.r0; r <= R.r1; r++) {
         const row = d.rows[r]
         if (!row || inRuns(skip, r) || (wholeCols && r <= done)) continue
         for (let k = colAt(row, wholeRows && done >= 0 ? across + 1 : R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) {
-          if (follows && row[k + 3] === before(row[k] as number)) continue
-          put(r, row[k] as number, row[k + 3] as number, true)
+          const c = row[k] as number
+          if (follows && row[k + 3] === before(c)) continue
+          if (row[k + 1] === T_EMPTY && !row[k + 3] && !d.formulas.has(r * MAX_COL + c) && d.xtra.get(r * MAX_COL + c)?.c === undefined) {
+            // (one that says nothing here, left by a sort, is no cell: it takes no format)
+            if (plainAt(d, r, String(before(c)))) {
+              drop(r, c)
+              continue
+            }
+            plain.push(r, c)
+          }
+          put(r, c, row[k + 3] as number, true)
         }
       }
       const rowStyle = (a: RowAttrs | undefined) => (a?.x && (a.x.customFormat === '1' || a.x.customFormat === 'true') ? Number(a.x.s ?? 0) || 0 : undefined)
@@ -4062,6 +4075,13 @@ export class XlsxEditor {
           d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(next), customFormat: '1' } })
           d.dirtyRows.add(r)
         }
+      }
+      // An empty cell that said it has no format where its row or its column had one says nothing once that is gone: it
+      // goes in this step, whose Undo brings it back in every copy, also one that read the file saved in between.
+      const set = new Set(plain.length ? keys : [])
+      for (let i = 0; i < plain.length; i += 2) {
+        const [r, c] = [plain[i], plain[i + 1]]
+        if (!set.has(r * MAX_COL + c) && plainAt(d, r, colStyleOf(d, c))) drop(r, c)
       }
     }
     const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
@@ -4355,7 +4375,7 @@ export class XlsxEditor {
       // An empty cell left with no format is no cell: one made to hold the format (`-1`), and one somebody emptied
       // since (a file does not give such a cell back, so a copy that read the saved file holds none). Not where its
       // row or column has a format: there the empty cell says that it has none (as the reader holds it).
-      const bare = () => to[i] === 0 && !this.defaultAt(d, r, c) && !Number(d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) && d.xtra.get(key)?.c === undefined
+      const bare = () => to[i] === 0 && plainAt(d, r, colStyleOf(d, c)) && d.xtra.get(key)?.c === undefined
       if (exists && row![k + 1] === T_EMPTY && !d.formulas.has(key) && (st < 0 || bare())) {
         row!.splice(k, 4)
         if (!row!.length) d.rows[r] = undefined
@@ -8422,6 +8442,8 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
   let s = e?.[2] ? ` s="${e[2]}"` : ''
   const x = d.xtra.size ? xtraOf(d.xtra, key, e?.[0] ?? T_EMPTY, e?.[1] ?? '') : undefined
   if (x?.c) s += x.c
+  // (one that says nothing here, brought by a sort from a row with a format, or whose row's or column's went)
+  if (!f && !s && e![0] === T_EMPTY && plainAt(d, r, colStyleOf(d, c))) return ''
   if (f) {
     const [t, v] = e ?? [T_EMPTY, '']
     // a dynamic array formula is an array formula over the cells it fills (its own alone when it gives one value),
@@ -8966,14 +8988,14 @@ class RowPatcher {
     for (let r = 0; r <= last; r++) {
       if (d.pages && r % size === 0) await d.pages.ensure(r, r + size - 1)
       const row = d.rows[r]
-      const attrs = this.rowAttrXml(r, !!row?.length)
-      if (!row?.length && !attrs && !this.listed(r)) continue
       let cells = ''
       if (row) {
         const cols: number[] = []
         for (let k = 0; k < row.length; k += 4) cols.push(row[k] as number)
         for (const c of cols.sort((a, b) => a - b)) cells += cellXml(d, r, c, this.P, this.wb)
       }
+      const attrs = this.rowAttrXml(r, !!cells)
+      if (!cells && !attrs && !this.listed(r)) continue
       chunk += `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>`
       // (a page is written without a pause: reading another meanwhile may let this one go, and its rows with it)
       if (chunk.length > 1 << 16 && (!d.pages || (r + 1) % size === 0)) {
