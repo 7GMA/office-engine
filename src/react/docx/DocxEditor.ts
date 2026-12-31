@@ -1479,7 +1479,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (opts.history !== false) {
       this.lastCommand.edited()
       const now = Date.now()
-      const last = this.history[this.history.length - 1]
+      // the last step, and the last part of one made of several (`together`: a selection over a table goes, the letter typed
+      // over it comes): what is typed next goes on in that part, since Undo and Redo go by the parts
+      const steps: Entry[] = []
+      for (let e: Entry | undefined = this.history[this.history.length - 1]; e; e = e.group?.[e.group.length - 1]) steps.push(e)
+      const last = steps[steps.length - 1]
       const label = opts.apart ? 'replace' : (opts.label ?? 'edit')
       const selBefore = this.input.caret ?? sel
       // same paragraph, not just same address: a collaborator's edit above can bring another paragraph to that address
@@ -1487,13 +1491,17 @@ export class DocxEditor implements RichHost<Paragraph> {
       const typing = label === 'type' && last?.label === 'type' && pas.length === 1 && next.length === 1 && last.after.length === 1 && (end === undefined || end === last.selAfter.f.o)
       // (not one step with typing a collaborator's edit of the paragraph came after: undoing it would take theirs along)
       if (typing && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
-        last.after = next
-        last.selAfter = sel
-        last.t = now
-        last.at = ++this.tick
-        last.keep = last.keep && opts.keep && [Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])]
-        // (the cuts were those of the first letter, not of all that was typed)
-        delete last.trackedCuts
+        const keep = last.keep && opts.keep && ([Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])] as [number, number])
+        this.tick++
+        for (const e of steps) {
+          e.after = next
+          e.selAfter = sel
+          e.t = now
+          e.at = this.tick
+          e.keep = keep
+          // (the cuts were those of the first letter, not of all that was typed)
+          delete e.trackedCuts
+        }
       } else {
         let part = 0
         if (before[0].pb) for (let i = at - 1; i >= 0 && sameBlock(list[i], before[0]); i--) part++
