@@ -4671,15 +4671,24 @@ export class XlsxEditor {
     // a change of one's own does not take away what others typed after it).
     const cells: CellChange[] = []
     const said = await this.renamedSince(ch.columns)
-    const results = resultsLeft(d, ch.cells, which)
-    for (const c of ch.cells) {
-      let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
+    const now = (c: CellChange) => {
+      const cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
       // (what a dynamic formula spilled there is nobody's typing: the change's own, undone, or one that fills anew)
       const plain = !this.defaultAt(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
-      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] || !plain ? [T_EMPTY, '', cur[2]] : null
+      return { cur: cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key) ? (cur[2] || !plain ? ([T_EMPTY, '', cur[2]] as Entry) : null) : cur, curF, plain }
+    }
+    const asLeft = (c: CellChange, { cur, curF } = now(c)) => {
       const [left, leftF] = which === 'prev' ? [c.next, c.nextF] : [c.prev, c.prevF]
-      const same = results.has(c.key) || this.sameContent(cur, curF, left, said(leftF, c.key))
+      return this.sameContent(cur, curF, left, said(leftF, c.key))
+    }
+    const results = resultsLeft(d, ch.cells, which, asLeft)
+    for (const c of ch.cells) {
+      const { cur, curF, plain } = now(c)
+      const left = which === 'prev' ? c.next : c.prev
+      // (a result of an array somebody put there since is theirs, also where it happens to be what was there)
+      const result = results.get(c.key)
+      const same = result === true || ((result === undefined || this.sameContent(c.prev, c.prevF, c.next, c.nextF)) && asLeft(c, { cur, curF, plain }))
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
       const nextF = said(which === 'prev' ? c.prevF : c.nextF, c.key)
@@ -4690,7 +4699,9 @@ export class XlsxEditor {
       const given: Entry | null = format === (left?.[2] ?? 0) ? to : [to?.[0] ?? T_EMPTY, to?.[1] ?? '', format]
       const next = given?.[0] === T_EMPTY && !given[2] && plain && nextF === undefined ? null : given
       const x = c.x && { prev: d.xtra.get(c.key), next: which === 'prev' ? c.x.prev : c.x.next }
-      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}), ...(x ? { x } : {}) })
+      // (the array that is there, if any: somebody may have written over a part of it since, which leaves its formula as an ordinary one)
+      const array = curF !== undefined && !d.dynamic.has(c.key) ? d.arrays.get(c.key) : undefined
+      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: array, nextA: which === 'prev' ? c.prevA : c.nextA } : {}), ...(x ? { x } : {}) })
     }
     // Links as cells are: one that is not what the change left is somebody's since. Nor of a cell left as it is.
     const links: LinkChange[] = []
@@ -4708,6 +4719,20 @@ export class XlsxEditor {
       if (ch.entries !== undefined && full(now!, new Map(links.map((l) => [l.key, l.next])), Math.max(MAX_SPLIT, ch.entries))) links.splice(0, links.length, ...links.filter((l) => l.prev))
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
+    // (an array that comes back fills all of its cells, also those somebody emptied since: taken back, they are empty again)
+    const back = cells.flatMap(({ nextA: g, nextD }) => (g && !nextD && (g.r1 > g.r0 || g.c1 > g.c0) ? [g] : []))
+    const listed = back.length ? new Set(cells.map((c) => c.key)) : undefined
+    for (const g of back) {
+      for (let r = g.r0; r <= g.r1; r++) {
+        for (let c = g.c0; c <= g.c1; c++) {
+          const key = r * MAX_COL + c
+          if (listed!.has(key)) continue
+          listed!.add(key)
+          const { cur } = now({ key, prev: null, next: null })
+          cells.push({ key, prev: cur, next: cur })
+        }
+      }
+    }
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
     // the cell the change had vacated) keeps that thread, and the one that moved stays where it is (a cell holds one
     // thread: two on one would be one thread and its answer in the file, and not what the copies hold).
@@ -6734,7 +6759,24 @@ export class XlsxEditor {
     const blocks = rowsLeft(range, skip)
     const tables = this.wb.tables.filter((t) => t.sheet === this.wb.sheets[sheet].name)
     const meets = (a: Range, b: Range) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0
-    return (g) => blocks.some((b) => holdsRange(b, g)) && !d.merges.some((m) => meets(m, g)) && !tables.some((t) => meets(t, g))
+    // (the cells of those made so far. No cell is in two of a sheet, but a peer may say so of what it copied: the first
+    // one is made, and many large ones over each other end the paste, not go over their cells again and again)
+    const filled = new Set<number>()
+    let count = 0
+    return (g) => {
+      if (!blocks.some((b) => holdsRange(b, g)) || d.merges.some((m) => meets(m, g)) || tables.some((t) => meets(t, g))) return false
+      if ((count += (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)) > MAX_CELLS_AT_ONCE * 4) throw new Error('Too many cells to paste at once')
+      const keys: number[] = []
+      for (let r = g.r0; r <= g.r1; r++) {
+        for (let c = g.c0; c <= g.c1; c++) {
+          const key = r * MAX_COL + c
+          if (filled.has(key)) return false
+          keys.push(key)
+        }
+      }
+      for (const key of keys) filled.add(key)
+      return true
+    }
   }
 
   private async fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): Promise<XlsxEditResult> {

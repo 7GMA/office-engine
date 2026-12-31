@@ -133,18 +133,27 @@ export function resultsAmong(d: SheetData, sheet: string, cells: { r: number; c:
 }
 
 /**
- * Taking a change back (`which`: to the state before it, or after it): the cells that hold a result of an array over
- * several cells the change left, and which is there still. What such a cell shows is computed, and nobody typed it.
+ * Taking a change back (`which`: to the state before it, or after it): of its cells, those that hold a result of an
+ * array over several cells by now. True: of the array the change left, which is there as it was (`same`: whether a cell
+ * holds what the change left in it): what the cell shows is computed, and nobody typed it. False: of another one, put
+ * there since.
  */
-export function resultsLeft(d: SheetData, cells: { key: number; prevA?: Range; nextA?: Range }[], which: 'prev' | 'next'): Set<number> {
-  const out = new Set<number>()
-  let keys: Float64Array | undefined
-  for (const c of cells) {
-    const left = which === 'prev' ? c.nextA : c.prevA
-    const rg = left && !d.dynamic.has(c.key) && d.formulas.has(c.key) ? d.arrays.get(c.key) : undefined
-    if (!rg || rg.r0 !== left!.r0 || rg.c0 !== left!.c0 || rg.r1 !== left!.r1 || rg.c1 !== left!.c1) continue
-    keys ??= Float64Array.from(cells, (x) => x.key).sort()
-    for (const i of inside(keys, rg)) if (keys[i] !== c.key) out.add(keys[i])
+export function resultsLeft<T extends { key: number; prevA?: Range; nextA?: Range }>(d: SheetData, cells: T[], which: 'prev' | 'next', same: (c: T) => boolean): Map<number, boolean> {
+  const out = new Map<number, boolean>()
+  if (arraysOf(d).next().done) return out
+  const keys = Float64Array.from(cells, (c) => c.key).sort()
+  const left = new Map(cells.map((c) => [c.key, c]))
+  for (const [key, rg] of arraysOf(d)) {
+    let own: boolean | undefined
+    for (const i of inside(keys, rg)) {
+      if (keys[i] === key) continue
+      if (own === undefined) {
+        const c = left.get(key)
+        const was = which === 'prev' ? c?.nextA : c?.prevA
+        own = !!was && rg.r0 === was.r0 && rg.c0 === was.c0 && rg.r1 === was.r1 && rg.c1 === was.c1 && same(c!)
+      }
+      out.set(keys[i], own)
+    }
   }
   return out
 }
