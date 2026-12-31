@@ -437,25 +437,26 @@ export function runAt<R extends RRun>(runs: R[], o: number): R | undefined {
 }
 
 /**
- * [start, end) of the link a caret at `o` is in: the text run it follows (or the first one at 0) and the runs around it
- * with the same target; null when that run is no link.
+ * [start, end) of the link a caret at `o` is in: the run it follows (or the first text at 0) and the runs around it in the
+ * same link, null when that run is in none. The result of a field that makes a link is one whatever is in it; else the
+ * text with the same target and the objects (a note's mark, a symbol, a field) in a link of that text.
  */
 export function linkSpan(runs: RRun[], o: number): [number, number] | null {
   let pos = 0
-  const at: { a: number; b: number; href?: string }[] = []
-  for (const r of runs) {
-    const n = rlen(r)
-    at.push({ a: pos, b: pos + n, href: r.t === 'text' ? r.href : undefined })
-    pos += n
-  }
-  let k = runs.findIndex((r, i) => r.t === 'text' && at[i].a < o && o <= at[i].b)
+  const at = runs.map((r) => ({ a: pos, b: (pos += rlen(r)) }))
+  let k = runs.findIndex((r, i) => at[i].a < o && o <= at[i].b && (r.t === 'text' || r.lk || linkFieldAt(runs, i)))
   if (k < 0) k = runs.findIndex((r) => r.t === 'text')
-  const href = k >= 0 ? at[k].href : undefined
-  if (!href || (o < at[k].a || o > at[k].b)) return null
+  if (k < 0 || o < at[k].a || o > at[k].b) return null
+  const whole = linkFieldAt(runs, k)
+  if (whole) return [whole.a, whole.b]
+  const href = (runs[k].t === 'text' ? runs[k] : runs.find((r) => r.t === 'text' && r.lk === runs[k].lk))?.href
+  if (!href) return null
+  const lks = new Set(runs.flatMap((r) => (r.t === 'text' && r.href === href && r.lk ? [r.lk] : [])))
+  const linked = (r?: RRun) => !!r && (r.t === 'text' ? r.href === href : !!r.lk && lks.has(r.lk))
   let i = k
   let j = k
-  while (i > 0 && at[i - 1].href === href) i--
-  while (j < at.length - 1 && at[j + 1].href === href) j++
+  while (linked(runs[i - 1])) i--
+  while (linked(runs[j + 1])) j++
   return [at[i].a, at[j].b]
 }
 

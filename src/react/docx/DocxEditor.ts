@@ -4581,11 +4581,12 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [left, rest] = splitRuns(p.runs as RRun[], a)
       const [mid, right] = splitRuns(rest, b - a)
       // (a link made by a field, all of its result selected: it is its marks, taken out here, in the model, as they count
-      // as characters there)
+      // as characters there. What is no text in it does not say it is in a link: it goes to the one that is put there)
       const fields = link ? linkFields(p.runs as RRun[]).filter((f) => a <= f.a && f.b <= b) : []
       const dead = new Set(fields.flatMap((f) => f.own))
+      const inside = new Set(link?.lk ? fields.flatMap((f) => (p.runs as RRun[]).slice(f.from, f.to)) : [])
       // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it)
-      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right]
+      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) || (inside.has(x) && !dead.has(x)) ? fn(x) : x)), ...right]
       if (dead.size) {
         let o = 0
         const at: number[] = []
