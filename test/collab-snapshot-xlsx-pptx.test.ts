@@ -222,6 +222,24 @@ describe('pptx: a copy that joined from a snapshot', () => {
     expect([await ids(a), await ids(b), await ids(j)]).toEqual([[root.id], [root.id], [root.id]])
     await same([a, b, j])
   })
+
+  test('adds a picture the room already has without storing it a second time', async () => {
+    const { hub, file, a, b } = await room()
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+    const put = async (c: Copy, slide: number) => {
+      const rid = await c.client.call('pptx.image', slide, png.buffer.slice(0), 'png')
+      await c.client.call('pptx.shapes', slide, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }])
+    }
+    await put(a, 0)
+    await settle([a, b])
+    const s = await snapshot('pptx', hub, file)
+    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
+    // the newcomer's file has the picture as a part of its own: the same one, sent again, is that part
+    await put(j, 2)
+    await settle([a, b, j])
+    expect(Object.keys(await parts(j)).filter((n) => n.startsWith('ppt/media/image-')).length).toBe(1)
+    await same([a, b, j])
+  })
 })
 
 describe('xlsx: a copy that joined from a snapshot', () => {
