@@ -336,8 +336,11 @@
  *   already did: a copy of before writes `w:b` alone.
  * - 137: a format of a whole row gives a cell to each place where the row crosses a column of another format, also when
  *   that format has all the row is given: a copy of before makes none there, and shows the row's format in it.
+ * - 138: the HTML of a Markdown file is read as GitHub reads it (`<br>`, comments, elements around text, blocks of HTML),
+ *   where a copy of before shows it as typed: another document, so older operations do not apply to the document of such
+ *   a file: see `MARKDOWN_HTML_REV`
  */
-export const OPS_REV = 137
+export const OPS_REV = 138
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -351,6 +354,9 @@ export const WHOLE_REV = 121
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
 export const MARKDOWN_REV = 111
+
+/** the same for a Markdown file with HTML in it (`OpenResult.readHtml`), which opens as another document since */
+export const MARKDOWN_HTML_REV = 138
 
 /** the same for the document a Mermaid, PlantUML or DOT file opens as */
 export const DIAGRAM_REV = 77
@@ -371,8 +377,8 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; dateColumns?: string } | undefined): number =>
-  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; dateColumns?: string } | undefined): number =>
+  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.readHtml ? MARKDOWN_HTML_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
