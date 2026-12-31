@@ -8223,6 +8223,21 @@ function relist(root: RNode, listed: RNode[]) {
       setAttr(c, 'localSheetId', String(i))
       return true
     })
+    // The names one name has, one a sheet (the filters, the print areas), stand in the order of their sheets, as Excel
+    // lists them and as `filterNames` puts one in: the list is the same whether a name was written before the sheets
+    // changed places or after.
+    const runs = new Map<string, number[]>()
+    dn.c.forEach((c, i) => {
+      if (!isNode(c) || getAttr(c, 'localSheetId') === undefined) return
+      const name = (getAttr(c, 'name') ?? '').toLowerCase()
+      const at = runs.get(name)
+      if (at) at.push(i)
+      else runs.set(name, [i])
+    })
+    for (const at of runs.values()) {
+      const sorted = at.map((i) => dn.c[i] as RNode).sort((a, b) => Number(getAttr(a, 'localSheetId')) - Number(getAttr(b, 'localSheetId')))
+      at.forEach((i, k) => (dn.c[i] = sorted[k]))
+    }
     if (!kidsOf(dn).length) root.c.splice(root.c.indexOf(dn), 1)
   }
   const shown = (i: number) => {

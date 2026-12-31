@@ -583,6 +583,21 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(file2['xl/worksheets/sheet2.xml']).toContain('<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>')
     expect(file2['xl/worksheets/sheet1.xml']).toMatch(/<sheetView showGridLines="0" workbookViewId="0"><pane /)
   })
+
+  test('lists the filters of two sheets in the order of their sheets, after the sheets changed places too', async () => {
+    const { hub, file, a, b } = await room()
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 8, c1: 2 } })
+    await b.client.call('xlsx.sheetOp', 1, { op: 'filter', range: { r0: 0, c0: 0, r1: 3, c1: 1 } })
+    await settle([a, b])
+    // (its file names the two filters; the others write them when they save)
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await b.client.call('xlsx.bookOp', { op: 'move', from: 0, to: 1 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    const names = [...(await parts(j))['xl/workbook.xml'].matchAll(/<definedName name="_xlnm\._FilterDatabase" localSheetId="(\d)"[^>]*>([^<!]+)!/g)].map((m) => [m[1], m[2]])
+    expect(names).toEqual([['0', 'Lists'], ['1', 'Sales']])
+  })
 })
 
 describe('operations from before they carried their content are applied by the copies that hold what they name', () => {
