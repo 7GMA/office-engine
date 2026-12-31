@@ -334,7 +334,8 @@ export class CommentStore<Orig = unknown> {
     if (!parent || id === this.key(c.id)) return null
     if (!parent.parent) return c
     const root = at(parent.parent)
-    return root && !root.parent ? { ...c, parent: parent.parent } : null
+    // (nor for the thread itself, set as a reply to one of its own)
+    return root && !root.parent && parent.parent !== this.key(c.id) ? { ...c, parent: parent.parent } : null
   }
 
   /** `c` where the format has a place for it (itself; another comment made of it; undefined: nowhere) */

@@ -942,6 +942,19 @@ describe('a workbook and a presentation keep their threads whole (what a file gi
     expect(await list()).toEqual(before)
   })
 
+  test('a thread set as a reply to one of its own replies stays the thread it is', async () => {
+    const [x, p] = [await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock')), await openPptx(await blankPptx())]
+    const places: [Engine, DocComment['at']][] = [[x.engine, { sheet: x.info.xlsx.sheets[0].path, r: 1, c: 1 }], [p.engine, { slide: p.info.pptx.slides[0].path, x: 10, y: 10 }]]
+    for (const [engine, at] of places) {
+      const list = async () => ((await engine.call('comments.list', [])) as DocComment[]).map((c) => [c.id, c.parent]).sort()
+      await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at }])
+      await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+      const before = await list()
+      await engine.call('comments.set', [ROOT, { id: ROOT, parent: REPLY, ...who, text: 'a ring' }])
+      expect(await list()).toEqual(before)
+    }
+  })
+
   test('docx: a document keeps the comments it is given (every copy of a room opens the same file)', async () => {
     const { engine } = await openDocx(await wordDocx())
     const n = ((await engine.call('comments.list', [])) as DocComment[]).length
