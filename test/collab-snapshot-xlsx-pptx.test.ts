@@ -564,6 +564,25 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(list.filter((c) => !c.parent).length).toBe(1)
     await same([a, b])
   })
+
+  test('writes the view of a sheet whose grid lines were hidden as the others do: a view made for it, a view it had', async () => {
+    const { hub, file, a, b } = await room()
+    // the second sheet has no view in the file: one is made for it, and read from the snapshot by the newcomer
+    await a.client.call('xlsx.sheetOp', 1, { op: 'gridlines', show: false })
+    await b.client.call('xlsx.sheetOp', 0, { op: 'freeze', rows: 1, cols: 1 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    // columns put in: the sheet is written again, by the newcomer from the view its file has
+    await b.client.call('xlsx.sheetOp', 1, { op: 'insertCols', at: 1, n: 1 })
+    // grid lines hidden on a sheet whose view the newcomer's file has with a pane, and the others' file not at all
+    await j.client.call('xlsx.sheetOp', 0, { op: 'gridlines', show: false })
+    await settle([a, b, j])
+    await same([a, b, j])
+    const file2 = await parts(a)
+    expect(file2['xl/worksheets/sheet2.xml']).toContain('<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>')
+    expect(file2['xl/worksheets/sheet1.xml']).toMatch(/<sheetView showGridLines="0" workbookViewId="0"><pane /)
+  })
 })
 
 describe('operations from before they carried their content are applied by the copies that hold what they name', () => {

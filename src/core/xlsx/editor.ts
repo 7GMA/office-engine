@@ -8951,7 +8951,9 @@ class RowPatcher {
             // from there, and the rows above it could not be reached)
             if (pane) setAttr(view, 'topLeftCell', top || left ? `${colName(left)}${top + 1}` : undefined)
           }
-          setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
+          // (said first, wherever the file says it: where a view made here has it, below)
+          setAttr(view, 'showGridLines', undefined)
+          if (!d.gridLines) view.a = ` showGridLines="0"${view.a && !/^\s/.test(view.a) ? ' ' : ''}${view.a}`
           if (this.wb.sheets.find((s) => s.name === this.sheetName)?.hidden) setAttr(view, 'tabSelected', undefined)
           view.self = view.c.length === 0
           // views that say nothing any more (the pane that was frozen here is not, the grid lines show) are not
@@ -8961,7 +8963,9 @@ class RowPatcher {
           h = h.replace(m[0], () => (now === `<${P}sheetViews><${P}sheetView workbookViewId="0"/></${P}sheetViews>` ? '' : now))
         }
       } else if (pane || !d.gridLines) {
-        const block = `<${P}sheetViews><${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0">${pane}</${P}sheetView></${P}sheetViews>`
+        // (written as a view read again from the file is: an empty one closes itself)
+        const open = `<${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0"`
+        const block = `<${P}sheetViews>${pane ? `${open}>${pane}</${P}sheetView>` : `${open}/>`}</${P}sheetViews>`
         const at = h.search(new RegExp(`<${P}(sheetFormatPr|cols)\\b`))
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
