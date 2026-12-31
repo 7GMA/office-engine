@@ -56,6 +56,19 @@ describe('P1-013: a sheet where every row reads the whole table', () => {
   })
 })
 
+describe('a row given its height and its format', () => {
+  test('is written alike in a copy that did both and in one that read the first from a file', async () => {
+    const first = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] }))
+    await first.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 16383 }, { fill: '#ff00ff' }])
+    const second = await openBook((await first.save()).blob)
+    const tag = async (o: Opened) => {
+      await o.engine.call('xlsx.sheetOp', [0, { op: 'rowHeight', r0: 0, r1: 0, px: 40 }])
+      return /<row r="1"[^>]*>/.exec(await (await o.save()).text('xl/worksheets/sheet1.xml'))![0]
+    }
+    expect(await tag(second)).toBe(await tag(first))
+  })
+})
+
 describe('formulas on a circular reference', () => {
   // `C3` counts a block that holds itself and `D3`, and `D3` reads `C3`: what each comes to must not follow from the
   // order the formulas came to the sheet in, which is another one in a copy that typed them than in one that read them.
@@ -74,6 +87,42 @@ describe('formulas on a circular reference', () => {
       await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 1 }])
       expect(await circle(o, 3)).toEqual(['0', '0'])
     }
+  })
+})
+
+describe('an empty cell left with no format is no cell', () => {
+  const base = () => book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] })
+  const SHEET1 = 'xl/worksheets/sheet1.xml'
+
+  test('a cell formatted, emptied, then cleared of its format is not written', async () => {
+    const o = await openBook(await base())
+    const b2 = { r0: 1, c0: 1, r1: 1, c1: 1 }
+    await o.engine.call('xlsx.format', [0, b2, { fill: '#ff00ff' }])
+    await o.set(0, 'B2', '')
+    expect(await (await o.save()).text(SHEET1)).toMatch(/<c r="B2" s="\d+"\/>/)
+    await o.engine.call('xlsx.format', [0, b2, { clear: true }])
+    const xml = await (await o.save()).text(SHEET1)
+    expect(xml).not.toContain('r="B2"')
+    expect(xml).toContain('<c r="A2"><v>3</v></c>')
+    // taken back, the cell is there again to hold its format
+    await o.engine.call('xlsx.undo', [])
+    expect(await (await o.save()).text(SHEET1)).toMatch(/<c r="B2" s="\d+"\/>/)
+  })
+
+  test('a format taken back by its author after a collaborator emptied the cell leaves no cell, as in a copy that reads the file', async () => {
+    const o = await openBook(await base())
+    const sheet = o.info.xlsx.sheets[0].path
+    const apply = (op: object, kind: 'local' | 'remote') => o.engine.call('collab.xlsx.apply', [{ sheet, ...op }, kind])
+    await apply({ t: 'fmt', id: '1.1.a', range: { r0: 0, c0: 0, r1: 1, c1: 1 }, patch: { fill: '#ff00ff' } }, 'local')
+    await apply({ t: 'set', id: '2.1.a', cells: [{ r: 1, c: 1, input: '' }] }, 'remote')
+    await apply({ t: 'revert', id: '1.2.a', target: '1.1.a', which: 'prev' }, 'local')
+    const saved = await o.save()
+    expect(await saved.text(SHEET1)).not.toContain('r="B2"')
+    // the next edit does in both what it does in one: nothing to take away where there is no cell
+    const read = await openBook(saved.blob)
+    for (const x of [o, read]) await x.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: 1, c0: 1, r1: 1, c1: 1 }, cells: [[null]], from: { sheet, r0: 5, c0: 5 } }])
+    expect(await (await read.save()).text(SHEET1)).toBe(await (await o.save()).text(SHEET1))
+    expect(await read.engine.call('collab.digest', [])).toBe(await o.engine.call('collab.digest', []))
   })
 })
 
@@ -470,54 +519,5 @@ describe('the format a formula takes from what it computes with', () => {
     expect(await typed('=DATE(2025,3,1)')).toBe('01/03/2025')
     expect(await typed('=TODAY()', 'en-US')).toMatch(/^\d{1,2}\/\d{1,2}\/20\d\d$/)
     expect(await typed('=NOW()', 'en-US')).toMatch(/^\d{1,2}\/\d{1,2}\/20\d\d \d{1,2}:\d\d$/)
-  })
-})
-
-describe('an empty cell left with no format is no cell', () => {
-  const base = () => book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] })
-  const SHEET1 = 'xl/worksheets/sheet1.xml'
-
-  test('a cell formatted, emptied, then cleared of its format is not written', async () => {
-    const o = await openBook(await base())
-    const b2 = { r0: 1, c0: 1, r1: 1, c1: 1 }
-    await o.engine.call('xlsx.format', [0, b2, { fill: '#ff00ff' }])
-    await o.set(0, 'B2', '')
-    expect(await (await o.save()).text(SHEET1)).toMatch(/<c r="B2" s="\d+"\/>/)
-    await o.engine.call('xlsx.format', [0, b2, { clear: true }])
-    const xml = await (await o.save()).text(SHEET1)
-    expect(xml).not.toContain('r="B2"')
-    expect(xml).toContain('<c r="A2"><v>3</v></c>')
-    // taken back, the cell is there again to hold its format
-    await o.engine.call('xlsx.undo', [])
-    expect(await (await o.save()).text(SHEET1)).toMatch(/<c r="B2" s="\d+"\/>/)
-  })
-
-  test('a format taken back by its author after a collaborator emptied the cell leaves no cell, as in a copy that reads the file', async () => {
-    const o = await openBook(await base())
-    const sheet = o.info.xlsx.sheets[0].path
-    const apply = (op: object, kind: 'local' | 'remote') => o.engine.call('collab.xlsx.apply', [{ sheet, ...op }, kind])
-    await apply({ t: 'fmt', id: '1.1.a', range: { r0: 0, c0: 0, r1: 1, c1: 1 }, patch: { fill: '#ff00ff' } }, 'local')
-    await apply({ t: 'set', id: '2.1.a', cells: [{ r: 1, c: 1, input: '' }] }, 'remote')
-    await apply({ t: 'revert', id: '1.2.a', target: '1.1.a', which: 'prev' }, 'local')
-    const saved = await o.save()
-    expect(await saved.text(SHEET1)).not.toContain('r="B2"')
-    // the next edit does in both what it does in one: nothing to take away where there is no cell
-    const read = await openBook(saved.blob)
-    for (const x of [o, read]) await x.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: 1, c0: 1, r1: 1, c1: 1 }, cells: [[null]], from: { sheet, r0: 5, c0: 5 } }])
-    expect(await (await read.save()).text(SHEET1)).toBe(await (await o.save()).text(SHEET1))
-    expect(await read.engine.call('collab.digest', [])).toBe(await o.engine.call('collab.digest', []))
-  })
-})
-
-describe('a row given its height and its format', () => {
-  test('is written alike in a copy that did both and in one that read the first from a file', async () => {
-    const first = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] }))
-    await first.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 16383 }, { fill: '#ff00ff' }])
-    const second = await openBook((await first.save()).blob)
-    const tag = async (o: Opened) => {
-      await o.engine.call('xlsx.sheetOp', [0, { op: 'rowHeight', r0: 0, r1: 0, px: 40 }])
-      return /<row r="1"[^>]*>/.exec(await (await o.save()).text('xl/worksheets/sheet1.xml'))![0]
-    }
-    expect(await tag(second)).toBe(await tag(first))
   })
 })

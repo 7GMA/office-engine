@@ -188,6 +188,24 @@ describe('pptx: a copy that joined from a snapshot', () => {
     await same([a, b, j])
   })
 
+  test('adds a picture the room already has without storing it a second time', async () => {
+    const { hub, file, a, b } = await room()
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+    const put = async (c: Copy, slide: number) => {
+      const rid = await c.client.call('pptx.image', slide, png.buffer.slice(0), 'png')
+      await c.client.call('pptx.shapes', slide, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }])
+    }
+    await put(a, 0)
+    await settle([a, b])
+    const s = await snapshot('pptx', hub, file)
+    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
+    // the newcomer's file has the picture as a part of its own: the same one, sent again, is that part
+    await put(j, 2)
+    await settle([a, b, j])
+    expect(Object.keys(await parts(j)).filter((n) => n.startsWith('ppt/media/image-')).length).toBe(1)
+    await same([a, b, j])
+  })
+
   test('a thread deleted while somebody answers it goes with the answer, whichever of the two the hub took first', async () => {
     const hub = new CollabHub()
     const file = await upload()
@@ -220,24 +238,6 @@ describe('pptx: a copy that joined from a snapshot', () => {
     await a.client.call('comments.set', root.id, root)
     await settle([a, b, j])
     expect([await ids(a), await ids(b), await ids(j)]).toEqual([[root.id], [root.id], [root.id]])
-    await same([a, b, j])
-  })
-
-  test('adds a picture the room already has without storing it a second time', async () => {
-    const { hub, file, a, b } = await room()
-    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
-    const put = async (c: Copy, slide: number) => {
-      const rid = await c.client.call('pptx.image', slide, png.buffer.slice(0), 'png')
-      await c.client.call('pptx.shapes', slide, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }])
-    }
-    await put(a, 0)
-    await settle([a, b])
-    const s = await snapshot('pptx', hub, file)
-    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
-    // the newcomer's file has the picture as a part of its own: the same one, sent again, is that part
-    await put(j, 2)
-    await settle([a, b, j])
-    expect(Object.keys(await parts(j)).filter((n) => n.startsWith('ppt/media/image-')).length).toBe(1)
     await same([a, b, j])
   })
 })
@@ -565,6 +565,21 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     await same([a, b])
   })
 
+  test('lists the filters of two sheets in the order of their sheets, after the sheets changed places too', async () => {
+    const { hub, file, a, b } = await room()
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 8, c1: 2 } })
+    await b.client.call('xlsx.sheetOp', 1, { op: 'filter', range: { r0: 0, c0: 0, r1: 3, c1: 1 } })
+    await settle([a, b])
+    // (its file names the two filters; the others write them when they save)
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await b.client.call('xlsx.bookOp', { op: 'move', from: 0, to: 1 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    const names = [...(await parts(j))['xl/workbook.xml'].matchAll(/<definedName name="_xlnm\._FilterDatabase" localSheetId="(\d)"[^>]*>([^<!]+)!/g)].map((m) => [m[1], m[2]])
+    expect(names).toEqual([['0', 'Lists'], ['1', 'Sales']])
+  })
+
   test('writes the view of a sheet whose grid lines were hidden as the others do: a view made for it, a view it had', async () => {
     const { hub, file, a, b } = await room()
     // the second sheet has no view in the file: one is made for it, and read from the snapshot by the newcomer
@@ -582,21 +597,6 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const file2 = await parts(a)
     expect(file2['xl/worksheets/sheet2.xml']).toContain('<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>')
     expect(file2['xl/worksheets/sheet1.xml']).toMatch(/<sheetView showGridLines="0" workbookViewId="0"><pane /)
-  })
-
-  test('lists the filters of two sheets in the order of their sheets, after the sheets changed places too', async () => {
-    const { hub, file, a, b } = await room()
-    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 8, c1: 2 } })
-    await b.client.call('xlsx.sheetOp', 1, { op: 'filter', range: { r0: 0, c0: 0, r1: 3, c1: 1 } })
-    await settle([a, b])
-    // (its file names the two filters; the others write them when they save)
-    const s = await snapshot('xlsx', hub, file)
-    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
-    await b.client.call('xlsx.bookOp', { op: 'move', from: 0, to: 1 })
-    await settle([a, b, j])
-    await same([a, b, j])
-    const names = [...(await parts(j))['xl/workbook.xml'].matchAll(/<definedName name="_xlnm\._FilterDatabase" localSheetId="(\d)"[^>]*>([^<!]+)!/g)].map((m) => [m[1], m[2]])
-    expect(names).toEqual([['0', 'Lists'], ['1', 'Sales']])
   })
 
   test('a sheet that was edited, then deleted: the workbook still asks to be calculated when opened, as the file saved in between does', async () => {
