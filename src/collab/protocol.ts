@@ -351,7 +351,9 @@
  * - 141: a defined name with relative parts, of an OpenDocument sheet and of an .xls file, is the one its cells read: it
  *   was that of its base cell, or stopped at the edges of the old sheet;
  *   an array formula over several cells is one again where all of it is pasted or filled, and what it shows by then
- *   does not keep Undo from taking it back: a copy of before makes a formula of the first cell and leaves values beside it
+ *   does not keep Undo from taking it back: a copy of before makes a formula of the first cell and leaves values beside it;
+ *   the text of a shape of an OpenDocument presentation is turned as `draw:text-rotate-angle` says, and with a shape
+ *   mirrored vertically that is a path of its own
  */
 export const OPS_REV = 141
 
