@@ -231,6 +231,25 @@ describe('a picture the file already holds, added again', () => {
     await again.call('pptx.shapes', [1, [{ op: 'insert', kind: 'image', box: { x: 80, y: 20, w: 40, h: 40 }, rid: rid3 }]])
     expect((await media((await again.call('save', [])) as Blob, 'ppt/media/')).length).toBe(2)
   })
+
+  test('docx: is the one part and the one relationship, also in a document opened from the saved file', async () => {
+    const add = async (file: Blob, at: number) => {
+      const { engine, blocks } = await openDocx(file)
+      const p = paras(blocks).filter((x) => x.pid !== undefined && textOf(x))[at]
+      const { rid, path } = (await engine.call('docx.image', [png.buffer.slice(0), 'png'])) as { rid: string; path: string }
+      const next = { ...p, edited: true, runs: [...p.runs, { t: 'img', target: path, w: 40, h: 40, rid }] } as Paragraph
+      await engine.call('docx.edit', [{ anchor: p.pid, list: [paraSpec([next])] }])
+      return { rid, saved: (await engine.call('save', [])) as Blob }
+    }
+    const first = await add(new Blob([await Bun.file(S('sample.docx')).arrayBuffer()]), 0)
+    const one = await media(first.saved, 'word/media/')
+    expect(one.length).toBe(1)
+    const again = await add(first.saved, 1)
+    expect(await media(again.saved, 'word/media/')).toEqual(one)
+    expect(again.rid).toBe(first.rid)
+    const xml = await (await ZipArchive.open(new BlobSource(again.saved))).text('word/document.xml')
+    expect(xml.split(`r:embed="${first.rid}"`).length).toBe(3)
+  })
 })
 
 describe('pptx: a slide added under the part name of one that was deleted', () => {

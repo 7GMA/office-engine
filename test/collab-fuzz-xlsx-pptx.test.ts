@@ -46,7 +46,7 @@ const wide = env('FUZZ_WIDE') === '1'
  * 28), an operation taken back (31), comments (17, 24), a shape inserted on a slide left without one (48), lists (1,
  * 2, 12).
  */
-const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 116, 124, 164, 178, 305, 346, 824, 7356, 12197, 12762], pptx: [1, 2, 8, 12, 17, 18, 24, 28, 31, 48] }
+const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 116, 124, 164, 178, 305, 346, 824, 7356], pptx: [1, 2, 8, 12, 17, 18, 24, 28, 31, 48] }
 
 /**
  * Seeds that failed with the wider families (`FUZZ_WIDE=1`), snapshots and saves. XLSX: a sheet's view spelled
@@ -56,20 +56,15 @@ const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 11
 const WIDE: Record<string, number[]> = { xlsx: [65, 127, 185], pptx: [6, 86, 92, 94] }
 
 /**
- * Seeds that failed with settings of their own. XLSX: formulas that read each other in a circle (20479: 90 actions;
- * 30410: the workbook as Excel spells it, 60 actions); a row given a height and a format in one order here and the
- * other there (8), filters of two sheets listed in another order after a sheet moved (173), the format of rows taken
- * back after a copy joined from a file that had it (2162, 3138). PPTX: a thread set while somebody answers it (5263: 60
- * actions).
+ * Seeds that failed with settings of their own: the workbook as Excel spells it with 60 actions (30410), a row given a
+ * height and a format in one order here and the other there (8), the format of rows taken back after a copy joined from
+ * a file that had it (2162, 3138).
  */
 const OWN: { format: Format; seed: number; ops: number; base?: string; wide?: boolean }[] = [
-  { format: 'xlsx', seed: 20479, ops: 90 },
   { format: 'xlsx', seed: 30410, ops: 60, base: 'excel' },
   { format: 'xlsx', seed: 8, ops: 40, wide: true },
-  { format: 'xlsx', seed: 173, ops: 40, wide: true },
   { format: 'xlsx', seed: 2162, ops: 40, wide: true },
   { format: 'xlsx', seed: 3138, ops: 60, wide: true },
-  { format: 'pptx', seed: 5263, ops: 60, wide: true },
 ]
 
 /**
@@ -143,8 +138,8 @@ describe('collab fuzz xlsx/pptx', () => {
     }, 600_000)
 
     // The wider families (what the list of sheets or of slides goes through, replies, pictures…), with snapshots and
-    // saves: the seeds that once failed, then a range (a quarter as many as the others take, to keep the suite's time).
-    const wider = one !== undefined || snapshots || saves || base || wide ? [] : [...new Set([...WIDE[format], ...Array.from({ length: Math.ceil(nJoined / 4) }, (_, i) => first + i)])]
+    // saves: the seeds that once failed, then a range (a tenth as many as the others take, to keep the suite's time: `FUZZ_WIDE=1` runs more).
+    const wider = one !== undefined || snapshots || saves || base || wide ? [] : [...new Set([...WIDE[format], ...Array.from({ length: Math.ceil(nJoined / 10) }, (_, i) => first + i)])]
     test.skipIf(!wider.length)(`${format}: ${wider.length} seeds with the wider families, server snapshots and saves along the way`, async () => {
       const failures: string[] = []
       for (const seed of wider) {

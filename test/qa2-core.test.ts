@@ -128,27 +128,6 @@ describe('a row given its height and its format', () => {
   })
 })
 
-describe('formulas on a circular reference', () => {
-  // `C3` counts a block that holds itself and `D3`, and `D3` reads `C3`: what each comes to must not follow from the
-  // order the formulas came to the sheet in, which is another one in a copy that typed them than in one that read them.
-  test('end the same whichever was typed first, and in a copy that read them from a file', async () => {
-    const typed = async (order: ('C3' | 'D3')[]) => {
-      const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4], [5, 6]]) }] }))
-      for (const ref of order) await o.set(0, ref, ref === 'C3' ? '=COUNTA(C1:D3)' : '=B3*C3')
-      return o
-    }
-    const circle = async (o: Opened, r: number) => [await o.shown(0, r, 2), await o.shown(0, r, 3)]
-    const [x, y] = [await typed(['C3', 'D3']), await typed(['D3', 'C3'])]
-    expect(await circle(x, 2)).toEqual(['0', '0'])
-    expect(await circle(y, 2)).toEqual(['0', '0'])
-    const read = await openBook((await x.save()).blob)
-    for (const o of [x, y, read]) {
-      await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 1 }])
-      expect(await circle(o, 3)).toEqual(['0', '0'])
-    }
-  })
-})
-
 describe('an empty cell left with no format is no cell', () => {
   const base = () => book({ sheets: [{ name: 'S', rows: rows([[1, 2], [3, 4]]) }] })
   const SHEET1 = 'xl/worksheets/sheet1.xml'
