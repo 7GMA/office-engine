@@ -342,9 +342,11 @@
  * - 139: a table of an OpenDocument presentation has the line between two cells in both of them, the wider one of the two
  *   and of two as wide the later cell's (each copy converts the upload itself)
  * - 140: a comment whose range is over marks of paragraphs alone (empty lines, or from the end of one paragraph to the
- *   start of a later one) stays when one of them is changed: a copy of before saves the document without it.
- *   and text of a document given a color of its own behind it (`w:shd`) has no highlight any more (`w:highlight` is
- *   written as none): a copy of before keeps the highlight, which hides the color, and saves the file so.
+ *   start of a later one) stays when one of them is changed: a copy of before saves the document without it;
+ *   text of a document given a color of its own behind it (`w:shd`) has no highlight any more (`w:highlight` is
+ *   written as none): a copy of before keeps the highlight, which hides the color, and saves the file so;
+ *   a picture of a binary presentation (.ppt) keeps its transparent color, `a:clrChange` in the converted file: another
+ *   document than that of a copy of before (each copy converts the upload itself)
  */
 export const OPS_REV = 140
 
