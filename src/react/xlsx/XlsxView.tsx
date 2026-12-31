@@ -3761,16 +3761,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // is there, as it would a moment later, instead of starting an edit that replaces it (a busy worker, quick fingers).
   // Only while the reader stays in that cell: Escape, another cell or another sheet let it go.
   const [formatting, setFormatting] = useState<{ held: CellsHeld; format: CellFormat; sample: number | string }>()
-  const opening = useRef<{ typed: string; sheet: string; r: number; c: number } | null>(null)
+  const opening = useRef<{ typed: string; sheet: string; r: number; c: number; leave?: boolean } | null>(null)
   const here = useRef({ sheet: sid, r: act.r, c: act.c })
   here.current = { sheet: sid, r: act.r, c: act.c }
   // (another cell, or another sheet: this grid is then gone, and what it asked comes back to nothing)
-  useLayoutEffect(() => () => void (opening.current = null), [act.r, act.c])
+  useLayoutEffect(() => () => {
+    const w = opening.current
+    // (left the cell after typing, before the worker said what it holds: that text is entered there, not dropped)
+    if (w?.typed) w.leave = true
+    opening.current = null
+  }, [act.r, act.c])
   /** the edit F2 is opening, when it is still for the cell the reader is in */
   const pendingEdit = () => {
     const w = opening.current
     const at = here.current
-    if (w && (w.sheet !== at.sheet || w.r !== at.r || w.c !== at.c)) opening.current = null
+    if (w && (w.sheet !== at.sheet || w.r !== at.r || w.c !== at.c)) {
+      if (w.typed) w.leave = true
+      opening.current = null
+    }
     return opening.current
   }
   const locked = () => !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)
@@ -3804,12 +3812,23 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     let typed = pendingEdit()?.typed ?? ''
     opening.current = null
     if (!known) {
-      const wait = { typed, sheet: sid, r: ar, c: ac }
+      const wait: { typed: string; sheet: string; r: number; c: number; leave?: boolean } = { typed, sheet: sid, r: ar, c: ac }
       opening.current = wait
       if (before) await Promise.race([before, new Promise((r) => setTimeout(r, EDIT_WAIT))])
       d = await client.call('xlsx.cell', place(), ar, ac).catch(() => undefined)
       // (another edit begun meanwhile comes first; the reader gone elsewhere or out by Escape is not called back)
-      if (pendingEdit() !== wait) return
+      if (pendingEdit() !== wait) {
+        // (the reader left this cell, and typed while its content was still unknown: enter that text after the content)
+        if (wait.leave && wait.typed) {
+          const current = shown(d, wait.r, wait.c)
+          const value = current + wait.typed
+          if (value !== current) {
+            const e: EditState = { sheet: wait.sheet, r: wait.r, c: wait.c, value, initial: current, bar: false, mode: 'edit', caret: value.length, caretEnd: value.length, sync: 0, hidden: d?.hidden }
+            lastRun.current = write(e, [{ r: wait.r, c: wait.c, ...typedInput(e, value) }], { r0: wait.r, c0: wait.c, r1: wait.r, c1: wait.c })
+          }
+        }
+        return
+      }
       opening.current = null
       typed = wait.typed
     }
