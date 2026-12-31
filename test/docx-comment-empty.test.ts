@@ -110,3 +110,21 @@ for (const [name, body, n] of CASES)
       for (const c of copies) c.collab.close()
     })
   })
+
+/** a run with nothing in it but its look, as Google Docs writes one for an empty line */
+const NOTHING = '<w:r><w:rPr><w:rtl w:val="0"/></w:rPr></w:r>'
+for (const [name, body, i] of [
+  ['an empty line', p(rangeStart(), NOTHING, rangeEnd()) + p(run('z')), 0],
+  ['a place in a line', p(run('One '), rangeStart(), NOTHING, rangeEnd(), run('two')) + p(run('z')), 0],
+  ['two empty lines', p(run('a')) + p(rangeStart(), NOTHING) + p(NOTHING, rangeEnd()) + p(run('z')), 1],
+] as const)
+  test(`a comment on ${name} with a run of nothing stays when something is typed there`, async () => {
+    for (const at of ['start', 'end'] as const) {
+      const x = await open(body, commentParts())
+      await x.type('x', at === 'end' ? x.end(i) : 0, undefined, i)
+      await whole(x)
+      const again = await openBlob((await x.client.call('save')) as Blob)
+      await again.type('y', 0, 0, i)
+      await whole(again)
+    }
+  })
