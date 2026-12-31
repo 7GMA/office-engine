@@ -4331,15 +4331,19 @@ export class XlsxEditor {
       let row = ownRow(d, r)
       let k = row ? colAt(row, c) : 0
       const exists = !!row && k < row.length && row[k] === c
-      if (to[i] < 0) {
-        // (the cell was made to hold the format: it goes, unless something was typed into it since)
-        if (exists && row![k + 1] === T_EMPTY) {
-          row!.splice(k, 4)
-          if (!row!.length) d.rows[r] = undefined
-          // (what was typed keeps the format an empty place shows there: its row's, else its column's)
-        } else if (exists) row![k + 3] = this.defaultAt(d, r, c)
+      // An empty cell left with no format is no cell: one made to hold the format (`-1`), and one somebody emptied
+      // since (a file does not give such a cell back, so a copy that read the saved file holds none). Not where its
+      // row or column has a format: there the empty cell says that it has none (as the reader holds it).
+      const bare = () => to[i] === 0 && !this.defaultAt(d, r, c) && !Number(d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) && d.xtra.get(key)?.c === undefined
+      if (exists && row![k + 1] === T_EMPTY && !d.formulas.has(key) && (to[i] < 0 || bare())) {
+        row!.splice(k, 4)
+        if (!row!.length) d.rows[r] = undefined
+      } else if (to[i] < 0) {
+        // (the cell was made to hold the format: what was typed into it since keeps the format an empty place shows
+        // there, its row's, else its column's)
+        if (exists) row![k + 3] = this.defaultAt(d, r, c)
       } else if (exists) row![k + 3] = to[i]
-      else {
+      else if (!bare()) {
         if (!row) d.rows[r] = row = []
         k = colAt(row, c)
         row.splice(k, 0, c, T_EMPTY, '', to[i])
