@@ -1575,6 +1575,16 @@ export class XlsxEditor {
   private set bookChanged(v: boolean) {
     this.bookMarks.set(2, v)
   }
+  /**
+   * A sheet that was to be written again is gone: the workbook still says to calculate it when opened
+   * (`fullCalcOnLoad`), as the file saved while the sheet was there says, which a copy that joined a room since opened.
+   */
+  private get recalcDue() {
+    return this.bookMarks.has(4)
+  }
+  private set recalcDue(v: boolean) {
+    this.bookMarks.set(4, v)
+  }
 
   constructor(private wb: XlsxWorkbook) {
     // (the conditional formats are read from what is saved: what follows the rows, as this editor keeps it)
@@ -7522,6 +7532,8 @@ export class XlsxEditor {
         // the sheet, with what only it held up (its drawings and charts, pictures, tables, comments, threaded comments, pivot tables) and the relationship to it
         await pkg.removeParts([s.path])
         await dropUnusedPivotCaches(pkg, this.wb.mainPath, root)
+        const data = this.wb.sheetsData.get(op.index)
+        if (data && needsWrite(data)) this.recalcDue = true
         this.wb.sheetsData.delete(op.index)
         remap(sheets.map((_, i) => i).filter((i) => i !== op.index))
         // what read the sheet reads #REF! from now on, as Excel has it: a reference to a sheet the workbook does not have is not a formula it opens
@@ -7883,12 +7895,12 @@ export class XlsxEditor {
       await this.fitDrawings(pkg, info.path, d)
       await this.fitTotalsRows(pkg, info.path, d)
     }
-    if (any || this.newSheets.size) {
+    if (any || this.recalcDue || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
       const wbNodes = parseRaw(await pkg.text(this.wb.mainPath))
       const root = rootEl(wbNodes)!
       const P = prefixOf(root.q)
-      if (any) {
+      if (any || this.recalcDue) {
         const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
         setAttr(calc, 'fullCalcOnLoad', '1')
         setOrdered(root, calc, 'calcPr', WB_ORDER)

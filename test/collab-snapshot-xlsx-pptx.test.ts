@@ -598,6 +598,18 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const names = [...(await parts(j))['xl/workbook.xml'].matchAll(/<definedName name="_xlnm\._FilterDatabase" localSheetId="(\d)"[^>]*>([^<!]+)!/g)].map((m) => [m[1], m[2]])
     expect(names).toEqual([['0', 'Lists'], ['1', 'Sales']])
   })
+
+  test('a sheet that was edited, then deleted: the workbook still asks to be calculated when opened, as the file saved in between does', async () => {
+    const { hub, file, a, b } = await room()
+    await a.client.call('xlsx.set', 0, [{ r: 20, c: 0, input: '7' }])
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await j.client.call('xlsx.bookOp', { op: 'delete', index: 0 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    expect((await parts(a))['xl/workbook.xml']).toContain('fullCalcOnLoad="1"')
+  })
 })
 
 describe('operations from before they carried their content are applied by the copies that hold what they name', () => {
