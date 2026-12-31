@@ -1224,6 +1224,11 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
     const marked = new Set<string>()
     const point = (id: string, q: string) => list.push({ at: runs, xml: markStart(prefixOf(q), id) + markEnd(prefixOf(q), id), start: true })
     const threadOf = (c: RNode) => doc.comments.rootOfNum(getAttr(c, prefixOf(c.q) + 'id'))
+    /** a range over the marks of paragraphs alone: it ends in a later one than it begins in, and the file has no text in it */
+    const overMarks = (id: string) => {
+      const on = doc.cmParas.get(id) ?? []
+      return on.length > 1 && !on.some((x) => doc.cmFile.get(x)?.text?.includes(id))
+    }
     /** a paragraph of nothing but comment references: a comment without a range then has no text to cover */
     const bare = runsOfPara(op).every((r) => local(r.q) === 'r' && kidsOf(r).every((c) => local(c.q) === 'rPr' || local(c.q) === 'commentReference'))
     // also those inside a link, a content control or a tracked insertion
@@ -1234,7 +1239,9 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
         if (id === undefined) return true
         marked.add(id)
         // (nothing between its start and here: no run says it is covered, so it stands as a point)
-        if (l === 'commentRangeStart') open.set(id, covered)
+        // (a range over marks alone is a point at both its ends: saved, it goes from the first to the last)
+        if (overMarks(id)) point(id, c.q)
+        else if (l === 'commentRangeStart') open.set(id, covered)
         else if (open.get(id) === covered) point(id, c.q)
         return true
       }
