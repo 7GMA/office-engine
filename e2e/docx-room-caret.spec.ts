@@ -81,9 +81,9 @@ async function arrives(at: Viewer, act: () => Promise<unknown>) {
   await at.page.waitForFunction((n) => (window as unknown as { heard: number }).heard > n, was)
   await at.page.waitForTimeout(300)
 }
-/** a click before character `o` of the paragraph that begins with `text`, where the page shows it now */
-async function click(v: Viewer, text: string, o: number) {
-  const at = await v.page.evaluate(
+/** where the page shows character `o` of the paragraph that begins with `text` now */
+const place = (v: Viewer, text: string, o: number) =>
+  v.page.evaluate(
     ([t, n]) => {
       const p = [...document.querySelectorAll('.de-pages [data-pa]')].find((e) => e.textContent!.startsWith(t as string))!
       const node = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()!
@@ -95,6 +95,9 @@ async function click(v: Viewer, text: string, o: number) {
     },
     [text, o] as const,
   )
+/** a click before that character */
+async function click(v: Viewer, text: string, o: number) {
+  const at = await place(v, text, o)
   await v.page.mouse.click(at.x, at.y)
 }
 
@@ -178,6 +181,25 @@ test('a paragraph put in above as the reader clicks: what is typed goes into the
   await bob.page.keyboard.type('QQQ')
   await release(bob)
   await both([ann, bob], ['Alpha one', '', 'BetQQQa two', 'Gamma three'])
+})
+
+test('a selection being made with the mouse goes on from where it began as another types', async () => {
+  const [ann, bob] = await pair('Alpha one', 'Beta two and three', 'Gamma')
+  // (elsewhere, then in the paragraph being selected, whose text is drawn anew)
+  for (const [at, want] of [['Gamma', 'BetQ three'], ['Q three', 'BZree']] as const) {
+    await ann.selectText(at, 'end')
+    const [from, to] = [await place(bob, 'Be', at === 'Gamma' ? 3 : 1), await place(bob, 'Be', at === 'Gamma' ? 12 : 7)]
+    await bob.page.mouse.move(from.x, from.y)
+    await bob.page.mouse.down()
+    for (const x of [from.x + 20, to.x]) {
+      await arrives(bob, () => ann.page.keyboard.type('!'))
+      await bob.page.mouse.move(x, to.y, { steps: 3 })
+    }
+    await arrives(bob, () => ann.page.keyboard.type('!'))
+    await bob.page.mouse.up()
+    await bob.page.keyboard.type(at === 'Gamma' ? 'Q' : 'Z')
+    await both([ann, bob], at === 'Gamma' ? ['Alpha one', want, 'Gamma!!!'] : ['Alpha one', `${want}!!!`, 'Gamma!!!'])
+  }
 })
 
 test('a copy that comes back takes in several changes: the caret stays at its text', async () => {
