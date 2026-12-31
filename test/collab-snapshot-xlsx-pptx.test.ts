@@ -611,6 +611,23 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect((await parts(a))['xl/workbook.xml']).toContain('fullCalcOnLoad="1"')
   })
 
+  test('a cell with no format in a row that has one has none in every copy, when its row and it were formatted and taken back', async () => {
+    const { a, b } = await room()
+    const [row, h2] = [{ r0: 1, c0: 0, r1: 1, c1: 16383 }, { r0: 1, c0: 7, r1: 1, c1: 7 }]
+    const fills = async () => Promise.all([a, b].map(async (c) => (await c.client.call('xlsx.formatOf', 0, h2)).fill))
+    await a.client.call('xlsx.format', 0, row, { fill: '#ffff00' })
+    await a.client.call('xlsx.format', 0, h2, { clear: true })
+    await settle([a, b])
+    expect(await fills()).toEqual([null, null])
+    await a.client.call('xlsx.format', 0, row, { clear: true })
+    await a.client.call('xlsx.format', 0, h2, { fill: '#ff0000' })
+    await a.client.call('xlsx.undo')
+    await a.client.call('xlsx.undo')
+    await settle([a, b])
+    expect(await fills()).toEqual([null, null])
+    for (const c of [a, b]) c.client.destroy()
+  })
+
   test('a sheet copied while a formula typed here is taken back: the copy has the cell as the file has it', async () => {
     const hub = new CollabHub()
     const file = await upload()

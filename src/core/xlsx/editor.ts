@@ -292,6 +292,13 @@ export interface Grown {
 
 type Restyle = NonNullable<Change['restyle']>
 
+/**
+ * As a format in `Change.restyle` (where -1 is no cell): a cell that was there, empty and with no format. It says so
+ * where its row or its column has a format, now or once a step before this one is taken back (a row cleared of its
+ * format, rows sorted): it stays, where an empty cell somebody left without a format goes.
+ */
+const PLAIN = -2
+
 /** the cells of both, one after the other */
 function restyles(a: Restyle, b: Restyle): Restyle {
   const keys = new Float64Array(a.keys.length + b.keys.length)
@@ -4330,6 +4337,7 @@ export class XlsxEditor {
 
   private restyle(d: SheetData, x: NonNullable<Change['restyle']>, which: 'prev' | 'next') {
     const to = which === 'next' ? x.after : x.before
+    const from = which === 'next' ? x.before : x.after
     // many cells: their rows are written whole, where a set of every cell would take more room than the cells
     const bulk = x.keys.length > 50_000
     for (let i = 0; i < x.keys.length; i++) {
@@ -4341,22 +4349,24 @@ export class XlsxEditor {
       let row = ownRow(d, r)
       let k = row ? colAt(row, c) : 0
       const exists = !!row && k < row.length && row[k] === c
+      if (from[i] === 0 && exists && row![k + 1] === T_EMPTY && !row![k + 3] && !d.formulas.has(key)) from[i] = PLAIN
+      const st = to[i] === PLAIN ? 0 : to[i]
       // An empty cell left with no format is no cell: one made to hold the format (`-1`), and one somebody emptied
       // since (a file does not give such a cell back, so a copy that read the saved file holds none). Not where its
       // row or column has a format: there the empty cell says that it has none (as the reader holds it).
       const bare = () => to[i] === 0 && !this.defaultAt(d, r, c) && !Number(d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) && d.xtra.get(key)?.c === undefined
-      if (exists && row![k + 1] === T_EMPTY && !d.formulas.has(key) && (to[i] < 0 || bare())) {
+      if (exists && row![k + 1] === T_EMPTY && !d.formulas.has(key) && (st < 0 || bare())) {
         row!.splice(k, 4)
         if (!row!.length) d.rows[r] = undefined
-      } else if (to[i] < 0) {
+      } else if (st < 0) {
         // (the cell was made to hold the format: what was typed into it since keeps the format an empty place shows
         // there, its row's, else its column's)
         if (exists) row![k + 3] = this.defaultAt(d, r, c)
-      } else if (exists) row![k + 3] = to[i]
+      } else if (exists) row![k + 3] = st
       else if (!bare()) {
         if (!row) d.rows[r] = row = []
         k = colAt(row, c)
-        row.splice(k, 0, c, T_EMPTY, '', to[i])
+        row.splice(k, 0, c, T_EMPTY, '', st)
         if (r > d.maxRow) d.maxRow = r
         if (c > d.maxCol) d.maxCol = c
       }
@@ -4787,14 +4797,18 @@ export class XlsxEditor {
     let made: XlsxEditResult['styles']
     if (looks) {
       const [left, to] = which === 'prev' ? [looks.after, looks.before] : [looks.before, looks.after]
-      const cur = Int32Array.from(looks.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1)
+      const cur = Int32Array.from(looks.keys, (key) => {
+        const e = getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)
+        return !e ? -1 : e[0] === T_EMPTY && !e[2] && !d.formulas.has(key) ? PLAIN : e[2]
+      })
       const after = Int32Array.from(to)
+      const st0 = (x: number) => (x === PLAIN ? 0 : x)
       const known = this.wb.styles.xfs.length
       for (let i = 0; i < cur.length; i++) {
         const [r, c] = [Math.floor(looks.keys[i] / MAX_COL), looks.keys[i] % MAX_COL]
-        if (cur[i] < 0 || cur[i] === left[i] || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
-        const st = (x: number) => (x < 0 ? this.defaultAt(d, r, c) : x)
-        after[i] = (await this.styles()).sidesBack(cur[i], st(left[i]), st(to[i]))
+        if (cur[i] === -1 || st0(cur[i]) === st0(left[i]) || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
+        const st = (x: number) => (x === PLAIN ? 0 : x < 0 ? this.defaultAt(d, r, c) : x)
+        after[i] = (await this.styles()).sidesBack(st(cur[i]), st(left[i]), st(to[i]))
       }
       if (this.styleEd && this.styleEd.count > known) made = this.restyled(this.styleEd, known)
       looks = { keys: looks.keys, before: cur, after }
@@ -5172,7 +5186,7 @@ export class XlsxEditor {
       const now = keys && unpackRuns(x.restyle.after, keys.length)
       if (!keys || !was || !now || was.length !== keys.length || now.length !== keys.length || !keys.every((k) => int(k, CELLS))) return undefined
       // (-1: no cell)
-      const of = (xs: number[]) => Int32Array.from(xs, (i) => (i < 0 ? -1 : st(i)))
+      const of = (xs: number[]) => Int32Array.from(xs, (i) => (i === PLAIN ? PLAIN : i < 0 ? -1 : st(i)))
       ch.restyle = { keys: Float64Array.from(keys), before: of(was), after: of(now) }
     }
     if (x.sort) {

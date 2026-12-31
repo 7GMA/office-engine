@@ -109,6 +109,30 @@ describe('an empty cell left with no format is no cell', () => {
     expect(await (await o.save()).text(SHEET1)).toMatch(/<c r="B2" s="\d+"\/>/)
   })
 
+  test('one that says its row or column has a format and it has none is there again when the steps are taken back', async () => {
+    const [row, col, c2] = [{ r0: 1, c0: 0, r1: 1, c1: 16383 }, { r0: 0, c0: 2, r1: 1048575, c1: 2 }, { r0: 1, c0: 2, r1: 1, c1: 2 }]
+    const over = [
+      (o: Opened) => o.engine.call('xlsx.format', [0, row, { clear: true }]),
+      (o: Opened) => o.engine.call('xlsx.format', [0, col, { clear: true }]),
+      (o: Opened) => o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 0, c0: 0, r1: 1, c1: 2 }, col: 0, desc: true }]),
+    ]
+    for (const [i, step] of over.entries()) {
+      const o = await openBook(await base())
+      const fill = async () => ((await o.engine.call('xlsx.formatOf', [0, c2])) as { fill: string | null }).fill
+      // the row (the column) is yellow, its cell C2 is not
+      await o.engine.call('xlsx.format', [0, i === 1 ? col : row, { fill: '#ffff00' }])
+      await o.engine.call('xlsx.format', [0, c2, { clear: true }])
+      expect(await fill()).toBeNull()
+      const was = await (await o.save()).text(SHEET1)
+      await step(o)
+      await o.engine.call('xlsx.format', [0, { r0: 0, c0: 2, r1: 1, c1: 2 }, { fill: '#ff0000' }])
+      await o.engine.call('xlsx.undo', [])
+      await o.engine.call('xlsx.undo', [])
+      expect(await fill()).toBeNull()
+      expect(/<c r="C2"[^>]*>/.exec(await (await o.save()).text(SHEET1))?.[0]).toBe(/<c r="C2"[^>]*>/.exec(was)![0])
+    }
+  })
+
   test('a format taken back by its author after a collaborator emptied the cell leaves no cell, as in a copy that reads the file', async () => {
     const o = await openBook(await base())
     const sheet = o.info.xlsx.sheets[0].path
