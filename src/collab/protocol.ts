@@ -353,7 +353,9 @@
  *   an array formula over several cells is one again where all of it is pasted or filled, and what it shows by then
  *   does not keep Undo from taking it back: a copy of before makes a formula of the first cell and leaves values beside it;
  *   the text of a shape of an OpenDocument presentation is turned as `draw:text-rotate-angle` says, and with a shape
- *   mirrored vertically that is a path of its own
+ *   mirrored vertically that is a path of its own;
+ *   a copy of a content control that holds another text than the control it was copied from is saved without its
+ *   data binding: a copy of before saves its text as the value, and as the text of the control it was copied from.
  */
 export const OPS_REV = 141
 
