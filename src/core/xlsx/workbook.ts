@@ -590,8 +590,8 @@ const MAX_LINKS = 100_000
 /** what a <protectedRange> says of who may edit it: with one of these not everyone may, unasked */
 const EDIT_LIMITS = ['password', 'algorithmName', 'hashValue', 'saltValue', 'securityDescriptor']
 
-/** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep */
-const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
+/** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep; a row is written with them in this order */
+export const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
 const COL_KEEP = ['style', 'outlineLevel', 'collapsed', 'bestFit', 'phonetic']
 const keep = (a: Attrs, names: string[]): Record<string, string> | undefined => {
   let out: Record<string, string> | undefined

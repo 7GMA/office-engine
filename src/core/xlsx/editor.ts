@@ -65,6 +65,7 @@ import { rowSays,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
   withZeros,
+  ROW_KEEP,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
@@ -8899,12 +8900,25 @@ class RowPatcher {
     return this.d.zeroHeight && !this.d.rowHidden(r)
   }
 
+  /**
+   * What the model says of row `r`, as attributes, always in one order: a row given its height and then a format reads
+   * alike in a copy that wrote both and in one that wrote the second into the file of the first.
+   */
+  private rowSaid(r: number): [name: string, value: string][] {
+    const a = this.d.rowAttrs.get(r)
+    const out: [string, string][] = []
+    if (a?.ht !== undefined) out.push(['ht', String(a.ht)])
+    if (a?.ht !== undefined && !a.auto) out.push(['customHeight', '1'])
+    if (this.d.rowHidden(r, a)) out.push(['hidden', '1'])
+    for (const name of ROW_KEEP) if (a?.x?.[name] !== undefined) out.push([name, a.x[name]])
+    return out
+  }
+
   /** `held`: the row holds cells */
   private rowAttrXml(r: number, held: boolean): string {
-    const a = this.d.rowAttrs.get(r)
-    // (where rows without an element are hidden, one written for its cells alone has to say that it is)
-    if (!a) return held && this.d.zeroHeight ? ' hidden="1"' : ''
-    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (this.d.rowHidden(r, a) ? ' hidden="1"' : '') + attrsXml(a.x)
+    // (where rows without an element are hidden, one written for its cells alone has to say that it is; one without cells needs no element)
+    if (!held && !this.d.rowAttrs.has(r)) return ''
+    return this.rowSaid(r).map(([name, value]) => ` ${name}="${escAttr(value)}"`).join('')
   }
 
   private before(r: number): string {
@@ -9254,15 +9268,9 @@ class RowPatcher {
     const P = prefixOf(row.q)
     setAttr(row, 'spans', undefined)
     if (this.d.dirtyRows.has(r)) {
-      const a = this.d.rowAttrs.get(r)
-      // As the model has them, and in one order, that of a row made here (`rowAttrXml`), whatever the file has: a row
-      // given its height and then a format reads alike in a copy that wrote both and in one that wrote the second into
-      // the file of the first; and a format taken back goes from a file that had it.
-      for (const name of ['ht', 'customHeight', 'hidden', 'collapsed', 's', 'customFormat']) setAttr(row, name, undefined)
-      setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
-      setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
-      setAttr(row, 'hidden', this.d.rowHidden(r, a) ? '1' : undefined)
-      for (const name in a?.x) if (name === 'collapsed' || name === 's' || name === 'customFormat') setAttr(row, name, a!.x![name])
+      // (whatever order the file has them in; and a format taken back goes from a file that had it)
+      for (const name of ['ht', 'customHeight', 'hidden', ...ROW_KEEP]) setAttr(row, name, undefined)
+      for (const [name, value] of this.rowSaid(r)) setAttr(row, name, value)
     }
     if (this.d.rewrite.has(r)) {
       // its cells moved as wholes: every cell is written from the model, what else the row holds stays

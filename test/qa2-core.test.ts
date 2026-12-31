@@ -67,6 +67,23 @@ describe('a row given its height and its format', () => {
     }
     expect(await tag(second)).toBe(await tag(first))
   })
+
+  test('is written alike whatever order the file has what it says in', async () => {
+    const said = ['outlineLevel="1"', 'thickTop="1"', 'ht="30"', 'customHeight="1"', 'collapsed="1"', 'ph="1"']
+    const tags = [said, [...said].reverse()].map(async (attrs) => {
+      const o = await openBook(await book({ sheets: [{ name: 'S', rows: `<row r="1" ${attrs.join(' ')}><c r="A1"><v>1</v></c></row>` }] }))
+      await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 16383 }, { fill: '#ff00ff' }])
+      const tag = async () => /<row r="1"[^>]*>/.exec(await (await o.save()).text('xl/worksheets/sheet1.xml'))![0]
+      const patched = await tag()
+      // (a row inserted below: every row is written from the model)
+      await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 3, n: 1 }])
+      expect(await tag()).toBe(patched)
+      return patched
+    })
+    const [one, other] = await Promise.all(tags)
+    expect(other).toBe(one)
+    for (const a of said) expect(one).toContain(` ${a}`)
+  })
 })
 
 describe('formulas on a circular reference', () => {
