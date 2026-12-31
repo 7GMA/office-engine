@@ -4532,6 +4532,7 @@ export class XlsxEditor {
     if (!ch) return null
     // (the step moves over once it is done: one that fails is still there to take back)
     const done = this.step(ch, 'prev')
+    this.joinThreads(ch, 'prev')
     this.redoStack.push(this.undoStack.pop()!)
     const res: XlsxEditResult = { ...done, undone: true }
     return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undoOne()) : res
@@ -4541,8 +4542,23 @@ export class XlsxEditor {
     const ch = this.redoStack.at(-1)
     if (!ch) return null
     const res = this.step(ch, 'next')
+    this.joinThreads(ch, 'next')
     this.undoStack.push(this.redoStack.pop()!)
     return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redoOne()!, res) : res
+  }
+
+  /**
+   * A step put threads back on a cell that another thread took since: one thread a cell. What that changes becomes part
+   * of the step, so that taking it the other way puts the other thread back where it was.
+   */
+  private joinThreads(ch: Change, which: 'prev' | 'next') {
+    if (!ch.cm) return
+    const joined = this.wb.comments.join()
+    if (!joined.length) return
+    const to = joined.map(({ was, now }): [string, DocComment] => [now.id, which === 'prev' ? now : was])
+    const back = joined.map(({ was, now }): [string, DocComment] => [now.id, which === 'prev' ? was : now])
+    // (`before` is set last to first, `after` first to last)
+    ch.cm = which === 'prev' ? { before: [...ch.cm.before, ...to], after: [...ch.cm.after, ...back] } : { before: [...ch.cm.before, ...back], after: [...ch.cm.after, ...to] }
   }
 
   // ---------------------------------------------------------------- collaboration

@@ -187,6 +187,41 @@ describe('pptx: a copy that joined from a snapshot', () => {
     expect(Object.keys(await parts(j)).filter((n) => /comment|authors/i.test(n))).toEqual([])
     await same([a, b, j])
   })
+
+  test('a thread deleted while somebody answers it goes with the answer, whichever of the two the hub took first', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('pptx', hub, 'Ann', file)
+    // (Bob's line is slow: what he does reaches the hub after what Ann does meanwhile)
+    const b = await join('pptx', hub, 'Bob', file, 0, 40)
+    const slide = a.client.info.pptx!.slides[0].path
+    const root: DocComment = { id: '{B0B0B0B0-B0B0-4B0B-8B0B-B0B0B0B0B0B0}', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'a thread', at: { slide, x: 40, y: 40 } }
+    const reply: DocComment = { id: '{B1B1B1B1-B1B1-4B1B-8B1B-B1B1B1B1B1B1}', parent: root.id, author: { name: 'Bob' }, time: '2026-12-01T10:05:00Z', text: 'an answer' }
+    const ids = async (c: Copy) => (await c.client.direct('comments.list')).map((x) => x.id).sort()
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    const answered = b.client.call('comments.set', reply.id, reply)
+    await a.client.call('comments.set', root.id, null)
+    await answered
+    await settle([a, b])
+    expect(hub.rooms.get('r')!.log.map((x) => x.user)).toEqual(['Ann', 'Ann', 'Bob'])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    const deleted = b.client.call('comments.set', root.id, null)
+    await a.client.call('comments.set', reply.id, reply)
+    await deleted
+    await settle([a, b])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await same([a, b])
+    // the thread set again has no answer left from before, in the copies that were there and in one that joins now
+    const s = await snapshot('pptx', hub, file)
+    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b, j])
+    expect([await ids(a), await ids(b), await ids(j)]).toEqual([[root.id], [root.id], [root.id]])
+    await same([a, b, j])
+  })
 })
 
 describe('xlsx: a copy that joined from a snapshot', () => {
